@@ -39,6 +39,13 @@ jobs:
                           for x in data:
                               label = "LUNA" if "luna" in (x.display_name or "").lower() else "OTRO"
                               print("DISCO", label, x.lifecycle_state, x.size_in_gbs, x.time_created.date())
+                              try:
+                                  detail = b.get_boot_volume(x.id).data
+                                  print("LECTURA DETALLADA OK", detail.time_created.date(), "imagen disponible", bool(detail.image_id))
+                                  name_hint = (detail.display_name or "").lower()
+                                  print("NOMBRE CONTIENE LUNA", "luna" in name_hint)
+                              except oci.exceptions.ServiceError as e:
+                                  print("LECTURA DETALLADA ERROR", e.status)
                   except oci.exceptions.ServiceError as e:
                       print(name, "ERROR", e.status)
               check("SERVIDORES", clients.ComputeClient(c).list_instances, t)
