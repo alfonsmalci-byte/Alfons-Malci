@@ -535,7 +535,7 @@ def vigilar(*, notificar: bool = False) -> dict[str, Resultado]:
 def ejecutar_servicio() -> None:
     while True:
         try:
-            vigilar(notificar=True)
+            vigilar(notificar=False)
         except Exception as error:
             print(
                 f"⚠️ Vigilancia controló un error: {type(error).__name__}",
