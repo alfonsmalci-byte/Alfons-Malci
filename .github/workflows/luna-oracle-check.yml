@@ -55,6 +55,13 @@ jobs:
               check("COPIAS DISCOS", b.list_volume_backups, compartment_id=t)
               check("COPIAS INICIO", b.list_boot_volume_backups, compartment_id=t)
               for ad in a:
+                  try:
+                      shapes = oci.pagination.list_call_get_all_results(clients.ComputeClient(c).list_shapes, compartment_id=t, availability_domain=ad.name).data
+                      for shape in shapes:
+                          if shape.shape in ("VM.Standard.A1.Flex", "VM.Standard.E2.1.Micro"):
+                              print("CANDIDATO FORMA", shape.shape)
+                  except oci.exceptions.ServiceError as e:
+                      print("FORMAS ERROR", e.status)
                   check("DISCOS DE INICIO", b.list_boot_volumes, availability_domain=ad.name, compartment_id=t)
           except oci.exceptions.ServiceError as e:
               print("ERROR ORACLE", e.status)
