@@ -1935,14 +1935,7 @@ def ejecutar(check_only: bool = False, check_real: bool = False) -> int:
     print("✅ Luna Telegram iniciada")
     print("📩 Esperando mensajes... Pulsa CTRL+C para cerrar.")
 
-    if aplicacion.propietario.chat_id is not None:
-        try:
-            telegram.enviar(
-                aplicacion.propietario.chat_id,
-                "♻️ Luna está ejecutándose como servicio. La vigilancia comprueba autenticación; una respuesta completa solo se confirma cuando la recibo.",
-            )
-        except LunaError:
-            pass
+    # Startup notification disabled.
 
     offset = cargar_offset()
     espera = 2
@@ -1954,14 +1947,7 @@ def ejecutar(check_only: bool = False, check_real: bool = False) -> int:
                 espera = 2
                 if fallo_telegram_desde is not None:
                     minutos = max(1, round((time.monotonic() - fallo_telegram_desde) / 60))
-                    if aplicacion.propietario.chat_id is not None:
-                        try:
-                            telegram.enviar(
-                                aplicacion.propietario.chat_id,
-                                f"✅ Telegram/Internet volvió después de unos {minutos} min.",
-                            )
-                        except LunaError:
-                            pass
+                    print(f"Telegram/Internet volvió después de unos {minutos} min.", flush=True)
                     fallo_telegram_desde = None
                 for actualizacion in actualizaciones:
                     update_id = actualizacion.get("update_id")
