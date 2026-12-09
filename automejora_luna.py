@@ -1004,7 +1004,7 @@ class SistemaAutomejora:
             ).hexdigest()
             ultima_huella = str(self.estado.get("ultima_huella_aviso", ""))
             importantes = [item for item in reparaciones if item.ok] or pendientes
-            if avisar and importantes and huella != ultima_huella:
+            if avisar and os.environ.get('LUNA_AUTO_NOTIFY', '0') == '1' and importantes and huella != ultima_huella:
                 reparadas = sum(1 for item in reparaciones if item.ok)
                 texto = (
                     "🛠️ Automejora de Luna terminó.\n"
