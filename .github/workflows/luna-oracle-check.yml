@@ -44,6 +44,16 @@ jobs:
                                   print("LECTURA DETALLADA OK", detail.time_created.date(), "imagen disponible", bool(detail.image_id))
                                   name_hint = (detail.display_name or "").lower()
                                   print("NOMBRE CONTIENE LUNA", "luna" in name_hint)
+                                  if detail.image_id:
+                                      try:
+                                          image = clients.ComputeClient(c).get_image(detail.image_id).data
+                                          print("IMAGEN ORIGINAL", detail.time_created.date(), image.operating_system, image.operating_system_version, image.shape)
+                                          entries = oci.pagination.list_call_get_all_results(clients.ComputeClient(c).list_image_shape_compatibility_entries, detail.image_id).data
+                                          for entry in entries:
+                                              if entry.shape in ("VM.Standard.A1.Flex", "VM.Standard.E2.1.Micro"):
+                                                  print("FORMA COMPATIBLE", detail.time_created.date(), entry.shape)
+                                      except oci.exceptions.ServiceError as e:
+                                          print("IMAGEN ERROR", e.status)
                               except oci.exceptions.ServiceError as e:
                                   print("LECTURA DETALLADA ERROR", e.status)
                   except oci.exceptions.ServiceError as e:
