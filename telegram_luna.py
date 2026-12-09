@@ -1124,7 +1124,7 @@ class Vigilante:
             return
         while not self._stop.is_set():
             try:
-                self.revisar(notificar=True)
+                self.revisar(notificar=False)
             except Exception as error:
                 print(
                     f"⚠️ Vigilancia controló un error: {type(error).__name__}",
