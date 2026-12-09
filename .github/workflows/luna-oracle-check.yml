@@ -31,6 +31,33 @@ jobs:
               a = i.list_availability_domains(t).data
               print("AUTENTICACION OK")
               clients = oci.core
+              try:
+                  regions = i.list_region_subscriptions(t).data
+                  print("REGION PRINCIPAL OK", any(x.is_home_region and x.region_name == c["region"] for x in regions))
+                  comps = oci.pagination.list_call_get_all_results(i.list_compartments, t, compartment_id_in_subtree=True, access_level="ACCESSIBLE").data
+                  print("COMPARTIMENTOS ACTIVOS", sum(x.lifecycle_state == "ACTIVE" for x in comps))
+                  n = clients.VirtualNetworkClient(c)
+                  for v in oci.pagination.list_call_get_all_results(n.list_vcns, t).data:
+                      if v.lifecycle_state != "AVAILABLE": continue
+                      for sub in oci.pagination.list_call_get_all_results(n.list_subnets, compartment_id=t, vcn_id=v.id).data:
+                          try:
+                              rt = n.get_route_table(sub.route_table_id).data
+                              internet = any(rule.destination == "0.0.0.0/0" and "internetgateway" in rule.network_entity_id for rule in rt.route_rules)
+                              print("RED CANDIDATA", "LUNA" if "luna" in (v.display_name or "").lower() else "OTRA", sub.lifecycle_state, "PUBLICA", not sub.prohibit_public_ip_on_vnic, "RUTA INTERNET", internet)
+                          except oci.exceptions.ServiceError as e:
+                              print("RUTA ERROR", e.status)
+                  limits = oci.limits.LimitsClient(c)
+                  for ad in a:
+                      for name in ("standard-a1-core-count", "standard-a1-memory-count"):
+                          try:
+                              av = limits.get_resource_availability("compute", name, t, availability_domain=ad.name).data
+                              print("CUOTA", name, av.available)
+                          except oci.exceptions.ServiceError as e:
+                              print("CUOTA ERROR", e.status)
+              except oci.exceptions.ServiceError as e:
+                  print("PREVIA ERROR", e.status)
+              except Exception as e:
+                  print("PREVIA SDK ERROR", type(e).__name__)
               def check(name, fn, *args, **kwargs):
                   try:
                       data = oci.pagination.list_call_get_all_results(fn, *args, **kwargs).data
