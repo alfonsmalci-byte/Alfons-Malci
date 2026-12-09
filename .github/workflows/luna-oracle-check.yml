@@ -28,18 +28,20 @@ jobs:
               a = i.list_availability_domains(t).data
               print("AUTENTICACION OK")
               clients = oci.core
-              def check(name, fn, *args):
+              def check(name, fn, *args, **kwargs):
                   try:
-                      data = oci.pagination.list_call_get_all_results(fn, *args).data
+                      data = oci.pagination.list_call_get_all_results(fn, *args, **kwargs).data
                       print(name, len(data))
                   except oci.exceptions.ServiceError as e:
                       print(name, "ERROR", e.status)
               check("SERVIDORES", clients.ComputeClient(c).list_instances, t)
               check("REDES", clients.VirtualNetworkClient(c).list_vcns, t)
               b = clients.BlockstorageClient(c)
-              check("DISCOS", b.list_volumes, t)
-              for ad in a:
-                  check("DISCOS DE INICIO", b.list_boot_volumes, ad.name, t)
+              check("DISCOS", b.list_volumes, compartment_id=t)
+              check("COPIAS DISCOS", b.list_volume_backups, compartment_id=t)
+      check("COPIAS INICIO", b.list_boot_volume_backups, compartment_id=t)
+      for ad in a:
+                  check("DISCOS DE INICIO", b.list_boot_volumes, availability_domain=ad.name, compartment_id=t)
           except oci.exceptions.ServiceError as e:
               print("ERROR ORACLE", e.status)
               raise SystemExit(1)
