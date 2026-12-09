@@ -1,0 +1,49 @@
+name: Luna Oracle Check
+on:
+  workflow_dispatch:
+permissions: {}
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Install OCI SDK
+        run: pip install --quiet oci
+      - name: Check Oracle
+        env:
+          OCI_CONFIG: ${{ secrets.OCI_CONFIG }}
+          OCI_PRIVATE_KEY: ${{ secrets.OCI_PRIVATE_KEY }}
+        run: |
+          python - <<'PY'
+          import os, configparser, oci
+          try:
+              p = configparser.ConfigParser(interpolation=None)
+              p.read_string(os.environ["OCI_CONFIG"])
+              c = dict(p["DEFAULT"])
+              c.pop("key_file", None)
+              c["key_content"] = os.environ["OCI_PRIVATE_KEY"]
+              oci.config.validate_config(c)
+              t = c["tenancy"]
+              i = oci.identity.IdentityClient(c)
+              a = i.list_availability_domains(t).data
+              print("AUTENTICACION OK")
+              clients = oci.core
+              def check(name, fn, *args):
+                  try:
+                      data = oci.pagination.list_call_get_all_results(fn, *args).data
+                      print(name, len(data))
+                  except oci.exceptions.ServiceError as e:
+                      print(name, "ERROR", e.status)
+              check("SERVIDORES", clients.ComputeClient(c).list_instances, t)
+              check("REDES", clients.VirtualNetworkClient(c).list_vcns, t)
+              b = clients.BlockstorageClient(c)
+              check("DISCOS", b.list_volumes, t)
+              for ad in a:
+                  check("DISCOS DE INICIO", b.list_boot_volumes, ad.name, t)
+          except oci.exceptions.ServiceError as e:
+              print("ERROR ORACLE", e.status)
+              raise SystemExit(1)
+          except Exception as e:
+              print("ERROR CONFIGURACION", type(e).__name__)
+              raise SystemExit(1)
+          PY
