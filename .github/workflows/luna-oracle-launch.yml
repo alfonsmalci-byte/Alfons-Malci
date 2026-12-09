@@ -1,0 +1,70 @@
+name: Luna recovery launch
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/luna-oracle-launch.yml']
+permissions: {}
+concurrency: luna-recovery-launch
+jobs:
+  launch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - run: pip install --quiet oci
+      - env:
+          OCI_CONFIG: ${{ secrets.OCI_CONFIG }}
+          OCI_PRIVATE_KEY: ${{ secrets.OCI_PRIVATE_KEY }}
+        run: |
+          python - <<'PY'
+          import os, configparser, oci, sys
+          try:
+              p=configparser.ConfigParser(interpolation=None)
+              p.read_string(os.environ["OCI_CONFIG"])
+              c=dict(p["DEFAULT"])
+              c.pop("key_file",None)
+              c["key_content"]=os.environ["OCI_PRIVATE_KEY"]
+              t=c["tenancy"]
+              i=oci.identity.IdentityClient(c)
+              co=oci.core.ComputeClient(c)
+              b=oci.core.BlockstorageClient(c)
+              n=oci.core.VirtualNetworkClient(c)
+              lim=oci.limits.LimitsClient(c)
+              def allrows(fn, *args, **kw):
+                  return oci.pagination.list_call_get_all_results(fn,*args,**kw).data
+              def require(ok, label):
+                  if not ok:
+                      print("STOP",label)
+                      sys.exit(1)
+              require(any(x.is_home_region and x.region_name==c["region"] for x in i.list_region_subscriptions(t).data),"home region")
+              require(not any(x.lifecycle_state=="ACTIVE" for x in allrows(i.list_compartments,t,compartment_id_in_subtree=True,access_level="ACCESSIBLE")),"additional compartments")
+              require(not any(x.lifecycle_state!="TERMINATED" for x in allrows(co.list_instances,t)),"existing instance")
+              ads=i.list_availability_domains(t).data
+              disks=[x for ad in ads for x in allrows(b.list_boot_volumes,availability_domain=ad.name,compartment_id=t) if x.lifecycle_state!="TERMINATED"]
+              require(sum(x.size_in_gbs for x in disks)+sum(x.size_in_gbs for x in allrows(b.list_volumes,compartment_id=t) if x.lifecycle_state!="TERMINATED")<=200,"storage")
+              candidates=[x for x in disks if str(x.time_created.date())=="2026-09-18" and x.size_in_gbs==47 and x.lifecycle_state=="AVAILABLE"]
+              require(len(candidates)==1,"unique selected disk")
+              d=candidates[0]
+              shape="VM.Standard.A1.Flex"
+              require(any(x.shape==shape for x in allrows(co.list_image_shape_compatibility_entries,d.image_id)),"image compatibility")
+              for name,needed in [("standard-a1-core-count",2),("standard-a1-memory-count",12)]:
+                  require(lim.get_resource_availability("compute",name,t,availability_domain=d.availability_domain).data.available>=needed,"quota "+name)
+              subs=[]
+              for v in allrows(n.list_vcns,t):
+                  if "luna" not in (v.display_name or "").lower() or v.lifecycle_state!="AVAILABLE": continue
+                  for sub in allrows(n.list_subnets,compartment_id=t,vcn_id=v.id):
+                      if sub.lifecycle_state!="AVAILABLE" or sub.prohibit_public_ip_on_vnic or sub.availability_domain not in (None,d.availability_domain): continue
+                      rt=n.get_route_table(sub.route_table_id).data
+                      if any(rule.destination=="0.0.0.0/0" and "internetgateway" in rule.network_entity_id for rule in rt.route_rules): subs.append(sub)
+              require(len(subs)==1,"unique Luna subnet")
+              m=oci.core.models
+              details=m.LaunchInstanceDetails(compartment_id=t,availability_domain=d.availability_domain,display_name="luna-recovery",shape=shape,shape_config=m.LaunchInstanceShapeConfigDetails(ocpus=2,memory_in_gbs=12),source_details=m.InstanceSourceViaBootVolumeDetails(boot_volume_id=d.id),create_vnic_details=m.CreateVnicDetails(subnet_id=subs[0].id,assign_public_ip=True),is_pv_encryption_in_transit_enabled=True)
+              print("SUBMIT LAUNCH")
+              result=co.launch_instance(details,opc_retry_token="luna-recovery-20261210-v1",retry_strategy=oci.retry.NoneRetryStrategy()).data
+              print("LAUNCH ACCEPTED",result.lifecycle_state)
+          except oci.exceptions.ServiceError as e:
+              print("ORACLE ERROR",e.status,e.code)
+              sys.exit(1)
+          except Exception as e:
+              print("SDK ERROR",type(e).__name__)
+              sys.exit(1)
+          PY
