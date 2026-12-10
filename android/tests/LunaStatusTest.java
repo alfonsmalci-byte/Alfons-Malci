@@ -1,7 +1,7 @@
 package org.luna.client;
 
 public final class LunaStatusTest {
-    public static void main(String[] args) {
+    public static void main(String[] args) throws java.io.IOException {
         String text = "hola 😀, Luna";
         if (LunaStatus.speechChunkEnd(text, 0, 6) != 5 ||
                 LunaStatus.speechChunkEnd(text, 5, 2) != 7 ||
@@ -14,6 +14,7 @@ public final class LunaStatusTest {
                 LunaStatus.appendDictation("a".repeat(6000), "voz") != null) {
             throw new AssertionError("El dictado debe conservar el borrador y su límite Unicode");
         }
+        pruebaDocumento();
         pruebaCallbacks();
         contiene(LunaStatus.health(401, false, false), "rechazó el token");
         contiene(LunaStatus.health(503, false, false), "Vincula primero");
@@ -22,6 +23,25 @@ public final class LunaStatusTest {
         contiene(LunaStatus.error(503, "chat_disabled"), "desactivada");
         contiene(LunaStatus.error(503, "reply_unavailable"), "ocupada");
         contiene(LunaStatus.error(302, ""), "HTTP 302");
+    }
+
+    private static void pruebaDocumento() throws java.io.IOException {
+        byte[] text = "\uFEFFHola 😀".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        String decoded = LunaDocument.readText(new java.io.ByteArrayInputStream(text));
+        if (!"Hola 😀".equals(decoded) ||
+                !"Resume esto\n\nDocumento de texto:\nHola 😀".equals(
+                        LunaDocument.appendToDraft("Resume esto", decoded)) ||
+                LunaDocument.appendToDraft("x".repeat(6000), decoded) != null) {
+            throw new AssertionError("La importación debe respetar el borrador y Unicode");
+        }
+        for (byte[] invalid : new byte[][]{{1}, {(byte) 0xC3, 0x28}, new byte[24_004]}) {
+            try {
+                LunaDocument.readText(new java.io.ByteArrayInputStream(invalid));
+                throw new AssertionError("Se aceptó un archivo inválido");
+            } catch (java.io.IOException expected) {
+                // El borrador solo se modifica después de una lectura válida.
+            }
+        }
     }
 
     private static void pruebaCallbacks() {

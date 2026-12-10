@@ -25,6 +25,8 @@ public class MainActivity extends Activity {
  private final LunaSpeech speech = new LunaSpeech();
  private boolean testingVoice;
  private static final int MICROPHONE_REQUEST = 41;
+ private static final int TEXT_DOCUMENT_REQUEST = 42;
+ private Button importText;
  private LunaDictation dictation;
  private TextView dictationStatus;
  private boolean visible;
@@ -49,6 +51,7 @@ public class MainActivity extends Activity {
  dictation = new LunaDictation(this, dictationStatus::setText, this::insertDictation);
  button(root, "Dictar sin conexión", this::toggleDictation);
  root.addView(dictationStatus);
+ importText = button(root, "Añadir documento de texto", this::chooseTextDocument);
  send=button(root,"Enviar a Luna",()->request(false)); check=button(root,"Comprobar conexión",()->request(true));
  button(root,"Abrir Telegram",()->{String u=telegram.getText().toString().trim().replaceFirst("^@",""); if(!u.matches("[A-Za-z0-9_]{5,32}")){output.setText("Introduce el usuario del bot.");return;} try{startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse("https://t.me/"+u)));}catch(Exception e){output.setText("No hay aplicación disponible.");}});
  button(root,"Compartir mensaje con otra app",()->{Intent i=new Intent(Intent.ACTION_SEND);i.setType("text/plain");i.putExtra(Intent.EXTRA_TEXT,prompt.getText().toString());startActivity(Intent.createChooser(i,"Compartir con"));});
@@ -277,6 +280,54 @@ public class MainActivity extends Activity {
      return voice != null && !voice.isNetworkConnectionRequired() &&
              "es".equals(voice.getLocale().getLanguage()) &&
              (voice.getFeatures() == null || !voice.getFeatures().contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED));
+ }
+
+ private void chooseTextDocument() {
+     Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT)
+             .addCategory(Intent.CATEGORY_OPENABLE)
+             .setType("text/plain")
+             .putExtra(Intent.EXTRA_LOCAL_ONLY, true);
+     try {
+         startActivityForResult(picker, TEXT_DOCUMENT_REQUEST);
+     } catch (ActivityNotFoundException error) {
+         output.setText("Android no tiene un selector de archivos disponible.");
+     }
+ }
+
+ @Override protected void onActivityResult(int request, int result, Intent data) {
+     super.onActivityResult(request, result, data);
+     if (request != TEXT_DOCUMENT_REQUEST || result != RESULT_OK || data == null) return;
+     Uri uri = data.getData();
+     if (uri == null || !"content".equals(uri.getScheme())) {
+         output.setText("El selector no devolvió un documento compatible.");
+         return;
+     }
+     importText.setEnabled(false);
+     new Thread(() -> {
+         String text;
+         try {
+             text = LunaDocument.readText(getContentResolver().openInputStream(uri));
+         } catch (IOException | SecurityException error) {
+             text = null;
+         }
+         String document = text;
+         runOnUiThread(() -> {
+             if (isDestroyed() || isFinishing()) return;
+             importText.setEnabled(true);
+             if (document == null) {
+                 output.setText("No pude leer ese archivo. Elige un texto UTF-8 breve.");
+                 return;
+             }
+             String draft = LunaDocument.appendToDraft(prompt.getText().toString(), document);
+             if (draft == null) {
+                 output.setText("El documento y el borrador superan juntos los 6000 caracteres.");
+                 return;
+             }
+             prompt.setText(draft);
+             prompt.setSelection(draft.length());
+             output.setText("Documento añadido al borrador. Revísalo antes de enviar.");
+         });
+     }).start();
  }
 
  private void toggleDictation() {
