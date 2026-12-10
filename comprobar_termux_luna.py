@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import re
+import sqlite3
 import stat
 import subprocess
 import tarfile
@@ -262,6 +263,71 @@ def comparar_archivo(root, archivo):
     }
 
 
+def inventario_trabajo(copia):
+    """Comprueba el esquema en una copia aislada, sin consultar filas privadas."""
+    esperado = ("trabajos", "caja", "config", "respuestas")
+    resultado = {
+        "copia_legible": False,
+        "base": "no_verificable",
+        "tablas_esperadas": {nombre: False for nombre in esperado},
+        "revisiones_regulares": None,
+        "exportacion_caja_presente": False,
+    }
+    directorio = copia / "negocio_luna"
+    if not copia.is_dir() or copia.is_symlink():
+        return resultado
+    try:
+        if not os.path.lexists(directorio):
+            resultado.update(copia_legible=True, base="ausente", revisiones_regulares=0)
+            return resultado
+        if not stat.S_ISDIR(directorio.stat(follow_symlinks=False).st_mode):
+            return resultado
+
+        with os.scandir(directorio) as entradas:
+            revisiones = 0
+            exportacion = False
+            for numero, entrada in enumerate(entradas, 1):
+                if numero > LIMITE_ENTRADAS_TAR:
+                    return resultado
+                if entrada.is_file(follow_symlinks=False):
+                    if entrada.name.startswith("revision_") and entrada.name.endswith(".json"):
+                        revisiones += 1
+                    if entrada.name == "caja.csv":
+                        exportacion = True
+        resultado.update(
+            copia_legible=True, revisiones_regulares=revisiones, exportacion_caja_presente=exportacion,
+        )
+        archivo = directorio / "trabajo.sqlite3"
+        if any(os.path.lexists(archivo.with_name(archivo.name + sufijo))
+               for sufijo in ("-wal", "-shm", "-journal")):
+            resultado["base"] = "archivos_auxiliares_presentes"
+            return resultado
+        if not os.path.lexists(archivo):
+            resultado["base"] = "ausente"
+            return resultado
+        datos = archivo.stat(follow_symlinks=False)
+        if not stat.S_ISREG(datos.st_mode) or not 100 <= datos.st_size <= LIMITE_TAR:
+            return resultado
+
+        conexion = sqlite3.connect(archivo.absolute().as_uri() + "?mode=ro&immutable=1", uri=True)
+        try:
+            conexion.execute("PRAGMA trusted_schema=OFF")
+            for nombre in esperado:
+                fila = conexion.execute(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?)",
+                    (nombre,),
+                ).fetchone()
+                resultado["tablas_esperadas"][nombre] = bool(fila[0])
+            resultado["base"] = (
+                "esquema_identificado" if all(resultado["tablas_esperadas"].values()) else "esquema_incompleto"
+            )
+        finally:
+            conexion.close()
+    except (OSError, sqlite3.Error):
+        pass
+    return resultado
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     respaldo = parser.add_mutually_exclusive_group()
@@ -273,7 +339,15 @@ if __name__ == "__main__":
         "--comparar-archivo", type=Path, metavar="ARCHIVO_TAR_GZ",
         help="compara un respaldo tar.gz sin extraer a disco",
     )
+    respaldo.add_argument(
+        "--inventario-trabajo", type=Path, metavar="COPIA_AISLADA",
+        help="verifica el esquema legado de Luna Trabajo sin consultar datos de la base",
+    )
     opciones = parser.parse_args()
+    if opciones.inventario_trabajo is not None:
+        exportar = inventario_trabajo(opciones.inventario_trabajo)
+        print("LUNA-TRABAJO-INVENTARIO", json.dumps(exportar, ensure_ascii=False, separators=(",", ":")))
+        raise SystemExit(0 if exportar["base"] == "esquema_identificado" else 1)
     root = Path.home() / "luna"
     if opciones.comparar_archivo is not None:
         exportar = comparar_archivo(root, opciones.comparar_archivo)

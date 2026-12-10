@@ -1,5 +1,6 @@
 import io
 import json
+import sqlite3
 import tarfile
 import tempfile
 import unittest
@@ -7,7 +8,7 @@ from unittest.mock import patch
 from pathlib import Path
 from types import SimpleNamespace
 
-from comprobar_termux_luna import comparar_archivo, comparar_copia, inspeccionar, leer_acotado
+from comprobar_termux_luna import comparar_archivo, comparar_copia, inspeccionar, inventario_trabajo, leer_acotado
 
 
 class ComprobacionTermuxTests(unittest.TestCase):
@@ -161,3 +162,55 @@ class ArchivoTermuxTests(unittest.TestCase):
                     result = comparar_archivo(root, ruta)
                 self.assertFalse(result["coincide"])
                 self.assertFalse(result["archivo_valido"])
+
+
+    def test_inventario_trabajo_verifica_solo_esquema_y_rechaza_diarios(self):
+        with tempfile.TemporaryDirectory() as temporal:
+            root = Path(temporal)
+            self.assertEqual(inventario_trabajo(root)["base"], "ausente")
+            datos = root / "negocio_luna"
+            datos.mkdir()
+            archivo = datos / "trabajo.sqlite3"
+            (datos / "revision_cliente_ficticio.json").write_text("CONTENIDO_PRIVADO")
+            (datos / "caja.csv").write_text("importe_privado")
+            (datos / "revision_enlace.json").symlink_to(datos / "revision_cliente_ficticio.json")
+            conexion = sqlite3.connect(archivo)
+            try:
+                conexion.executescript("""
+                    CREATE TABLE trabajos (contenido TEXT);
+                    CREATE TABLE caja (contenido TEXT);
+                    CREATE TABLE config (contenido TEXT);
+                """)
+                self.assertEqual(inventario_trabajo(root)["base"], "esquema_incompleto")
+                conexion.executescript("""
+                    CREATE TABLE respuestas (contenido TEXT);
+                    INSERT INTO config VALUES ('VALOR_PRIVADO');
+                """)
+            finally:
+                conexion.close()
+
+            antes = {ruta.name: ruta.lstat().st_mtime_ns for ruta in datos.iterdir()}
+            estado = inventario_trabajo(root)
+            self.assertEqual(estado["base"], "esquema_identificado")
+            self.assertEqual(estado["revisiones_regulares"], 1)
+            self.assertTrue(estado["exportacion_caja_presente"])
+            for privado in ("cliente_ficticio", "CONTENIDO_PRIVADO", "VALOR_PRIVADO", temporal):
+                self.assertNotIn(privado, json.dumps(estado))
+            self.assertEqual({ruta.name: ruta.lstat().st_mtime_ns for ruta in datos.iterdir()}, antes)
+
+            (datos / "trabajo.sqlite3-wal").touch()
+            self.assertEqual(inventario_trabajo(root)["base"], "archivos_auxiliares_presentes")
+
+    def test_inventario_trabajo_no_sigue_enlace_ni_acepta_sqlite_corrupta(self):
+        with tempfile.TemporaryDirectory() as temporal:
+            root = Path(temporal)
+            datos = root / "negocio_luna"
+            datos.mkdir()
+            ajeno = root / "ajeno"
+            ajeno.write_bytes(b"x" * 1024)
+            archivo = datos / "trabajo.sqlite3"
+            archivo.symlink_to(ajeno)
+            self.assertEqual(inventario_trabajo(root)["base"], "no_verificable")
+            archivo.unlink()
+            archivo.write_bytes(b"x" * 1024)
+            self.assertEqual(inventario_trabajo(root)["base"], "no_verificable")

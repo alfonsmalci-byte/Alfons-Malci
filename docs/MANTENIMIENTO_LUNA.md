@@ -92,3 +92,9 @@ El botón «Dictar sin conexión» requiere Android 12 o posterior, un reconoced
 ### Importar un documento de texto en Android
 
 «Añadir documento de texto» abre el selector estándar de Android con filtro de texto plano y preferencia por archivos locales. Lee solo el documento elegido, con límite de bytes y decodificación UTF-8 estricta. Añade el contenido al borrador para revisión, preservando lo que ya se escribió. Un archivo inválido o un borrador combinado demasiado largo dejan el texto anterior intacto. La app no conserva un permiso de lectura permanente ni envía nada al importar. Si el usuario decide enviarlo, se aplica la configuración habitual del puente de texto. La prueba Java cubre Unicode, UTF-8 inválido, controles binarios y límites. La prueba del selector en un teléfono y la compatibilidad con PDF y otros formatos quedan pendientes.
+
+### Inventario aislado de Luna Trabajo
+
+Para seguir el [inventario legado acordado en el PR](https://github.com/alfonsmalci-byte/Alfons-Malci/pull/1), `python comprobar_termux_luna.py --inventario-trabajo /ruta/privada/copia/luna` comprueba si la copia contiene el esquema esperado de `negocio_luna/trabajo.sqlite3`. Solo consulta si existen las tablas esperadas. Cuenta los archivos de revisión regulares y señala si hay una exportación de caja, sin abrirlos ni listar sus nombres. La base se abre en modo de solo lectura e inmutable. Si hay auxiliares SQLite, enlaces, archivos dañados o una base que excede 128 MiB, no confirma el esquema. Este modo requiere una copia aislada que ningún servicio esté modificando.
+
+Las pruebas usan SQLite y archivos temporales sintéticos. Identificar el esquema no verifica las filas, los borradores ni la restauración del sistema. Sigue pendiente aplicarlo a una copia autorizada del propietario. No se inicia otro bot ni se modifica la instalación activa.
