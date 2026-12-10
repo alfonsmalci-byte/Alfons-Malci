@@ -1,10 +1,11 @@
 import json
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 from types import SimpleNamespace
 
-from comprobar_termux_luna import inspeccionar, leer_acotado
+from comprobar_termux_luna import comparar_copia, inspeccionar, leer_acotado
 
 
 class ComprobacionTermuxTests(unittest.TestCase):
@@ -64,3 +65,29 @@ class ComprobacionTermuxTests(unittest.TestCase):
             self.assertFalse(result["memoria_propietario_legible"])
             self.assertFalse(result["bloqueo_coincide_con_servicio"])
             self.assertEqual(set(result["servicios"].values()), {"ausente"})
+
+
+    def test_compara_copia_y_detecta_cursor_distinto_sin_leer_env(self):
+        with tempfile.TemporaryDirectory() as temporal:
+            root = Path(temporal)
+            origen, copia = root / "origen", root / "copia"
+            for ruta in (origen, copia):
+                ruta.mkdir()
+                (ruta / ".telegram_owner").write_text("12345")
+                (ruta / "memoria_telegram.json").write_text('{"12345":[{"content":"privado"}]}')
+                (ruta / "memoria_telegram_offset.json").write_text("54321")
+                (ruta / ".env").write_text("clave que no debe leerse")
+            with patch("comprobar_termux_luna.leer_acotado", wraps=leer_acotado) as leer:
+                resultado = comparar_copia(origen, copia)
+                self.assertTrue(resultado["coincide"])
+                self.assertNotIn(".env", {llamada.args[0].name for llamada in leer.call_args_list})
+                for privado in ("12345", "54321", "privado", temporal):
+                    self.assertNotIn(privado, json.dumps(resultado))
+
+            self.assertFalse(comparar_copia(origen, origen)["coincide"])
+            (copia / "memoria_telegram_offset.json").write_text("1")
+            resultado = comparar_copia(origen, copia)
+            self.assertFalse(resultado["coincide"])
+            self.assertEqual(resultado["archivos"]["memoria_telegram_offset.json"], "diferente")
+            (copia / "memoria_privada.json").symlink_to(origen / ".env")
+            self.assertEqual(comparar_copia(origen, copia)["archivos"]["memoria_privada.json"], "no_legible")

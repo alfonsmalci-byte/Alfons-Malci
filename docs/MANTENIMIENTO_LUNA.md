@@ -74,3 +74,9 @@ La app usa el motor de voz de Android con una voz española instalada que declar
 ### Prueba de voz local sin chat
 
 En la rama Android, «Probar voz» reproduce una frase española fija usando una voz offline instalada. No necesita Termux, credenciales ni una respuesta previa. La app distingue encolado, reproducción, fallo, interrupción y tiempo agotado mediante eventos de Android. No trata la aceptación en la cola como audio reproducido. Incluso cuando el motor comunica que terminó, una persona tiene que oír la frase para confirmar el altavoz o los auriculares. El APK ya instalado se mantiene para verificar el puente; una compilación con certificado distinto no es una actualización directa.
+
+### Comparación previa del respaldo de Termux
+
+Con los escritores detenidos y una copia existente, `python comprobar_termux_luna.py --comparar-copia /ruta/privada/copia` compara con `~/luna` los bytes del propietario, historial de Telegram, cursor y memoria privada opcional. Informa si esos archivos coinciden y si propietario, historial y cursor tienen estructura válida. No lee `.env`, no muestra valores ni huellas de datos privados y no crea ni restaura archivos. Un enlace simbólico, archivo ilegible, diferencia o cambio observado en el origen impide aprobar la copia. El resultado compara archivos en reposo. La consistencia entre varios archivos depende de la pausa supervisada y la comprobación no certifica una restauración completa.
+
+Las pruebas usan directorios temporales y valores sintéticos. Queda pendiente la verificación de un respaldo real en el Termux del propietario. No hay cambios de producción.

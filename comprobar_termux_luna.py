@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Inspección local de solo lectura antes de conectar Luna Android a Termux."""
 
+import argparse
 import hashlib
 import json
 import os
@@ -110,9 +111,66 @@ def inspeccionar(root, prefix, ejecutar=subprocess.run):
     }
 
 
+def comparar_copia(root, copia):
+    """Compara estado privado sin copiar, restaurar ni imprimir contenidos."""
+    if not root.is_dir() or not copia.is_dir() or root.samefile(copia):
+        return {"directorios_distintos": False, "coincide": False}
+
+    resultado = {}
+    for nombre, limite in (
+        (".telegram_owner", 64),
+        ("memoria_telegram.json", MAX_MEMORIA),
+        ("memoria_telegram_offset.json", 64),
+        ("memoria_privada.json", MAX_MEMORIA),
+    ):
+        origen = root / nombre
+        destino = copia / nombre
+        antes = leer_acotado(origen, limite)
+        respaldo = leer_acotado(destino, limite)
+        despues = leer_acotado(origen, limite)
+        if nombre == "memoria_privada.json" and antes is None and despues is None:
+            if not os.path.lexists(origen) and not os.path.lexists(destino):
+                resultado[nombre] = "ausente_opcional"
+                continue
+        if antes != despues:
+            estado = "origen_cambio"
+        elif antes is None or respaldo is None:
+            estado = "no_legible"
+        elif antes != respaldo:
+            estado = "diferente"
+        else:
+            estado = "igual"
+        resultado[nombre] = estado
+
+    owner = entero(copia / ".telegram_owner", positivo=True)
+    formato_valido = memoria_valida(copia, owner) and entero(copia / "memoria_telegram_offset.json") is not None
+    return {
+        "directorios_distintos": True,
+        "archivos": resultado,
+        "formato_valido": formato_valido,
+        "coincide": formato_valido and all(
+            estado in {"igual", "ausente_opcional"} for estado in resultado.values()
+        ),
+    }
+
+
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--comparar-copia", type=Path, metavar="DIRECTORIO",
+        help="compara el estado de una copia existente con ~/luna, sin leer .env",
+    )
+    opciones = parser.parse_args()
+    root = Path.home() / "luna"
+    if opciones.comparar_copia is not None:
+        try:
+            exportar = comparar_copia(root, opciones.comparar_copia)
+        except OSError:
+            exportar = {"directorios_distintos": False, "coincide": False}
+        print("LUNA-BACKUP-CHECK", json.dumps(exportar, ensure_ascii=False, separators=(",", ":")))
+        raise SystemExit(0 if exportar["coincide"] else 1)
     prefix = os.environ.get("PREFIX")
     if not prefix or not Path(prefix).is_absolute():
         raise SystemExit("Ejecuta esta comprobación dentro de Termux.")
-    exportar = inspeccionar(Path.home() / "luna", Path(prefix))
+    exportar = inspeccionar(root, Path(prefix))
     print("LUNA-PREFLIGHT", json.dumps(exportar, ensure_ascii=False, separators=(",", ":")))
