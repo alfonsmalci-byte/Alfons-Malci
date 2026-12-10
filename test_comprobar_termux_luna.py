@@ -1,11 +1,13 @@
+import io
 import json
+import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
 from pathlib import Path
 from types import SimpleNamespace
 
-from comprobar_termux_luna import comparar_copia, inspeccionar, leer_acotado
+from comprobar_termux_luna import comparar_archivo, comparar_copia, inspeccionar, leer_acotado
 
 
 class ComprobacionTermuxTests(unittest.TestCase):
@@ -91,3 +93,71 @@ class ComprobacionTermuxTests(unittest.TestCase):
             self.assertEqual(resultado["archivos"]["memoria_telegram_offset.json"], "diferente")
             (copia / "memoria_privada.json").symlink_to(origen / ".env")
             self.assertEqual(comparar_copia(origen, copia)["archivos"]["memoria_privada.json"], "no_legible")
+
+
+class ArchivoTermuxTests(unittest.TestCase):
+    def crear(self, root, ruta, extra=None, prefijo="luna/"):
+        datos = {".telegram_owner": b"23456",
+                 "memoria_telegram.json": b'{"23456":[{"content":"NO-DIVULGAR"}]}',
+                 "memoria_telegram_offset.json": b"87654"}
+        root.mkdir(exist_ok=True)
+        for nombre, contenido in datos.items():
+            (root / nombre).write_bytes(contenido)
+        with tarfile.open(ruta, "w:gz") as respaldo:
+            for nombre, contenido in {**datos, ".env": b"NO-LEER-CLAVES"}.items():
+                item = tarfile.TarInfo(prefijo + nombre)
+                item.size = len(contenido)
+                respaldo.addfile(item, io.BytesIO(contenido))
+            if extra:
+                respaldo.addfile(extra[0], io.BytesIO(extra[1]))
+
+    def test_compara_sin_extraer_o_mostrar_archivos(self):
+        for prefijo in ("./", "luna/"):
+            with self.subTest(prefijo=prefijo), tempfile.TemporaryDirectory() as temporal:
+                root = Path(temporal) / "estado"
+                ruta = Path(temporal) / "copia.tar.gz"
+                self.crear(root, ruta, prefijo=prefijo)
+                antes = set(Path(temporal).rglob("*"))
+                leer_tar = tarfile.TarFile.extractfile
+                def leer(tar, item):
+                    self.assertFalse(item.name.endswith(".env"))
+                    return leer_tar(tar, item)
+                with patch.object(tarfile.TarFile, "extractfile", leer):
+                    result = comparar_archivo(root, ruta)
+                self.assertTrue(result["coincide"])
+                self.assertEqual(set(Path(temporal).rglob("*")), antes)
+                self.assertNotIn("NO-DIVULGAR", json.dumps(result))
+                self.assertNotIn("23456", json.dumps(result))
+                (root / "memoria_telegram_offset.json").write_text("87655")
+                result = comparar_archivo(root, ruta)
+                self.assertFalse(result["coincide"])
+                self.assertEqual(result["archivos"]["memoria_telegram_offset.json"], "diferente")
+
+    def test_rechaza_rutas_duplicadas_enlaces_y_gzip_danado(self):
+        for formato in ("duplicado", "ruta", "enlace", "truncado", "crc", "limite"):
+            with self.subTest(formato=formato), tempfile.TemporaryDirectory() as temporal:
+                root = Path(temporal) / "estado"
+                ruta = Path(temporal) / "copia.tar.gz"
+                item = None
+                if formato == "duplicado":
+                    item = tarfile.TarInfo("luna/.telegram_owner")
+                elif formato == "ruta":
+                    item = tarfile.TarInfo("luna/../otra-ruta")
+                elif formato == "enlace":
+                    item = tarfile.TarInfo("luna/memoria_privada.json")
+                    item.type = tarfile.SYMTYPE
+                    item.linkname = ".env"
+                self.crear(root, ruta, (item, b"") if item else None)
+                if formato == "truncado":
+                    ruta.write_bytes(ruta.read_bytes()[:-6])
+                elif formato == "crc":
+                    data = bytearray(ruta.read_bytes())
+                    data[-8] ^= 0x80
+                    ruta.write_bytes(data)
+                if formato == "limite":
+                    with patch("comprobar_termux_luna.LIMITE_TAR", 512):
+                        result = comparar_archivo(root, ruta)
+                else:
+                    result = comparar_archivo(root, ruta)
+                self.assertFalse(result["coincide"])
+                self.assertFalse(result["archivo_valido"])

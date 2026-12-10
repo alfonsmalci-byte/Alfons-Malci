@@ -2,18 +2,29 @@
 """Inspección local de solo lectura antes de conectar Luna Android a Termux."""
 
 import argparse
+import gzip
 import hashlib
 import json
 import os
 import re
 import stat
 import subprocess
+import tarfile
+import zlib
 from pathlib import Path
 
 
 SERVICIOS = ("luna-telegram", "luna-automejora", "luna-keys")
 CODIGO = ("telegram_luna.py", "puente_luna.py", "automejora_luna.py")
 MAX_MEMORIA = 8 * 1024 * 1024
+LIMITE_TAR = 128 * 1024 * 1024
+LIMITE_ENTRADAS_TAR = 20_000
+ESTADO_RESPALDABLE = {
+    ".telegram_owner": 64,
+    "memoria_telegram.json": MAX_MEMORIA,
+    "memoria_telegram_offset.json": 64,
+    "memoria_privada.json": MAX_MEMORIA,
+}
 
 
 def leer_acotado(ruta, maximo):
@@ -154,14 +165,120 @@ def comparar_copia(root, copia):
     }
 
 
+class _LecturaLimitada:
+    def __init__(self, origen, limite):
+        self.origen, self.restante = origen, limite
+
+    def read(self, n):
+        datos = self.origen.read(min(n, self.restante + 1))
+        self.restante -= len(datos)
+        if self.restante < 0:
+            raise ValueError("limite")
+        return datos
+
+
+def _leer_archivo_estado(ruta):
+    """Inspecciona un tar.gz sin extraer archivos a disco y verifica el final gzip."""
+    encontrados = {}
+    prefijo = None
+    fd = os.open(ruta, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as bruto:
+        antes = os.fstat(bruto.fileno())
+        if not stat.S_ISREG(antes.st_mode) or antes.st_size > LIMITE_TAR:
+            raise ValueError("archivo")
+        with gzip.GzipFile(fileobj=bruto, mode="rb") as descomprimido:
+            limitado = _LecturaLimitada(descomprimido, LIMITE_TAR)
+            with tarfile.open(fileobj=limitado, mode="r|") as tar:
+                for indice, item in enumerate(tar, 1):
+                    partes = [p for p in item.name.split("/") if p not in {"", "."}]
+                    if indice > LIMITE_ENTRADAS_TAR or item.name.startswith("/") or ".." in partes:
+                        raise ValueError("ruta")
+                    if not partes or partes[-1] not in ESTADO_RESPALDABLE:
+                        continue
+                    if partes[:-1] not in ([], ["luna"]):
+                        continue
+                    raiz, nombre = tuple(partes[:-1]), partes[-1]
+                    if ((prefijo is not None and raiz != prefijo) or nombre in encontrados or
+                            not item.isreg() or getattr(item, "sparse", None) is not None or
+                            not 0 <= item.size <= ESTADO_RESPALDABLE[nombre]):
+                        raise ValueError("entrada")
+                    prefijo = raiz
+                    with tar.extractfile(item) as contenido:
+                        datos = contenido.read(ESTADO_RESPALDABLE[nombre] + 1)
+                    if len(datos) != item.size:
+                        raise ValueError("lectura")
+                    encontrados[nombre] = datos
+            while limitado.read(128 * 1024):
+                pass
+        despues = os.fstat(bruto.fileno())
+        if (antes.st_size, antes.st_mtime_ns, antes.st_ctime_ns) != (
+                despues.st_size, despues.st_mtime_ns, despues.st_ctime_ns):
+            raise ValueError("archivo_cambio")
+    return encontrados
+
+
+def _formato_estado(datos):
+    try:
+        titular = datos[".telegram_owner"].strip()
+        id_cursor = datos["memoria_telegram_offset.json"].strip()
+        historial = json.loads(datos["memoria_telegram.json"])
+        if "memoria_privada.json" in datos:
+            json.loads(datos["memoria_privada.json"])
+        return bool(
+            re.fullmatch(rb"[0-9]{1,20}", titular) and int(titular) > 0
+            and re.fullmatch(rb"[0-9]{1,20}", id_cursor)
+            and isinstance(historial, dict) and all(isinstance(v, list) for v in historial.values())
+            and str(int(titular)) in historial
+        )
+    except (KeyError, ValueError, UnicodeError, RecursionError):
+        return False
+
+
+def comparar_archivo(root, archivo):
+    def estado_local():
+        return {n: (os.path.lexists(root / n), leer_acotado(root / n, limite))
+                for n, limite in ESTADO_RESPALDABLE.items()}
+
+    inicial = estado_local()
+    try:
+        respaldo = _leer_archivo_estado(archivo)
+    except (OSError, EOFError, ValueError, tarfile.TarError, zlib.error):
+        return {"archivo_valido": False, "formato_valido": False, "coincide": False}
+    final = estado_local()
+    informe = {}
+    for nombre in ESTADO_RESPALDABLE:
+        if inicial[nombre] != final[nombre]:
+            informe[nombre] = "origen_cambio"
+        elif nombre not in respaldo and not inicial[nombre][0] and nombre == "memoria_privada.json":
+            informe[nombre] = "ausente_opcional"
+        elif nombre not in respaldo or inicial[nombre][1] is None:
+            informe[nombre] = "no_legible"
+        else:
+            informe[nombre] = "igual" if inicial[nombre][1] == respaldo[nombre] else "diferente"
+    formato = _formato_estado(respaldo)
+    return {
+        "archivo_valido": True, "archivos": informe, "formato_valido": formato,
+        "coincide": formato and all(v in {"igual", "ausente_opcional"} for v in informe.values()),
+    }
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
+    respaldo = parser.add_mutually_exclusive_group()
+    respaldo.add_argument(
         "--comparar-copia", type=Path, metavar="DIRECTORIO",
         help="compara el estado de una copia existente con ~/luna, sin leer .env",
     )
+    respaldo.add_argument(
+        "--comparar-archivo", type=Path, metavar="ARCHIVO_TAR_GZ",
+        help="compara un respaldo tar.gz sin extraer a disco",
+    )
     opciones = parser.parse_args()
     root = Path.home() / "luna"
+    if opciones.comparar_archivo is not None:
+        exportar = comparar_archivo(root, opciones.comparar_archivo)
+        print("LUNA-ARCHIVE-CHECK", json.dumps(exportar, ensure_ascii=False, separators=(",", ":")))
+        raise SystemExit(0 if exportar["coincide"] else 1)
     if opciones.comparar_copia is not None:
         try:
             exportar = comparar_copia(root, opciones.comparar_copia)
