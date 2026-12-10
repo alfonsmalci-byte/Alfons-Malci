@@ -32,3 +32,11 @@ Codex integró las dos líneas de desarrollo en el [PR de Luna](https://github.c
 - [Inventario integrado](https://github.com/alfonsmalci-byte/Alfons-Malci/actions/runs/48440461290). Verificó en Oracle ambos volúmenes, su compatibilidad, la red candidata y la ausencia de instancias.
 - [Búsqueda pública en GitHub Actions](https://github.com/alfonsmalci-byte/Alfons-Malci/actions/runs/48440509699). La consulta de referencia devolvió ocho resultados. El workflow se reactivó tras una desactivación por inactividad.
 - [Previa de arranque](https://github.com/alfonsmalci-byte/Alfons-Malci/actions/runs/48440538576). Se solicitó con el arranque desactivado.
+
+## Identidad del volumen de recuperación
+
+Codex asumió en el [PR #1](https://github.com/alfonsmalci-byte/Alfons-Malci/pull/1) la implementación señalada por Dot. El arranque real requiere que el candidato coincida exactamente con el secreto de repositorio `LUNA_VERIFIED_BOOT_VOLUME_OCID`. La previa conserva su modo de solo lectura y puede ejecutarse sin ese secreto.
+
+Cuatro pruebas simulan el SDK de OCI y ejecutan el código del workflow. Cubren la ausencia de identificación, una identificación distinta, la previa sin identificación y el paso del volumen verificado a la llamada simulada. La suite local completa pasó 140 pruebas.
+
+Sigue pendiente contrastar el evento de Auditoría OCI y la asociación histórica del volumen con la instancia de Luna. Solo después de comprobar esa asociación se debe configurar el secreto por el canal privado de GitHub. El 404 del intento anterior sigue sin causa confirmada. Este cambio no modifica permisos en Oracle ni solicita el arranque.

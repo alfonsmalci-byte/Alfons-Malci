@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       launch:
-        description: Solicitar un arranque con el volumen candidato tras comprobar permisos y gratuidad
+        description: Solicitar el arranque del volumen previamente identificado y verificado
         type: boolean
         default: false
 permissions: {}
@@ -18,10 +18,15 @@ jobs:
           OCI_CONFIG: ${{ secrets.OCI_CONFIG }}
           OCI_PRIVATE_KEY: ${{ secrets.OCI_PRIVATE_KEY }}
           LUNA_LAUNCH: ${{ inputs.launch }}
+          LUNA_VERIFIED_BOOT_VOLUME_OCID: ${{ secrets.LUNA_VERIFIED_BOOT_VOLUME_OCID }}
         run: |
           python - <<'PY'
           import os, configparser, oci, sys
           try:
+              launch = os.environ.get("LUNA_LAUNCH") == "true"
+              verified_volume = os.environ.get("LUNA_VERIFIED_BOOT_VOLUME_OCID", "").strip()
+              if launch and not verified_volume:
+                  sys.exit("STOP: falta la identidad verificada del volumen de arranque")
               p=configparser.ConfigParser(interpolation=None)
               p.read_string(os.environ["OCI_CONFIG"])
               c=dict(p["DEFAULT"])
@@ -48,6 +53,8 @@ jobs:
               candidates=[x for x in disks if str(x.time_created.date())=="2026-09-18" and x.size_in_gbs==47 and x.lifecycle_state=="AVAILABLE"]
               require(len(candidates)==1,"unique selected disk")
               d=candidates[0]
+              if launch:
+                  require(d.id == verified_volume, "el volumen candidato no coincide con la identidad verificada")
               shape="VM.Standard.A1.Flex"
               require(any(x.shape==shape for x in allrows(co.list_image_shape_compatibility_entries,d.image_id)),"image compatibility")
               for name,needed in [("standard-a1-core-count",2),("standard-a1-memory-count",12)]:
@@ -60,11 +67,11 @@ jobs:
                       rt=n.get_route_table(sub.route_table_id).data
                       if any(rule.destination=="0.0.0.0/0" and "internetgateway" in rule.network_entity_id for rule in rt.route_rules): subs.append(sub)
               require(len(subs)==1,"unique Luna subnet")
-              m=oci.core.models
-              details=m.LaunchInstanceDetails(compartment_id=t,availability_domain=d.availability_domain,display_name="luna-recovery",shape=shape,shape_config=m.LaunchInstanceShapeConfigDetails(ocpus=2,memory_in_gbs=12),source_details=m.InstanceSourceViaBootVolumeDetails(boot_volume_id=d.id),create_vnic_details=m.CreateVnicDetails(subnet_id=subs[0].id,assign_public_ip=True),is_pv_encryption_in_transit_enabled=True)
-              if os.environ.get("LUNA_LAUNCH") != "true":
+              if not launch:
                   print("PREVIA COMPLETA: 2 OCPU, 12 GB de RAM; sin solicitud de arranque")
                   sys.exit(0)
+              m=oci.core.models
+              details=m.LaunchInstanceDetails(compartment_id=t,availability_domain=d.availability_domain,display_name="luna-recovery",shape=shape,shape_config=m.LaunchInstanceShapeConfigDetails(ocpus=2,memory_in_gbs=12),source_details=m.InstanceSourceViaBootVolumeDetails(boot_volume_id=d.id),create_vnic_details=m.CreateVnicDetails(subnet_id=subs[0].id,assign_public_ip=True),is_pv_encryption_in_transit_enabled=True)
               print("SUBMIT LAUNCH")
               result=co.launch_instance(details,opc_retry_token="luna-recovery-20261210-v1",retry_strategy=oci.retry.NoneRetryStrategy()).data
               print("LAUNCH ACCEPTED",result.lifecycle_state)
