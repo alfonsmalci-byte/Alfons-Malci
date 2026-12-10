@@ -5,6 +5,11 @@ import unittest
 from unittest.mock import patch
 from types import SimpleNamespace
 from pathlib import Path
+from contextlib import ExitStack
+from functools import partial
+
+import puente_luna
+import telegram_luna as luna
 
 from puente_luna import iniciar_puente, responder_openrouter_gratis
 from telegram_luna import Aplicacion, MemoriaChat, Propietario
@@ -129,3 +134,117 @@ class PuenteTests(unittest.TestCase):
             finally:
                 servidor.shutdown()
                 servidor.server_close()
+
+    def test_arranque_y_reinicio_comparten_propietario_memoria_y_cursor(self):
+        with tempfile.TemporaryDirectory() as temporal:
+            ruta = Path(temporal)
+            owner, memoria = ruta / "owner", ruta / "memoria.json"
+            cursor, bloqueo = ruta / "cursor", ruta / "lock"
+            Propietario(owner).autorizar(42, "private")
+            luna.guardar_offset(10, cursor)
+            clave = "b" * 32
+            entorno = {
+                "TELEGRAM_TOKEN": "fixture",
+                "LUNA_ANDROID_TOKEN": clave,
+                "OPENROUTER_API_KEY": "fixture",
+                "LUNA_ANDROID_OPENROUTER_FREE": "1",
+            }
+            pollers, offsets, mensajes_enviados, respuestas_ctx, servidores = [], [], [], [], []
+            adquirir = luna.adquirir_bloqueo
+
+            def iniciar(*args, **kwargs):
+                servidor = iniciar_puente(*args, **kwargs, puerto=0)
+                servidores.append(servidor)
+                return servidor
+
+            def preguntar(texto):
+                with self.assertRaises(luna.LunaError):
+                    adquirir()
+                cliente = http.client.HTTPConnection(*servidores[-1].server_address, timeout=5)
+                try:
+                    cliente.request("POST", "/chat", json.dumps({"message": texto}),
+                                    {"Authorization": f"Bearer {clave}"})
+                    respuesta = cliente.getresponse()
+                    self.assertEqual(respuesta.status, 200)
+                    return json.loads(respuesta.read())["reply"]
+                finally:
+                    cliente.close()
+
+            def responder_gratis(key, mensajes):
+                self.assertEqual(key, "fixture")
+                respuestas_ctx.append([m["content"] for m in mensajes])
+                return ("Respuesta Android uno" if len(respuestas_ctx) == 1
+                        else "Respuesta Android dos")
+
+            caso = self
+
+            class TelegramPrueba:
+                def get_me(self):
+                    return {"username": "fixture"}
+
+                def preparar_long_polling(self):
+                    pollers.append(self)
+
+                def actualizaciones(self, offset):
+                    offsets.append(offset)
+                    if len(offsets) == 1:
+                        return [{"update_id": 10, "message": {
+                            "chat": {"id": 42, "type": "private"}, "text": "Hola desde Telegram"}}]
+                    if len(offsets) == 2:
+                        caso.assertEqual(preguntar("Hola desde Android"), "Respuesta Android uno")
+                    elif len(offsets) == 3:
+                        caso.assertEqual(preguntar("Android tras reinicio"), "Respuesta Android dos")
+                    elif len(offsets) == 4:
+                        return [{"update_id": 11, "message": {
+                            "chat": {"id": 42, "type": "private"}, "text": "Telegram sin puente"}}]
+                    raise KeyboardInterrupt
+
+                def escribiendo(self, chat_id):
+                    pass
+
+                def enviar(self, chat_id, respuesta):
+                    mensajes_enviados.append((chat_id, respuesta))
+
+            with ExitStack() as stack:
+                cambios = {
+                    "ROOT": ruta,
+                    "LOCK_FILE": bloqueo,
+                    "cargar_env": lambda: entorno,
+                    "TelegramBot": lambda _: TelegramPrueba(),
+                    "MotorIA": lambda _: SimpleNamespace(
+                        configurados=["fixture"], entorno={},
+                        responder=lambda _: ("Respuesta Telegram", "fixture", "fixture")),
+                    "MemoriaChat": partial(MemoriaChat, memoria),
+                    "Propietario": partial(Propietario, owner),
+                    "cargar_offset": partial(luna.cargar_offset, cursor),
+                    "guardar_offset": partial(luna.guardar_offset, ruta=cursor),
+                    "buscar_contexto": lambda _: self.fail("La prueba no puede solicitar búsquedas"),
+                }
+                stack.enter_context(patch.multiple(luna, **cambios))
+                stack.enter_context(patch.object(puente_luna, "iniciar_puente", iniciar))
+                stack.enter_context(patch.object(puente_luna, "responder_openrouter_gratis", responder_gratis))
+                for _ in range(2):
+                    with self.assertRaises(KeyboardInterrupt):
+                        luna.ejecutar()
+                    with adquirir():
+                        pass
+                self.assertEqual(luna.cargar_offset(), 11)
+                with patch.object(puente_luna, "iniciar_puente", side_effect=OSError("Puerto ocupado")):
+                    with self.assertRaises(KeyboardInterrupt):
+                        luna.ejecutar()
+                self.assertEqual(luna.cargar_offset(), 12)
+                with adquirir():
+                    pass
+
+            self.assertEqual(offsets, [10, 11, 11, 11, 12])
+            self.assertEqual(len(pollers), 3)
+            self.assertEqual(len(set(pollers)), 3)
+            self.assertEqual(mensajes_enviados, [(42, "Respuesta Telegram")] * 2)
+            self.assertEqual(Propietario(owner).chat_id, 42)
+            self.assertIn("Respuesta Telegram", respuestas_ctx[0])
+            self.assertIn("Respuesta Android uno", respuestas_ctx[1])
+            self.assertEqual([m["content"] for m in MemoriaChat(memoria).obtener(42)], [
+                "Hola desde Telegram", "Respuesta Telegram", "Hola desde Android",
+                "Respuesta Android uno", "Android tras reinicio", "Respuesta Android dos",
+                "Telegram sin puente", "Respuesta Telegram",
+            ])
