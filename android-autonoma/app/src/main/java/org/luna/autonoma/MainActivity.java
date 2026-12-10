@@ -14,6 +14,8 @@ import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.PowerManager;
 import android.speech.tts.TextToSpeech;
 import android.speech.tts.Voice;
@@ -30,6 +32,7 @@ import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.util.Arrays;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
@@ -39,10 +42,20 @@ public final class MainActivity extends Activity {
     private static final int BG=0xff111815, CARD=0xff212c27, USER=0xff26493a, WHITE=0xffedf5f0, DIM=0xffaac2b5, ACCENT=0xffa4efcf;
     private static final int MODEL=10, TXT=11, BACKUP=12, RESTORE=13, MIC=14, PDF=15, IMAGE=16, CAMERA=17;
     private static final String MODEL_FILENAME="Qwen2_0.5B_Instruct.litertlm";
-    private static final String MODEL_DOWNLOAD="https://huggingface.co/litert-community/Qwen2-0.5B-Instruct/resolve/6412f2b6afabca3cc299dcac80740dc856ef298d/" + MODEL_FILENAME;
     private static final long QWEN_WEIGHT_BYTES=647377840L;
     private static final byte[] MODEL_HASH=hex("0f01cc004b8eb62b92ba6be85ed05a248ba0d2f78af94c4949b313eccfb4c157");
     private static final ExecutorService WORK=Executors.newSingleThreadExecutor();
+    private static final ExecutorService MODEL_WORK=Executors.newSingleThreadExecutor();
+    private static final String CONNECTIONS_PREF="luna_connections_v1";
+    private static final String FREE_OPT_IN="allow_openrouter_free";
+    // A user checkbox alone cannot prove absence of organization-level paid plugins or BYOK.
+    private static final boolean FREE_ACCOUNT_POLICY_VERIFIED=false;
+    private final Handler modelUi=new Handler(Looper.getMainLooper());
+    private boolean modelForeground, modelPollRunning, verificationPaused, draftHasAttachment;
+    private final Runnable modelTick=this::refreshDownload;
+    private ModelDownloads downloads;
+    private ModelDownloads.State downloadState;
+    private CredentialVault vault;
     private LinearLayout conversation;
     private ScrollView scroll;
     private TextView status;
@@ -60,6 +73,8 @@ public final class MainActivity extends Activity {
         super.onCreate(saved);
         store=new LocalStore(getApplicationContext());
         engine=new LocalEngine(getApplicationContext());
+        downloads=new ModelDownloads(getApplicationContext());
+        vault=new CredentialVault(getApplicationContext());
         LinearLayout root=column();
         root.setBackgroundColor(BG);
         root.setOnApplyWindowInsetsListener((view,insets)->{
@@ -79,7 +94,7 @@ public final class MainActivity extends Activity {
         status=label("Privada · Android · Sin conexión",13,DIM);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         root.addView(status);
-        modelSetup=button("Preparar el modelo (647 MB)",this::showModelSetup);
+        modelSetup=button("Descargar modelo local (647 MB)",this::showModelSetup);
         modelSetup.setVisibility(modelFile().isFile()?View.GONE:View.VISIBLE);
         root.addView(modelSetup);
         scroll=new ScrollView(this);
@@ -183,32 +198,44 @@ public final class MainActivity extends Activity {
         if(text.isEmpty()) return;
         dictation.stop();
         status.setText("Procesando en el móvil…");
+        final boolean allowExternal=FREE_ACCOUNT_POLICY_VERIFIED&&!draftHasAttachment&&pref().getBoolean(FREE_OPT_IN,false)
+            && vault.has("openrouter");
         runTask(()->{
-            String reply=LocalTools.route(text);
-            if(reply==null){
-                File model=modelFile();
-                if(!model.isFile()) throw new LocalProblem("Pulsa «Preparar el modelo» para descargarlo e importar el archivo.");
+            File model=modelFile();
+            List<String[]> recent=new ArrayList<>();
+            for(LocalStore.Turn t:store.recent(2)) recent.add(new String[]{t.prompt,t.reply});
+            LunaBrain.Answerer local=model.isFile()?(input)->{
                 checkBudget(model);
-                List<LocalStore.Turn> recent=store.recent(2);
-                StringBuilder context=new StringBuilder("Responde en el idioma de la persona. Si no sabes algo, dilo. No inventes búsquedas ni acciones.\n");
-                for(LocalStore.Turn t:recent){
-                    context.append("Anterior usuario: ").append(tail(t.prompt,110)).append('\n');
-                    context.append("Anterior Luna: ").append(tail(t.reply,140)).append('\n');
+                return engine.generate(model,input);
+            }:null;
+            LunaBrain.Answerer external=allowExternal?(input)->{
+                String secret=vault.get("openrouter");
+                if(secret==null)throw new LocalProblem("Conecta una clave de OpenRouter en Aplicaciones y herramientas.");
+                return HybridProviders.respond(HybridProviders.OPENROUTER_FREE,secret,input,FREE_ACCOUNT_POLICY_VERIFIED);
+            }:null;
+            LunaBrain.Result answer;
+            try{answer=LunaBrain.answer(text,recent,local,external);}
+            catch(IOException issue){throw new LocalProblem(issue.getMessage()==null?"No se pudo responder. Conservé el borrador.":issue.getMessage());}
+            store.add(text,answer.text);
+            runOnUiThread(()->{
+                if(!isDestroyed()&&prompt.getText().toString().strip().equals(text)){
+                    prompt.setText("");draftHasAttachment=false;
                 }
-                context.append("Pregunta actual: ").append(text);
-                reply=engine.generate(model,context.toString());
-                if(reply==null||reply.isBlank()) throw new LocalProblem("El modelo no devolvió texto. Conservé tu borrador.");
-            }
-            store.add(text,reply);
-            runOnUiThread(()->{if(!isDestroyed()&&prompt.getText().toString().strip().equals(text))prompt.setText("");});
-            loadHistory("Guardado en este móvil");
+            });
+            String route=switch(answer.route){
+                case TOOL -> "Herramienta local";
+                case IDENTITY -> "Identidad de Luna";
+                case LOCAL -> "Modelo en este móvil";
+                case FREE_EXTERNAL -> "OpenRouter Free · solo este mensaje";
+            };
+            loadHistory(route+" · guardado en este móvil");
         });
     }
     private static String tail(String s,int limit) {
         int count=s.codePointCount(0,s.length());
         return count<=limit?s:s.substring(s.offsetByCodePoints(0,count-limit));
     }
-    private File modelFile(){return new File(getFilesDir(),"qwen2-05b.litertlm");}
+    private File modelFile(){return downloads.modelFile();}
     private ActivityManager.MemoryInfo memory(){
         ActivityManager.MemoryInfo info=new ActivityManager.MemoryInfo();
         getSystemService(ActivityManager.class).getMemoryInfo(info);
@@ -235,9 +262,7 @@ public final class MainActivity extends Activity {
         CharSequence[] actions={"Modelos", "Aplicaciones y herramientas", "Diagnóstico", "Exportar copia cifrada", "Restaurar copia cifrada"};
         new AlertDialog.Builder(this).setTitle("Luna").setItems(actions,(dlg,which)->{
             if(which==0) showModelSetup();
-            if(which==1) new AlertDialog.Builder(this).setTitle("Aplicaciones y herramientas")
-                .setMessage(LocalTools.summary()+"\n\nNo hay servicios externos conectados ni permisos de red en esta versión.")
-                .setPositiveButton("Cerrar",null).show();
+            if(which==1) connectionsMenu();
             if(which==2){
                 ActivityManager.MemoryInfo m=memory();
                 int temp=getSystemService(PowerManager.class).getCurrentThermalStatus();
@@ -245,7 +270,7 @@ public final class MainActivity extends Activity {
                     .setMessage("Android "+Build.VERSION.RELEASE+" · "+String.join(", ",Build.SUPPORTED_ABIS)+"\nRAM física visible: "+
                         (m.totalMem/1048576)+" MiB\nRAM disponible: "+(m.availMem/1048576)+" MiB\nEstado térmico: "+temp+
                         "\nRAM libre mínima para Qwen: "+asMiB(LocalEngine.minimumFreeBytes(QWEN_WEIGHT_BYTES,m.threshold))+
-                        " MiB\nModelo: "+(modelFile().isFile()?"importado":"sin importar")+"\nNo se han consultado servicios remotos.")
+                        " MiB\nModelo: "+(modelFile().isFile()?"importado":"sin importar")+"\nEl modelo y los datos de chat se guardan en este móvil.")
                     .setPositiveButton("Cerrar",null).show();
             }
             if(which==3) askPassword(BACKUP);
@@ -253,28 +278,162 @@ public final class MainActivity extends Activity {
         }).show();
     }
 
-    private void showModelSetup() {
-        if(busy) return;
-        boolean installed=modelFile().isFile();
-        AlertDialog.Builder dialog=new AlertDialog.Builder(this).setTitle("Modelo local")
-            .setMessage(installed ? "Qwen2 0.5B está importado. Puedes chatear sin Internet." :
-                "1. Descarga una sola vez (647 MB; mejor por Wi-Fi).\n" +
-                "2. Vuelve a Luna, pulsa Importar y elige en Descargas:\n" + MODEL_FILENAME +
-                "\n\nLos archivos GGUF no son compatibles. No hay que reinstalar la app.")
-            .setNeutralButton("Cerrar",null)
-            .setPositiveButton("Importar",(d,w)->pick(MODEL,"*/*",false));
-        if(!installed)dialog.setNegativeButton("Descargar",(d,w)->openModelDownload());
+    private android.content.SharedPreferences pref(){
+        return getSharedPreferences(CONNECTIONS_PREF,MODE_PRIVATE);
+    }
+
+    private void connectionsMenu(){
+        String[] options=new String[CredentialVault.IDS.length+1];
+        for(int i=0;i<CredentialVault.IDS.length;i++){
+            boolean saved=vault.has(CredentialVault.IDS[i]);
+            options[i]=CredentialVault.NAMES[i]+(saved?" · clave guardada":" · sin clave");
+            if(i!=0)options[i]+=" · sin ruta gratuita verificada";
+        }
+        options[options.length-1]="Comprobar clave OpenRouter (solo lectura)";
+        new AlertDialog.Builder(this).setTitle("Aplicaciones y herramientas")
+            .setItems(options,(dialog,index)->{
+                if(index==CredentialVault.IDS.length) configureFallback();
+                else configureKey(index);
+            }).setNeutralButton("Herramientas locales",(d,w)->new AlertDialog.Builder(this)
+                .setTitle("Herramientas locales").setMessage(LocalTools.summary())
+                .setPositiveButton("Cerrar",null).show())
+            .setNegativeButton("Cerrar",null).show();
+    }
+
+    private void configureKey(int index){
+        String id=CredentialVault.IDS[index];
+        EditText keyEntry=new EditText(this);
+        keyEntry.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        keyEntry.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        keyEntry.setFilters(new InputFilter[]{new InputFilter.LengthFilter(512)});
+        keyEntry.setHint("Clave API (no se muestra)");
+        AlertDialog.Builder builder=new AlertDialog.Builder(this).setTitle(CredentialVault.NAMES[index])
+            .setMessage(index==0 ? "La clave se cifra en tu móvil. Guardarla no activa la conexión." :
+                "La clave se cifra en tu móvil. La conexión queda bloqueada: todavía no hay una ruta con coste cero comprobable.")
+            .setView(keyEntry).setNegativeButton("Cancelar",null).setPositiveButton("Guardar",(d,w)->{
+                int len=keyEntry.length();
+                if(len<8){status.setText("La clave no tiene una longitud válida.");return;}
+                char[] value=new char[len];
+                keyEntry.getText().getChars(0,len,value,0);
+                keyEntry.setText("");
+                runTask(()->{
+                    try{vault.put(id,value);}
+                    finally{Arrays.fill(value,'\0');}
+                    runOnUiThread(()->{if(!isDestroyed())status.setText("Clave cifrada y guardada; guardar no envía datos.");});
+                });
+            });
+        if(vault.has(id))builder.setNeutralButton("Desconectar",(d,w)->new AlertDialog.Builder(this)
+            .setTitle("Quitar clave guardada")
+            .setMessage("Se elimina la copia cifrada de este servicio, no su cuenta ni tu historial.")
+            .setNegativeButton("Cancelar",null).setPositiveButton("Quitar",(da,wa)->runTask(()->{
+                if(id.equals("openrouter"))pref().edit().putBoolean(FREE_OPT_IN,false).commit();
+                vault.remove(id);
+                runOnUiThread(()->{if(!isDestroyed())status.setText("Servicio desconectado en este móvil.");});
+            })).show());
+        AlertDialog dialog=builder.create();
+        dialog.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+        dialog.setOnDismissListener(d->keyEntry.setText(""));
         dialog.show();
     }
 
-    private void openModelDownload() {
-        // User-tapped external download only; Luna never obtains network permission.
-        Intent open=new Intent(Intent.ACTION_VIEW,Uri.parse(MODEL_DOWNLOAD)).addCategory(Intent.CATEGORY_BROWSABLE);
-        try {
-            startActivity(open);
-        } catch(android.content.ActivityNotFoundException | SecurityException e) {
-            status.setText("Android no encontró una aplicación para abrir la descarga.");
+    private void configureFallback(){
+        if(!vault.has("openrouter")){
+            status.setText("Guarda primero tu clave en Aplicaciones y herramientas → OpenRouter.");return;
         }
+        new AlertDialog.Builder(this).setTitle("Comprobar clave OpenRouter")
+            .setMessage("Se enviará la clave solo al servidor oficial para consultar su límite. No se envían mensajes ni documentos. Comprobar la clave no habilita modelos externos.")
+            .setNegativeButton("Cancelar",null).setPositiveButton("Comprobar",(d,w)->runTask(()->{
+                try {HybridProviders.checkKeyEligibility(vault.get("openrouter"));}
+                catch(IOException issue){throw new LocalProblem(issue.getMessage());}
+                runOnUiThread(()->{
+                    if(!isDestroyed())status.setText("La clave declara límite cero. La generación externa sigue desactivada hasta verificar la cuenta.");
+                });
+            })).show();
+    }
+
+    private void showModelSetup() {
+        if(busy) return;
+        boolean installed=modelFile().isFile();
+        boolean active=downloadState!=null && switch(downloadState.kind){
+            case QUEUED,DOWNLOADING,PAUSED,READY -> true;
+            default -> false;
+        };
+        AlertDialog.Builder dialog=new AlertDialog.Builder(this).setTitle("Modelo local")
+            .setMessage(installed ? "Qwen2 0.5B está importado. Puedes chatear sin Internet." :
+                (active?downloadState.message+"\n\n":"") +
+                "Qwen2 0.5B pesa 647 MB. Android descarga solo en una conexión sin medición. Luna lo verifica y lo prepara automáticamente.")
+            .setNeutralButton("Importar desde archivo",(d,w)->pick(MODEL,"*/*",false));
+        if(installed)dialog.setPositiveButton("Cerrar",null);
+        else if(active){
+            dialog.setNegativeButton("Cancelar descarga",(d,w)->{
+                MODEL_WORK.execute(()->{
+                    downloads.cancel();
+                    runOnUiThread(()->{if(!isDestroyed())refreshDownload();});
+                });
+            });
+            if(downloadState.kind==ModelDownloads.Kind.READY)
+                dialog.setPositiveButton("Verificar ahora",(d,w)->{verificationPaused=false;refreshDownload();});
+            else dialog.setPositiveButton("Continuar",null);
+        }else dialog.setNegativeButton("Cerrar",null)
+            .setPositiveButton("Descargar modelo",(d,w)->prepareDownload());
+        dialog.show();
+    }
+
+    private void prepareDownload(){
+        modelSetup.setText("Preparando descarga…");
+        verificationPaused=false;
+        MODEL_WORK.execute(()->{
+            try{
+                downloads.enqueue();
+                runOnUiThread(()->{if(!isDestroyed())refreshDownload();});
+            }catch(IOException issue){
+                runOnUiThread(()->{if(!isDestroyed()){
+                    modelSetup.setText("Descargar modelo local (647 MB)");
+                    status.setText(issue.getMessage());
+                }});
+            }
+        });
+    }
+
+    private void refreshDownload(){
+        modelUi.removeCallbacks(modelTick);
+        if(!modelForeground||modelPollRunning||isDestroyed())return;
+        modelPollRunning=true;
+        boolean canVerify=!verificationPaused;
+        MODEL_WORK.execute(()->{
+            ModelDownloads.State state=downloads.poll();
+            String error=null;
+            if(state.kind==ModelDownloads.Kind.READY&&canVerify){
+                runOnUiThread(()->{if(!isDestroyed()&&modelForeground)modelSetup.setText("Comprobando el archivo…");});
+                try{downloads.install();}
+                catch(IOException issue){error=issue.getMessage();}
+                state=downloads.poll();
+            }
+            ModelDownloads.State latest=state;
+            String modelError=error;
+            runOnUiThread(()->{
+                modelPollRunning=false;
+                if(isDestroyed()||!modelForeground)return;
+                downloadState=latest;
+                modelSetup.setVisibility(latest.kind==ModelDownloads.Kind.INSTALLED?View.GONE:View.VISIBLE);
+                if(modelError!=null){verificationPaused=true;status.setText(modelError);}
+                switch(latest.kind){
+                    case IDLE -> modelSetup.setText("Descargar modelo local (647 MB)");
+                    case FAILED -> {modelSetup.setText("Reintentar descarga del modelo"); if(modelError==null)status.setText(latest.message);}
+                    case READY -> modelSetup.setText("Verificar descarga del modelo");
+                    case PAUSED -> {modelSetup.setText("Esperando Wi-Fi sin medición");modelUi.postDelayed(modelTick,2500);}
+                    case QUEUED -> {modelSetup.setText("Modelo en cola");modelUi.postDelayed(modelTick,1500);}
+                    case DOWNLOADING -> {
+                        long percent=Math.min(100,100L*Math.max(0,latest.downloadedBytes)/ModelDownloads.MODEL_BYTES);
+                        modelSetup.setText("Descargando modelo · "+percent+"%");
+                        modelUi.postDelayed(modelTick,1500);
+                    }
+                    case INSTALLED -> {
+                        if(canVerify&&!busy&&latest.downloadedBytes>0)status.setText("Modelo local listo para usar sin Internet.");
+                    }
+                }
+            });
+        });
     }
 
     private void pick(int request,String type,boolean create) {
@@ -331,7 +490,7 @@ public final class MainActivity extends Activity {
             int end=Math.min(capacity,result.text.length());
             if(end<result.text.length()&&Character.isHighSurrogate(result.text.charAt(end-1)))end--;
             if(end<=0){status.setText("No hay espacio para adjuntar texto.");return;}
-            appendDraft(result.text.substring(0,end));
+            appendPrivateDraft(result.text.substring(0,end));
             if(result.clipped||end<result.text.length())status.setText("Añadí solo un fragmento. Revísalo antes de enviar.");
         });
     }
@@ -369,7 +528,7 @@ public final class MainActivity extends Activity {
             }
             String document=StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(dataBytes)).toString().strip();
             if(document.isBlank()||document.indexOf('\0')>=0)throw new LocalProblem("El archivo no es texto UTF-8 breve.");
-            runOnUiThread(()->{if(!isDestroyed())appendDraft(document);});
+            runOnUiThread(()->{if(!isDestroyed())appendPrivateDraft(document);});
         });
         else if((request==BACKUP||request==RESTORE)&&password!=null) runTask(()->{
             try {
@@ -432,6 +591,11 @@ public final class MainActivity extends Activity {
         for(int i=0;i<out.length;i++)out[i]=(byte)Integer.parseInt(s.substring(i*2,i*2+2),16);
         return out;
     }
+    private void appendPrivateDraft(String text) {
+        String before=prompt.getText().toString();
+        appendDraft(text);
+        if(!before.equals(prompt.getText().toString())) draftHasAttachment=true;
+    }
     private void appendDraft(String text) {
         String draft=prompt.getText().toString();
         String full=draft.isBlank()?text:draft+"\n\n"+text;
@@ -471,7 +635,8 @@ public final class MainActivity extends Activity {
         // No escribir borradores privados en el estado de actividad del sistema.
         super.onSaveInstanceState(out);
     }
-    @Override protected void onStop(){dictation.stop();if(tts!=null)tts.stop();super.onStop();}
+    @Override protected void onStart(){super.onStart();modelForeground=true;refreshDownload();}
+    @Override protected void onStop(){modelForeground=false;modelUi.removeCallbacks(modelTick);dictation.stop();if(tts!=null)tts.stop();super.onStop();}
     @Override protected void onDestroy(){
         clearPassword();
         if(tts!=null)tts.shutdown();

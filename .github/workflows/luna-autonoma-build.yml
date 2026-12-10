@@ -22,8 +22,10 @@ jobs:
       - name: Probar herramientas locales de fecha, hora y cálculo
         run: |
           classes=$(mktemp -d)
-          javac -encoding UTF-8 -d "$classes" android-autonoma/app/src/main/java/org/luna/autonoma/LocalTools.java android-autonoma/tests/LocalToolsTest.java
+          javac -encoding UTF-8 -d "$classes" android-autonoma/app/src/main/java/org/luna/autonoma/{LocalTools,LunaContext,LunaBrain}.java android-autonoma/tests/{LocalToolsTest,LunaContextTest,LunaBrainTest}.java
           java -cp "$classes" org.luna.autonoma.LocalToolsTest
+          java -cp "$classes" org.luna.autonoma.LunaContextTest
+          java -cp "$classes" org.luna.autonoma.LunaBrainTest
       - name: Compilar y comprobar Android
         run: gradle -p android-autonoma :app:assembleRelease :app:lintRelease
       - name: Verificar paquete independiente, permisos y alineación
@@ -35,7 +37,9 @@ jobs:
           test -s "$apk" && test -x "$tools"
           "$tools" -c -P 16 4 "$apk"
           "${tools%/*}/aapt" dump badging "$apk" | grep -F "package: name='org.luna.autonoma'"
-          if "${tools%/*}/aapt" dump permissions "$apk" | grep -F 'android.permission.INTERNET'; then exit 1; fi
+          perms=$("${tools%/*}/aapt" dump permissions "$apk")
+          grep -F 'android.permission.INTERNET' <<< "$perms"
+          if grep -Eq 'android.permission.(MANAGE_EXTERNAL_STORAGE|QUERY_ALL_PACKAGES|REQUEST_INSTALL_PACKAGES|READ_CONTACTS|SEND_SMS|ACCESS_FINE_LOCATION)' <<< "$perms"; then exit 1; fi
           python3 - "$apk" <<'PYELF'
           import struct, sys, zipfile
           with zipfile.ZipFile(sys.argv[1]) as apk:
