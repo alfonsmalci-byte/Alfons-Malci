@@ -14,9 +14,16 @@ tools=${ANDROID_BUILD_TOOLS:?Indica el directorio privado de tus Android Build T
 printf '%s  %s\n' "$digest" "$input" | sha256sum --status -c -
 pkg=$("$tools/aapt" dump badging "$input" | sed -n '1p')
 [[ $pkg == "package: name='org.luna.autonoma'"* ]]
-if "$tools/aapt" dump permissions "$input" | grep -F 'android.permission.INTERNET'; then
-  echo "El APK declara red; no corresponde a esta edición sin conexión." >&2
-  exit 1
+permissions=$("$tools/aapt" dump permissions "$input")
+if grep -Fq 'android.permission.INTERNET' <<<"$permissions"; then
+  if [[ ${LUNA_RELEASE_NETWORK_POLICY:-offline} != reviewed-hybrid ]]; then
+    echo "La revisión declara red. Firma bloqueada salvo revisión y autorización de la edición híbrida." >&2
+    exit 1
+  fi
+  if grep -Eq 'android.permission.(MANAGE_EXTERNAL_STORAGE|QUERY_ALL_PACKAGES|REQUEST_INSTALL_PACKAGES|READ_CONTACTS|SEND_SMS|ACCESS_FINE_LOCATION)' <<<"$permissions"; then
+    echo "La edición híbrida solicita un permiso inesperado." >&2
+    exit 1
+  fi
 fi
 # If a build is already signed, do not overwrite or migrate its identity.
 if "$tools/apksigner" verify "$input" >/dev/null 2>&1; then
