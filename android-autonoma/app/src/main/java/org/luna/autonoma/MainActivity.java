@@ -182,7 +182,7 @@ public final class MainActivity extends Activity {
                 checkBudget();
                 File model=modelFile();
                 if(!model.isFile()) throw new LocalProblem("Importa el modelo local en Opciones → Modelos antes de enviar.");
-                List<LocalStore.Turn> recent=store.recent(3);
+                List<LocalStore.Turn> recent=store.recent(2);
                 StringBuilder context=new StringBuilder("Responde en el idioma de la persona. Si no sabes algo, dilo. No inventes búsquedas ni acciones.\n");
                 for(LocalStore.Turn t:recent){
                     context.append("Anterior usuario: ").append(tail(t.prompt,110)).append('\n');
@@ -329,7 +329,6 @@ public final class MainActivity extends Activity {
             }
             if(!MessageDigest.isEqual(digest.digest(),MODEL_HASH))
                 throw new LocalProblem("El archivo no coincide con la versión verificada de Qwen2 0.5B. Conservé el modelo previo.");
-            engine.close();
             Files.move(candidate.toPath(),modelFile().toPath(),StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);
             runOnUiThread(()->{if(!isDestroyed())status.setText("Modelo verificado y guardado. Ya puedes iniciar una conversación.");});
         } finally { Files.deleteIfExists(candidate.toPath()); }
