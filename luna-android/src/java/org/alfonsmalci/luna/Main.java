@@ -12,7 +12,9 @@ import android.net.Uri;
 import android.os.BatteryManager;
 import android.os.Bundle;
 import android.os.PowerManager;
+import android.speech.RecognitionListener;
 import android.speech.RecognizerIntent;
+import android.speech.SpeechRecognizer;
 import android.speech.tts.TextToSpeech;
 import android.text.InputFilter;
 import android.text.InputType;
@@ -36,7 +38,7 @@ public final class Main extends Activity {
     private static final int MILK = Color.rgb(244, 241, 255);
     private static final int LILAC = Color.rgb(194, 172, 255);
     private static final int CHAT = 0, HISTORY = 1, MODELS = 2, TOOLS = 3, SETTINGS = 4;
-    private static final int IMPORT_MODEL = 1, EXPORT = 2, RESTORE = 3, DOCUMENT = 4, PHOTO = 5, SPEECH = 6, CAMERA = 7, UPDATE = 8;
+    private static final int IMPORT_MODEL = 1, EXPORT = 2, RESTORE = 3, DOCUMENT = 4, PHOTO = 5, MICROPHONE = 6, CAMERA = 7, UPDATE = 8;
 
     private Store store;
     private Vault vault;
@@ -46,6 +48,7 @@ public final class Main extends Activity {
     private ScrollView scroll;
     private EditText composer;
     private TextToSpeech speaker;
+    private SpeechRecognizer recognizer;
     private boolean voiceReady, busy, inference, destroyed;
     private volatile boolean canceled;
     private long chat, activeRequest;
@@ -80,6 +83,7 @@ public final class Main extends Activity {
         destroyed = true;
         if (inference) Engine.cancel(activeRequest);
         worker.shutdownNow();
+        if (recognizer != null) recognizer.destroy();
         if (speaker != null) speaker.shutdown();
         super.onDestroy();
     }
@@ -226,6 +230,14 @@ public final class Main extends Activity {
                     margin.bottomMargin = dp(8);
                     body.addView(card, margin);
                     if (role.equals("Luna")) addButton(body, "Escuchar", () -> speak(text));
+                    if (role.equals("Herramienta")) {
+                        var links = Net.links(text);
+                        if (!links.isEmpty()) addButton(body, "Leer enlace", () -> {
+                            String[] options = links.toArray(new String[0]);
+                            new AlertDialog.Builder(this).setTitle("Enlaces HTTPS").setItems(options,
+                                (dialog, position) -> confirmPage(options[position])).show();
+                        });
+                    }
                 }
             }
         }
@@ -240,7 +252,10 @@ public final class Main extends Activity {
         }
         LinearLayout actions = row();
         addButton(actions, "Nuevo", () -> { if (!idle()) return; setChat(0); draft = ""; attachment = ""; picture = null; render(); });
-        addButton(actions, "Dictar", this::dictate);
+        addButton(actions, recognizer == null ? "Dictar" : "Parar dictado", () -> {
+            if (recognizer == null) dictate();
+            else recognizer.stopListening();
+        });
         addButton(actions, "Adjuntar", this::attach);
         if (inference) addButton(actions, "Detener", this::stop);
         root.addView(actions);
@@ -329,7 +344,8 @@ public final class Main extends Activity {
         if (normalized.startsWith("usa ") && routeNamedTool(prompt.substring(4))) return;
         File model = activeModel();
         if (model == null) { choose("Preparar el modelo", "Descargar el modelo recomendado para este teléfono.", () -> download(Models.recommended(this))); return; }
-        if (resourceProblem(model) != null) { showMessage(resourceProblem(model)); return; }
+        String problem = resourceProblem(model);
+        if (problem != null) { showMessage(problem); return; }
         if (picture != null) { showMessage("La imagen está disponible para vista previa. Quita la imagen para continuar con inferencia de texto."); return; }
         try { activeRequest = Engine.start(); }
         catch (LinkageError error) { showMessage("El motor no está disponible para la arquitectura del dispositivo."); return; }
@@ -510,11 +526,67 @@ public final class Main extends Activity {
     }
 
     private void dictate() {
+        if (!idle() || recognizer != null) return;
+        if (!SpeechRecognizer.isOnDeviceRecognitionAvailable(this)) {
+            showMessage("El dispositivo necesita un servicio Android de reconocimiento de voz en el dispositivo.");
+            return;
+        }
+        if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{android.Manifest.permission.RECORD_AUDIO}, MICROPHONE);
+            return;
+        }
+        startDictation();
+    }
+
+    @Override public void onRequestPermissionsResult(int code, String[] permissions, int[] grants) {
+        super.onRequestPermissionsResult(code, permissions, grants);
+        if (code != MICROPHONE) return;
+        if (grants.length > 0 && grants[0] == android.content.pm.PackageManager.PERMISSION_GRANTED) dictate();
+        else showMessage("Permite el micrófono para dictar un mensaje.");
+    }
+
+    private void startDictation() {
+        captureDraft();
+        try {
+            recognizer = SpeechRecognizer.createOnDeviceSpeechRecognizer(this);
+        } catch (RuntimeException error) {
+            showMessage("No se pudo iniciar el reconocedor de voz local.");
+            return;
+        }
+        feedback = "Escuchando en el teléfono…";
+        render();
+        recognizer.setRecognitionListener(new RecognitionListener() {
+            @Override public void onReadyForSpeech(Bundle params) {}
+            @Override public void onBeginningOfSpeech() {}
+            @Override public void onRmsChanged(float rms) {}
+            @Override public void onBufferReceived(byte[] buffer) {}
+            @Override public void onEndOfSpeech() {}
+            @Override public void onPartialResults(Bundle partial) {}
+            @Override public void onEvent(int type, Bundle params) {}
+            @Override public void onError(int error) {
+                finishDictation("", "El reconocedor local no pudo dictar (código " + error + "). Revisa el idioma de voz instalado.");
+            }
+            @Override public void onResults(Bundle results) {
+                ArrayList<String> words = results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+                finishDictation(words == null || words.isEmpty() ? "" : words.get(0), "");
+            }
+        });
         Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
             .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             .putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
             .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "es");
-        launch(intent, SPEECH);
+        try { recognizer.startListening(intent); }
+        catch (RuntimeException error) { finishDictation("", "No se pudo iniciar el dictado local."); }
+    }
+
+    private void finishDictation(String words, String status) {
+        if (destroyed || recognizer == null) return;
+        recognizer.destroy();
+        recognizer = null;
+        captureDraft();
+        if (!words.isBlank()) draft = (draft + " " + words).strip();
+        feedback = status;
+        render();
     }
 
     private void speak(String text) {
@@ -554,11 +626,6 @@ public final class Main extends Activity {
         super.onActivityResult(request, result, data);
         if (result != RESULT_OK || data == null || !idle()) return;
         captureDraft();
-        if (request == SPEECH) {
-            ArrayList<String> words = data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);
-            if (words != null && !words.isEmpty()) { draft = (draft + " " + words.get(0)).strip(); render(); }
-            return;
-        }
         if (request == CAMERA) {
             if (data.getExtras() != null) picture = data.getExtras().getParcelable("data", android.graphics.Bitmap.class);
             render();

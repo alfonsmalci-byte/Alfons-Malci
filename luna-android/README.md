@@ -5,7 +5,7 @@ Aplicación Android 15 nativa para arm64-v8a y x86_64. El paquete `org.alfonsmal
 ## Uso
 
 1. Instala el APK firmado y abre **Modelos → Preparar recomendado**. En un teléfono de 4 GB se selecciona Qwen2.5 0.5B Instruct Q4_K_M (469 MiB). La descarga integrada verifica tamaño y SHA-256. También puedes importar el GGUF desde el selector de archivos de Android y empezar sin conexión.
-2. En **Chat**, envía un mensaje, dicta mediante un reconocedor Android disponible o adjunta un documento de texto. Puedes usar `/recordar nota`, `/memoria` y `/diagnóstico` con o sin modelo.
+2. En **Chat**, envía un mensaje, dicta mediante un reconocedor local Android disponible o adjunta un documento de texto. Puedes usar `/recordar nota`, `/memoria` y `/diagnóstico` con o sin modelo.
 3. En **Aplicaciones y herramientas**, configura una URL HTTPS y una credencial opcional. **Conectar** habilita el acceso y cada petición externa muestra el destino y solicita autorización. Puedes escribir `usa Groq para …` si esa integración está conectada, `/buscar consulta` para buscar o `/leer URL` para leer texto y enlaces de una página.
 4. En **Ajustes**, puedes exportar o restaurar conversaciones y memoria. Las copias JSON son legibles y omiten claves, modelos y conexiones. Para actualizar, selecciona un APK posterior. Luna valida identidad de paquete y firma antes de pasar el archivo al instalador de Android.
 
@@ -17,7 +17,7 @@ El motor llama.cpp trabaja en un hilo de ejecución separado de la interfaz, map
 - Wikipedia ofrece búsqueda en español sin clave. Brave y Tavily permiten búsqueda web con credenciales opcionales. La lectura HTTPS procesa HTML estático y texto.
 - Groq, Gemini, Cerebras, OpenRouter y Hugging Face tienen adaptadores de consulta. OpenRouter se limita a identificadores con sufijo `:free`. Configura credenciales con cuota gratuita en el proveedor. Luna no crea cuentas, suscripciones ni recursos facturables por sí sola.
 - GitHub, Drive, Gmail, Render y Railway tienen plantillas REST. Supabase, Oracle y Replit admiten perfiles REST con URL y credenciales configuradas. La autenticación OAuth con código y renovación automática requiere una implementación y registros de cliente específicos.
-- Adjuntar fotos y cámara habilita una vista previa. El motor local de esta versión procesa texto. La síntesis usa una voz Android instalada en el dispositivo y el dictado depende del reconocedor Android disponible.
+- Adjuntar fotos y cámara habilita una vista previa. El motor local de esta versión procesa texto. La síntesis usa una voz Android instalada en el dispositivo y el dictado usa el servicio de reconocimiento de voz en el dispositivo de Android.
 
 ## Compilación y actualizaciones
 

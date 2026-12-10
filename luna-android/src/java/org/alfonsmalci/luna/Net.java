@@ -105,8 +105,45 @@ final class Net {
         } finally { connection.disconnect(); }
     }
 
+    static java.util.LinkedHashSet<String> links(String text) {
+        java.util.LinkedHashSet<String> links = new java.util.LinkedHashSet<>();
+        var matcher = java.util.regex.Pattern.compile("https://[^\\s<>\"]{1,1000}").matcher(text);
+        while (links.size() < 12 && matcher.find()) {
+            String candidate = matcher.group().replaceFirst("[.,;)]*$", "");
+            try { links.add(address(candidate).toString()); }
+            catch (IllegalArgumentException ignored) {
+                // A URL detected in plain text may have invalid syntax.
+            }
+        }
+        return links;
+    }
+
+    private record Page(String body, URI url) {}
+
+    private static Page fetchPage(String url) throws Exception {
+        URI location = address(url);
+        for (int attempt = 0; attempt < 5; attempt++) {
+            HttpURLConnection connection = open(location.toString());
+            try {
+                int status = connection.getResponseCode();
+                if (status >= 200 && status < 300) return new Page(read(connection.getInputStream(), RESPONSE_LIMIT), location);
+                String redirect = connection.getHeaderField("Location");
+                if (status < 300 || status >= 400 || redirect == null) throw new IOException("El destino respondió HTTP " + status);
+                URI next = address(location.resolve(redirect).toString());
+                int port = location.getPort() < 0 ? 443 : location.getPort();
+                int nextPort = next.getPort() < 0 ? 443 : next.getPort();
+                if (!next.getHost().equalsIgnoreCase(location.getHost()) || nextPort != port) {
+                    throw new IOException("La página redirige a otro destino. Abre esa URL desde Luna: " + next);
+                }
+                location = next;
+            } finally { connection.disconnect(); }
+        }
+        throw new IOException("La página tiene demasiadas redirecciones.");
+    }
+
     static String page(String url) throws Exception {
-        String body = request(url, "GET", "", "", null, "", false).body();
+        Page page = fetchPage(url);
+        String body = page.body();
         if (body.stripLeading().startsWith("<")) {
             android.text.Spanned html = Html.fromHtml(body.replaceAll("(?is)<(script|style)\\b[^>]*>.*?</\\1\\s*>", ""),
                 Html.FROM_HTML_MODE_COMPACT);
@@ -115,7 +152,7 @@ final class Net {
             for (var link : html.getSpans(0, html.length(), android.text.style.URLSpan.class)) {
                 if (seen.size() >= 12) break;
                 try {
-                    String target = address(address(url).resolve(link.getURL()).toString()).toString();
+                    String target = address(page.url().resolve(link.getURL()).toString()).toString();
                     if (seen.add(target)) links.append('\n').append(target);
                 } catch (IllegalArgumentException ignored) {
                     // Ignore non-HTTPS navigation.
