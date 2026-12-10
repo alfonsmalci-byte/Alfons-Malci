@@ -10,6 +10,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -23,6 +26,7 @@ jobs:
           test -r /sys/devices/system/cpu/online
           d=$(mktemp -d)
           trap 'rm -rf -- "$d"' EXIT
+          src="$PWD/android-autonoma/app/src/main/java/org/luna/autonoma"
           cd "$d"
           g=https://dl.google.com/dl/android/maven2/com/google/ai/edge/litertlm/litertlm-jvm/0.16.1
           m=https://repo.maven.apache.org/maven2
@@ -37,24 +41,30 @@ jobs:
           fetch "$m/com/google/code/gson/gson/2.13.2/gson-2.13.2.jar" gson.jar 3000000 dd0ce1b55a3ed2080cb70f9c655850cda86c206862310009dcb5e5c95265a5e0
           fetch 'https://huggingface.co/litert-community/Qwen2-0.5B-Instruct/resolve/6412f2b6afabca3cc299dcac80740dc856ef298d/Qwen2_0.5B_Instruct.litertlm' qwen.litertlm 647377840 0f01cc004b8eb62b92ba6be85ed05a248ba0d2f78af94c4949b313eccfb4c157
           cat > Smoke.java <<'EOF'
+          package org.luna.autonoma;
           import com.google.ai.edge.litertlm.*;
           import java.util.Collections;
+          import java.util.Locale;
           class Smoke {
-            public static void main(String[] args) {
+            public static void main(String[] args) throws Exception {
+              var noExternal=(LunaBrain.Answerer) message->{throw new AssertionError("El respaldo externo no debe invocarse");};
+              var identity=LunaBrain.answer("¿Quién eres?",Collections.emptyList(),noExternal,noExternal);
+              if(identity.route!=LunaBrain.Route.IDENTITY)throw new AssertionError("Identidad sin resolver");
               EngineConfig config = new EngineConfig(args[0], new Backend.CPU(2,null),null,null,1536,null,":nocache");
               try (Engine engine = new Engine(config)) {
                 engine.initialize();
                 ConversationConfig conversationConfig = new ConversationConfig(null, Collections.emptyList(), Collections.emptyList(), null, false);
                 try (Conversation conversation = engine.createConversation(conversationConfig)) {
-                  String answer = conversation.sendMessage("¿Cuánto es dos más dos? Responde solo con el número.", Collections.emptyMap(), null, null, null, 24).toString().trim();
-                  if (answer.isEmpty()) throw new IllegalStateException("Respuesta vacía");
-                  System.out.println("LUNA_CPU_SMOKE: " + answer);
-                  if (!answer.contains("4") && !answer.toLowerCase(java.util.Locale.ROOT).contains("cuatro")) {
-                    throw new IllegalStateException("La respuesta no acertó");
-                  }
+                  var result = LunaBrain.answer("¿De qué color es el cielo despejado durante el día? Responde en una frase.",Collections.emptyList(),
+                    prompt -> conversation.sendMessage(prompt,Collections.emptyMap(),null,null,null,80).toString().trim(),noExternal);
+                  if(result.route!=LunaBrain.Route.LOCAL || !result.text.toLowerCase(Locale.ROOT).contains("azul"))
+                    throw new AssertionError("El modelo real no acertó con el prompt de Luna");
+                  System.out.println("LUNA_CPU_SMOKE: "+result.route+" · "+result.text);
                 }
               }
             }
           }
           EOF
-          timeout 90s java --class-path 'engine.jar:kotlin.jar:reflect.jar:coroutines.jar:gson.jar' Smoke.java "$d/qwen.litertlm"
+          cp='engine.jar:kotlin.jar:reflect.jar:coroutines.jar:gson.jar'
+          javac -encoding UTF-8 -cp "$cp" -d . "$src/LocalTools.java" "$src/LunaContext.java" "$src/LunaBrain.java" Smoke.java
+          timeout 90s java --class-path ".:$cp" org.luna.autonoma.Smoke "$d/qwen.litertlm"
