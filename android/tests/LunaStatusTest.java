@@ -8,6 +8,12 @@ public final class LunaStatusTest {
                 LunaStatus.speechChunkEnd(text, 7, 20) != text.length()) {
             throw new AssertionError("La división de voz debe preservar caracteres Unicode");
         }
+        if (!"un borrador texto".equals(LunaStatus.appendDictation("un borrador", "texto")) ||
+                !"un borrador texto".equals(LunaStatus.appendDictation("un borrador ", "texto")) ||
+                !"😀".equals(LunaStatus.appendDictation("", "😀")) ||
+                LunaStatus.appendDictation("a".repeat(6000), "voz") != null) {
+            throw new AssertionError("El dictado debe conservar el borrador y su límite Unicode");
+        }
         pruebaCallbacks();
         contiene(LunaStatus.health(401, false, false), "rechazó el token");
         contiene(LunaStatus.health(503, false, false), "Vincula primero");

@@ -1,5 +1,7 @@
 package org.luna.client;
+import android.Manifest;
 import android.app.*;
+import android.content.pm.PackageManager;
 import android.os.*;
 import android.content.*;
 import android.net.Uri;
@@ -22,6 +24,10 @@ public class MainActivity extends Activity {
  private final Handler voiceUi = new Handler(Looper.getMainLooper());
  private final LunaSpeech speech = new LunaSpeech();
  private boolean testingVoice;
+ private static final int MICROPHONE_REQUEST = 41;
+ private LunaDictation dictation;
+ private TextView dictationStatus;
+ private boolean visible;
  private final Runnable voiceTimeout = () -> {
      if (!isDestroyed() && testingVoice && speech.active()) {
          stopSpeech();
@@ -38,6 +44,11 @@ public class MainActivity extends Activity {
  telegram=field(root,"Usuario de Telegram de Luna (opcional)","");
  prompt=field(root,"Escribe o comparte un mensaje",""); prompt.setMinLines(3);
  if(Intent.ACTION_SEND.equals(getIntent().getAction())) prompt.setText(getIntent().getStringExtra(Intent.EXTRA_TEXT));
+ dictationStatus = new TextView(this);
+ dictationStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+ dictation = new LunaDictation(this, dictationStatus::setText, this::insertDictation);
+ button(root, "Dictar sin conexión", this::toggleDictation);
+ root.addView(dictationStatus);
  send=button(root,"Enviar a Luna",()->request(false)); check=button(root,"Comprobar conexión",()->request(true));
  button(root,"Abrir Telegram",()->{String u=telegram.getText().toString().trim().replaceFirst("^@",""); if(!u.matches("[A-Za-z0-9_]{5,32}")){output.setText("Introduce el usuario del bot.");return;} try{startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse("https://t.me/"+u)));}catch(Exception e){output.setText("No hay aplicación disponible.");}});
  button(root,"Compartir mensaje con otra app",()->{Intent i=new Intent(Intent.ACTION_SEND);i.setType("text/plain");i.putExtra(Intent.EXTRA_TEXT,prompt.getText().toString());startActivity(Intent.createChooser(i,"Compartir con"));});
@@ -80,6 +91,10 @@ public class MainActivity extends Activity {
  EditText field(LinearLayout root,String hint,String value){EditText e=new EditText(this);e.setHint(hint);e.setText(value);root.addView(e);return e;}
  Button button(LinearLayout root,String label,Runnable action){Button b=new Button(this);b.setText(label);b.setOnClickListener(v->action.run());root.addView(b);return b;}
  void request(boolean health) {
+     if (dictation.active()) {
+         dictation.stop();
+         dictationStatus.setText("Dictado cancelado.");
+     }
      String base = endpoint.getText().toString().trim().replaceAll("/+$", "");
      String key = token.getText().toString().trim();
      String message = prompt.getText().toString().trim();
@@ -190,6 +205,10 @@ public class MainActivity extends Activity {
      return new JSONObject(buffer.toString("UTF-8"));
  }
  private void speakLocally(String text, boolean test) {
+     if (dictation.active()) {
+         dictation.stop();
+         dictationStatus.setText("Dictado cancelado.");
+     }
      if (text.isEmpty()) return;
      if (!ttsReady) {
          voiceStatus.setText("El motor de voz local aún no está listo o no está disponible.");
@@ -258,6 +277,61 @@ public class MainActivity extends Activity {
      return voice != null && !voice.isNetworkConnectionRequired() &&
              "es".equals(voice.getLocale().getLanguage()) &&
              (voice.getFeatures() == null || !voice.getFeatures().contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED));
+ }
+
+ private void toggleDictation() {
+     if (!visible) return;
+     if (dictation.active()) {
+         dictation.stop();
+         dictationStatus.setText("Dictado cancelado.");
+         return;
+     }
+     if (!dictation.available()) {
+         dictationStatus.setText("Este dispositivo necesita Android 12 o posterior y un reconocedor local.");
+         return;
+     }
+     if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+         requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, MICROPHONE_REQUEST);
+         return;
+     }
+     stopSpeech();
+     dictation.start();
+ }
+
+ private void insertDictation(String text) {
+     if (!visible) return;
+     String draft = LunaStatus.appendDictation(prompt.getText().toString(), text);
+     if (draft == null) {
+         dictationStatus.setText("El dictado supera el límite del mensaje. Conservé el borrador.");
+         return;
+     }
+     prompt.setText(draft);
+     prompt.setSelection(draft.length());
+     dictationStatus.setText("Texto añadido al borrador. Revísalo antes de enviar.");
+ }
+
+ @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
+     super.onRequestPermissionsResult(requestCode, permissions, results);
+     if (requestCode != MICROPHONE_REQUEST) return;
+     if (results.length == 0 || results[0] != PackageManager.PERMISSION_GRANTED) {
+         dictationStatus.setText("Permiso de micrófono rechazado.");
+     } else {
+         dictationStatus.setText("Micrófono habilitado. Pulsa Dictar sin conexión para comenzar.");
+     }
+ }
+
+ @Override protected void onStart() {
+     super.onStart();
+     visible = true;
+ }
+
+ @Override protected void onStop() {
+     visible = false;
+     if (dictation.active()) {
+         dictation.stop();
+         dictationStatus.setText("Dictado cancelado.");
+     }
+     super.onStop();
  }
 
  @Override protected void onDestroy() {

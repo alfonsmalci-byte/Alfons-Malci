@@ -11,6 +11,13 @@ final class LunaStatus {
         return end;
     }
 
+    static String appendDictation(String draft, String transcript) {
+        String separator = draft.isEmpty() || Character.isWhitespace(draft.charAt(draft.length() - 1))
+                ? "" : " ";
+        String combined = draft + separator + transcript;
+        return combined.codePointCount(0, combined.length()) <= 6000 ? combined : null;
+    }
+
     static String health(int status, boolean ready, boolean chatEnabled) {
         if (status == 503 && !ready) {
             return "Puente conectado. Vincula primero al propietario en Telegram.";
