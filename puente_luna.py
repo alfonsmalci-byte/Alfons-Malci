@@ -1,0 +1,82 @@
+"""Interfaz Android de solo texto para el proceso existente de Luna."""
+
+import hmac
+import json
+import re
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from threading import Thread
+
+
+def iniciar_puente(token, responder, listo, puerto=8765):
+    if not re.fullmatch(r"[A-Za-z0-9_-]{32,128}", token):
+        raise ValueError("El token del puente debe tener entre 32 y 128 caracteres válidos")
+    credencial = ("Bearer " + token).encode("ascii")
+
+    class Handler(BaseHTTPRequestHandler):
+        def setup(self):
+            self.request.settimeout(5)
+            super().setup()
+
+        def log_message(self, *_args):
+            pass
+
+        def enviar(self, codigo, datos):
+            cuerpo = json.dumps(datos, ensure_ascii=False).encode("utf-8")
+            self.send_response(codigo)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(cuerpo)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(cuerpo)
+
+        def autorizado(self):
+            cabeceras = self.headers.get_all("Authorization") or []
+            if len(cabeceras) == 1 and hmac.compare_digest(cabeceras[0].encode("latin-1"), credencial):
+                return True
+            self.enviar(401, {"error": "Autenticación requerida"})
+            return False
+
+        def do_GET(self):
+            if not self.autorizado():
+                return
+            if self.path != "/health":
+                self.enviar(404, {"error": "Ruta desconocida"})
+                return
+            disponible = listo()
+            self.enviar(200 if disponible else 503, {"ready": disponible})
+
+        def do_POST(self):
+            if not self.autorizado():
+                return
+            if self.path != "/chat":
+                self.enviar(404, {"error": "Ruta desconocida"})
+                return
+            longitudes = self.headers.get_all("Content-Length") or []
+            if self.headers.get("Transfer-Encoding") or len(longitudes) != 1:
+                self.enviar(400, {"error": "Cuerpo inválido"})
+                return
+            longitud = longitudes[0]
+            if not re.fullmatch(r"[0-9]{1,5}", longitud) or not 0 < int(longitud) <= 36_100:
+                self.enviar(413, {"error": "Cuerpo fuera del límite"})
+                return
+            try:
+                datos = json.loads(self.rfile.read(int(longitud)))
+                texto = datos.get("message") if isinstance(datos, dict) else None
+            except (ValueError, UnicodeError, RecursionError, OSError):
+                texto = None
+            if not isinstance(texto, str) or not texto.strip() or len(texto) > 6_000 or texto.strip().startswith("/"):
+                self.enviar(400, {"error": "Envía texto de conversación sin comandos"})
+                return
+            if not listo():
+                self.enviar(503, {"error": "Vincula primero al propietario en Telegram"})
+                return
+            try:
+                respuesta = responder(texto)
+            except Exception:
+                self.enviar(503, {"error": "Luna no pudo responder"})
+                return
+            self.enviar(200, {"reply": respuesta})
+
+    servidor = HTTPServer(("127.0.0.1", puerto), Handler)
+    Thread(target=servidor.serve_forever, name="Luna-Android", daemon=True).start()
+    return servidor

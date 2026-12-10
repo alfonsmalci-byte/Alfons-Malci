@@ -90,6 +90,7 @@ UPDATE_FILES = (
     "nube_luna.py",
     "inventario_luna.py",
     "luna_control.py",
+    "puente_luna.py",
     "instalar_servicio_termux.sh",
     "desplegar_luna_oracle.sh",
     *TEST_FILES,

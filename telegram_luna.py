@@ -1749,7 +1749,9 @@ class Aplicacion:
             return respuesta + "\n\n⚠️ Esta respuesta no se guardó en el historial."
         return respuesta
 
-    def manejar(self, mensaje: dict) -> None:
+    def manejar(self, mensaje: dict, enviar=None) -> None:
+        escribiendo = self.telegram.escribiendo if enviar is None else lambda _chat: None
+        enviar = enviar or self.telegram.enviar
         chat = mensaje.get("chat") or {}
         chat_id = chat.get("id")
         tipo_chat = str(chat.get("type", ""))
@@ -1757,7 +1759,7 @@ class Aplicacion:
             return
         autorizado, nuevo = self.propietario.autorizar(chat_id, tipo_chat)
         if not autorizado:
-            self.telegram.enviar(chat_id, "Este es un bot privado.")
+            enviar(chat_id, "Este es un bot privado.")
             return
 
         tiene_adjunto = any(
@@ -1774,64 +1776,64 @@ class Aplicacion:
             else ""
         )
         if comando in ("/start", "/ayuda", "/help"):
-            self.telegram.enviar(chat_id, AYUDA)
+            enviar(chat_id, AYUDA)
             return
         if comando in ("/estado", "/proveedores"):
-            self.telegram.enviar(chat_id, self._estado())
+            enviar(chat_id, self._estado())
             return
         if comando == "/vigilar":
             if not self.vigilante:
-                self.telegram.enviar(chat_id, "⏳ La vigilancia todavía está iniciándose.")
+                enviar(chat_id, "⏳ La vigilancia todavía está iniciándose.")
                 return
-            self.telegram.escribiendo(chat_id)
+            escribiendo(chat_id)
             self.vigilante.revisar(notificar=False)
-            self.telegram.enviar(chat_id, self.vigilante.resumen())
+            enviar(chat_id, self.vigilante.resumen())
             return
         if comando in ("/diagnostico", "/conexiones"):
-            self.telegram.escribiendo(chat_id)
-            self.telegram.enviar(chat_id, self._diagnostico())
+            escribiendo(chat_id)
+            enviar(chat_id, self._diagnostico())
             return
         if comando == "/nube":
-            self.telegram.escribiendo(chat_id)
-            self.telegram.enviar(
+            escribiendo(chat_id)
+            enviar(
                 chat_id,
                 formatear_estado_nube(comprobar_nube(self.motor.entorno)),
             )
             return
         if comando == "/automejora":
-            self.telegram.enviar(chat_id, self._estado_automejora())
+            enviar(chat_id, self._estado_automejora())
             return
         if comando == "/reparar":
-            self.telegram.escribiendo(chat_id)
-            self.telegram.enviar(chat_id, self._forzar_automejora(actualizar=False))
+            escribiendo(chat_id)
+            enviar(chat_id, self._forzar_automejora(actualizar=False))
             return
         if comando == "/actualizar":
-            self.telegram.escribiendo(chat_id)
-            self.telegram.enviar(chat_id, self._forzar_automejora(actualizar=True))
+            escribiendo(chat_id)
+            enviar(chat_id, self._forzar_automejora(actualizar=True))
             return
         if comando == "/rendimiento":
-            self.telegram.enviar(
+            enviar(
                 chat_id,
                 self.motor.rendimiento.resumen(self.motor.configurados),
             )
             return
         if comando == "/lenguajes":
-            self.telegram.escribiendo(chat_id)
-            self.telegram.enviar(chat_id, resumen_poliglota(ROOT))
+            escribiendo(chat_id)
+            enviar(chat_id, resumen_poliglota(ROOT))
             return
         if comando in ("/reiniciar", "/borrar_conversacion"):
             self.memoria_chat.borrar(chat_id)
-            self.telegram.enviar(chat_id, "✅ Conversación local borrada. La memoria privada de Alfons sigue intacta.")
+            enviar(chat_id, "✅ Conversación local borrada. La memoria privada de Alfons sigue intacta.")
             return
         if len(texto_comando) > MAX_USER_CHARS:
-            self.telegram.enviar(chat_id, f"El mensaje es demasiado largo. Máximo: {MAX_USER_CHARS} caracteres.")
+            enviar(chat_id, f"El mensaje es demasiado largo. Máximo: {MAX_USER_CHARS} caracteres.")
             return
 
-        self.telegram.escribiendo(chat_id)
+        escribiendo(chat_id)
         try:
             entrada = self._preparar_entrada(mensaje)
         except LunaError as error:
-            self.telegram.enviar(chat_id, f"❌ {error}")
+            enviar(chat_id, f"❌ {error}")
             return
         resultados_web: list[dict] = []
         errores_web: list[str] = []
@@ -1845,15 +1847,15 @@ class Aplicacion:
                     getattr(self.motor, "entorno", dict(os.environ)),
                 )
                 respuesta_vuelo = self._recordar(chat_id, entrada.texto_memoria, respuesta_vuelo)
-                self.telegram.enviar(chat_id, respuesta_vuelo)
+                enviar(chat_id, respuesta_vuelo)
                 print("✅ Consulta de vuelo procesada por el motor estructurado")
                 return
             consulta, resultados_web, errores_web = buscar_contexto(entrada.texto_web)
             if not consulta:
-                self.telegram.enviar(chat_id, errores_web[0])
+                enviar(chat_id, errores_web[0])
                 return
             if not resultados_web:
-                self.telegram.enviar(
+                enviar(
                     chat_id,
                     mensaje_busqueda_fallida(consulta, errores_web),
                 )
@@ -1870,7 +1872,7 @@ class Aplicacion:
                     resultados_web,
                 )
                 respuesta_sin_datos = self._recordar(chat_id, entrada.texto_memoria, respuesta_sin_datos)
-                self.telegram.enviar(chat_id, respuesta_sin_datos)
+                enviar(chat_id, respuesta_sin_datos)
                 print("⚠️ Búsqueda ejecutada sin evidencia concreta; no se llamó al modelo")
                 return
             if exactos:
@@ -1912,7 +1914,7 @@ class Aplicacion:
                 respuesta, proveedor, modelo = self.motor.responder(mensajes)
         except LunaError as error:
             if not resultados_web or entrada.imagen is not None:
-                self.telegram.enviar(chat_id, f"❌ No pude completar la respuesta: {error}")
+                enviar(chat_id, f"❌ No pude completar la respuesta: {error}")
                 return
             respuesta = respuesta_resultados_directos(pregunta, resultados_web)
             proveedor, modelo = "web", "resultados directos"
@@ -1931,7 +1933,7 @@ class Aplicacion:
                 respuesta += "\n\nFuentes consultadas:\n" + fuentes
 
         respuesta = self._recordar(chat_id, entrada.texto_memoria, respuesta)
-        self.telegram.enviar(chat_id, respuesta)
+        enviar(chat_id, respuesta)
         print(f"✅ Respuesta enviada con {proveedor}/{modelo}")
 
 
@@ -2017,6 +2019,17 @@ def ejecutar(check_only: bool = False, check_real: bool = False, check_telegram:
 
     bloqueo = adquirir_bloqueo()
     aplicacion = Aplicacion(telegram, motor)
+    turno = threading.Lock()
+
+    def responder_android(texto):
+        respuestas = []
+        with turno:
+            aplicacion.manejar(
+                {"chat": {"id": aplicacion.propietario.chat_id, "type": "private"}, "text": texto},
+                enviar=lambda _chat, respuesta: respuestas.append(respuesta),
+            )
+        return "\n\n".join(respuestas)
+
     telegram.preparar_long_polling()
     try:
         intervalo = int(entorno.get("LUNA_HEALTH_INTERVAL", "600"))
@@ -2034,7 +2047,16 @@ def ejecutar(check_only: bool = False, check_real: bool = False, check_telegram:
     espera_polling = True
     espera = 2
     fallo_telegram_desde: float | None = None
+    puente = None
     try:
+        clave_puente = entorno.get("LUNA_ANDROID_TOKEN", "").strip()
+        if clave_puente:
+            from puente_luna import iniciar_puente
+
+            try:
+                puente = iniciar_puente(clave_puente, responder_android, lambda: aplicacion.propietario.chat_id is not None)
+            except (OSError, ValueError) as error:
+                print(f"Puente Android desactivado: {type(error).__name__}", file=sys.stderr)
         while True:
             try:
                 actualizaciones = telegram.actualizaciones(offset)
@@ -2054,7 +2076,8 @@ def ejecutar(check_only: bool = False, check_real: bool = False, check_telegram:
                     mensaje = actualizacion.get("message")
                     if isinstance(mensaje, dict):
                         try:
-                            aplicacion.manejar(mensaje)
+                            with turno:
+                                aplicacion.manejar(mensaje)
                         except LunaError as error:
                             print(f"⚠️ Mensaje no procesado: {error}", file=sys.stderr)
                         except Exception as error:  # evita que un mensaje aislado mate el bot
@@ -2085,6 +2108,9 @@ def ejecutar(check_only: bool = False, check_real: bool = False, check_telegram:
                 time.sleep(espera)
                 espera = min(espera * 2, 30)
     finally:
+        if puente is not None:
+            puente.shutdown()
+            puente.server_close()
         vigilante.detener()
         bloqueo.close()
 

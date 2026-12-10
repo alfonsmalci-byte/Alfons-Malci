@@ -19,7 +19,7 @@ public class MainActivity extends Activity {
  ScrollView scroll=new ScrollView(this); scroll.setFillViewport(true); scroll.addView(root); setContentView(scroll);
  TextView title=new TextView(this); title.setText("LUNA · Centro de control"); title.setTextSize(25); root.addView(title);
  endpoint=field(root,"API local o HTTPS","http://127.0.0.1:8765");
- token=field(root,"Token de acceso (no se guarda)",""); token.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+ token=field(root,"Token de acceso (no se guarda)",""); token.setSaveEnabled(false); token.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
  telegram=field(root,"Usuario de Telegram de Luna (opcional)","");
  prompt=field(root,"Escribe o comparte un mensaje",""); prompt.setMinLines(3);
  if(Intent.ACTION_SEND.equals(getIntent().getAction())) prompt.setText(getIntent().getStringExtra(Intent.EXTRA_TEXT));
