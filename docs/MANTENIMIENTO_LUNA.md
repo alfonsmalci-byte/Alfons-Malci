@@ -24,3 +24,11 @@ El intento anterior desde `main` llegó a la llamada de arranque y recibió `404
 ## Comprobaciones automáticas
 
 Las ramas reciben pruebas sin red tras cada subida y los PR hacia `main` reciben su propia comprobación. El workflow de búsqueda pública ejecuta pruebas y un caso real semanal en la rama predeterminada. Se usan runners estándar de un repositorio público, sin modelos de IA externos ni claves de búsqueda. Los diagnósticos OCI usan operaciones de lectura y registran estados, sin exponer claves ni identificadores. Las pruebas programadas de un workflow se activan desde la rama predeterminada de GitHub.
+
+## Registro de integración del 10 de diciembre de 2026
+
+Codex integró las dos líneas de desarrollo en el [PR de Luna](https://github.com/alfonsmalci-byte/Alfons-Malci/pull/1). La revisión concurrente de coordinación en `AGENTS.md` se conservó como parte del mismo PR. La automatización semanal **Mantener Luna** retoma este registro cuando disponga de acceso. Dot puede coordinarse mediante el PR y este registro.
+
+- [Inventario integrado](https://github.com/alfonsmalci-byte/Alfons-Malci/actions/runs/48440461290). Verificó en Oracle ambos volúmenes, su compatibilidad, la red candidata y la ausencia de instancias.
+- [Búsqueda pública en GitHub Actions](https://github.com/alfonsmalci-byte/Alfons-Malci/actions/runs/48440509699). La consulta de referencia devolvió ocho resultados. El workflow se reactivó tras una desactivación por inactividad.
+- [Previa de arranque](https://github.com/alfonsmalci-byte/Alfons-Malci/actions/runs/48440538576). Se solicitó con el arranque desactivado.

@@ -682,6 +682,29 @@ class TelegramTests(unittest.TestCase):
         self.assertIn("https://medio.test/noticia", respuesta)
         self.assertNotIn("No tengo acceso", respuesta)
 
+    def test_memoria_privada_exige_activacion_explicita_para_el_modelo(self):
+        class MotorFalso:
+            def __init__(self):
+                self.entorno = {}
+                self.prompt = ""
+
+            def responder(self, mensajes):
+                self.prompt = mensajes[0]["content"]
+                return "buenas", "groq", "modelo"
+
+        motor = MotorFalso()
+        app = _aplicacion_falsa(motor)
+        mensaje = {"chat": {"id": 1, "type": "private"}, "text": "Hola"}
+        with patch("telegram_luna.cargar_memoria_privada", return_value=({"alias": "privado-ficticio"}, [])) as cargar:
+            app.manejar(mensaje)
+            cargar.assert_not_called()
+            self.assertNotIn("privado-ficticio", motor.prompt)
+
+            motor.entorno["LUNA_SHARE_PRIVATE_MEMORY"] = "1"
+            app.manejar(mensaje)
+            cargar.assert_called_once()
+            self.assertIn("privado-ficticio", motor.prompt)
+
     def test_foto_llega_al_modelo_de_vision(self):
         class MotorFalso:
             def __init__(self):

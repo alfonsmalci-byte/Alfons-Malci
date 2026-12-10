@@ -1878,7 +1878,10 @@ class Aplicacion:
             if entrada.imagen is None and entrada.texto_modelo == entrada.texto_web:
                 pregunta = consulta
 
-        memoria_privada, advertencias = cargar_memoria_privada(ROOT / "memoria_privada.json")
+        compartir_memoria = getattr(self.motor, "entorno", {}).get("LUNA_SHARE_PRIVATE_MEMORY", "")
+        memoria_privada = None
+        if compartir_memoria.strip().lower() in {"1", "true", "yes", "si", "sí"}:
+            memoria_privada, _ = cargar_memoria_privada(ROOT / "memoria_privada.json")
         prompt = construir_prompt(memoria=memoria_privada, contexto_web=resultados_web)
         prompt += (
             "\n\nResponde en el idioma del usuario, primero con la conclusión y después con "

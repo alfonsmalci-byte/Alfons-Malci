@@ -116,8 +116,11 @@ Puedes crear en Termux un archivo llamado `memoria_privada.json`:
 }
 ```
 
-Ese nombre ya está excluido por `.gitignore`: permanece en tu teléfono y no se
-sube al repositorio. No guardes allí contraseñas ni tokens.
+El archivo se excluye de Git y se conserva durante el traspaso a Oracle. Para
+incluirlo en solicitudes a tus proveedores de IA, activa
+`LUNA_SHARE_PRIVATE_MEMORY=1` en la configuración privada. El historial de
+conversación es independiente y Luna usa fragmentos recientes y relevantes
+como contexto para el modelo. Guarda contraseñas y tokens fuera de la memoria.
 
 ## Límite real de esta versión
 
