@@ -99,27 +99,16 @@ class OracleLaunchTests(unittest.TestCase):
         self.assertNotIn(OTHER_VOLUME, output.getvalue())
         return exit_code, output.getvalue()
 
-    def test_missing_identity_stops_before_using_oci(self):
-        exit_code, _ = self.run_workflow("true")
-        self.assertIn("falta la identidad verificada", exit_code)
-        self.identity.assert_not_called()
-        self.launch.assert_not_called()
-
-    def test_different_identity_stops_before_launch(self):
-        exit_code, output = self.run_workflow("true", OTHER_VOLUME)
-        self.assertEqual(exit_code, 1)
-        self.assertIn("no coincide", output)
-        self.launch.assert_not_called()
+    def test_launch_stops_even_with_matching_identity(self):
+        for verified in ("", OTHER_VOLUME, VOLUME):
+            with self.subTest(verified=verified):
+                exit_code, _ = self.run_workflow("true", verified)
+                self.assertIn("inspección aislada", exit_code)
+                self.identity.assert_not_called()
+                self.launch.assert_not_called()
 
     def test_read_only_preflight_works_without_verified_identity(self):
         exit_code, output = self.run_workflow("false")
         self.assertEqual(exit_code, 0)
         self.assertIn("PREVIA COMPLETA", output)
         self.launch.assert_not_called()
-
-    def test_real_mode_passes_only_the_verified_volume_to_mocked_launch(self):
-        exit_code, _ = self.run_workflow("true", VOLUME)
-        self.assertEqual(exit_code, 0)
-        self.launch.assert_called_once()
-        details = self.launch.call_args.args[0]
-        self.assertEqual(details.source_details.boot_volume_id, VOLUME)
