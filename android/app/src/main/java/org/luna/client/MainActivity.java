@@ -7,6 +7,9 @@ import android.widget.*;
 import android.view.*;
 import android.speech.tts.TextToSpeech;
 import android.speech.tts.Voice;
+import android.speech.tts.UtteranceProgressListener;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Set;
 import org.json.JSONObject;
 import java.net.*;
@@ -14,7 +17,17 @@ import java.io.*;
 import java.nio.charset.StandardCharsets;
 
 public class MainActivity extends Activity {
- EditText endpoint, token, prompt, telegram; TextView output; Button send, check, listen; TextToSpeech tts; boolean ttsReady; String last="";
+ EditText endpoint, token, prompt, telegram; TextView output, voiceStatus; Button send, check, listen; TextToSpeech tts; boolean ttsReady; String last="";
+ private static final String VOICE_SAMPLE = "Hola, soy Luna. Esta es una prueba de voz sin conexión.";
+ private final Handler voiceUi = new Handler(Looper.getMainLooper());
+ private final LunaSpeech speech = new LunaSpeech();
+ private boolean testingVoice;
+ private final Runnable voiceTimeout = () -> {
+     if (!isDestroyed() && testingVoice && speech.active()) {
+         stopSpeech();
+         voiceStatus.setText("La prueba no terminó. Revisa la voz local de Android.");
+     }
+ };
  @Override public void onCreate(Bundle state) {
  super.onCreate(state);
  LinearLayout root=new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL); root.setPadding(24,40,24,24);
@@ -28,12 +41,39 @@ public class MainActivity extends Activity {
  send=button(root,"Enviar a Luna",()->request(false)); check=button(root,"Comprobar conexión",()->request(true));
  button(root,"Abrir Telegram",()->{String u=telegram.getText().toString().trim().replaceFirst("^@",""); if(!u.matches("[A-Za-z0-9_]{5,32}")){output.setText("Introduce el usuario del bot.");return;} try{startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse("https://t.me/"+u)));}catch(Exception e){output.setText("No hay aplicación disponible.");}});
  button(root,"Compartir mensaje con otra app",()->{Intent i=new Intent(Intent.ACTION_SEND);i.setType("text/plain");i.putExtra(Intent.EXTRA_TEXT,prompt.getText().toString());startActivity(Intent.createChooser(i,"Compartir con"));});
- listen=button(root,"Escuchar respuesta",this::speakLocally);
+ listen=button(root,"Escuchar respuesta",() -> speakLocally(last, false));
  listen.setEnabled(false);
+ button(root,"Probar voz",() -> speakLocally(VOICE_SAMPLE, true));
+ voiceStatus = new TextView(this);
+ voiceStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+ root.addView(voiceStatus);
  output=new TextView(this);output.setTextIsSelectable(true);output.setText("Sin conexión comprobada. Configura la API de Luna.");root.addView(output);
- tts = new TextToSpeech(this, status -> new Handler(Looper.getMainLooper()).post(() -> {
+ tts = new TextToSpeech(this, status -> voiceUi.post(() -> {
      if (isDestroyed()) return;
-     ttsReady = status == TextToSpeech.SUCCESS;
+     ttsReady = status == TextToSpeech.SUCCESS &&
+             tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+                 @Override public void onStart(String id) {
+                     voiceUi.post(() -> {
+                         if (!isDestroyed() && speech.contains(id)) voiceStatus.setText("Reproduciendo voz local…");
+                     });
+                 }
+                 @Override public void onDone(String id) {
+                     voiceUi.post(() -> {
+                         if (!isDestroyed() && speech.done(id)) {
+                             voiceUi.removeCallbacks(voiceTimeout);
+                             if (testingVoice) {
+                                 voiceStatus.setText("Android terminó la prueba. Si no oíste la frase, revisa el volumen multimedia y la salida de audio.");
+                             } else {
+                                 voiceStatus.setText("Android terminó la lectura.");
+                             }
+                             testingVoice = false;
+                         }
+                     });
+                 }
+                 @Override public void onError(String id) { voiceFailure(id, "Android no pudo reproducir la voz local."); }
+                 @Override public void onError(String id, int code) { onError(id); }
+                 @Override public void onStop(String id, boolean interrupted) { voiceFailure(id, "La reproducción se interrumpió."); }
+             }) == TextToSpeech.SUCCESS;
      listen.setEnabled(!last.isEmpty());
  }));
  }
@@ -57,7 +97,10 @@ public class MainActivity extends Activity {
      if (!health) {
          last = "";
          listen.setEnabled(false);
-         if (ttsReady) tts.stop();
+         if (speech.active() && !testingVoice) {
+             stopSpeech();
+             voiceStatus.setText("Lectura detenida.");
+         }
      }
      output.setText("Conectando…");
      new Thread(() -> {
@@ -146,10 +189,10 @@ public class MainActivity extends Activity {
      }
      return new JSONObject(buffer.toString("UTF-8"));
  }
- private void speakLocally() {
-     if (last.isEmpty()) return;
+ private void speakLocally(String text, boolean test) {
+     if (text.isEmpty()) return;
      if (!ttsReady) {
-         Toast.makeText(this, "El motor de voz local de Android no está disponible.", Toast.LENGTH_LONG).show();
+         voiceStatus.setText("El motor de voz local aún no está listo o no está disponible.");
          return;
      }
      Voice voice = tts.getVoice();
@@ -169,29 +212,58 @@ public class MainActivity extends Activity {
      }
      if (voice == null || tts.setVoice(voice) != TextToSpeech.SUCCESS ||
              !isOfflineSpanish(tts.getVoice())) {
-         Toast.makeText(this, "Selecciona una voz española sin conexión en Android.", Toast.LENGTH_LONG).show();
+         voiceStatus.setText("Selecciona una voz española sin conexión en Android.");
          return;
      }
 
      int limit = TextToSpeech.getMaxSpeechInputLength();
-     int start = 0;
-     while (start < last.length()) {
-         int end = LunaStatus.speechChunkEnd(last, start, limit);
-         int mode = start == 0 ? TextToSpeech.QUEUE_FLUSH : TextToSpeech.QUEUE_ADD;
-         if (tts.speak(last.substring(start, end), mode, null, "luna-" + start) != TextToSpeech.SUCCESS) {
-             tts.stop();
-             Toast.makeText(this, "Android no pudo leer la respuesta.", Toast.LENGTH_LONG).show();
-             return;
-         }
+     List<String> chunks = new ArrayList<>();
+     for (int start = 0; start < text.length();) {
+         int end = LunaStatus.speechChunkEnd(text, start, limit);
+         chunks.add(text.substring(start, end));
          start = end;
      }
+     stopSpeech();
+     testingVoice = test;
+     List<String> ids = speech.begin(chunks.size());
+     voiceStatus.setText(test ? "Preparando prueba de voz…" : "Preparando lectura…");
+     for (int i = 0; i < chunks.size(); i++) {
+         int mode = i == 0 ? TextToSpeech.QUEUE_FLUSH : TextToSpeech.QUEUE_ADD;
+         if (tts.speak(chunks.get(i), mode, null, ids.get(i)) != TextToSpeech.SUCCESS) {
+             stopSpeech();
+             voiceStatus.setText("Android no aceptó la reproducción.");
+             return;
+         }
+     }
+     if (test) voiceUi.postDelayed(voiceTimeout, 25_000);
+ }
+
+ private void voiceFailure(String id, String message) {
+     voiceUi.post(() -> {
+         if (!isDestroyed() && speech.fail(id)) {
+             stopSpeech();
+             voiceStatus.setText(message);
+         }
+     });
+ }
+
+ private void stopSpeech() {
+     speech.cancel();
+     testingVoice = false;
+     voiceUi.removeCallbacks(voiceTimeout);
+     if (ttsReady) tts.stop();
  }
 
  private boolean isOfflineSpanish(Voice voice) {
      return voice != null && !voice.isNetworkConnectionRequired() &&
              "es".equals(voice.getLocale().getLanguage()) &&
-             !voice.getFeatures().contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED);
+             (voice.getFeatures() == null || !voice.getFeatures().contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED));
  }
 
- @Override protected void onDestroy(){if(tts!=null)tts.shutdown();super.onDestroy();}
+ @Override protected void onDestroy() {
+     stopSpeech();
+     if (tts != null) tts.shutdown();
+     voiceUi.removeCallbacksAndMessages(null);
+     super.onDestroy();
+ }
 }

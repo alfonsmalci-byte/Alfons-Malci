@@ -70,3 +70,7 @@ La app usa el motor de voz de Android con una voz española instalada que declar
 ### Inventario previo de Termux, sin cambiar el servicio
 
 `comprobar_termux_luna.py` emite una sola línea `LUNA-PREFLIGHT`. Solo lee el estado runit, la revisión y huellas de tres módulos, y comprueba localmente la estructura de propietario, memoria y cursor. No imprime sus valores ni lee `.env`; no hace consultas de red, no toca el servicio ni confirma que el respaldo sea restaurable. La coincidencia del PID del bloqueo con runit identifica el consumidor local supervisado, no excluye otro consumidor en la nube. Usar una revisión fijada y verificar la huella del script antes de ejecutarlo. Con el resultado, comparar compatibilidad y preparar un respaldo consistente antes de proponer cualquier cambio sobre Termux.
+
+### Prueba de voz local sin chat
+
+En la rama Android, «Probar voz» reproduce una frase española fija usando una voz offline instalada. No necesita Termux, credenciales ni una respuesta previa. La app distingue encolado, reproducción, fallo, interrupción y tiempo agotado mediante eventos de Android. No trata la aceptación en la cola como audio reproducido. Incluso cuando el motor comunica que terminó, una persona tiene que oír la frase para confirmar el altavoz o los auriculares. El APK ya instalado se mantiene para verificar el puente; una compilación con certificado distinto no es una actualización directa.

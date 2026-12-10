@@ -8,6 +8,7 @@ public final class LunaStatusTest {
                 LunaStatus.speechChunkEnd(text, 7, 20) != text.length()) {
             throw new AssertionError("La división de voz debe preservar caracteres Unicode");
         }
+        pruebaCallbacks();
         contiene(LunaStatus.health(401, false, false), "rechazó el token");
         contiene(LunaStatus.health(503, false, false), "Vincula primero");
         contiene(LunaStatus.health(200, true, false), "desactivada");
@@ -15,6 +16,25 @@ public final class LunaStatusTest {
         contiene(LunaStatus.error(503, "chat_disabled"), "desactivada");
         contiene(LunaStatus.error(503, "reply_unavailable"), "ocupada");
         contiene(LunaStatus.error(302, ""), "HTTP 302");
+    }
+
+    private static void pruebaCallbacks() {
+        LunaSpeech speech = new LunaSpeech();
+        java.util.List<String> primera = speech.begin(2);
+        if (speech.done(primera.get(0)) || speech.done(primera.get(0)) || !speech.active())
+            throw new AssertionError("El primer fragmento no completa la lectura");
+        java.util.List<String> nueva = speech.begin(1);
+        if (speech.done(primera.get(1)) || speech.fail(primera.get(1)) || !speech.contains(nueva.get(0)))
+            throw new AssertionError("Ignorar callbacks de una lectura anterior");
+        if (!speech.done(nueva.get(0)) || speech.active())
+            throw new AssertionError("Solo el callback del último fragmento completa la lectura");
+        java.util.List<String> error = speech.begin(2);
+        if (!speech.fail(error.get(0)) || speech.active() || speech.done(error.get(1)))
+            throw new AssertionError("Un error debe invalidar el resto");
+        java.util.List<String> interrumpida = speech.begin(1);
+        speech.cancel();
+        if (speech.done(interrumpida.get(0)) || speech.active())
+            throw new AssertionError("Una pausa no puede convertirse en éxito tardío");
     }
 
     private static void contiene(String texto, String fragmento) {
