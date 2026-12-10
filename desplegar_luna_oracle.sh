@@ -5,6 +5,7 @@ umask 077
 
 REPO_URL="${LUNA_REPO_URL:-https://github.com/alfonsmalci-byte/Alfons-Malci.git}"
 BRANCH="${LUNA_REPO_BRANCH:-luna-auditoria-20261209}"
+REVISION="${LUNA_APPROVED_COMMIT:-}"
 LUNA_DIR="${LUNA_DIR:-$HOME/luna}"
 HOST="${LUNA_CLOUD_HOST:-}"
 REMOTE_USER="${LUNA_CLOUD_USER:-opc}"
@@ -21,6 +22,7 @@ uso() {
     "  --copiar-claves      Copia .env por SSH si Oracle todavía no tiene uno" \
     "  --solo-comprobar     Consulta SSH y systemd sin instalar ni arrancar" \
     "  --repo URL           Repositorio GitHub" \
+    "  --commit SHA        Commit aprobado para el traspaso" \
     "  --branch RAMA        Rama GitHub (por defecto: luna-auditoria-20261209)"
 }
 
@@ -33,11 +35,17 @@ while (($#)); do
     --solo-comprobar) SOLO_COMPROBAR=1; shift ;;
     --copiar-claves) COPY_KEYS=1; shift ;;
     --repo) REPO_URL="${2:-}"; shift 2 ;;
+    --commit) REVISION="${2:-}"; shift 2 ;;
     --branch) BRANCH="${2:-}"; shift 2 ;;
     -h|--help) uso; exit 0 ;;
     *) printf '❌ Opción desconocida: %s\n' "$1" >&2; uso; exit 2 ;;
   esac
 done
+
+if ((! SOLO_COMPROBAR)) && [[ ! "$REVISION" =~ ^[0-9a-f]{40}$ ]]; then
+  echo "Indica el SHA completo del commit aprobado con --commit." >&2
+  exit 2
+fi
 
 if [[ -z "$HOST" ]]; then
   read -r -p "IP pública de la instancia Oracle: " HOST
@@ -94,12 +102,13 @@ REMOTE_PYTHON="$("${SSH[@]}" "$DESTINO" 'for p in python3.12 python3.11 python3.
 [[ "$REMOTE_PYTHON" =~ ^/[A-Za-z0-9._/-]+$ ]] || { printf '❌ Ruta de Python remota inválida.\n' >&2; exit 1; }
 
 printf '⬇️ Instalando el código desde GitHub...\n'
-"${SSH[@]}" "$DESTINO" sh -s -- "$REPO_URL" "$BRANCH" "$REMOTE_HOME" "$REMOTE_PYTHON" <<'REMOTE_INSTALL'
+"${SSH[@]}" "$DESTINO" sh -s -- "$REPO_URL" "$BRANCH" "$REMOTE_HOME" "$REMOTE_PYTHON" "$REVISION" <<'REMOTE_INSTALL'
 set -eu
 repo=$1
 branch=$2
 remote_home=$3
 remote_python=$4
+revision=$5
 if [ -d "$remote_home/luna/.git" ]; then
   [ "$(git -C "$remote_home/luna" remote get-url origin)" = "$repo" ]
   [ -z "$(git -C "$remote_home/luna" status --porcelain --untracked-files=no)" ]
@@ -110,6 +119,10 @@ else
   [ ! -e "$remote_home/luna" ] || [ -z "$(ls -A "$remote_home/luna")" ]
   git clone --branch "$branch" --single-branch "$repo" "$remote_home/luna"
 fi
+[ "$(git -C "$remote_home/luna" rev-parse HEAD)" = "$revision" ] || {
+  echo 'La revisión remota difiere del commit aprobado.' >&2
+  exit 1
+}
 "$remote_python" -m unittest discover -s "$remote_home/luna" -q
 if ! "$remote_python" -c 'import pypdf' 2>/dev/null; then
   printf '%s\n' 'PDF pendiente: pypdf no está instalado en este Python.'
@@ -127,11 +140,15 @@ limpiar() {
   local codigo=$?
   trap - EXIT
   if ((LOCAL_PAUSADO && ! COMPLETADO)); then
-    if ((! REMOTO_ARRANCADO)) || "${SSH[@]}" "$DESTINO" 'sudo -n systemctl disable --now luna-telegram.service && test "$(systemctl show -p ActiveState --value luna-telegram.service)" = inactive'; then
+    if ((! REMOTO_ARRANCADO)); then
       rm -f -- "$SERVICIO_LOCAL/down" "$MARCA_ORACLE"
       sv up "$SERVICIO_LOCAL" || echo 'No se pudo reactivar Termux.' >&2
     else
-      echo 'Estado de Oracle incierto. Termux sigue pausado para evitar dos bots.' >&2
+      if "${SSH[@]}" "$DESTINO" 'sudo -n systemctl disable --now luna-telegram.service && test "$(systemctl show -p ActiveState --value luna-telegram.service)" = inactive'; then
+        echo 'Oracle detenido. Termux sigue pausado hasta reconciliar memoria y cursor.' >&2
+      else
+        echo 'Estado de Oracle incierto. Termux sigue pausado hasta verificarlo y reconciliar la memoria y el cursor.' >&2
+      fi
     fi
   fi
   "${SSH[@]}" "$DESTINO" rm -rf -- "$REMOTO_TEMP" || true
@@ -219,8 +236,8 @@ done
 "${SSH[@]}" "$DESTINO" sh -s -- "$REMOTO_TEMP" <<'REMOTE_STATE'
 set -eu
 cd "$HOME/luna"
+test -s "$1/.telegram_owner"
 for nombre in .telegram_owner memoria_telegram.json memoria_telegram_offset.json memoria_privada.json; do
-  [ -f "$1/$nombre" ] || continue
   if [ -e "$nombre" ] && ! cmp -s "$nombre" "$1/$nombre"; then
     printf 'Oracle tiene una versión distinta de %s. Ambas copias se conservaron.\n' "$nombre" >&2
     exit 1
