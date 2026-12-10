@@ -78,12 +78,13 @@ def instalar():
     backup=pathlib.Path(tempfile.mkdtemp(prefix="luna-android-backup-",dir=pathlib.Path.home()))
     token=secrets.token_urlsafe(48)
     changed=False
-    def put(name, data):
+    def put(name, data, mode=0o600):
         fd, nombre = tempfile.mkstemp(dir=root)
         temporal = pathlib.Path(nombre)
         try:
             with os.fdopen(fd, "wb") as stream:
                 stream.write(data)
+                os.fchmod(stream.fileno(), mode)
             os.replace(temporal, root / name)
         finally:
             temporal.unlink(missing_ok=True)
@@ -96,11 +97,16 @@ def instalar():
             fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
             for name in ("telegram_luna.py",".env",".telegram_owner","memoria_telegram.json","memoria_telegram_offset.json"):
                 p=root/name
-                if p.exists(): shutil.copy2(p,backup/name)
+                if os.path.lexists(p):
+                    info = p.stat(follow_symlinks=False)
+                    if not stat.S_ISREG(info.st_mode):
+                        raise RuntimeError("El estado contiene un archivo no regular.")
+                    shutil.copyfile(p, backup / name, follow_symlinks=False)
             # Volver a comprobar la base bajo el bloqueo antes de escribir.
             updated, bridge = preflight(root, source)
             env=(root/".env").read_text()
             if "LUNA_ANDROID_TOKEN" in env: raise RuntimeError("Existing token configuration")
+            code_mode = stat.S_IMODE((root / "telegram_luna.py").stat().st_mode) & 0o777
             changed=True
             put("puente_luna.py",bridge)
             put("telegram_luna.py",updated.encode())
@@ -125,8 +131,8 @@ def instalar():
                 raise RuntimeError("No se confirmó la detención de Telegram; se conservó el respaldo.")
             with (root/".luna_telegram.lock").open("a") as lock:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                for name in ("telegram_luna.py",".env"):
-                    put(name, (backup/name).read_bytes())
+                put("telegram_luna.py", (backup / "telegram_luna.py").read_bytes(), code_mode)
+                put(".env", (backup / ".env").read_bytes())
                 (root/"puente_luna.py").unlink(missing_ok=True)
         sv("up","luna-telegram")
         if auto: sv("up","luna-automejora")
