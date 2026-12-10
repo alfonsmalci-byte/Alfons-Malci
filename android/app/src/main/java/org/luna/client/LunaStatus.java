@@ -3,6 +3,14 @@ package org.luna.client;
 final class LunaStatus {
     private LunaStatus() {}
 
+    static int speechChunkEnd(String text, int start, int limit) {
+        int end = start + Math.min(limit, text.length() - start);
+        if (end < text.length() && Character.isSurrogatePair(text.charAt(end - 1), text.charAt(end))) {
+            return end - 1;
+        }
+        return end;
+    }
+
     static String health(int status, boolean ready, boolean chatEnabled) {
         if (status == 503 && !ready) {
             return "Puente conectado. Vincula primero al propietario en Telegram.";

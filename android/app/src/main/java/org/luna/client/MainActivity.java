@@ -6,13 +6,15 @@ import android.net.Uri;
 import android.widget.*;
 import android.view.*;
 import android.speech.tts.TextToSpeech;
+import android.speech.tts.Voice;
+import java.util.Set;
 import org.json.JSONObject;
 import java.net.*;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
 
 public class MainActivity extends Activity {
- EditText endpoint, token, prompt, telegram; TextView output; Button send, check; TextToSpeech tts; String last="";
+ EditText endpoint, token, prompt, telegram; TextView output; Button send, check, listen; TextToSpeech tts; boolean ttsReady; String last="";
  @Override public void onCreate(Bundle state) {
  super.onCreate(state);
  LinearLayout root=new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL); root.setPadding(24,40,24,24);
@@ -26,9 +28,14 @@ public class MainActivity extends Activity {
  send=button(root,"Enviar a Luna",()->request(false)); check=button(root,"Comprobar conexión",()->request(true));
  button(root,"Abrir Telegram",()->{String u=telegram.getText().toString().trim().replaceFirst("^@",""); if(!u.matches("[A-Za-z0-9_]{5,32}")){output.setText("Introduce el usuario del bot.");return;} try{startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse("https://t.me/"+u)));}catch(Exception e){output.setText("No hay aplicación disponible.");}});
  button(root,"Compartir mensaje con otra app",()->{Intent i=new Intent(Intent.ACTION_SEND);i.setType("text/plain");i.putExtra(Intent.EXTRA_TEXT,prompt.getText().toString());startActivity(Intent.createChooser(i,"Compartir con"));});
- button(root,"Escuchar respuesta",()->{if(tts!=null&&!last.isEmpty())tts.speak(last,TextToSpeech.QUEUE_FLUSH,null,"luna");});
+ listen=button(root,"Escuchar respuesta",this::speakLocally);
+ listen.setEnabled(false);
  output=new TextView(this);output.setTextIsSelectable(true);output.setText("Sin conexión comprobada. Configura la API de Luna.");root.addView(output);
- tts=new TextToSpeech(this,status->{if(status==TextToSpeech.SUCCESS)tts.setLanguage(new java.util.Locale("es"));});
+ tts = new TextToSpeech(this, status -> new Handler(Looper.getMainLooper()).post(() -> {
+     if (isDestroyed()) return;
+     ttsReady = status == TextToSpeech.SUCCESS;
+     listen.setEnabled(!last.isEmpty());
+ }));
  }
  EditText field(LinearLayout root,String hint,String value){EditText e=new EditText(this);e.setHint(hint);e.setText(value);root.addView(e);return e;}
  Button button(LinearLayout root,String label,Runnable action){Button b=new Button(this);b.setText(label);b.setOnClickListener(v->action.run());root.addView(b);return b;}
@@ -47,7 +54,11 @@ public class MainActivity extends Activity {
      }
      send.setEnabled(false);
      check.setEnabled(false);
-     if (!health) last = "";
+     if (!health) {
+         last = "";
+         listen.setEnabled(false);
+         if (ttsReady) tts.stop();
+     }
      output.setText("Conectando…");
      new Thread(() -> {
          String result;
@@ -113,7 +124,10 @@ public class MainActivity extends Activity {
          runOnUiThread(() -> {
              if (isDestroyed()) return;
              output.setText(display);
-             if (!health) last = spokenReply;
+             if (!health) {
+                 last = spokenReply;
+                 listen.setEnabled(!last.isEmpty());
+             }
              send.setEnabled(true);
              check.setEnabled(true);
          });
@@ -132,5 +146,52 @@ public class MainActivity extends Activity {
      }
      return new JSONObject(buffer.toString("UTF-8"));
  }
+ private void speakLocally() {
+     if (last.isEmpty()) return;
+     if (!ttsReady) {
+         Toast.makeText(this, "El motor de voz local de Android no está disponible.", Toast.LENGTH_LONG).show();
+         return;
+     }
+     Voice voice = tts.getVoice();
+     if (!isOfflineSpanish(voice)) {
+         voice = null;
+         Set<Voice> voices = tts.getVoices();
+         if (voices != null) {
+             for (Voice candidate : voices) {
+                 if (isOfflineSpanish(candidate) && (voice == null ||
+                         candidate.getQuality() > voice.getQuality() ||
+                         (candidate.getQuality() == voice.getQuality() &&
+                                 candidate.getName().compareTo(voice.getName()) < 0))) {
+                     voice = candidate;
+                 }
+             }
+         }
+     }
+     if (voice == null || tts.setVoice(voice) != TextToSpeech.SUCCESS ||
+             !isOfflineSpanish(tts.getVoice())) {
+         Toast.makeText(this, "Selecciona una voz española sin conexión en Android.", Toast.LENGTH_LONG).show();
+         return;
+     }
+
+     int limit = TextToSpeech.getMaxSpeechInputLength();
+     int start = 0;
+     while (start < last.length()) {
+         int end = LunaStatus.speechChunkEnd(last, start, limit);
+         int mode = start == 0 ? TextToSpeech.QUEUE_FLUSH : TextToSpeech.QUEUE_ADD;
+         if (tts.speak(last.substring(start, end), mode, null, "luna-" + start) != TextToSpeech.SUCCESS) {
+             tts.stop();
+             Toast.makeText(this, "Android no pudo leer la respuesta.", Toast.LENGTH_LONG).show();
+             return;
+         }
+         start = end;
+     }
+ }
+
+ private boolean isOfflineSpanish(Voice voice) {
+     return voice != null && !voice.isNetworkConnectionRequired() &&
+             "es".equals(voice.getLocale().getLanguage()) &&
+             !voice.getFeatures().contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED);
+ }
+
  @Override protected void onDestroy(){if(tts!=null)tts.shutdown();super.onDestroy();}
 }
