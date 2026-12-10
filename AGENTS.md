@@ -1,0 +1,7 @@
+# AGENTS.md — Coordinación de Luna
+
+Una sola Luna. Alfons es propietario y autoridad final. ChatGPT realiza dirección técnica y auditoría cuando dispone de acceso; Dot supervisa mediante su tarea recurrente; Codex implementa y prueba cuando está disponible. GitHub es el canal compartido, no una garantía de comunicación directa entre agentes.
+
+Usar [docs/MANTENIMIENTO_LUNA.md](docs/MANTENIMIENTO_LUNA.md) como registro único de prioridades, estado y bloqueos. Antes de actuar, revisar main, ramas, PR, commits y Actions; identificar la revisión vigente y evitar duplicar trabajos. Registrar en el documento o PR la tarea asumida, responsable, evidencia, resultado, bloqueo y siguiente paso. No atribuir trabajos a otro agente sin evidencia. Si no se puede invocar Codex o Dot, dejar el encargo documentado para su próxima ejecución autorizada.
+
+Priorizar recuperación Oracle gratuita, preservación de datos y un único consumidor Telegram, luego memoria, razonamiento, herramientas, seguridad y rendimiento. Trabajar en ramas, ejecutar pruebas y distinguir simulaciones de validación real. No fusionar ni desplegar sin controles de seguridad, recuperación y autorización aplicable. No gastar, borrar datos, exponer secretos ni ampliar permisos a ciegas. No repetir fallos sin investigar. Notificar solo avances importantes verificados o bloqueos nuevos. Continuar con la siguiente tarea autorizada cuando sea posible; no asumir ejecución permanente de Codex sin comprobarla.
