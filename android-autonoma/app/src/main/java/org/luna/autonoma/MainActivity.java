@@ -39,6 +39,7 @@ public final class MainActivity extends Activity {
     private static final int BG=0xff111815, CARD=0xff212c27, USER=0xff26493a, WHITE=0xffedf5f0, DIM=0xffaac2b5, ACCENT=0xffa4efcf;
     private static final int MODEL=10, TXT=11, BACKUP=12, RESTORE=13, MIC=14, PDF=15, IMAGE=16, CAMERA=17;
     private static final long MODEL_LIMIT=750L*1024*1024;
+    private static final long QWEN_WEIGHT_BYTES=647377840L;
     private static final byte[] MODEL_HASH=hex("0f01cc004b8eb62b92ba6be85ed05a248ba0d2f78af94c4949b313eccfb4c157");
     private static final ExecutorService WORK=Executors.newSingleThreadExecutor();
     private LinearLayout conversation;
@@ -181,9 +182,9 @@ public final class MainActivity extends Activity {
         runTask(()->{
             String reply=LocalTools.route(text);
             if(reply==null){
-                checkBudget();
                 File model=modelFile();
                 if(!model.isFile()) throw new LocalProblem("Importa el modelo local en Opciones → Modelos antes de enviar.");
+                checkBudget(model);
                 List<LocalStore.Turn> recent=store.recent(2);
                 StringBuilder context=new StringBuilder("Responde en el idioma de la persona. Si no sabes algo, dilo. No inventes búsquedas ni acciones.\n");
                 for(LocalStore.Turn t:recent){
@@ -209,10 +210,13 @@ public final class MainActivity extends Activity {
         getSystemService(ActivityManager.class).getMemoryInfo(info);
         return info;
     }
-    private void checkBudget() throws LocalProblem {
+    private void checkBudget(File model) throws LocalProblem {
         ActivityManager.MemoryInfo m=memory();
-        if(m.lowMemory||m.availMem<900L*1024*1024)
-            throw new LocalProblem("No hay suficiente RAM libre para abrir el modelo. Cierra otras apps y vuelve a probar.");
+        long needed=LocalEngine.minimumFreeBytes(model.length(),m.threshold);
+        if(m.lowMemory||m.availMem<needed)
+            throw new LocalProblem("Para abrir el modelo hacen falta " + asMiB(needed) +
+                " MiB libres. Android informa " + (m.availMem/1048576) + " MiB.");
+
         PowerManager p=getSystemService(PowerManager.class);
         if(p.getCurrentThermalStatus()>=PowerManager.THERMAL_STATUS_SEVERE)
             throw new LocalProblem("El móvil está demasiado caliente. Espera a que se enfríe.");
@@ -222,6 +226,7 @@ public final class MainActivity extends Activity {
             throw new LocalProblem("Batería muy baja. Carga el móvil antes de iniciar el modelo.");
     }
 
+    private static long asMiB(long bytes) { return (bytes+1048575L)/1048576L; }
     private void options() {
         CharSequence[] actions={"Modelos", "Aplicaciones y herramientas", "Diagnóstico", "Exportar copia cifrada", "Restaurar copia cifrada"};
         new AlertDialog.Builder(this).setTitle("Luna").setItems(actions,(dlg,which)->{
@@ -237,7 +242,8 @@ public final class MainActivity extends Activity {
                 new AlertDialog.Builder(this).setTitle("Diagnóstico local")
                     .setMessage("Android "+Build.VERSION.RELEASE+" · "+String.join(", ",Build.SUPPORTED_ABIS)+"\nRAM física visible: "+
                         (m.totalMem/1048576)+" MiB\nRAM disponible: "+(m.availMem/1048576)+" MiB\nEstado térmico: "+temp+
-                        "\nModelo: "+(modelFile().isFile()?"importado":"sin importar")+"\nNo se han consultado servicios remotos.")
+                        "\nRAM libre mínima para Qwen: "+asMiB(LocalEngine.minimumFreeBytes(QWEN_WEIGHT_BYTES,m.threshold))+
+                        " MiB\nModelo: "+(modelFile().isFile()?"importado":"sin importar")+"\nNo se han consultado servicios remotos.")
                     .setPositiveButton("Cerrar",null).show();
             }
             if(which==3) askPassword(BACKUP);

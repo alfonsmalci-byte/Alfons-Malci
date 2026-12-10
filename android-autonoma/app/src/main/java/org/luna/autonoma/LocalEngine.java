@@ -115,12 +115,16 @@ public final class LocalEngine implements AutoCloseable {
         return file;
     }
 
+    static long minimumFreeBytes(long weightBytes, long systemThreshold) {
+        return Math.max(weightBytes + 450L * MIB, Math.max(systemThreshold + 350L * MIB, 768L * MIB));
+    }
+
     private int availableThreads(long weightBytes) throws IOException {
         ActivityManager manager = context.getSystemService(ActivityManager.class);
         if (manager == null) throw new IOException("Android no informó la memoria disponible.");
         ActivityManager.MemoryInfo info = new ActivityManager.MemoryInfo();
         manager.getMemoryInfo(info);
-        long minimum = Math.max(weightBytes + 450L * MIB, Math.max(info.threshold + 350L * MIB, 768L * MIB));
+        long minimum = minimumFreeBytes(weightBytes, info.threshold);
         if (info.lowMemory || info.availMem < minimum) {
             throw new IOException("RAM física disponible insuficiente. Cierra otras apps o usa un modelo más pequeño.");
         }
