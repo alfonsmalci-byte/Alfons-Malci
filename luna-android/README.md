@@ -21,8 +21,21 @@ El motor llama.cpp trabaja en un hilo de ejecución separado de la interfaz, map
 
 ## Compilación y actualizaciones
 
-En Linux, instala JDK 21, CMake, ZIP y Android SDK Platform 35, Build Tools 35.0.0 y NDK 28.2.13676358. Usa llama.cpp en el commit `bc091a4dc585af25c438c8473285a8cfec5c7695` (tag `b5124`).
+En Linux, instala JDK 21, CMake, ZIP y Android SDK Platform 35, Build Tools 36.0.0 y NDK 28.2.13676358. Usa llama.cpp en el commit `bc091a4dc585af25c438c8473285a8cfec5c7695` (tag `b5124`).
 
 Establece `ANDROID_SDK_ROOT`, `LLAMA_DIR`, `JAVA_HOME`, `LUNA_KEYSTORE` y `LUNA_PASS_FILE` y ejecuta `./build.sh`. El script compila JNI y Java, empaqueta, alinea, firma y verifica el APK. El resultado y su SHA-256 quedan en `build/`.
 
 Para publicar una actualización compatible, aumenta `android:versionCode` y conserva el identificador de paquete y el mismo keystore y alias `luna`. Guarda el PKCS#12 cifrado y su contraseña por separado bajo control del propietario. El repositorio excluye las claves de firma.
+
+### Prueba del motor en Linux
+
+Con un JDK completo, un compilador C++ y el GGUF oficial de 0.5B Q4_K_M:
+
+```bash
+cmake -S src/native -B build/native-host -DLLAMA_DIR="$LLAMA_DIR" \
+  -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DCMAKE_BUILD_TYPE=Release
+cmake --build build/native-host --target luna --parallel 3
+mkdir -p build/test-classes
+javac -encoding UTF-8 -d build/test-classes src/java/org/alfonsmalci/luna/Engine.java tests/EngineSmoke.java
+java -Djava.library.path=build/native-host -cp build/test-classes org.alfonsmalci.luna.EngineSmoke /ruta/al/modelo.gguf
+```

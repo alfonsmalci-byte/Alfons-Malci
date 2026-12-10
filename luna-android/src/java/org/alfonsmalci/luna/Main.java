@@ -48,7 +48,7 @@ public final class Main extends Activity {
     private TextToSpeech speaker;
     private boolean voiceReady, busy, inference, destroyed;
     private volatile boolean canceled;
-    private long chat;
+    private long chat, activeRequest;
     private int tab;
     private String draft = "", feedback = "", attachment = "";
     private android.graphics.Bitmap picture;
@@ -78,7 +78,7 @@ public final class Main extends Activity {
 
     @Override protected void onDestroy() {
         destroyed = true;
-        if (inference) Engine.cancel(true);
+        if (inference) Engine.cancel(activeRequest);
         worker.shutdownNow();
         if (speaker != null) speaker.shutdown();
         super.onDestroy();
@@ -331,6 +331,9 @@ public final class Main extends Activity {
         if (model == null) { choose("Preparar el modelo", "Descargar el modelo recomendado para este teléfono.", () -> download(Models.recommended(this))); return; }
         if (resourceProblem(model) != null) { showMessage(resourceProblem(model)); return; }
         if (picture != null) { showMessage("La imagen está disponible para vista previa. Quita la imagen para continuar con inferencia de texto."); return; }
+        try { activeRequest = Engine.start(); }
+        catch (LinkageError error) { showMessage("El motor no está disponible para la arquitectura del dispositivo."); return; }
+        long request = activeRequest;
         long id = ensureChat(prompt);
         String history = store.context(id);
         String document = attachment;
@@ -338,28 +341,32 @@ public final class Main extends Activity {
         draft = "";
         composer.setText("");
         attachment = "";
-        try { Engine.cancel(false); } catch (LinkageError error) { showMessage("El motor no está disponible para la arquitectura del dispositivo."); return; }
         canceled = false;
         inference = true;
         PowerManager power = getSystemService(PowerManager.class);
         int threads = power.isPowerSaveMode() ? 1 : Math.min(3, Runtime.getRuntime().availableProcessors());
         int tokens = power.isPowerSaveMode() ? 160 : 300;
         job("Generando en el teléfono…", () -> {
+            java.util.concurrent.atomic.AtomicBoolean overheated = new java.util.concurrent.atomic.AtomicBoolean();
             PowerManager.OnThermalStatusChangedListener thermal = status -> {
-                if (status >= PowerManager.THERMAL_STATUS_SEVERE) Engine.cancel(true);
+                if (status >= PowerManager.THERMAL_STATUS_SEVERE) {
+                    overheated.set(true);
+                    Engine.cancel(request);
+                }
             };
             power.addThermalStatusListener(thermal);
             try {
                 String input = document.isEmpty() ? prompt : prompt + "\n\nDocumento:\n" + document;
-                String answer = Engine.answer(model.getPath(), history, input, threads, tokens).strip();
+                String answer = Engine.answer(model.getPath(), history, input, threads, tokens, request).strip();
                 if (!answer.isEmpty()) store.message(id, "Luna", answer);
+                if (overheated.get()) return "Generación detenida por temperatura.";
                 if (canceled) return "Generación detenida.";
-                return answer.isEmpty() ? "El modelo no devolvió texto o se alcanzó el límite térmico." : "";
+                return answer.isEmpty() ? "El modelo no devolvió texto." : "";
             } finally { power.removeThermalStatusListener(thermal); }
         });
     }
 
-    private void stop() { canceled = true; Engine.cancel(true); inline("Deteniendo…"); }
+    private void stop() { canceled = true; Engine.cancel(activeRequest); inline("Deteniendo…"); }
 
     private void showHistory() {
         heading("Conversaciones");
