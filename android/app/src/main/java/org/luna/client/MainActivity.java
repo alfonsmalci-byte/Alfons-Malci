@@ -30,6 +30,21 @@ public class MainActivity extends Activity {
  private LunaDictation dictation;
  private TextView dictationStatus;
  private boolean visible;
+ private LinearLayout conversation;
+ private ScrollView conversationScroll;
+ private void bubble(String label, String message) {
+     TextView view = new TextView(this);
+     view.setText(label + "\n" + message);
+     view.setTextSize(16); view.setTextIsSelectable(true);
+     view.setPadding(20,16,20,16);
+     android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+     bg.setColor(label.equals("Tú") ? 0xff263c55 : 0xff243044); bg.setCornerRadius(20);
+     view.setBackground(bg); view.setTextColor(0xfff4f6fb);
+     LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1,-2); lp.setMargins(0,8,0,8);
+     conversation.addView(view,lp);
+     while(conversation.getChildCount()>100) conversation.removeViewAt(0);
+     conversationScroll.post(() -> conversationScroll.fullScroll(View.FOCUS_DOWN));
+ }
  private final Runnable voiceTimeout = () -> {
      if (!isDestroyed() && testingVoice && speech.active()) {
          stopSpeech();
@@ -38,30 +53,29 @@ public class MainActivity extends Activity {
  };
  @Override public void onCreate(Bundle state) {
  super.onCreate(state);
- LinearLayout root=new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL); root.setPadding(24,40,24,24);
- ScrollView scroll=new ScrollView(this); scroll.setFillViewport(true); scroll.addView(root); setContentView(scroll);
- TextView title=new TextView(this); title.setText("LUNA · Centro de control"); title.setTextSize(25); root.addView(title);
- endpoint=field(root,"API local o HTTPS","http://127.0.0.1:8765");
- token=field(root,"Token de acceso (no se guarda)",""); token.setSaveEnabled(false); token.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
- telegram=field(root,"Usuario de Telegram de Luna (opcional)","");
- prompt=field(root,"Escribe o comparte un mensaje",""); prompt.setMinLines(3);
+ LinearLayout root=new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL); root.setPadding(20,20,20,16); root.setBackgroundColor(0xff111827); setContentView(root);
+ TextView title=new TextView(this); title.setText("LUNA AI"); title.setTextSize(28); title.setTextColor(0xfff4f6fb); root.addView(title);
+ LinearLayout settings=new LinearLayout(this); settings.setOrientation(LinearLayout.VERTICAL);
+ button(root,"Conexión y ajustes",()->settings.setVisibility(settings.getVisibility()==View.VISIBLE?View.GONE:View.VISIBLE));
+ root.addView(settings);
+ endpoint=field(settings,"API local o HTTPS","http://127.0.0.1:8765");
+ token=field(settings,"Token privado",""); token.setSaveEnabled(false); token.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+ endpoint.setTextColor(0xfff4f6fb); token.setTextColor(0xfff4f6fb); endpoint.setHintTextColor(0xffb5c1d0); token.setHintTextColor(0xffb5c1d0);
+ check=button(settings,"Comprobar conexión",()->request(true));
+ button(settings,"Probar voz",()->speakLocally(VOICE_SAMPLE,true));
+ conversationScroll=new ScrollView(this); conversation=new LinearLayout(this); conversation.setOrientation(LinearLayout.VERTICAL); conversationScroll.addView(conversation);
+ root.addView(conversationScroll,new LinearLayout.LayoutParams(-1,0,1));
+ bubble("Luna","Escribe un mensaje para comenzar. Configura primero tu conexión privada.");
+ output=new TextView(this); output.setTextColor(0xffb5c1d0); output.setText("Conexión pendiente"); root.addView(output);
+ prompt=field(root,"Escribe a Luna…",""); prompt.setTextColor(0xfff4f6fb); prompt.setHintTextColor(0xffb5c1d0); prompt.setMaxLines(4);
  if(Intent.ACTION_SEND.equals(getIntent().getAction())) prompt.setText(getIntent().getStringExtra(Intent.EXTRA_TEXT));
- dictationStatus = new TextView(this);
- dictationStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
- dictation = new LunaDictation(this, dictationStatus::setText, this::insertDictation);
- button(root, "Dictar sin conexión", this::toggleDictation);
+ dictationStatus=new TextView(this); dictationStatus.setTextColor(0xffb5c1d0); dictationStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+ dictation=new LunaDictation(this,dictationStatus::setText,this::insertDictation);
+ LinearLayout actions=new LinearLayout(this); actions.setOrientation(LinearLayout.HORIZONTAL); root.addView(actions);
+ button(actions,"Dictar",this::toggleDictation); importText=button(actions,"Archivo",this::chooseTextDocument); send=button(actions,"Enviar",()->request(false));
  root.addView(dictationStatus);
- importText = button(root, "Añadir documento de texto", this::chooseTextDocument);
- send=button(root,"Enviar a Luna",()->request(false)); check=button(root,"Comprobar conexión",()->request(true));
- button(root,"Abrir Telegram",()->{String u=telegram.getText().toString().trim().replaceFirst("^@",""); if(!u.matches("[A-Za-z0-9_]{5,32}")){output.setText("Introduce el usuario del bot.");return;} try{startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse("https://t.me/"+u)));}catch(Exception e){output.setText("No hay aplicación disponible.");}});
- button(root,"Compartir mensaje con otra app",()->{Intent i=new Intent(Intent.ACTION_SEND);i.setType("text/plain");i.putExtra(Intent.EXTRA_TEXT,prompt.getText().toString());startActivity(Intent.createChooser(i,"Compartir con"));});
- listen=button(root,"Escuchar respuesta",() -> speakLocally(last, false));
- listen.setEnabled(false);
- button(root,"Probar voz",() -> speakLocally(VOICE_SAMPLE, true));
- voiceStatus = new TextView(this);
- voiceStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
- root.addView(voiceStatus);
- output=new TextView(this);output.setTextIsSelectable(true);output.setText("Sin conexión comprobada. Configura la API de Luna.");root.addView(output);
+ listen=button(root,"Escuchar respuesta",()->speakLocally(last,false)); listen.setEnabled(false);
+ voiceStatus=new TextView(this); voiceStatus.setTextColor(0xffb5c1d0); voiceStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE); root.addView(voiceStatus);
  tts = new TextToSpeech(this, status -> voiceUi.post(() -> {
      if (isDestroyed()) return;
      ttsReady = status == TextToSpeech.SUCCESS &&
@@ -120,6 +134,7 @@ public class MainActivity extends Activity {
              voiceStatus.setText("Lectura detenida.");
          }
      }
+     if (!health) bubble("Tú", message);
      output.setText("Conectando…");
      new Thread(() -> {
          String result;
@@ -187,6 +202,7 @@ public class MainActivity extends Activity {
              output.setText(display);
              if (!health) {
                  last = spokenReply;
+                 if (!spokenReply.isEmpty()) { bubble("Luna", spokenReply); if (prompt.getText().toString().trim().equals(message)) prompt.setText(""); }
                  listen.setEnabled(!last.isEmpty());
              }
              send.setEnabled(true);
