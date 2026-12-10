@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.regex.Pattern;
+import java.util.regex.Matcher;
 
 /** Offline prompt assembly only: no files, network or tool execution. */
 public final class LunaContext {
@@ -18,6 +19,8 @@ public final class LunaContext {
     private static final int MAX_REPLY_KEY_INPUT = 24 * 1024;
     private static final Pattern MARKS = Pattern.compile("\\p{M}+");
     private static final Pattern NON_WORD = Pattern.compile("[^\\p{L}\\p{N}]+");
+    private static final Pattern INTRODUCED_NAME=Pattern.compile(
+        "(?iu)^\\s*(?:(?:te lo (?:he )?dicho|ya te (?:lo )?dije)[,.:\\s]+)?me llamo\\s+([\\p{L}][\\p{L}\\p{M}'’-]{0,20}(?:[ ]+[\\p{L}][\\p{L}\\p{M}'’-]{0,20}){0,2})[.!]?\\s*$");
     private static final String NAME = "Soy Luna, tu asistente de IA local en Android.";
     private static final String RULES =
         "Eres Luna, un asistente en el móvil Android. Responde a la solicitud actual " +
@@ -27,7 +30,9 @@ public final class LunaContext {
         "quien eres", "y tu quien eres", "tu quien eres", "como te llamas", "y como te llamas",
         "cual es tu nombre", "dime tu nombre", "cual es tu identidad", "que eres",
         "quien es luna", "eres luna", "eres chatgpt", "tu eres chatgpt", "eres gpt",
-        "quien eres de verdad", "dime quien eres", "quien sos", "como te dicen"
+        "quien eres de verdad", "dime quien eres", "quien sos", "como te dicen",
+        "a ti como te llaman", "como te llaman", "como te llaman a ti", "tu como te llamas",
+        "sabes que te llamas luna"
     );
     private static final Set<String> EN = set(
         "who are you", "what is your name", "what s your name", "are you luna", "are you chatgpt"
@@ -46,9 +51,35 @@ public final class LunaContext {
     public static String direct(String user) {
         if (user == null || user.length() > 200) return null;
         String intent = key(user);
-        if (ES.contains(intent)) return NAME;
+        if (ES.contains(intent)
+                || intent.matches("^no [\\p{L}]{1,24} soy yo tu como te llamas$")
+                || intent.matches("^[\\p{L}]{1,24} y a ti como te llaman$")) return NAME;
+        if (intent.equals("de donde eres") || intent.equals("de donde eres tu")
+                || intent.matches("^te (?:y|he) preguntado de donde eres tu$"))
+            return "Soy Luna, una IA que funciona en tu móvil. No tengo un lugar de origen como una persona.";
         if (EN.contains(intent)) return "I’m Luna, your local AI assistant on Android.";
         if (SQ.contains(intent)) return "Jam Luna, asistentja jote me inteligjencë artificiale në Android.";
+        return null;
+    }
+
+    /** Only explicit first-person self-introductions are treated as durable personal data. */
+    static String introducedName(String input) {
+        if(input==null||input.length()>100)return null;
+        Matcher match=INTRODUCED_NAME.matcher(Normalizer.normalize(input,Normalizer.Form.NFC));
+        if(!match.matches())return null;
+        String name=match.group(1).replaceAll("[ ]+"," ").trim();
+        if(name.length()>46||key(name).equals("luna"))return null;
+        return name;
+    }
+
+    static String profileReply(String user,String known,String introduced) {
+        if(introduced!=null)return "Entendido, "+introduced+". Tú eres "+introduced+" y yo soy Luna.";
+        if(user==null||user.length()>120)return null;
+        String intent=key(user);
+        if(intent.equals("como me llamo")||intent.equals("cual es mi nombre")||
+                intent.equals("como me llaman")||intent.equals("sabes como me llamo"))
+            return known==null?"Todavía no me has dicho tu nombre. Puedes escribir «Me llamo …».":"Me dijiste que te llamas "+known+". Yo soy Luna.";
+        if(known!=null && intent.equals("yo soy "+key(known)))return "Sí. Tú eres "+known+" y yo soy Luna.";
         return null;
     }
 

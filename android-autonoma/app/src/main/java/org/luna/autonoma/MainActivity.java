@@ -198,7 +198,8 @@ public final class MainActivity extends Activity {
         if(text.isEmpty()) return;
         dictation.stop();
         status.setText("Procesando en el móvil…");
-        final boolean allowExternal=FREE_ACCOUNT_POLICY_VERIFIED&&!draftHasAttachment&&pref().getBoolean(FREE_OPT_IN,false)
+        final boolean containsAttachment=draftHasAttachment;
+        final boolean allowExternal=FREE_ACCOUNT_POLICY_VERIFIED&&!containsAttachment&&pref().getBoolean(FREE_OPT_IN,false)
             && vault.has("openrouter");
         runTask(()->{
             File model=modelFile();
@@ -213,8 +214,24 @@ public final class MainActivity extends Activity {
                 if(secret==null)throw new LocalProblem("Conecta una clave de OpenRouter en Aplicaciones y herramientas.");
                 return HybridProviders.respond(HybridProviders.OPENROUTER_FREE,secret,input,FREE_ACCOUNT_POLICY_VERIFIED);
             }:null;
+            android.content.SharedPreferences profile=getSharedPreferences("luna_profile_v1",MODE_PRIVATE);
+            String known=profile.getString("display_name",null);
+            String introduced=draftNameCandidate(text,containsAttachment);
+            if(known==null&&introduced==null){
+                // Recover a name from explicitly authored statements, never from model replies.
+                for(LocalStore.Turn old:store.recent(40)){
+                    String prior=LunaContext.introducedName(old.prompt);
+                    if(prior!=null)known=prior;
+                }
+            }
+            if(introduced!=null)known=introduced;
+            if(known!=null&&!known.equals(profile.getString("display_name",null)))
+                if(!profile.edit().putString("display_name",known).commit())
+                    throw new LocalProblem("No se pudo guardar tu nombre en este móvil.");
+            String simple=LunaContext.profileReply(text,known,introduced);
             LunaBrain.Result answer;
-            try{answer=LunaBrain.answer(text,recent,local,external);}
+            try{answer=simple!=null?new LunaBrain.Result(simple,LunaBrain.Route.IDENTITY):
+                    LunaBrain.answer(text,recent,local,external);}
             catch(IOException issue){throw new LocalProblem(issue.getMessage()==null?"No se pudo responder. Conservé el borrador.":issue.getMessage());}
             store.add(text,answer.text);
             runOnUiThread(()->{
@@ -230,6 +247,9 @@ public final class MainActivity extends Activity {
             };
             loadHistory(route+" · guardado en este móvil");
         });
+    }
+    private static String draftNameCandidate(String text,boolean attachment){
+        return attachment?null:LunaContext.introducedName(text);
     }
     private static String tail(String s,int limit) {
         int count=s.codePointCount(0,s.length());
