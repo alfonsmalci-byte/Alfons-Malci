@@ -2,6 +2,7 @@ import io
 import os
 import tempfile
 import unittest
+from datetime import datetime, timezone
 import zipfile
 from pathlib import Path
 from unittest.mock import patch
@@ -537,6 +538,34 @@ class MemoriaYPropietarioTests(unittest.TestCase):
 
 
 class TelegramTests(unittest.TestCase):
+    def test_fecha_y_hora_se_resuelven_localmente_en_telegram(self):
+        app = _aplicacion_falsa(object())
+        instante = datetime(2026, 12, 10, 23, 58, tzinfo=timezone.utc)
+
+        from cerebro_local_luna import responder_local
+
+        with patch("telegram_luna.responder_local", side_effect=lambda texto: responder_local(texto, instante)), patch(
+            "telegram_luna.buscar_contexto", side_effect=AssertionError("No se debe usar la web")
+        ):
+            app.manejar({
+                "chat": {"id": 1, "type": "private"}, "text": "Hola, ¿qué día es hoy?"
+            })
+            app.manejar({
+                "chat": {"id": 1, "type": "private"}, "text": "¿Qué hora es ahora, por favor?"
+            })
+
+        self.assertEqual(app.telegram.enviados[-2:], [
+            (1, "Hoy es jueves 10 de diciembre de 2026."),
+            (1, "Son las 23:58 (hora local del dispositivo)."),
+        ])
+
+    def test_hora_de_otro_lugar_no_se_confunde_con_hora_local(self):
+        from cerebro_local_luna import responder_local
+
+        self.assertIsNone(responder_local("¿Qué hora es ahora en Tokio?"))
+        self.assertIsNone(responder_local("¿Qué fecha es hoy en Nueva York?"))
+
+
     def test_busqueda_concreta_sin_precio_no_llama_modelo(self):
         class MotorFalso:
             def responder(self, _mensajes):

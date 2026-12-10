@@ -32,6 +32,7 @@ def _crear_raiz(ruta: Path, version="4.0.0"):
             "def transcribir_audio():\n    pass\n"
             "AYUDA = '/automejora'\n"
         ),
+        "cerebro_local_luna.py": "def responder_local(*_a, **_k):\n    return None\n",
         "sabiduria_luna.py": f'NUCLEO_VERSION = "{version}"\n',
         "gestor_keys_luna.py": "ACTIVO = True\n",
         "automejora_luna.py": (

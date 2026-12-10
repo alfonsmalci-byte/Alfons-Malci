@@ -38,6 +38,7 @@ DEFAULT_REPO = "alfonsmalci-byte/Alfons-Malci"
 CRITICAL_CODE = (
     "luna.py",
     "telegram_luna.py",
+    "cerebro_local_luna.py",
     "sabiduria_luna.py",
     "gestor_keys_luna.py",
     "automejora_luna.py",
@@ -82,6 +83,7 @@ UPDATE_FILES = (
     "RESUMEN_ARCHIVOS_LUNA.md",
     "luna.py",
     "telegram_luna.py",
+    "cerebro_local_luna.py",
     "sabiduria_luna.py",
     "gestor_keys_luna.py",
     "automejora_luna.py",

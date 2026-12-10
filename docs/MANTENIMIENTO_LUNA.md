@@ -108,3 +108,7 @@ Las pruebas ejercitan la previa con archivos sintéticos y un supervisor simulad
 ### Ensayo de reversión del puente
 
 Se ensayaron la instalación de solo salud y su reversión con archivos temporales, runit simulado y respuestas HTTP simuladas. Si el canario falla, se comprueba la recuperación del código, sus permisos, la configuración y los estados de Telegram y del actualizador. Los archivos de propietario, historial y cursor conservan sus bytes. El respaldo de estado se guarda en un directorio privado y rechaza archivos no regulares. También se comprobó la huella y compilación en memoria del archivo público de Luna 8 en `f9d10c683d74`. Esto no verifica la instalación ni la reversión en el teléfono real.
+
+### Respuestas locales de fecha y hora en Telegram
+
+La rama de trabajo conecta a Telegram el módulo determinista de fecha y hora que ya existía. Para una pregunta directa de fecha u hora local en español, Luna usa su reloj local antes de evaluar búsquedas o modelos. Las peticiones sobre otros lugares y los adjuntos conservan su ruta habitual. Las pruebas fijan el reloj, verifican la respuesta y bloquean una llamada accidental a búsqueda o modelo. El cambio no habilita el chat del puente Android, no requiere claves y no se ha desplegado en Telegram.

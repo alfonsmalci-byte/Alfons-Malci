@@ -44,6 +44,7 @@ from luna import (
     search_web,
     tavily_search,
 )
+from cerebro_local_luna import responder_local
 from viajes_luna import comprobar_serpapi, es_consulta_vuelo, responder_consulta_vuelo
 from poliglota_luna import (
     EXTENSIONES_TEXTO_CODIGO,
@@ -1848,6 +1849,12 @@ class Aplicacion:
         if len(texto_comando) > MAX_USER_CHARS:
             enviar(chat_id, f"El mensaje es demasiado largo. Máximo: {MAX_USER_CHARS} caracteres.")
             return
+
+        if not tiene_adjunto and texto_comando:
+            respuesta_local = responder_local(texto_comando)
+            if respuesta_local is not None:
+                enviar(chat_id, self._recordar(chat_id, texto_comando, respuesta_local))
+                return
 
         escribiendo(chat_id)
         try:
