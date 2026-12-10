@@ -38,7 +38,8 @@ import java.util.concurrent.Executors;
 public final class MainActivity extends Activity {
     private static final int BG=0xff111815, CARD=0xff212c27, USER=0xff26493a, WHITE=0xffedf5f0, DIM=0xffaac2b5, ACCENT=0xffa4efcf;
     private static final int MODEL=10, TXT=11, BACKUP=12, RESTORE=13, MIC=14, PDF=15, IMAGE=16, CAMERA=17;
-    private static final long MODEL_LIMIT=750L*1024*1024;
+    private static final String MODEL_FILENAME="Qwen2_0.5B_Instruct.litertlm";
+    private static final String MODEL_DOWNLOAD="https://huggingface.co/litert-community/Qwen2-0.5B-Instruct/resolve/6412f2b6afabca3cc299dcac80740dc856ef298d/" + MODEL_FILENAME;
     private static final long QWEN_WEIGHT_BYTES=647377840L;
     private static final byte[] MODEL_HASH=hex("0f01cc004b8eb62b92ba6be85ed05a248ba0d2f78af94c4949b313eccfb4c157");
     private static final ExecutorService WORK=Executors.newSingleThreadExecutor();
@@ -46,7 +47,7 @@ public final class MainActivity extends Activity {
     private ScrollView scroll;
     private TextView status;
     private EditText prompt;
-    private Button send, menu, dictationButton;
+    private Button send, menu, dictationButton, modelSetup;
     private LocalStore store;
     private LocalEngine engine;
     private LunaDictation dictation;
@@ -78,6 +79,9 @@ public final class MainActivity extends Activity {
         status=label("Privada · Android · Sin conexión",13,DIM);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         root.addView(status);
+        modelSetup=button("Preparar el modelo (647 MB)",this::showModelSetup);
+        modelSetup.setVisibility(modelFile().isFile()?View.GONE:View.VISIBLE);
+        root.addView(modelSetup);
         scroll=new ScrollView(this);
         conversation=column();
         scroll.addView(conversation);
@@ -157,7 +161,7 @@ public final class MainActivity extends Activity {
     private void runTask(Job work) {
         if(busy) return;
         busy=true;
-        send.setEnabled(false); menu.setEnabled(false); dictationButton.setEnabled(false);
+        send.setEnabled(false); menu.setEnabled(false); dictationButton.setEnabled(false); modelSetup.setEnabled(false);
         WORK.execute(()->{
             try { work.run(); }
             catch(Exception|LinkageError failure) {
@@ -165,7 +169,7 @@ public final class MainActivity extends Activity {
                     "No se completó la operación. Revisa el archivo, el modelo o los recursos del teléfono.";
                 runOnUiThread(()->{if(!isDestroyed()){status.setText(safe);}});
             } finally {runOnUiThread(()->{
-                if(!isDestroyed()){busy=false; send.setEnabled(true); menu.setEnabled(true); dictationButton.setEnabled(true);}
+                if(!isDestroyed()){busy=false; send.setEnabled(true); menu.setEnabled(true); dictationButton.setEnabled(true); modelSetup.setEnabled(true);}
             });}
         });
     }
@@ -183,7 +187,7 @@ public final class MainActivity extends Activity {
             String reply=LocalTools.route(text);
             if(reply==null){
                 File model=modelFile();
-                if(!model.isFile()) throw new LocalProblem("Importa el modelo local en Opciones → Modelos antes de enviar.");
+                if(!model.isFile()) throw new LocalProblem("Pulsa «Preparar el modelo» para descargarlo e importar el archivo.");
                 checkBudget(model);
                 List<LocalStore.Turn> recent=store.recent(2);
                 StringBuilder context=new StringBuilder("Responde en el idioma de la persona. Si no sabes algo, dilo. No inventes búsquedas ni acciones.\n");
@@ -230,9 +234,7 @@ public final class MainActivity extends Activity {
     private void options() {
         CharSequence[] actions={"Modelos", "Aplicaciones y herramientas", "Diagnóstico", "Exportar copia cifrada", "Restaurar copia cifrada"};
         new AlertDialog.Builder(this).setTitle("Luna").setItems(actions,(dlg,which)->{
-            if(which==0) new AlertDialog.Builder(this).setTitle("Modelo local")
-                .setMessage(modelFile().isFile()?"Qwen2 0.5B Instruct verificado e instalado.":"Importa Qwen2_0.5B_Instruct.litertlm (647 MB, versión LiteRT Community). La app comprueba su huella; no descarga modelos sin tu intervención.")
-                .setNeutralButton("Cerrar",null).setPositiveButton("Elegir archivo",(d,w)->pick(MODEL,"*/*",false)).show();
+            if(which==0) showModelSetup();
             if(which==1) new AlertDialog.Builder(this).setTitle("Aplicaciones y herramientas")
                 .setMessage(LocalTools.summary()+"\n\nNo hay servicios externos conectados ni permisos de red en esta versión.")
                 .setPositiveButton("Cerrar",null).show();
@@ -249,6 +251,30 @@ public final class MainActivity extends Activity {
             if(which==3) askPassword(BACKUP);
             if(which==4) askPassword(RESTORE);
         }).show();
+    }
+
+    private void showModelSetup() {
+        if(busy) return;
+        boolean installed=modelFile().isFile();
+        AlertDialog.Builder dialog=new AlertDialog.Builder(this).setTitle("Modelo local")
+            .setMessage(installed ? "Qwen2 0.5B está importado. Puedes chatear sin Internet." :
+                "1. Descarga una sola vez (647 MB; mejor por Wi-Fi).\n" +
+                "2. Vuelve a Luna, pulsa Importar y elige en Descargas:\n" + MODEL_FILENAME +
+                "\n\nLos archivos GGUF no son compatibles. No hay que reinstalar la app.")
+            .setNeutralButton("Cerrar",null)
+            .setPositiveButton("Importar",(d,w)->pick(MODEL,"*/*",false));
+        if(!installed)dialog.setNegativeButton("Descargar",(d,w)->openModelDownload());
+        dialog.show();
+    }
+
+    private void openModelDownload() {
+        // User-tapped external download only; Luna never obtains network permission.
+        Intent open=new Intent(Intent.ACTION_VIEW,Uri.parse(MODEL_DOWNLOAD)).addCategory(Intent.CATEGORY_BROWSABLE);
+        try {
+            startActivity(open);
+        } catch(android.content.ActivityNotFoundException | SecurityException e) {
+            status.setText("Android no encontró una aplicación para abrir la descarga.");
+        }
     }
 
     private void pick(int request,String type,boolean create) {
@@ -366,27 +392,39 @@ public final class MainActivity extends Activity {
     }
 
     private void importModel(Uri uri)throws Exception {
-        if(getFilesDir().getUsableSpace()<MODEL_LIMIT+128L*1024*1024)
+        if(getFilesDir().getUsableSpace()<QWEN_WEIGHT_BYTES+128L*1024*1024)
             throw new LocalProblem("No hay espacio suficiente para copiar el modelo sin tocar el anterior.");
         File candidate=File.createTempFile("luna-model-",".partial",getFilesDir());
         try {
             MessageDigest digest=MessageDigest.getInstance("SHA-256");
             long count=0;
-            try(InputStream in=getContentResolver().openInputStream(uri);
+            InputStream selected=getContentResolver().openInputStream(uri);
+            if(selected==null) throw new LocalProblem("No se pudo abrir el archivo de Descargas.");
+            try(BufferedInputStream in=new BufferedInputStream(selected);
                 FileOutputStream out=new FileOutputStream(candidate)){
-                if(in==null)throw new IOException();
+                in.mark(4);
+                byte[] header=in.readNBytes(4);
+                if(Arrays.equals(header,new byte[]{'G','G','U','F'}))
+                    throw new LocalProblem("Este archivo es GGUF y no es compatible. Elige " + MODEL_FILENAME + ".");
+                in.reset();
                 byte[] buffer=new byte[128*1024]; int n;
                 while((n=in.read(buffer))!=-1) {
+                    if(Thread.currentThread().isInterrupted()) throw new InterruptedIOException();
                     count+=n;
-                    if(count>MODEL_LIMIT)throw new LocalProblem("El modelo supera el tamaño admitido.");
+                    if(count>QWEN_WEIGHT_BYTES)throw new LocalProblem("Este archivo no coincide con " + MODEL_FILENAME + ".");
                     digest.update(buffer,0,n); out.write(buffer,0,n);
                 }
+                if(count<QWEN_WEIGHT_BYTES)
+                    throw new LocalProblem("La descarga no está completa o elegiste otro archivo. Busca " + MODEL_FILENAME + ".");
+                if(!MessageDigest.isEqual(digest.digest(),MODEL_HASH))
+                    throw new LocalProblem("El archivo no coincide con el modelo oficial. Conservé el modelo anterior.");
                 out.getFD().sync();
             }
-            if(!MessageDigest.isEqual(digest.digest(),MODEL_HASH))
-                throw new LocalProblem("El archivo no coincide con la versión verificada de Qwen2 0.5B. Conservé el modelo previo.");
             Files.move(candidate.toPath(),modelFile().toPath(),StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);
-            runOnUiThread(()->{if(!isDestroyed())status.setText("Modelo verificado y guardado. Ya puedes iniciar una conversación.");});
+            runOnUiThread(()->{if(!isDestroyed()){
+                modelSetup.setVisibility(View.GONE);
+                status.setText("Modelo verificado y guardado. Ya puedes iniciar una conversación.");
+            }});
         } finally { Files.deleteIfExists(candidate.toPath()); }
     }
     private static byte[] hex(String s){
