@@ -52,6 +52,7 @@ jobs:
               compute = oci.core.ComputeClient(config)
               network = oci.core.VirtualNetworkClient(config)
               storage = oci.core.BlockstorageClient(config)
+              errors = Counter()
               regions = identity.list_region_subscriptions(tenancy).data
               print("REGION PRINCIPAL OK", any(x.is_home_region and x.region_name == config["region"] for x in regions))
               for v in oci.pagination.list_call_get_all_results(network.list_vcns, tenancy).data:
@@ -62,7 +63,7 @@ jobs:
                           internet = any(rule.destination == "0.0.0.0/0" and "internetgateway" in rule.network_entity_id for rule in rt.route_rules)
                           print("RED CANDIDATA", "LUNA" if "luna" in (v.display_name or "").lower() else "OTRA", sub.lifecycle_state, "PUBLICA", not sub.prohibit_public_ip_on_vnic, "RUTA INTERNET", internet)
                       except oci.exceptions.ServiceError as e:
-                          print("RUTA ERROR", e.status)
+                          errors[("RUTAS", e.status)] += 1
               limits = oci.limits.LimitsClient(config)
               for ad in domains:
                   for name in ("standard-a1-core-count", "standard-a1-memory-count"):
@@ -70,8 +71,7 @@ jobs:
                           av = limits.get_resource_availability("compute", name, tenancy, availability_domain=ad.name).data
                           print("CUOTA", name, av.available)
                       except oci.exceptions.ServiceError as e:
-                          print("CUOTA ERROR", e.status)
-              errors = Counter()
+                          errors[("CUOTAS", e.status)] += 1
               counts = {}
 
               def contar(nombre, fn, **kwargs):

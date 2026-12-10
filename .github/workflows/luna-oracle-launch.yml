@@ -1,8 +1,11 @@
 name: Luna recovery launch
 on:
-  push:
-    branches: [main]
-    paths: ['.github/workflows/luna-oracle-launch.yml']
+  workflow_dispatch:
+    inputs:
+      launch:
+        description: Solicitar un arranque con el volumen candidato tras comprobar permisos y gratuidad
+        type: boolean
+        default: false
 permissions: {}
 concurrency: luna-recovery-launch
 jobs:
@@ -14,6 +17,7 @@ jobs:
       - env:
           OCI_CONFIG: ${{ secrets.OCI_CONFIG }}
           OCI_PRIVATE_KEY: ${{ secrets.OCI_PRIVATE_KEY }}
+          LUNA_LAUNCH: ${{ inputs.launch }}
         run: |
           python - <<'PY'
           import os, configparser, oci, sys
@@ -58,6 +62,9 @@ jobs:
               require(len(subs)==1,"unique Luna subnet")
               m=oci.core.models
               details=m.LaunchInstanceDetails(compartment_id=t,availability_domain=d.availability_domain,display_name="luna-recovery",shape=shape,shape_config=m.LaunchInstanceShapeConfigDetails(ocpus=2,memory_in_gbs=12),source_details=m.InstanceSourceViaBootVolumeDetails(boot_volume_id=d.id),create_vnic_details=m.CreateVnicDetails(subnet_id=subs[0].id,assign_public_ip=True),is_pv_encryption_in_transit_enabled=True)
+              if os.environ.get("LUNA_LAUNCH") != "true":
+                  print("PREVIA COMPLETA: 2 OCPU, 12 GB de RAM; sin solicitud de arranque")
+                  sys.exit(0)
               print("SUBMIT LAUNCH")
               result=co.launch_instance(details,opc_retry_token="luna-recovery-20261210-v1",retry_strategy=oci.retry.NoneRetryStrategy()).data
               print("LAUNCH ACCEPTED",result.lifecycle_state)

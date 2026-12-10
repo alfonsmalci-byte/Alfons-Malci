@@ -1,7 +1,12 @@
 name: Luna offline tests
 on:
   push:
-    branches: [luna-auditoria-20261209]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+concurrency:
+  group: luna-offline-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
@@ -12,5 +17,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Syntax and offline tests
         run: |
+          bash -n desplegar_luna_oracle.sh
+          bash -n instalar_servicio_termux.sh
           python -m compileall -q .
           python -m unittest discover -v

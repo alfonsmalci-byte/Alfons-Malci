@@ -38,6 +38,7 @@ from luna import (
     PATRON_HORA,
     PATRON_PRECIO,
     analizar_intencion_busqueda,
+    _terminos_relevantes,
     brave_search,
     evaluar_resultados_para_consulta,
     search_web,
@@ -65,6 +66,8 @@ SEARCH_STATS_FILE = ROOT / "estado_busquedas.json"
 MAX_USER_CHARS = 6_000
 MAX_HISTORY_MESSAGES = 16
 MAX_HISTORY_CHARS = 24_000
+MAX_CHAT_MEMORY_BYTES = 8 * 1024 * 1024
+PROVIDER_RATE_LIMIT_COOLDOWN = 60
 TELEGRAM_TEXT_LIMIT = 3_900
 MAX_DOWNLOAD_BYTES = 12 * 1024 * 1024
 MAX_DOCUMENT_CHARS = 45_000
@@ -553,7 +556,8 @@ class MotorIA:
         self.solicitante_multipart = solicitante_multipart
         orden_texto = entorno.get("LUNA_PROVIDERS", ",".join(ORDEN_POR_DEFECTO))
         solicitados = [item.strip().lower() for item in orden_texto.split(",") if item.strip()]
-        self.orden = [nombre for nombre in solicitados if nombre in PROVEEDORES]
+        self.orden = list(dict.fromkeys(nombre for nombre in solicitados if nombre in PROVEEDORES))
+        self._pausa_proveedor: dict[str, float] = {}
         self._modelos_cache: dict[str, tuple[float, list[str]]] = {}
         self.ultimo_proveedor = "ninguno"
         self.ultimo_modelo = "ninguno"
@@ -658,6 +662,9 @@ class MotorIA:
     ) -> tuple[str, str, str]:
         errores: list[str] = []
         for nombre in self.rendimiento.ordenar(self.orden):
+            if self._pausa_proveedor.get(nombre, 0) > time.monotonic():
+                errores.append(f"{nombre}: cuota temporalmente agotada")
+                continue
             if proveedores_permitidos is not None and nombre not in proveedores_permitidos:
                 continue
             proveedor = PROVEEDORES[nombre]
@@ -683,6 +690,8 @@ class MotorIA:
                         f"HTTP {error.status}",
                     )
                     errores.append(f"{nombre}/{modelo}: HTTP {error.status}")
+                    if error.status == 429:
+                        self._pausa_proveedor[nombre] = time.monotonic() + PROVIDER_RATE_LIMIT_COOLDOWN
                     if error.status in (401, 402, 403, 429):
                         break
                 except LunaError as error:
@@ -922,7 +931,7 @@ class MemoriaChat:
 
     def _cargar(self) -> None:
         try:
-            if self.ruta.stat().st_size > 1_000_000:
+            if self.ruta.stat().st_size > MAX_CHAT_MEMORY_BYTES:
                 raise LunaError("La memoria de Telegram supera el límite de lectura")
             datos = json.loads(self.ruta.read_text(encoding="utf-8"))
         except FileNotFoundError:
@@ -935,7 +944,7 @@ class MemoriaChat:
             raise LunaError("Formato de memoria de Telegram inválido; se conservó el archivo")
         self.datos = datos
 
-    def obtener(self, chat_id: int) -> list[dict[str, str]]:
+    def obtener(self, chat_id: int, consulta: str = "") -> list[dict[str, str]]:
         mensajes = [
             {"role": mensaje["role"], "content": mensaje["content"]}
             for mensaje in self.datos.get(str(chat_id), [])
@@ -943,7 +952,34 @@ class MemoriaChat:
             and mensaje.get("role") in ("user", "assistant")
             and isinstance(mensaje.get("content"), str)
         ]
-        return self._limitar(mensajes)
+        recientes = self._limitar(mensajes)
+        terminos = _terminos_relevantes(consulta)
+        if not recientes or not terminos:
+            return recientes
+
+        # Reserva hasta dos turnos antiguos y deja los últimos seis para continuidad.
+        recientes = self._limitar(recientes[-(MAX_HISTORY_MESSAGES - 4):])
+        antiguos = mensajes[: -len(recientes)] if recientes else mensajes
+        candidatos = []
+        for indice, (usuario, asistente) in enumerate(zip(antiguos, antiguos[1:])):
+            if (usuario["role"], asistente["role"]) != ("user", "assistant"):
+                continue
+            coincidencias = len(terminos & _terminos_relevantes(usuario["content"]))
+            if coincidencias:
+                candidatos.append((coincidencias, indice))
+        espacio = MAX_HISTORY_CHARS - sum(len(mensaje["content"]) for mensaje in recientes)
+        elegidos = []
+        for _, indice in sorted(candidatos, reverse=True):
+            turno = antiguos[indice:indice + 2]
+            tamano = sum(len(mensaje["content"]) for mensaje in turno)
+            if tamano <= espacio:
+                elegidos.append(indice)
+                espacio -= tamano
+                if len(elegidos) == 2:
+                    break
+        if not elegidos:
+            return self._limitar(mensajes)
+        return [mensaje for i in sorted(elegidos) for mensaje in antiguos[i:i + 2]] + recientes
 
     @staticmethod
     def _limitar(mensajes: list[dict[str, str]]) -> list[dict[str, str]]:
@@ -956,25 +992,26 @@ class MemoriaChat:
         return mensajes
 
     def agregar(self, chat_id: int, usuario: str, asistente: str) -> None:
-        mensajes = self.obtener(chat_id)
-        mensajes.extend([
+        mensajes = self.datos.get(str(chat_id), []) + [
             {"role": "user", "content": usuario[:MAX_USER_CHARS]},
             {"role": "assistant", "content": asistente[:MAX_HISTORY_CHARS - MAX_USER_CHARS]},
-        ])
-        self._guardar({**self.datos, str(chat_id): self._limitar(mensajes)})
+        ]
+        self._guardar({**self.datos, str(chat_id): mensajes})
 
     def borrar(self, chat_id: int) -> None:
         self._guardar({chat: mensajes for chat, mensajes in self.datos.items() if chat != str(chat_id)})
 
     def _guardar(self, datos: dict) -> None:
         contenido = json.dumps(datos, ensure_ascii=False, indent=2)
-        if len(contenido.encode("utf-8")) > 1_000_000:
+        if len(contenido.encode("utf-8")) > MAX_CHAT_MEMORY_BYTES:
             raise LunaError("La memoria de Telegram está llena; se conservó el archivo anterior")
         descriptor, nombre = tempfile.mkstemp(prefix=".memoria_telegram.", suffix=".tmp", dir=self.ruta.parent)
         temporal = Path(nombre)
         try:
             with os.fdopen(descriptor, "w", encoding="utf-8") as salida:
                 salida.write(contenido)
+                salida.flush()
+                os.fsync(salida.fileno())
             os.replace(temporal, self.ruta)
         except OSError:
             raise LunaError("No se pudo guardar la memoria de Telegram") from None
@@ -1705,6 +1742,13 @@ class Aplicacion:
             resumen += "\n⚠️ Quedó algún problema pendiente; no se aplicó una reparación insegura."
         return resumen
 
+    def _recordar(self, chat_id: int, usuario: str, respuesta: str) -> str:
+        try:
+            self.memoria_chat.agregar(chat_id, usuario, respuesta)
+        except LunaError:
+            return respuesta + "\n\n⚠️ Esta respuesta no se guardó en el historial."
+        return respuesta
+
     def manejar(self, mensaje: dict) -> None:
         chat = mensaje.get("chat") or {}
         chat_id = chat.get("id")
@@ -1800,11 +1844,7 @@ class Aplicacion:
                     consulta_previa,
                     getattr(self.motor, "entorno", dict(os.environ)),
                 )
-                self.memoria_chat.agregar(
-                    chat_id,
-                    entrada.texto_memoria,
-                    respuesta_vuelo,
-                )
+                respuesta_vuelo = self._recordar(chat_id, entrada.texto_memoria, respuesta_vuelo)
                 self.telegram.enviar(chat_id, respuesta_vuelo)
                 print("✅ Consulta de vuelo procesada por el motor estructurado")
                 return
@@ -1829,11 +1869,7 @@ class Aplicacion:
                     consulta,
                     resultados_web,
                 )
-                self.memoria_chat.agregar(
-                    chat_id,
-                    entrada.texto_memoria,
-                    respuesta_sin_datos,
-                )
+                respuesta_sin_datos = self._recordar(chat_id, entrada.texto_memoria, respuesta_sin_datos)
                 self.telegram.enviar(chat_id, respuesta_sin_datos)
                 print("⚠️ Búsqueda ejecutada sin evidencia concreta; no se llamó al modelo")
                 return
@@ -1859,7 +1895,7 @@ class Aplicacion:
         else:
             prompt += " No afirmes que consultaste Internet porque no hay evidencia web."
         mensajes = [{"role": "system", "content": prompt}]
-        mensajes.extend(self.memoria_chat.obtener(chat_id))
+        mensajes.extend(self.memoria_chat.obtener(chat_id, entrada.texto_memoria))
         mensajes.append({"role": "user", "content": pregunta})
 
         try:
@@ -1891,7 +1927,7 @@ class Aplicacion:
             if fuentes:
                 respuesta += "\n\nFuentes consultadas:\n" + fuentes
 
-        self.memoria_chat.agregar(chat_id, entrada.texto_memoria, respuesta)
+        respuesta = self._recordar(chat_id, entrada.texto_memoria, respuesta)
         self.telegram.enviar(chat_id, respuesta)
         print(f"✅ Respuesta enviada con {proveedor}/{modelo}")
 

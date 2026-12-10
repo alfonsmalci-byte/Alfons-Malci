@@ -1,0 +1,26 @@
+# Mantenimiento de Luna
+
+Trabajar sobre el repositorio existente. Revisar la rama predeterminada, las ramas con cambios pendientes y los PR de Luna antes de elegir una base. Conservar referencias a revisiones verificadas. Coordinar con Dot a través de cambios o comentarios atribuibles cuando exista un canal autorizado.
+
+## Estado de Oracle
+
+El 10 de diciembre de 2026 el inventario de solo lectura de Milán encontró cero instancias y dos volúmenes de arranque disponibles. La revisión de compatibilidad distingue el volumen de 47 GB del 18 de septiembre de 2026, apto para Ampere A1, del volumen del día anterior, apto para E2.1.Micro. Los metadatos de ambos volúmenes carecen de una coincidencia con «Luna». El contenido de los discos sigue sin verificar.
+
+El intento anterior desde `main` llegó a la llamada de arranque y recibió `404 NotAuthorizedOrNotFound`. Los registros no identifican un recurso concreto como causa. Comprobar la identidad y las políticas aplicables al arranque desde volumen existente y a la subred/VNIC. Validar que la operación concreta queda en Always Free antes de modificar Oracle. Evitar reintentos ciegos, crear discos nuevos o reemplazar los candidatos. El workflow de lanzamiento pasa a ejecutarse manualmente y usa solo la previa por defecto al integrar el PR.
+
+- [Inventario de solo lectura](https://github.com/alfonsmalci-byte/Alfons-Malci/actions/runs/48438712130)
+- [Compatibilidad, red y cuotas](https://github.com/alfonsmalci-byte/Alfons-Malci/actions/runs/48430169710)
+- [Intento de arranque rechazado](https://github.com/alfonsmalci-byte/Alfons-Malci/actions/runs/48431164984)
+- [Revisión auditada recuperable](https://github.com/alfonsmalci-byte/Alfons-Malci/commit/17abf5a664237056fb81f0678607c6b25b048c75)
+
+## Próximas verificaciones
+
+1. **Oracle y Termux.** Resolver el bloqueo de acceso y verificar el servicio real por SSH. Hacer el traspaso de un solo consumidor de Telegram conservando propietario, historial y cursor, con una única copia activa escribiendo. Verificar el retorno controlado a Termux.
+2. **Memoria y selección de modelos.** Probar la recuperación de conversaciones con historiales representativos y medir latencia por modelo. La búsqueda actual es léxica y local. El historial conserva el formato JSON, acumula turnos hasta 8 MiB y mantiene el contexto del modelo acotado. Al alcanzar el límite se conserva el historial y se informa al propietario. La transferencia en el traspaso precede a una futura réplica continua.
+3. **Internet, documentos y medios.** Mantener consultas públicas reproducibles y mostrar sus fuentes. Probar documentos largos y cifrados. Añadir navegación segura por páginas, vídeo y voz de salida por separado, con pruebas locales y servicios de coste cero comprobado.
+4. **Razonamiento y trabajos útiles.** Añadir evaluaciones repetibles de lógica, análisis y calidad de entregables. Empezar por tareas locales reversibles. Para acciones externas, conservar la trazabilidad y la autorización del propietario. Cualquier uso comercial debe ser legal y verificable.
+5. **Diagnóstico y seguridad.** Revisar privacidad de entradas, errores y secretos. Probar recuperación con archivos temporales y una revisión estable conocida. Distinguir resultados de pruebas simuladas, validaciones contra servicios reales y trabajo pendiente.
+
+## Comprobaciones automáticas
+
+Las ramas reciben pruebas sin red tras cada subida y los PR hacia `main` reciben su propia comprobación. El workflow de búsqueda pública ejecuta pruebas y un caso real semanal en la rama predeterminada. Se usan runners estándar de un repositorio público, sin modelos de IA externos ni claves de búsqueda. Los diagnósticos OCI usan operaciones de lectura y registran estados, sin exponer claves ni identificadores. Las pruebas programadas de un workflow se activan desde la rama predeterminada de GitHub.

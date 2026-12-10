@@ -55,7 +55,7 @@ class _MemoriaFalsa:
     def __init__(self):
         self.guardado = None
 
-    def obtener(self, _chat_id):
+    def obtener(self, _chat_id, _consulta=""):
         return []
 
     def agregar(self, chat_id, pregunta, respuesta):
@@ -201,6 +201,33 @@ class MotorIATests(unittest.TestCase):
             )
         self.assertEqual(len(estados), 9)
         self.assertTrue(all(ok for ok, _detalle in estados.values()))
+
+    def test_cuota_agotada_pausa_el_proveedor_entre_consultas(self):
+        motor = MotorIA(
+            {"GROQ_API_KEY": "ficticia", "GEMINI_API_KEY": "ficticia", "LUNA_PROVIDERS": "groq,groq,gemini"},
+            rendimiento=_RendimientoFalso(),
+        )
+
+        def completar(proveedor, _modelo, _mensajes):
+            if proveedor.nombre == "groq":
+                raise HttpJsonError(429, "límite")
+            return "respuesta"
+
+        self.assertEqual(motor.configurados, ["groq", "gemini"])
+        with patch.object(motor, "_listar_modelos", return_value=["modelo"]), patch.object(
+            motor, "_completar", side_effect=completar
+        ) as llamar:
+            with patch("telegram_luna.time.monotonic", return_value=100):
+                self.assertEqual(motor.responder([])[1], "gemini")
+            with patch("telegram_luna.time.monotonic", return_value=101):
+                self.assertEqual(motor.responder([])[1], "gemini")
+            with patch("telegram_luna.time.monotonic", return_value=161):
+                self.assertEqual(motor.responder([])[1], "gemini")
+
+        self.assertEqual(
+            [llamada.args[0].nombre for llamada in llamar.call_args_list],
+            ["groq", "gemini", "gemini", "groq", "gemini"],
+        )
 
     def test_busquedas_reales_prueban_tavily_y_brave_una_vez(self):
         entorno = {
@@ -447,6 +474,23 @@ class MemoriaYPropietarioTests(unittest.TestCase):
             self.assertEqual(os.stat(ruta).st_mode & 0o777, 0o600)
             recargada.borrar(123)
             self.assertEqual(recargada.obtener(123), [])
+
+    def test_recupera_turno_antiguo_sin_mezclar_chats_ni_borrar_historial(self):
+        with tempfile.TemporaryDirectory() as temporal:
+            ruta = Path(temporal) / "memoria_telegram.json"
+            memoria = MemoriaChat(ruta)
+            memoria.agregar(123, "Proyecto molino", "Presupuesto estimado")
+            memoria.agregar(456, "Proyecto molino", "Datos de otro chat")
+            for indice in range(12):
+                memoria.agregar(123, f"Pregunta {indice}", f"Respuesta {indice}")
+
+            recargada = MemoriaChat(ruta)
+            historial = recargada.obtener(123, "¿Recuerdas el molino?")
+            self.assertEqual(historial[0]["content"], "Proyecto molino")
+            self.assertEqual(historial[-1]["content"], "Respuesta 11")
+            self.assertNotIn("Datos de otro chat", [m["content"] for m in historial])
+            self.assertEqual(len(recargada.datos["123"]), 26)
+            self.assertLessEqual(len(historial), 16)
 
     def test_memoria_danada_no_se_reemplaza(self):
         with tempfile.TemporaryDirectory() as temporal:
