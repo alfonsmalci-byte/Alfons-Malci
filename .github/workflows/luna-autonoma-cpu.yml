@@ -1,0 +1,60 @@
+name: Luna Autónoma · inferencia real Linux
+on:
+  push:
+    branches: [luna-autonoma]
+    paths: ['.github/workflows/luna-autonoma-cpu.yml']
+permissions:
+  contents: read
+jobs:
+  cpu-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Ejecutar modelo público en CPU sin servicio de inferencia externo
+        shell: bash
+        run: |
+          #!/usr/bin/env bash
+          set -euo pipefail
+          test -r /sys/devices/system/cpu/possible
+          test -r /sys/devices/system/cpu/online
+          d=$(mktemp -d)
+          trap 'rm -rf -- "$d"' EXIT
+          cd "$d"
+          g=https://dl.google.com/dl/android/maven2/com/google/ai/edge/litertlm/litertlm-jvm/0.16.1
+          m=https://repo.maven.apache.org/maven2
+          fetch(){
+            curl -fsSL --connect-timeout 8 --max-time 120 --max-filesize "$3" "$1" -o "$2"
+            printf '%s  %s\n' "$4" "$2" | sha256sum -c -
+          }
+          fetch "$g/litertlm-jvm-0.16.1.jar" engine.jar 160000000 2e0f921f81bbdc6856db45d684171d34aeab5a6f778be9ab443bc51a352740f1
+          fetch "$m/org/jetbrains/kotlin/kotlin-stdlib/2.2.21/kotlin-stdlib-2.2.21.jar" kotlin.jar 6000000 6558a3d233da56a20934b32159f9db5f86ed5816ef098f78a2c223dc6abb79dd
+          fetch "$m/org/jetbrains/kotlin/kotlin-reflect/2.2.21/kotlin-reflect-2.2.21.jar" reflect.jar 8000000 44380abf37d245ce5c0f294f43512d1c39a59642bfa463922c74e96877cf49f8
+          fetch "$m/org/jetbrains/kotlinx/kotlinx-coroutines-core-jvm/1.9.0/kotlinx-coroutines-core-jvm-1.9.0.jar" coroutines.jar 6000000 ad89c2892235e670f222d819cb3d81188143cb19a05b59df9889ae4269f5c70a
+          fetch "$m/com/google/code/gson/gson/2.13.2/gson-2.13.2.jar" gson.jar 3000000 dd0ce1b55a3ed2080cb70f9c655850cda86c206862310009dcb5e5c95265a5e0
+          fetch 'https://huggingface.co/litert-community/Qwen2-0.5B-Instruct/resolve/6412f2b6afabca3cc299dcac80740dc856ef298d/Qwen2_0.5B_Instruct.litertlm' qwen.litertlm 647377840 0f01cc004b8eb62b92ba6be85ed05a248ba0d2f78af94c4949b313eccfb4c157
+          cat > Smoke.java <<'EOF'
+          import com.google.ai.edge.litertlm.*;
+          import java.util.Collections;
+          class Smoke {
+            public static void main(String[] args) {
+              EngineConfig config = new EngineConfig(args[0], new Backend.CPU(2,null),null,null,1536,null,":nocache");
+              try (Engine engine = new Engine(config)) {
+                engine.initialize();
+                ConversationConfig conversationConfig = new ConversationConfig(null, Collections.emptyList(), Collections.emptyList(), null, false);
+                try (Conversation conversation = engine.createConversation(conversationConfig)) {
+                  String answer = conversation.sendMessage("¿Cuánto es dos más dos? Responde solo con el número.", Collections.emptyMap(), null, null, null, 24).toString().trim();
+                  if (answer.isEmpty()) throw new IllegalStateException("Respuesta vacía");
+                  System.out.println("LUNA_CPU_SMOKE: " + answer);
+                  if (!answer.contains("4") && !answer.toLowerCase(java.util.Locale.ROOT).contains("cuatro")) {
+                    throw new IllegalStateException("La respuesta no acertó");
+                  }
+                }
+              }
+            }
+          }
+          EOF
+          timeout 90s java --class-path 'engine.jar:kotlin.jar:reflect.jar:coroutines.jar:gson.jar' Smoke.java "$d/qwen.litertlm"
