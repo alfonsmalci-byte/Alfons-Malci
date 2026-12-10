@@ -12,7 +12,7 @@ import java.io.*;
 import java.nio.charset.StandardCharsets;
 
 public class MainActivity extends Activity {
- EditText endpoint, token, prompt, telegram; TextView output; Button send; TextToSpeech tts; String last="";
+ EditText endpoint, token, prompt, telegram; TextView output; Button send, check; TextToSpeech tts; String last="";
  @Override public void onCreate(Bundle state) {
  super.onCreate(state);
  LinearLayout root=new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL); root.setPadding(24,40,24,24);
@@ -23,7 +23,7 @@ public class MainActivity extends Activity {
  telegram=field(root,"Usuario de Telegram de Luna (opcional)","");
  prompt=field(root,"Escribe o comparte un mensaje",""); prompt.setMinLines(3);
  if(Intent.ACTION_SEND.equals(getIntent().getAction())) prompt.setText(getIntent().getStringExtra(Intent.EXTRA_TEXT));
- send=button(root,"Enviar a Luna",()->request(false)); button(root,"Comprobar conexión",()->request(true));
+ send=button(root,"Enviar a Luna",()->request(false)); check=button(root,"Comprobar conexión",()->request(true));
  button(root,"Abrir Telegram",()->{String u=telegram.getText().toString().trim().replaceFirst("^@",""); if(!u.matches("[A-Za-z0-9_]{5,32}")){output.setText("Introduce el usuario del bot.");return;} try{startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse("https://t.me/"+u)));}catch(Exception e){output.setText("No hay aplicación disponible.");}});
  button(root,"Compartir mensaje con otra app",()->{Intent i=new Intent(Intent.ACTION_SEND);i.setType("text/plain");i.putExtra(Intent.EXTRA_TEXT,prompt.getText().toString());startActivity(Intent.createChooser(i,"Compartir con"));});
  button(root,"Escuchar respuesta",()->{if(tts!=null&&!last.isEmpty())tts.speak(last,TextToSpeech.QUEUE_FLUSH,null,"luna");});
@@ -32,24 +32,105 @@ public class MainActivity extends Activity {
  }
  EditText field(LinearLayout root,String hint,String value){EditText e=new EditText(this);e.setHint(hint);e.setText(value);root.addView(e);return e;}
  Button button(LinearLayout root,String label,Runnable action){Button b=new Button(this);b.setText(label);b.setOnClickListener(v->action.run());root.addView(b);return b;}
- void request(boolean health){
- final String base=endpoint.getText().toString().trim().replaceAll("/+$",""), key=token.getText().toString(), msg=prompt.getText().toString();
- if(key.isEmpty()){output.setText("Introduce el token de acceso.");return;}
- if(!health&&msg.trim().isEmpty())return;
- send.setEnabled(false);output.setText("Conectando…");
- new Thread(()->{String result;HttpURLConnection c=null;try{
- URL u=new URL(base+(health?"/health":"/chat"));
- boolean local=u.getHost().equals("127.0.0.1")||u.getHost().equals("localhost");
- if(!u.getProtocol().equals("https")&&!(local&&u.getProtocol().equals("http")))throw new IOException("Usa HTTPS o localhost.");
- if(u.getUserInfo()!=null)throw new IOException("URL inválida.");
- c=(HttpURLConnection)u.openConnection();c.setInstanceFollowRedirects(false);c.setConnectTimeout(10000);c.setReadTimeout(90000);c.setRequestProperty("Authorization","Bearer "+key);
- if(!health){c.setRequestMethod("POST");c.setDoOutput(true);c.setRequestProperty("Content-Type","application/json");byte[] body=new JSONObject().put("message",msg).toString().getBytes(StandardCharsets.UTF_8);try(OutputStream os=c.getOutputStream()){os.write(body);}}
- int code=c.getResponseCode();if(code!=200)throw new IOException("HTTP "+code);
- ByteArrayOutputStream buf=new ByteArrayOutputStream();try(InputStream in=c.getInputStream()){byte[] bytes=new byte[4096];int n;while((n=in.read(bytes))!=-1){if(buf.size()+n>1048576)throw new IOException("Respuesta demasiado grande");buf.write(bytes,0,n);}}
- JSONObject json=new JSONObject(buf.toString("UTF-8"));result=health?json.toString(2):json.getString("reply");
- }catch(Exception e){result="Error de conexión: "+e.getClass().getSimpleName();}finally{if(c!=null)c.disconnect();}
- final String display=result;runOnUiThread(()->{output.setText(display);if(!health&&!display.startsWith("Error de conexión:"))last=display;send.setEnabled(true);});
- }).start();
+ void request(boolean health) {
+     String base = endpoint.getText().toString().trim().replaceAll("/+$", "");
+     String key = token.getText().toString().trim();
+     String message = prompt.getText().toString().trim();
+     if (!key.matches("[A-Za-z0-9_-]{32,128}")) {
+         output.setText("Introduce un token válido del puente Luna.");
+         return;
+     }
+     if (!health && (message.isEmpty() || message.startsWith("/") ||
+             message.codePointCount(0, message.length()) > 6000)) {
+         output.setText("Envía entre 1 y 6000 caracteres de conversación, sin comandos.");
+         return;
+     }
+     send.setEnabled(false);
+     check.setEnabled(false);
+     if (!health) last = "";
+     output.setText("Conectando…");
+     new Thread(() -> {
+         String result;
+         String reply = "";
+         HttpURLConnection connection = null;
+         try {
+             URL u = new URL(base);
+             boolean local = u.getHost().equals("127.0.0.1") || u.getHost().equals("localhost");
+             if (u.getHost().isEmpty() || u.getUserInfo() != null || u.getQuery() != null ||
+                     u.getRef() != null ||
+                     !("https".equals(u.getProtocol()) || (local && "http".equals(u.getProtocol())))) {
+                 throw new MalformedURLException();
+             }
+             connection = (HttpURLConnection) new URL(base + (health ? "/health" : "/chat")).openConnection();
+             connection.setInstanceFollowRedirects(false);
+             connection.setConnectTimeout(10000);
+             connection.setReadTimeout(90000);
+             connection.setRequestProperty("Authorization", "Bearer " + key);
+             if (!health) {
+                 connection.setRequestMethod("POST");
+                 connection.setDoOutput(true);
+                 connection.setRequestProperty("Content-Type", "application/json");
+                 byte[] body = new JSONObject().put("message", message).toString().getBytes(StandardCharsets.UTF_8);
+                 try (OutputStream stream = connection.getOutputStream()) {
+                     stream.write(body);
+                 }
+             }
+             int code = connection.getResponseCode();
+             JSONObject data = new JSONObject();
+             if (code == 200 || code == 503) {
+                 InputStream stream = code == 200 ? connection.getInputStream() : connection.getErrorStream();
+                 if (stream != null) {
+                     try {
+                         data = readResponse(stream);
+                     } catch (org.json.JSONException ignored) {
+                         if (code == 200) throw ignored;
+                     }
+                 }
+             }
+             if (health) {
+                 result = data.has("ready") || code != 503
+                         ? LunaStatus.health(code, data.optBoolean("ready"), data.optBoolean("chat_enabled"))
+                         : LunaStatus.error(code, "");
+             } else if (code == 200) {
+                 reply = data.getString("reply").trim();
+                 if (reply.isEmpty()) throw new IOException();
+                 result = reply;
+             } else {
+                 result = LunaStatus.error(code, data.optString("code"));
+             }
+         } catch (MalformedURLException error) {
+             result = "Usa una URL HTTPS o el puente HTTP local de Termux.";
+         } catch (SocketTimeoutException error) {
+             result = health ? "El puente no respondió a tiempo." :
+                     "Tiempo de espera agotado. La respuesta pudo guardarse. Revisa el historial antes de reenviar.";
+         } catch (Exception error) {
+             result = "Luna devolvió una respuesta inválida o el puente no está accesible.";
+         } finally {
+             if (connection != null) connection.disconnect();
+         }
+         String display = result;
+         String spokenReply = reply;
+         runOnUiThread(() -> {
+             if (isDestroyed()) return;
+             output.setText(display);
+             if (!health) last = spokenReply;
+             send.setEnabled(true);
+             check.setEnabled(true);
+         });
+     }).start();
+ }
+
+ private JSONObject readResponse(InputStream stream) throws IOException, org.json.JSONException {
+     ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+     try (InputStream input = stream) {
+         byte[] chunk = new byte[4096];
+         int count;
+         while ((count = input.read(chunk)) != -1) {
+             if (buffer.size() + count > 1_048_576) throw new IOException();
+             buffer.write(chunk, 0, count);
+         }
+     }
+     return new JSONObject(buffer.toString("UTF-8"));
  }
  @Override protected void onDestroy(){if(tts!=null)tts.shutdown();super.onDestroy();}
 }

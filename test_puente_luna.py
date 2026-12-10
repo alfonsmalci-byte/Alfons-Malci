@@ -102,10 +102,12 @@ class PuenteTests(unittest.TestCase):
                     remoto = conexion.return_value
                     remoto.getresponse.return_value = SimpleNamespace(status=429)
                     self.assertEqual(pedir("GET", "/health"), (200, {"ready": True, "chat_enabled": False}))
-                    self.assertEqual(pedir("POST", "/chat", "Vuelos hoy")[0], 503)
+                    status, data = pedir("POST", "/chat", "Vuelos hoy")
+                    self.assertEqual((status, data["code"]), (503, "chat_disabled"))
                     conexion.assert_not_called()
                     habilitado = True
-                    self.assertEqual(pedir("POST", "/chat", "Vuelos hoy")[0], 503)
+                    status, data = pedir("POST", "/chat", "Vuelos hoy")
+                    self.assertEqual((status, data["code"]), (503, "reply_unavailable"))
                     self.assertEqual(archivo.read_bytes(), antes)
                     conexion.assert_called_once_with("openrouter.ai", port=443, timeout=55)
                     remoto.request.assert_called_once()

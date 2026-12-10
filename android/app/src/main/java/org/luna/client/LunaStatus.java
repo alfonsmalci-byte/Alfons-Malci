@@ -1,0 +1,35 @@
+package org.luna.client;
+
+final class LunaStatus {
+    private LunaStatus() {}
+
+    static String health(int status, boolean ready, boolean chatEnabled) {
+        if (status == 503 && !ready) {
+            return "Puente conectado. Vincula primero al propietario en Telegram.";
+        }
+        if (status != 200 || !ready) return error(status, "");
+        if (!chatEnabled) return "Puente conectado. La conversación gratuita está desactivada.";
+        return "Puente conectado. La ruta gratuita está configurada. Falta probar una respuesta.";
+    }
+
+    static String error(int status, String code) {
+        switch (status) {
+            case 401:
+                return "El puente rechazó el token. Comprueba el valor configurado en Termux.";
+            case 400:
+            case 413:
+                return "El puente rechazó el mensaje. Envía texto más breve y sin comandos.";
+            case 503:
+                switch (code) {
+                    case "owner_unlinked":
+                        return "Vincula primero al propietario en Telegram.";
+                    case "chat_disabled":
+                        return "La conversación gratuita está desactivada.";
+                    default:
+                        return "Luna está ocupada o no pudo obtener una respuesta gratuita.";
+                }
+            default:
+                return "El puente no devolvió una respuesta válida (HTTP " + status + ").";
+        }
+    }
+}

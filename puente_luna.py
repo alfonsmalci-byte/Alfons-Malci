@@ -98,15 +98,15 @@ def iniciar_puente(token, responder, listo, puerto=8765, chat_habilitado=lambda:
                 self.enviar(400, {"error": "Envía texto de conversación sin comandos"})
                 return
             if not listo():
-                self.enviar(503, {"error": "Vincula primero al propietario en Telegram"})
+                self.enviar(503, {"code": "owner_unlinked", "error": "Vincula primero al propietario en Telegram"})
                 return
             if not chat_habilitado():
-                self.enviar(503, {"error": "Conversación gratuita no habilitada"})
+                self.enviar(503, {"code": "chat_disabled", "error": "Conversación gratuita no habilitada"})
                 return
             try:
                 respuesta = responder(texto)
             except Exception:
-                self.enviar(503, {"error": "Luna no pudo responder"})
+                self.enviar(503, {"code": "reply_unavailable", "error": "Luna no pudo responder"})
                 return
             self.enviar(200, {"reply": respuesta})
 
