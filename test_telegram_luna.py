@@ -559,6 +559,31 @@ class TelegramTests(unittest.TestCase):
             (1, "Son las 23:58 (hora local del dispositivo)."),
         ])
 
+    def test_calcula_expresion_acotada_sin_modelo_ni_busqueda(self):
+        app = _aplicacion_falsa(object())
+        with patch("telegram_luna.buscar_contexto", side_effect=AssertionError("No usar la web")):
+            for pregunta, esperado in (
+                ("¿Cuánto es -9 × 7?", "El resultado es -63."),
+                ("calcula 18 / 12", "El resultado exacto es 3/2."),
+                ("calcula 8÷0", "La división por cero no está definida."),
+                ("calcula 3 - -4", "El resultado es 7."),
+                ("calcula +12 + 34", "El resultado es 46."),
+            ):
+                with self.subTest(pregunta=pregunta):
+                    app.manejar({"chat": {"id": 1, "type": "private"}, "text": pregunta})
+                    self.assertEqual(app.telegram.enviados[-1], (1, esperado))
+                    self.assertEqual(app.memoria_chat.guardado, (1, pregunta, esperado))
+
+    def test_calculo_local_no_interpreta_fragmentos_ni_entrada_no_admitida(self):
+        from cerebro_local_luna import responder_local
+
+        for pregunta in (
+            "Busca vuelos del 8/12", "8/12", "calcula 1000000000 + 2", "calcula 2+2+1",
+            "calcula 2 ** 8", "calcula 3.14 * 2", "calcula 5/2; otra cosa", "calcula llama(2+2)",
+        ):
+            with self.subTest(pregunta=pregunta):
+                self.assertIsNone(responder_local(pregunta))
+
     def test_hora_de_otro_lugar_no_se_confunde_con_hora_local(self):
         from cerebro_local_luna import responder_local
 

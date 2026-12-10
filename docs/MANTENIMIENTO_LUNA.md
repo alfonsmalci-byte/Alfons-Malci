@@ -112,3 +112,7 @@ Se ensayaron la instalación de solo salud y su reversión con archivos temporal
 ### Respuestas locales de fecha y hora en Telegram
 
 La rama de trabajo conecta a Telegram el módulo determinista de fecha y hora que ya existía. Para una pregunta directa de fecha u hora local en español, Luna usa su reloj local antes de evaluar búsquedas o modelos. Las peticiones sobre otros lugares y los adjuntos conservan su ruta habitual. Las pruebas fijan el reloj, verifican la respuesta y bloquean una llamada accidental a búsqueda o modelo. El cambio no habilita el chat del puente Android, no requiere claves y no se ha desplegado en Telegram.
+
+### Cálculos locales de dos enteros en Telegram
+
+La rama de trabajo amplía su enrutador local. Una petición explícita como «¿Cuánto es -9 × 7?» o «calcula 18 / 12» usa aritmética exacta con dos enteros de hasta nueve cifras. La división devuelve una fracción reducida o explica la división por cero. Una fecha aislada, una frase más larga o una expresión fuera del formato conserva su flujo anterior. El camino local no solicita un proveedor ni usa búsqueda y guarda el turno por el canal existente. Las pruebas invocan el controlador con un bot simulado. No se habilitó en el servicio de producción.
