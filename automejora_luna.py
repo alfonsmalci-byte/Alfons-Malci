@@ -490,9 +490,19 @@ class SistemaAutomejora:
             return True, f"{nombre} restaurado desde una copia válida"
         return False, f"{nombre} está dañado y no hay copia válida; no se borró"
 
-    def _servicio_estado(self) -> tuple[bool | None, str]:
+    def _pausa_local(self) -> str | None:
         if (self.root / ".luna_en_oracle").exists():
-            return None, "servicio local pausado por traspaso a Oracle"
+            return "servicio local pausado por traspaso a Oracle"
+        if (self.root / ".luna_mantenimiento_local").exists():
+            return "servicio local pausado por mantenimiento"
+        if (self.prefix / "var/service/luna-telegram/down").exists():
+            return "servicio local desactivado en runit"
+        return None
+
+    def _servicio_estado(self) -> tuple[bool | None, str]:
+        pausa = self._pausa_local()
+        if pausa:
+            return None, pausa
         if shutil.which("sv") is None:
             return None, "sv no está disponible en este entorno"
         entorno = os.environ.copy()
@@ -507,29 +517,42 @@ class SistemaAutomejora:
                 check=False,
             )
         except (OSError, subprocess.SubprocessError) as error:
-            return False, limpiar_secreto(error)
-        texto = (resultado.stdout or resultado.stderr).strip()
-        return texto.startswith("run:"), limpiar_secreto(texto)
+            return None, limpiar_secreto(error)
+        texto = (resultado.stdout or resultado.stderr).strip().split(";", 1)[0].strip()
+        detalle = limpiar_secreto(texto)
+        if resultado.returncode != 0:
+            return None, detalle
+        atributos = {campo.strip() for campo in texto.split(",")[1:]}
+        if atributos & {"paused", "want down", "normally down"}:
+            return None, detalle
+        if texto.startswith("run: luna-telegram:"):
+            return True, detalle
+        if texto.startswith("down: luna-telegram:") and "want up" in atributos:
+            return False, detalle
+        return None, detalle
 
     def _reiniciar_servicio(self) -> tuple[bool, str]:
-        if (self.root / ".luna_en_oracle").exists():
-            return False, "servicio local pausado por traspaso a Oracle"
-        if shutil.which("sv") is None:
-            return False, "sv no está disponible"
+        activo, detalle = self._servicio_estado()
+        if activo is not False:
+            return bool(activo), detalle
+        pausa = self._pausa_local()
+        if pausa:
+            return False, pausa
         entorno = os.environ.copy()
         entorno["SVDIR"] = str(self.prefix / "var/service")
-        for accion in ("up",):
-            try:
-                self.ejecutor(
-                    ["sv", accion, "luna-telegram"],
-                    env=entorno,
-                    capture_output=True,
-                    text=True,
-                    timeout=20,
-                    check=False,
-                )
-            except (OSError, subprocess.SubprocessError):
-                pass
+        try:
+            resultado = self.ejecutor(
+                ["sv", "up", "luna-telegram"],
+                env=entorno,
+                capture_output=True,
+                text=True,
+                timeout=20,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError) as error:
+            return False, limpiar_secreto(error)
+        if resultado.returncode != 0:
+            return False, limpiar_secreto(resultado.stderr or resultado.stdout)
         time.sleep(1)
         activo, detalle = self._servicio_estado()
         return bool(activo), detalle
@@ -836,6 +859,8 @@ class SistemaAutomejora:
         return self.verificar_directorio(candidato, con_pruebas=True)
 
     def comprobar_actualizacion(self, forzar: bool = False) -> tuple[str, str]:
+        if (self.root / ".luna_mantenimiento_local").exists():
+            return "pausada", "mantenimiento local en curso"
         if os.environ.get("LUNA_AUTO_UPDATE", "1").strip().lower() in {"0", "no", "false"}:
             return "desactivada", "LUNA_AUTO_UPDATE está desactivado"
         ahora = time.time()
@@ -908,6 +933,8 @@ class SistemaAutomejora:
             return "error", limpiar_secreto(f"{type(error).__name__}: {error}")
 
     def ciclo(self, *, forzar_actualizacion: bool = False, avisar: bool = True) -> dict:
+        if (self.root / ".luna_mantenimiento_local").exists():
+            return {"ok": True, "omitido": "mantenimiento local en curso"}
         self.root.mkdir(parents=True, exist_ok=True)
         bloqueo = self.lock_file.open("a+", encoding="utf-8")
         try:
@@ -917,6 +944,8 @@ class SistemaAutomejora:
             return {"ok": True, "omitido": "otro ciclo ya está trabajando"}
         inicio = time.monotonic()
         try:
+            if (self.root / ".luna_mantenimiento_local").exists():
+                return {"ok": True, "omitido": "mantenimiento local en curso"}
             if not self._baseline_valida():
                 sellado_ok, sellado_detalle = self.sellar_version_buena()
             else:

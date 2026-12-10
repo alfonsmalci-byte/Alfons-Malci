@@ -15,7 +15,7 @@ def responder_openrouter_gratis(clave, mensajes):
         "messages": mensajes,
         "max_tokens": 512,
         "stream": False,
-        "provider": {"data_collection": "deny"},
+        "provider": {"data_collection": "deny", "zdr": True},
     }).encode("utf-8")
     conexion = HTTPSConnection("openrouter.ai", port=443, timeout=55)
     try:

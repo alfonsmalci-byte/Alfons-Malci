@@ -1750,7 +1750,7 @@ class Aplicacion:
         return respuesta
 
 
-    def responder_android(self, texto, responder_texto):
+    def responder_android(self, texto, responder_texto, *, compartir_historial=False):
         """Camino de texto directo: nunca llama a búsqueda, vuelos ni comandos."""
         chat_id = self.propietario.chat_id
         if chat_id is None:
@@ -1759,7 +1759,8 @@ class Aplicacion:
             "\nResponde en el idioma del propietario. No afirmes que consultaste Internet."
         )
         mensajes = [{"role": "system", "content": prompt}]
-        mensajes.extend(self.memoria_chat.obtener(chat_id))
+        if compartir_historial:
+            mensajes.extend(self.memoria_chat.obtener(chat_id))
         mensajes.append({"role": "user", "content": texto})
         respuesta = responder_texto(mensajes)
         if not isinstance(respuesta, str) or not respuesta.strip():
@@ -2042,6 +2043,7 @@ def ejecutar(check_only: bool = False, check_real: bool = False, check_telegram:
 
     clave_openrouter = entorno.get("OPENROUTER_API_KEY", "").strip()
     android_gratis = entorno.get("LUNA_ANDROID_OPENROUTER_FREE", "").strip() == "1" and bool(clave_openrouter)
+    android_historial = entorno.get("LUNA_ANDROID_SHARE_HISTORY", "").strip() == "1"
 
     def responder_android(texto):
         if not android_gratis or not turno.acquire(timeout=5):
@@ -2050,7 +2052,9 @@ def ejecutar(check_only: bool = False, check_real: bool = False, check_telegram:
             from puente_luna import responder_openrouter_gratis
 
             return aplicacion.responder_android(
-                texto, lambda mensajes: responder_openrouter_gratis(clave_openrouter, mensajes))
+                texto, lambda mensajes: responder_openrouter_gratis(clave_openrouter, mensajes),
+                compartir_historial=android_historial,
+            )
         finally:
             turno.release()
 

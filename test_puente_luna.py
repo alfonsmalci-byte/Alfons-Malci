@@ -120,7 +120,8 @@ class PuenteTests(unittest.TestCase):
                     args = json.loads(remoto.request.call_args.kwargs["body"])
                     self.assertEqual(args["model"], "openrouter/free")
                     self.assertNotIn("tools", args)
-                    self.assertTrue(any(x["content"] == "Turno anterior" for x in args["messages"]))
+                    self.assertEqual(args["provider"], {"data_collection": "deny", "zdr": True})
+                    self.assertFalse(any(x["content"] == "Turno anterior" for x in args["messages"]))
                     remoto.getresponse.return_value = SimpleNamespace(
                         status=200, read=lambda _: b'{"choices":[{"message":{"content":"Resultado de prueba"}}]}')
                     self.assertEqual(pedir("POST", "/chat", "Hola hoy"),
@@ -148,6 +149,7 @@ class PuenteTests(unittest.TestCase):
                 "LUNA_ANDROID_TOKEN": clave,
                 "OPENROUTER_API_KEY": "fixture",
                 "LUNA_ANDROID_OPENROUTER_FREE": "1",
+                "LUNA_ANDROID_SHARE_HISTORY": "1",
             }
             pollers, offsets, mensajes_enviados, respuestas_ctx, servidores = [], [], [], [], []
             adquirir = luna.adquirir_bloqueo

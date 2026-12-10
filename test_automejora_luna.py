@@ -7,6 +7,7 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import automejora_luna
@@ -276,6 +277,51 @@ class ActualizadorTests(unittest.TestCase):
             ok, detalle = sistema._validar_candidato(raiz)
             self.assertFalse(ok)
             self.assertIn("pierde capacidades", detalle)
+
+
+class PausaRunitTests(unittest.TestCase):
+    def test_solo_recupera_cuando_runit_solicita_arranque(self):
+        muestras = [
+            ("down: luna-telegram: 3s, normally up; run: log: 30s", 0, False),
+            ("run: luna-telegram: (pid 10) 3s, want down; run: log: 30s", 0, False),
+            ("run: luna-telegram: (pid 10) 3s, paused; run: log: 30s", 0, False),
+            ("down: luna-telegram: 3s, normally up, want up", 1, False),
+            ("down: luna-telegram: 3s, normally up, want up", 0, True),
+        ]
+        for estado, codigo, esperado in muestras:
+            with self.subTest(estado=estado, codigo=codigo), tempfile.TemporaryDirectory() as temporal:
+                comandos = []
+
+                def sv(args, **kwargs):
+                    comandos.append(args[1])
+                    if args[1] == "up":
+                        return SimpleNamespace(stdout="", stderr="", returncode=0)
+                    if "up" in comandos:
+                        return SimpleNamespace(stdout="run: luna-telegram: (pid 10) 1s", stderr="", returncode=0)
+                    return SimpleNamespace(stdout=estado, stderr="", returncode=codigo)
+
+                sistema = SistemaAutomejora(temporal, prefix=temporal, ejecutor=sv)
+                with patch("automejora_luna.shutil.which", return_value="/ruta/falsa/sv"), patch(
+                    "automejora_luna.time.sleep"
+                ):
+                    self.assertEqual(sistema._reiniciar_servicio()[0], esperado)
+                self.assertEqual(comandos, ["status", "up", "status"] if esperado else ["status"])
+
+    def test_marcadores_evitan_arranque_o_ciclo_de_mantenimiento(self):
+        marcadores = (".luna_en_oracle", ".luna_mantenimiento_local", "var/service/luna-telegram/down")
+        for marcador in marcadores:
+            with self.subTest(marcador=marcador), tempfile.TemporaryDirectory() as temporal:
+                ruta = Path(temporal) / marcador
+                ruta.parent.mkdir(parents=True, exist_ok=True)
+                ruta.touch()
+                sistema = SistemaAutomejora(
+                    temporal, prefix=temporal, ejecutor=lambda *_a, **_kw: self.fail("no ejecutar sv"))
+                self.assertIsNone(sistema._servicio_estado()[0])
+                self.assertFalse(sistema._reiniciar_servicio()[0])
+                if marcador == ".luna_mantenimiento_local":
+                    self.assertEqual(sistema.ciclo()["omitido"], "mantenimiento local en curso")
+                    self.assertEqual(sistema.comprobar_actualizacion(forzar=True)[0], "pausada")
+                    self.assertFalse(sistema.state_file.exists())
 
 
 if __name__ == "__main__":
