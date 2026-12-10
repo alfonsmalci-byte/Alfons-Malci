@@ -9,6 +9,8 @@ from unittest.mock import patch
 from telegram_luna import (
     Aplicacion,
     HttpJsonError,
+    LunaError,
+    MAX_HISTORY_CHARS,
     MemoriaChat,
     MotorIA,
     Propietario,
@@ -380,7 +382,20 @@ class MotorIATests(unittest.TestCase):
         self.assertEqual(llamadas[0][1]["campos"]["model"], "whisper-large-v3-turbo")
 
 
+    def test_audio_rechaza_transcripcion_nula(self):
+        motor = MotorIA(
+            {"GROQ_API_KEY": "ficticia", "GROQ_TRANSCRIPTION_MODEL": " "},
+            solicitante_multipart=lambda *_args, **_kwargs: {"text": None},
+            rendimiento=_RendimientoFalso(),
+        )
+        with self.assertRaisesRegex(LunaError, "transcripción llegó vacía"):
+            motor.transcribir_audio(b"audio")
+
+
 class DocumentosTests(unittest.TestCase):
+    def test_extrae_txt_utf16_con_marca_de_codificacion(self):
+        self.assertEqual(extraer_texto_documento("Información".encode("utf-16"), "nota.txt"), "Información")
+
     def test_extrae_txt(self):
         self.assertEqual(
             extraer_texto_documento(b"Hola Luna", "nota.txt", "text/plain"),
@@ -432,6 +447,30 @@ class MemoriaYPropietarioTests(unittest.TestCase):
             self.assertEqual(os.stat(ruta).st_mode & 0o777, 0o600)
             recargada.borrar(123)
             self.assertEqual(recargada.obtener(123), [])
+
+    def test_memoria_danada_no_se_reemplaza(self):
+        with tempfile.TemporaryDirectory() as temporal:
+            ruta = Path(temporal) / "memoria_telegram.json"
+            ruta.write_bytes(b'{"123":')
+            with self.assertRaisesRegex(LunaError, "se conservó"):
+                MemoriaChat(ruta)
+            self.assertEqual(ruta.read_bytes(), b'{"123":')
+
+    def test_respuesta_larga_conserva_el_turno_reciente(self):
+        with tempfile.TemporaryDirectory() as temporal:
+            ruta = Path(temporal) / "memoria_telegram.json"
+            memoria = MemoriaChat(ruta)
+            memoria.agregar(123, "pregunta", "x" * (MAX_HISTORY_CHARS + 1))
+            historial = MemoriaChat(ruta).obtener(123)
+            self.assertEqual([mensaje["role"] for mensaje in historial], ["user", "assistant"])
+            self.assertEqual(historial[0]["content"], "pregunta")
+
+    def test_propietario_corrupto_no_permite_volver_a_vincular(self):
+        with tempfile.TemporaryDirectory() as temporal:
+            ruta = Path(temporal) / ".telegram_owner"
+            ruta.write_text("propietario inválido")
+            with self.assertRaisesRegex(LunaError, "propietario existente"):
+                Propietario(ruta)
 
     def test_primer_chat_privado_se_vincula_y_otro_no(self):
         with tempfile.TemporaryDirectory() as temporal:

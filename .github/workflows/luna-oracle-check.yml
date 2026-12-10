@@ -12,100 +12,123 @@ jobs:
     steps:
       - name: Install OCI SDK
         run: pip install --quiet oci
-      - name: Check Oracle
+      - name: Check Oracle inventory
         env:
           OCI_CONFIG: ${{ secrets.OCI_CONFIG }}
           OCI_PRIVATE_KEY: ${{ secrets.OCI_PRIVATE_KEY }}
         run: |
           python - <<'PY'
-          import os, configparser, oci
+          import configparser
+          import os
+          from collections import Counter
+
+          import oci
+
+          def listar(fn, *args, **kwargs):
+              return oci.pagination.list_call_get_all_results(fn, *args, **kwargs).data
+
+          FREE_SHAPES = {"VM.Standard.A1.Flex", "VM.Standard.E2.1.Micro"}
+
           try:
               p = configparser.ConfigParser(interpolation=None)
               p.read_string(os.environ["OCI_CONFIG"])
-              c = dict(p["DEFAULT"])
-              c.pop("key_file", None)
-              c["key_content"] = os.environ["OCI_PRIVATE_KEY"]
-              oci.config.validate_config(c)
-              t = c["tenancy"]
-              i = oci.identity.IdentityClient(c)
-              a = i.list_availability_domains(t).data
-              print("AUTENTICACION OK")
-              clients = oci.core
-              try:
-                  regions = i.list_region_subscriptions(t).data
-                  print("REGION PRINCIPAL OK", any(x.is_home_region and x.region_name == c["region"] for x in regions))
-                  comps = oci.pagination.list_call_get_all_results(i.list_compartments, t, compartment_id_in_subtree=True, access_level="ACCESSIBLE").data
-                  print("COMPARTIMENTOS ACTIVOS", sum(x.lifecycle_state == "ACTIVE" for x in comps))
-                  n = clients.VirtualNetworkClient(c)
-                  for v in oci.pagination.list_call_get_all_results(n.list_vcns, t).data:
-                      if v.lifecycle_state != "AVAILABLE": continue
-                      for sub in oci.pagination.list_call_get_all_results(n.list_subnets, compartment_id=t, vcn_id=v.id).data:
-                          try:
-                              rt = n.get_route_table(sub.route_table_id).data
-                              internet = any(rule.destination == "0.0.0.0/0" and "internetgateway" in rule.network_entity_id for rule in rt.route_rules)
-                              print("RED CANDIDATA", "LUNA" if "luna" in (v.display_name or "").lower() else "OTRA", sub.lifecycle_state, "PUBLICA", not sub.prohibit_public_ip_on_vnic, "RUTA INTERNET", internet)
-                          except oci.exceptions.ServiceError as e:
-                              print("RUTA ERROR", e.status)
-                  limits = oci.limits.LimitsClient(c)
-                  for ad in a:
-                      for name in ("standard-a1-core-count", "standard-a1-memory-count"):
-                          try:
-                              av = limits.get_resource_availability("compute", name, t, availability_domain=ad.name).data
-                              print("CUOTA", name, av.available)
-                          except oci.exceptions.ServiceError as e:
-                              print("CUOTA ERROR", e.status)
-              except oci.exceptions.ServiceError as e:
-                  print("PREVIA ERROR", e.status)
-              except Exception as e:
-                  print("PREVIA SDK ERROR", type(e).__name__)
-              def check(name, fn, *args, **kwargs):
+              config = dict(p["DEFAULT"])
+              config.pop("key_file", None)
+              config["key_content"] = os.environ["OCI_PRIVATE_KEY"]
+              oci.config.validate_config(config)
+              tenancy = config["tenancy"]
+              identity = oci.identity.IdentityClient(config)
+              domains = listar(identity.list_availability_domains, tenancy)
+              print("AUTENTICACIÓN OCI OK")
+              compartments = listar(
+                  identity.list_compartments, tenancy,
+                  compartment_id_in_subtree=True,
+                  access_level="ACCESSIBLE",
+                  lifecycle_state="ACTIVE",
+              )
+              ids = [tenancy] + [compartment.id for compartment in compartments]
+              print("REGIÓN CONFIGURADA", config["region"])
+              print("COMPARTIMENTOS VISIBLES", len(ids))
+              compute = oci.core.ComputeClient(config)
+              network = oci.core.VirtualNetworkClient(config)
+              storage = oci.core.BlockstorageClient(config)
+              regions = identity.list_region_subscriptions(tenancy).data
+              print("REGION PRINCIPAL OK", any(x.is_home_region and x.region_name == config["region"] for x in regions))
+              for v in oci.pagination.list_call_get_all_results(network.list_vcns, tenancy).data:
+                  if v.lifecycle_state != "AVAILABLE": continue
+                  for sub in oci.pagination.list_call_get_all_results(network.list_subnets, compartment_id=tenancy, vcn_id=v.id).data:
+                      try:
+                          rt = network.get_route_table(sub.route_table_id).data
+                          internet = any(rule.destination == "0.0.0.0/0" and "internetgateway" in rule.network_entity_id for rule in rt.route_rules)
+                          print("RED CANDIDATA", "LUNA" if "luna" in (v.display_name or "").lower() else "OTRA", sub.lifecycle_state, "PUBLICA", not sub.prohibit_public_ip_on_vnic, "RUTA INTERNET", internet)
+                      except oci.exceptions.ServiceError as e:
+                          print("RUTA ERROR", e.status)
+              limits = oci.limits.LimitsClient(config)
+              for ad in domains:
+                  for name in ("standard-a1-core-count", "standard-a1-memory-count"):
+                      try:
+                          av = limits.get_resource_availability("compute", name, tenancy, availability_domain=ad.name).data
+                          print("CUOTA", name, av.available)
+                      except oci.exceptions.ServiceError as e:
+                          print("CUOTA ERROR", e.status)
+              errors = Counter()
+              counts = {}
+
+              def contar(nombre, fn, **kwargs):
+                  estados = counts.setdefault(nombre, Counter())
                   try:
-                      data = oci.pagination.list_call_get_all_results(fn, *args, **kwargs).data
-                      print(name, len(data))
-                      if name == "DISCOS DE INICIO":
-                          for x in data:
-                              label = "LUNA" if "luna" in (x.display_name or "").lower() else "OTRO"
-                              print("DISCO", label, x.lifecycle_state, x.size_in_gbs, x.time_created.date())
-                              try:
-                                  detail = b.get_boot_volume(x.id).data
-                                  print("LECTURA DETALLADA OK", detail.time_created.date(), "imagen disponible", bool(detail.image_id))
-                                  name_hint = (detail.display_name or "").lower()
-                                  print("NOMBRE CONTIENE LUNA", "luna" in name_hint)
-                                  if detail.image_id:
-                                      try:
-                                          image = clients.ComputeClient(c).get_image(detail.image_id).data
-                                          print("IMAGEN ORIGINAL", detail.time_created.date(), image.operating_system, image.operating_system_version, getattr(image, "shape", None))
-                                          entries = oci.pagination.list_call_get_all_results(clients.ComputeClient(c).list_image_shape_compatibility_entries, detail.image_id).data
-                                          for entry in entries:
-                                              if entry.shape in ("VM.Standard.A1.Flex", "VM.Standard.E2.1.Micro"):
-                                                  print("FORMA COMPATIBLE", detail.time_created.date(), entry.shape)
-                                      except oci.exceptions.ServiceError as e:
-                                          print("IMAGEN ERROR", e.status)
-                                      except Exception as e:
-                                          print("IMAGEN SDK ERROR", type(e).__name__)
-                              except oci.exceptions.ServiceError as e:
-                                  print("LECTURA DETALLADA ERROR", e.status)
-                  except oci.exceptions.ServiceError as e:
-                      print(name, "ERROR", e.status)
-              check("SERVIDORES", clients.ComputeClient(c).list_instances, t)
-              check("REDES", clients.VirtualNetworkClient(c).list_vcns, t)
-              b = clients.BlockstorageClient(c)
-              check("DISCOS", b.list_volumes, compartment_id=t)
-              check("COPIAS DISCOS", b.list_volume_backups, compartment_id=t)
-              check("COPIAS INICIO", b.list_boot_volume_backups, compartment_id=t)
-              for ad in a:
+                      items = listar(fn, **kwargs)
+                      estados.update(item.lifecycle_state for item in items)
+                      if nombre == "VOLÚMENES DE ARRANQUE":
+                          for item in items:
+                              describir_arranque(item)
+                  except oci.exceptions.ServiceError as exc:
+                      errors[(nombre, exc.status)] += 1
+
+              def describir_arranque(volume):
+                  print("VOLUMEN CANDIDATO", volume.time_created.date(), volume.size_in_gbs, volume.lifecycle_state)
                   try:
-                      shapes = oci.pagination.list_call_get_all_results(clients.ComputeClient(c).list_shapes, compartment_id=t, availability_domain=ad.name).data
-                      for shape in shapes:
-                          if shape.shape in ("VM.Standard.A1.Flex", "VM.Standard.E2.1.Micro"):
-                              print("CANDIDATO FORMA", shape.shape)
-                  except oci.exceptions.ServiceError as e:
-                      print("FORMAS ERROR", e.status)
-                  check("DISCOS DE INICIO", b.list_boot_volumes, availability_domain=ad.name, compartment_id=t)
-          except oci.exceptions.ServiceError as e:
-              print("ERROR ORACLE", e.status)
-              raise SystemExit(1)
-          except Exception as e:
-              print("ERROR CONFIGURACION", type(e).__name__)
-              raise SystemExit(1)
+                      detail = storage.get_boot_volume(volume.id).data
+                      print("ETIQUETA LUNA", "luna" in (detail.display_name or "").lower())
+                      if detail.image_id:
+                          image = compute.get_image(detail.image_id).data
+                          print("SISTEMA ORIGINAL", image.operating_system, image.operating_system_version)
+                          compatible = {
+                              entry.shape for entry in listar(
+                                  compute.list_image_shape_compatibility_entries, detail.image_id
+                              )
+                          }
+                          print("FORMAS GRATUITAS COMPATIBLES", sorted(compatible & FREE_SHAPES))
+                  except oci.exceptions.ServiceError as exc:
+                      errors[("DETALLES DE ARRANQUE", exc.status)] += 1
+
+              for domain in domains:
+                  try:
+                      shapes = listar(compute.list_shapes, compartment_id=tenancy, availability_domain=domain.name)
+                      print("FORMAS GRATUITAS EN LA ZONA", sorted({shape.shape for shape in shapes} & FREE_SHAPES))
+                  except oci.exceptions.ServiceError as exc:
+                      errors[("FORMAS", exc.status)] += 1
+
+              for cid in ids:
+                  contar("INSTANCIAS", compute.list_instances, compartment_id=cid)
+                  contar("REDES", network.list_vcns, compartment_id=cid)
+                  contar("VOLÚMENES", storage.list_volumes, compartment_id=cid)
+                  contar("COPIAS DE VOLÚMENES", storage.list_volume_backups, compartment_id=cid)
+                  contar("COPIAS DE ARRANQUE", storage.list_boot_volume_backups, compartment_id=cid)
+                  for domain in domains:
+                      contar(
+                          "VOLÚMENES DE ARRANQUE", storage.list_boot_volumes,
+                          compartment_id=cid, availability_domain=domain.name,
+                      )
+
+              for nombre, estados in counts.items():
+                  print(nombre, sum(estados.values()), dict(estados))
+              for (nombre, status), total in errors.items():
+                  print(nombre, "CONSULTAS FALLIDAS", total, "HTTP", status)
+              if errors:
+                  raise SystemExit("Inventario parcial")
+          except oci.exceptions.ServiceError as exc:
+              raise SystemExit(f"ERROR ORACLE HTTP {exc.status}") from None
+          except Exception as exc:
+              raise SystemExit(f"ERROR DE COMPROBACIÓN {type(exc).__name__}") from None
           PY

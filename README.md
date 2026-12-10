@@ -202,8 +202,8 @@ sv status luna-telegram
 tail -f "$PREFIX/var/log/sv/luna-telegram/current"
 ```
 
-En Telegram, `/vigilar` comprueba todas las APIs sin generar texto. Luna avisa
-en el chat cuando un proveedor deja de responder y cuando se recupera. El
+En Telegram, `/vigilar` comprueba las APIs sin generar texto. Las alertas
+automáticas están desactivadas salvo que se configuren expresamente. El
 intervalo predeterminado es de 10 minutos; se puede cambiar en `.env`, por
 ejemplo con `LUNA_HEALTH_INTERVAL=300`.
 
@@ -216,7 +216,38 @@ forzosamente detenida.
 
 El comando `/diagnostico` autentica sin gastar búsquedas y muestra la última
 búsqueda real registrada. `/nube` hace una conexión SSH real y comprueba el
-servicio remoto; no confunde la pantalla “Running” de Oracle con un bot activo.
+estado que devuelve systemd. Desde Termux se puede consultar el mismo estado
+con `python luna_control.py nube` o con el instalador en modo de solo lectura.
+
+### Recuperación y traspaso a Oracle
+
+```bash
+bash desplegar_luna_oracle.sh --solo-comprobar --host IP_ORACLE --key RUTA_CLAVE
+```
+
+La clave del servidor debe estar verificada en `known_hosts`. Si SSH funciona
+y el servicio está inactivo, el instalador puede trasladar el bot supervisado
+desde Termux a esa máquina. Usa la rama `luna-auditoria-20261209` por defecto.
+Acepta el `.env` existente en Oracle. Si el servidor carece de él, la opción
+`--copiar-claves` lo transfiere por SSH con permisos privados.
+
+El traspaso exige que ambos entornos tengan el mismo token. Conserva el
+propietario, el historial, el cursor de Telegram y la memoria privada en Termux
+y los copia a Oracle. Si Oracle tiene un archivo distinto, el traspaso se
+interrumpe y conserva ambas versiones. Termux queda pausado durante el
+traspaso y después del primer `getUpdates` exitoso en Oracle. Si el reinicio
+falla, se intenta detener Oracle antes de reactivar Termux. Si no se puede
+confirmar la detención, Termux permanece pausado.
+
+Para volver a Termux después de usar Oracle, detén y deshabilita primero
+`luna-telegram.service` en Oracle y reconcilia el historial y el cursor
+generados allí. Después puedes retirar `~/luna/.luna_en_oracle` y el archivo
+`down` del servicio Termux y arrancar la copia local con `sv up luna-telegram`.
+
+El workflow manual **Luna Oracle Check** consulta la región configurada y sus
+compartimentos accesibles mediante operaciones de inventario. Informa de los
+estados de instancias, volúmenes y copias. Un inventario parcial queda marcado
+como fallo. El workflow no crea ni recupera instancias.
 
 Comandos nuevos:
 

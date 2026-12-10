@@ -490,6 +490,8 @@ class SistemaAutomejora:
         return False, f"{nombre} está dañado y no hay copia válida; no se borró"
 
     def _servicio_estado(self) -> tuple[bool | None, str]:
+        if (self.root / ".luna_en_oracle").exists():
+            return None, "servicio local pausado por traspaso a Oracle"
         if shutil.which("sv") is None:
             return None, "sv no está disponible en este entorno"
         entorno = os.environ.copy()
@@ -509,6 +511,8 @@ class SistemaAutomejora:
         return texto.startswith("run:"), limpiar_secreto(texto)
 
     def _reiniciar_servicio(self) -> tuple[bool, str]:
+        if (self.root / ".luna_en_oracle").exists():
+            return False, "servicio local pausado por traspaso a Oracle"
         if shutil.which("sv") is None:
             return False, "sv no está disponible"
         entorno = os.environ.copy()
@@ -1004,7 +1008,7 @@ class SistemaAutomejora:
             ).hexdigest()
             ultima_huella = str(self.estado.get("ultima_huella_aviso", ""))
             importantes = [item for item in reparaciones if item.ok] or pendientes
-            if avisar and importantes and huella != ultima_huella:
+            if avisar and os.environ.get('LUNA_AUTO_NOTIFY', '0') == '1' and importantes and huella != ultima_huella:
                 reparadas = sum(1 for item in reparaciones if item.ok)
                 texto = (
                     "🛠️ Automejora de Luna terminó.\n"
