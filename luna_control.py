@@ -12,6 +12,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+from gestor_keys_luna import leer_env
+from nube_luna import comprobar_nube, formatear_estado_nube
+
 
 SERVICIOS = ("luna-telegram", "luna-automejora")
 ARCHIVOS_NUCLEO = (
@@ -78,6 +81,8 @@ def mostrar_estado(raiz: Path) -> int:
     else:
         print("⚠️ .env: no existe")
     print(f"🔑 Variables configuradas: {', '.join(claves) if claves else 'ninguna detectada'}")
+    if (raiz / ".luna_en_oracle").exists():
+        print("☁️ Telegram local pausado por traspaso a Oracle")
     for nombre in SERVICIOS:
         print(f"⚙️ {nombre}: {servicio_estado(nombre)}")
     estado_auto = raiz / "estado_automejora.json"
@@ -107,6 +112,9 @@ def controlar_servicios(accion: str) -> int:
         return 1
     codigo = 0
     for nombre in SERVICIOS:
+        if nombre == "luna-telegram" and accion != "down" and (raiz_luna() / ".luna_en_oracle").exists():
+            print("Telegram local sigue pausado por traspaso a Oracle")
+            continue
         resultado = subprocess.run([sv, accion, nombre], text=True, check=False)
         codigo = max(codigo, resultado.returncode)
     return codigo
@@ -127,6 +135,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Control único de Luna en Termux")
     sub = parser.add_subparsers(dest="comando")
     sub.add_parser("estado", help="muestra núcleo, configuración y servicios")
+    sub.add_parser("nube", help="comprueba SSH y el servicio de Oracle")
     pruebas = sub.add_parser("probar", help="compila, prueba y comprueba conexiones")
     pruebas.add_argument("--sin-red", action="store_true")
     sub.add_parser(
@@ -145,6 +154,10 @@ def main(argv: list[str] | None = None) -> int:
     raiz = raiz_luna()
     if comando == "estado":
         return mostrar_estado(raiz)
+    if comando == "nube":
+        estado = comprobar_nube({**os.environ, **leer_env(raiz / ".env")})
+        print(formatear_estado_nube(estado))
+        return 0 if estado.get("servicio") == "active" else 1
     if comando == "probar":
         return probar(raiz, sin_red=opciones.sin_red)
     if comando == "diagnostico-real":

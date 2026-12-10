@@ -197,9 +197,10 @@ def actualizar_env(cambios: dict[str, str], ruta: Path = ENV_FILE) -> None:
             r"(?P<nombre>[A-Za-z_][A-Za-z0-9_]*)\s*=",
             linea,
         )
-        if coincidencia and coincidencia.group("nombre") in pendientes:
+        if coincidencia and coincidencia.group("nombre") in cambios:
             nombre = coincidencia.group("nombre")
-            nuevas.append(f"{nombre}={pendientes.pop(nombre)}")
+            if nombre in pendientes:
+                nuevas.append(f"{nombre}={pendientes.pop(nombre)}")
         else:
             nuevas.append(linea)
     if pendientes:

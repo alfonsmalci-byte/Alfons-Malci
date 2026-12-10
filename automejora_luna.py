@@ -490,6 +490,8 @@ class SistemaAutomejora:
         return False, f"{nombre} está dañado y no hay copia válida; no se borró"
 
     def _servicio_estado(self) -> tuple[bool | None, str]:
+        if (self.root / ".luna_en_oracle").exists():
+            return None, "servicio local pausado por traspaso a Oracle"
         if shutil.which("sv") is None:
             return None, "sv no está disponible en este entorno"
         entorno = os.environ.copy()
@@ -509,6 +511,8 @@ class SistemaAutomejora:
         return texto.startswith("run:"), limpiar_secreto(texto)
 
     def _reiniciar_servicio(self) -> tuple[bool, str]:
+        if (self.root / ".luna_en_oracle").exists():
+            return False, "servicio local pausado por traspaso a Oracle"
         if shutil.which("sv") is None:
             return False, "sv no está disponible"
         entorno = os.environ.copy()
