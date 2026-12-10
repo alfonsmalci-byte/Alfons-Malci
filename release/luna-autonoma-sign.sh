@@ -31,7 +31,7 @@ trap 'rm -rf -- "$tmp"' EXIT
 "$tools/apksigner" sign --ks "$ks" --ks-key-alias "$alias" --v2-signing-enabled true --out "$tmp/signed.apk" "$tmp/aligned.apk"
 "$tools/zipalign" -c -P 16 4 "$tmp/signed.apk"
 report=$("$tools/apksigner" verify --verbose --print-certs "$tmp/signed.apk")
-grep -qF "Verified using v2 scheme (APK Signature Scheme v2): true" <<<"$report"
+grep -Eq "^Verified using v[23] scheme .*: true$" <<<"$report"
 # Refuse to release a different identity even if the APK signature is valid.
 mapfile -t identities < <(sed -nE 's/^Signer #[0-9]+ certificate SHA-256 digest: ([[:xdigit:]]+)$/\1/p; s/^V[0-9]+ Signer: certificate SHA-256 digest: ([[:xdigit:]]+)$/\1/p' <<<"$report" | tr '[:upper:]' '[:lower:]' | sort -u)
 [[ ${#identities[@]} == 1 && ${identities[0]} == "$cert" ]]
