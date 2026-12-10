@@ -66,3 +66,7 @@ No aplicar el instalador general para esta prueba. Verificar los servicios y scr
 ### Lectura de respuestas en Android
 
 La app usa el motor de voz de Android con una voz española instalada que declara funcionar sin red. Si la voz del sistema cumple esas condiciones, conserva esa elección. Si el dispositivo no tiene una voz apta, la app muestra el motivo y no solicita síntesis. Android no ofrece una propiedad de género en sus voces: una voz femenina se elige en los ajustes del dispositivo, si está instalada. Las respuestas largas se dividen dentro del límite del motor. La compilación y lint verifican la integración; la reproducción y la voz elegida siguen pendientes de prueba en dispositivo. Para un teléfono con un APK de prueba instalado, conserva esa instalación hasta comprobar que el certificado de la nueva compilación coincide.
+
+### Inventario previo de Termux, sin cambiar el servicio
+
+`comprobar_termux_luna.py` emite una sola línea `LUNA-PREFLIGHT`. Solo lee el estado runit, la revisión y huellas de tres módulos, y comprueba localmente la estructura de propietario, memoria y cursor. No imprime sus valores ni lee `.env`; no hace consultas de red, no toca el servicio ni confirma que el respaldo sea restaurable. La coincidencia del PID del bloqueo con runit identifica el consumidor local supervisado, no excluye otro consumidor en la nube. Usar una revisión fijada y verificar la huella del script antes de ejecutarlo. Con el resultado, comparar compatibilidad y preparar un respaldo consistente antes de proponer cualquier cambio sobre Termux.
