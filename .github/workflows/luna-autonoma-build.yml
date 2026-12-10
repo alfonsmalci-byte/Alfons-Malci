@@ -35,6 +35,22 @@ jobs:
           "$tools" -c -P 16 4 "$apk"
           "${tools%/*}/aapt" dump badging "$apk" | grep -F "package: name='org.luna.autonoma'"
           if "${tools%/*}/aapt" dump permissions "$apk" | grep -F 'android.permission.INTERNET'; then exit 1; fi
+          python3 - "$apk" <<'PYELF'
+          import struct, sys, zipfile
+          with zipfile.ZipFile(sys.argv[1]) as apk:
+              libs = [name for name in apk.namelist() if name.startswith("lib/") and name.endswith(".so")]
+              assert libs, "No native inference library in APK"
+              for name in libs:
+                  data = apk.read(name)
+                  assert data[:6] == b"\x7fELF\x02\x01", name
+                  e = struct.unpack_from("<16sHHIQQQIHHHHHH", data)
+                  assert e[2] == 183 and name.startswith("lib/arm64-v8a/"), name
+                  loads = [struct.unpack_from("<IIQQQQQQ", data, e[5] + i*e[9])
+                           for i in range(e[10])]
+                  loads = [p for p in loads if p[0] == 1]
+                  assert loads and all(p[7] >= 16384 and p[2] % 16384 == p[3] % 16384 for p in loads), name
+              print(f"16 KiB ELF: {len(libs)} libraries")
+          PYELF
           sha256sum "$apk"
       - uses: actions/upload-artifact@v4
         with:

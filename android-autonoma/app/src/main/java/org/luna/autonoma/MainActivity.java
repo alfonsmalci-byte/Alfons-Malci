@@ -8,6 +8,8 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.graphics.Typeface;
+import android.graphics.Bitmap;
+import android.provider.MediaStore;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
@@ -35,7 +37,7 @@ import java.util.concurrent.Executors;
 
 public final class MainActivity extends Activity {
     private static final int BG=0xff111815, CARD=0xff212c27, USER=0xff26493a, WHITE=0xffedf5f0, DIM=0xffaac2b5, ACCENT=0xffa4efcf;
-    private static final int MODEL=10, TXT=11, BACKUP=12, RESTORE=13, MIC=14;
+    private static final int MODEL=10, TXT=11, BACKUP=12, RESTORE=13, MIC=14, PDF=15, IMAGE=16, CAMERA=17;
     private static final long MODEL_LIMIT=750L*1024*1024;
     private static final byte[] MODEL_HASH=hex("0f01cc004b8eb62b92ba6be85ed05a248ba0d2f78af94c4949b313eccfb4c157");
     private static final ExecutorService WORK=Executors.newSingleThreadExecutor();
@@ -95,7 +97,7 @@ public final class MainActivity extends Activity {
         dictationButton=button("Dictar",this::startDictation);
         addAction(row,dictationButton);
         addAction(row,button("Leer",this::speak));
-        addAction(row,button("Texto",()->pick(TXT,"text/plain",false)));
+        addAction(row,button("Adjuntar",this::attachments));
         send=button("Enviar",this::submit);
         addAction(row,send);
         root.addView(row);
@@ -268,13 +270,61 @@ public final class MainActivity extends Activity {
     }
     private void clearPassword(){if(backupPassword!=null){Arrays.fill(backupPassword,'\0');backupPassword=null;}}
 
+    private void attachments() {
+        if(busy) return;
+        dictation.stop();
+        new AlertDialog.Builder(this).setTitle("Añadir texto al borrador")
+            .setItems(new String[]{"Archivo TXT", "PDF con texto", "Leer texto de una imagen", "Leer texto con la cámara"},
+                (dlg,which)->{
+                    if(which==0) pick(TXT,"text/plain",false);
+                    if(which==1) new AlertDialog.Builder(this).setTitle("Abrir PDF local")
+                        .setMessage("Solo elige un PDF de confianza. Luna leerá el texto de las primeras páginas, no páginas escaneadas.")
+                        .setNegativeButton("Cancelar",null)
+                        .setPositiveButton("Elegir PDF",(d,w)->pick(PDF,"application/pdf",false)).show();
+                    if(which==2) pick(IMAGE,"image/*",false);
+                    if(which==3){
+                        try {startActivityForResult(new Intent(MediaStore.ACTION_IMAGE_CAPTURE),CAMERA);}
+                        catch(android.content.ActivityNotFoundException e){status.setText("No hay cámara disponible.");}
+                    }
+                }).show();
+    }
+
+    private void showMedia(LocalMedia.ReadResult result) {
+        runOnUiThread(()->{
+            if(isDestroyed()) return;
+            if(result.text.isBlank()){status.setText("No se encontró texto legible. Conservé el borrador.");return;}
+            String draft=prompt.getText().toString();
+            int capacity=1600-(draft.isBlank()?0:draft.length()+2);
+            if(capacity<=0){status.setText("No hay espacio en el borrador. Conservé el texto actual.");return;}
+            int end=Math.min(capacity,result.text.length());
+            if(end<result.text.length()&&Character.isHighSurrogate(result.text.charAt(end-1)))end--;
+            if(end<=0){status.setText("No hay espacio para adjuntar texto.");return;}
+            appendDraft(result.text.substring(0,end));
+            if(result.clipped||end<result.text.length())status.setText("Añadí solo un fragmento. Revísalo antes de enviar.");
+        });
+    }
+
     @Override protected void onActivityResult(int request,int result,Intent data) {
         super.onActivityResult(request,result,data);
+        if(request==CAMERA){
+            if(result==RESULT_OK&&data!=null&&!busy&&data.getExtras()!=null){
+                Bitmap photo=data.getExtras().getParcelable("data",Bitmap.class);
+                if(photo==null){status.setText("La cámara no devolvió una imagen.");return;}
+                status.setText("Leyendo texto de la foto en el móvil…");
+                runTask(()->{try{showMedia(LocalMedia.readBitmap(photo));}finally{photo.recycle();}});
+            }
+            return;
+        }
         if(result!=RESULT_OK||data==null||data.getData()==null||busy){clearPassword();return;}
         Uri uri=data.getData();
         if(!"content".equals(uri.getScheme())){clearPassword();return;}
         char[] password=backupPassword; backupPassword=null;
         if(request==MODEL) {status.setText("Verificando y copiando el modelo…");runTask(()->importModel(uri));}
+        else if(request==PDF||request==IMAGE) {
+            status.setText("Leyendo texto en el móvil…");
+            runTask(()->showMedia(request==PDF?LocalMedia.readPdf(getApplicationContext(),uri):
+                                                   LocalMedia.readImage(getApplicationContext(),uri)));
+        }
         else if(request==TXT) runTask(()->{
             byte[] dataBytes;
             try(InputStream in=getContentResolver().openInputStream(uri)){

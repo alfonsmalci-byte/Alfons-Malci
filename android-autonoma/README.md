@@ -18,7 +18,8 @@ permiso de Internet.
   Se importa desde el selector privado de Android; solo se acepta la huella
   SHA-256 `0f01cc004b8eb62b92ba6be85ed05a248ba0d2f78af94c4949b313eccfb4c157`.
   Tras importar no se necesita Internet para inferencia.
-- Sin cámara ni análisis de imágenes/PDF/DOCX en esta revisión. La sección
+- Cámara e imágenes: lectura OCR local de texto latino, no análisis visual. PDF:
+  texto de documentos de confianza, no OCR de PDF escaneados. DOCX no incluido. La sección
   «Aplicaciones y herramientas» lista las utilidades locales reales. APIs
   externas, navegación, OAuth, OpenAPI/MCP, permisos y claves de proveedores no
   están implementados. No confundir la respuesta del modelo con una acción.
