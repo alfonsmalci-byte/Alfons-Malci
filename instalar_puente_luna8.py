@@ -41,7 +41,8 @@ def patch(s):
         if s.count(old)!=1: raise RuntimeError("Unsupported source")
         s=s.replace(old,new)
     return s
-BASE_SHA256 = "d19f4a8d36fd86d0b8d3953a680c92aa6999b04d2264058bc114532f9ce4f2"
+# Huella del archivo telegram_luna.py en el commit Luna 8 f9d10c683d74.
+BASE_SHA256 = "d19f4a8d36fd86d0b8d83953a680c92aa6999b04d2264085b8c114532f9ce4f2"
 
 
 def preflight(root, source):
