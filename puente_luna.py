@@ -3,11 +3,41 @@
 import hmac
 import json
 import re
+from http.client import HTTPSConnection
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from threading import Thread
 
 
-def iniciar_puente(token, responder, listo, puerto=8765):
+def responder_openrouter_gratis(clave, mensajes):
+    """Una sola petición al router de precio cero; sin redirecciones ni fallback."""
+    cuerpo = json.dumps({
+        "model": "openrouter/free",
+        "messages": mensajes,
+        "max_tokens": 512,
+        "stream": False,
+        "provider": {"data_collection": "deny"},
+    }).encode("utf-8")
+    conexion = HTTPSConnection("openrouter.ai", port=443, timeout=55)
+    try:
+        conexion.request("POST", "/api/v1/chat/completions", body=cuerpo, headers={
+            "Authorization": f"Bearer {clave}",
+            "Content-Type": "application/json",
+        })
+        resultado = conexion.getresponse()
+        if resultado.status != 200:
+            raise ValueError("No hay respuesta gratuita disponible")
+        datos = resultado.read(262_145)
+        if len(datos) > 262_144:
+            raise ValueError("Respuesta de modelo demasiado grande")
+        texto = json.loads(datos)["choices"][0]["message"]["content"]
+        if not isinstance(texto, str) or not texto.strip():
+            raise ValueError("Respuesta de modelo vacía")
+        return texto.strip()
+    finally:
+        conexion.close()
+
+
+def iniciar_puente(token, responder, listo, puerto=8765, chat_habilitado=lambda: True):
     if not re.fullmatch(r"[A-Za-z0-9_-]{32,128}", token):
         raise ValueError("El token del puente debe tener entre 32 y 128 caracteres válidos")
     credencial = ("Bearer " + token).encode("ascii")
@@ -43,7 +73,7 @@ def iniciar_puente(token, responder, listo, puerto=8765):
                 self.enviar(404, {"error": "Ruta desconocida"})
                 return
             disponible = listo()
-            self.enviar(200 if disponible else 503, {"ready": disponible})
+            self.enviar(200 if disponible else 503, {"ready": disponible, "chat_enabled": disponible and chat_habilitado()})
 
         def do_POST(self):
             if not self.autorizado():
@@ -69,6 +99,9 @@ def iniciar_puente(token, responder, listo, puerto=8765):
                 return
             if not listo():
                 self.enviar(503, {"error": "Vincula primero al propietario en Telegram"})
+                return
+            if not chat_habilitado():
+                self.enviar(503, {"error": "Conversación gratuita no habilitada"})
                 return
             try:
                 respuesta = responder(texto)

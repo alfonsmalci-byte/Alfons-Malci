@@ -1749,6 +1749,25 @@ class Aplicacion:
             return respuesta + "\n\n⚠️ Esta respuesta no se guardó en el historial."
         return respuesta
 
+
+    def responder_android(self, texto, responder_texto):
+        """Camino de texto directo: nunca llama a búsqueda, vuelos ni comandos."""
+        chat_id = self.propietario.chat_id
+        if chat_id is None:
+            raise LunaError("Propietario no vinculado")
+        prompt = construir_prompt() + (
+            "\nResponde en el idioma del propietario. No afirmes que consultaste Internet."
+        )
+        mensajes = [{"role": "system", "content": prompt}]
+        mensajes.extend(self.memoria_chat.obtener(chat_id))
+        mensajes.append({"role": "user", "content": texto})
+        respuesta = responder_texto(mensajes)
+        if not isinstance(respuesta, str) or not respuesta.strip():
+            raise LunaError("Respuesta vacía")
+        self.memoria_chat.agregar(chat_id, texto, respuesta)
+        return respuesta
+
+
     def manejar(self, mensaje: dict, enviar=None) -> None:
         escribiendo = self.telegram.escribiendo if enviar is None else lambda _chat: None
         enviar = enviar or self.telegram.enviar
@@ -2021,14 +2040,19 @@ def ejecutar(check_only: bool = False, check_real: bool = False, check_telegram:
     aplicacion = Aplicacion(telegram, motor)
     turno = threading.Lock()
 
+    clave_openrouter = entorno.get("OPENROUTER_API_KEY", "").strip()
+    android_gratis = entorno.get("LUNA_ANDROID_OPENROUTER_FREE", "").strip() == "1" and bool(clave_openrouter)
+
     def responder_android(texto):
-        respuestas = []
-        with turno:
-            aplicacion.manejar(
-                {"chat": {"id": aplicacion.propietario.chat_id, "type": "private"}, "text": texto},
-                enviar=lambda _chat, respuesta: respuestas.append(respuesta),
-            )
-        return "\n\n".join(respuestas)
+        if not android_gratis or not turno.acquire(timeout=5):
+            raise LunaError("Conversación Android no habilitada u ocupada")
+        try:
+            from puente_luna import responder_openrouter_gratis
+
+            return aplicacion.responder_android(
+                texto, lambda mensajes: responder_openrouter_gratis(clave_openrouter, mensajes))
+        finally:
+            turno.release()
 
     telegram.preparar_long_polling()
     try:
@@ -2054,7 +2078,10 @@ def ejecutar(check_only: bool = False, check_real: bool = False, check_telegram:
             from puente_luna import iniciar_puente
 
             try:
-                puente = iniciar_puente(clave_puente, responder_android, lambda: aplicacion.propietario.chat_id is not None)
+                puente = iniciar_puente(
+                    clave_puente, responder_android, lambda: aplicacion.propietario.chat_id is not None,
+                    chat_habilitado=lambda: android_gratis,
+                )
             except (OSError, ValueError) as error:
                 print(f"Puente Android desactivado: {type(error).__name__}", file=sys.stderr)
         while True:
