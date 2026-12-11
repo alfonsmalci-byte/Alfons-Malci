@@ -136,6 +136,26 @@ class ArchivoTermuxTests(unittest.TestCase):
             if extra:
                 respaldo.addfile(extra[0], io.BytesIO(extra[1]))
 
+    def test_comparar_directorios_detecta_cambio_del_origen_durante_la_lectura(self):
+        with tempfile.TemporaryDirectory() as temporal:
+            root = Path(temporal)
+            origen, copia = root / "origen", root / "copia"
+            self.crear(origen, root / "copia.tar.gz")
+            copia.mkdir()
+            for ruta in origen.iterdir():
+                (copia / ruta.name).write_bytes(ruta.read_bytes())
+
+            def leer(ruta, limite):
+                if ruta == copia / "memoria_telegram_offset.json":
+                    (origen / ".telegram_owner").write_bytes(b"987")
+                return leer_acotado(ruta, limite)
+
+            with patch("comprobar_termux_luna.leer_acotado", side_effect=leer):
+                resultado = comparar_copia(origen, copia)
+            self.assertEqual(resultado["archivos"][".telegram_owner"], "origen_cambio")
+            self.assertFalse(resultado["coincide"])
+            self.assertEqual((copia / ".telegram_owner").read_bytes(), b"23456")
+
     def copiar_estado_para_ensayo(self, archivo, destino):
         datos = _leer_archivo_estado(archivo)
         self.assertTrue(_formato_estado(datos))

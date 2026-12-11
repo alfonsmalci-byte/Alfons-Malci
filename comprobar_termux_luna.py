@@ -162,6 +162,10 @@ def comparar_copia(root, copia):
 
     resultado = {}
     estado_copia = {}
+    estado_origen = {
+        nombre: leer_acotado(root / nombre, limite)
+        for nombre, limite in ESTADO_RESPALDABLE.items()
+    }
     for nombre, limite in ESTADO_RESPALDABLE.items():
         origen = root / nombre
         destino = copia / nombre
@@ -169,13 +173,19 @@ def comparar_copia(root, copia):
             mismo_archivo = os.path.samestat(origen.lstat(), destino.lstat())
         except FileNotFoundError:
             mismo_archivo = False
-        antes = leer_acotado(origen, limite)
         respaldo = leer_acotado(destino, limite)
         if respaldo is not None:
             estado_copia[nombre] = respaldo
         if mismo_archivo:
             resultado[nombre] = "mismo_archivo"
             continue
+    for nombre, limite in ESTADO_RESPALDABLE.items():
+        if nombre in resultado:
+            continue
+        origen = root / nombre
+        destino = copia / nombre
+        antes = estado_origen[nombre]
+        respaldo = estado_copia.get(nombre)
         despues = leer_acotado(origen, limite)
         if nombre == "memoria_privada.json" and antes is None and despues is None:
             if not os.path.lexists(origen) and not os.path.lexists(destino):
