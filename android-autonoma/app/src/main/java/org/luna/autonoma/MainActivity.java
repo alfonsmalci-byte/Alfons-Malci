@@ -18,6 +18,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
 import android.speech.tts.TextToSpeech;
+import android.speech.tts.UtteranceProgressListener;
 import android.speech.tts.Voice;
 import android.text.InputFilter;
 import android.text.InputType;
@@ -66,6 +67,9 @@ public final class MainActivity extends Activity {
     private LunaDictation dictation;
     private TextToSpeech tts;
     private boolean voiceReady, busy;
+    private final Handler voiceUi=new Handler(Looper.getMainLooper());
+    private final LunaPlayback playback=new LunaPlayback();
+    private Runnable voiceDeadline;
     private String lastAnswer="";
     private char[] backupPassword;
 
@@ -121,7 +125,11 @@ public final class MainActivity extends Activity {
         send=button("Enviar",this::submit);
         addAction(row,send);
         root.addView(row);
-        tts=new TextToSpeech(this,result->runOnUiThread(()->voiceReady=result==TextToSpeech.SUCCESS));
+        tts=new TextToSpeech(this,result->voiceUi.post(()->{
+            if(!isDestroyed()&&tts!=null&&result==TextToSpeech.SUCCESS){
+                voiceReady=tts.setOnUtteranceProgressListener(voiceListener())==TextToSpeech.SUCCESS;
+            }
+        }));
         runTask(()->loadHistory("Privada · Android · Sin conexión"));
     }
 
@@ -279,7 +287,7 @@ public final class MainActivity extends Activity {
 
     private static long asMiB(long bytes) { return (bytes+1048575L)/1048576L; }
     private void options() {
-        CharSequence[] actions={"Modelos", "Aplicaciones y herramientas", "Diagnóstico", "Exportar copia cifrada", "Restaurar copia cifrada"};
+        CharSequence[] actions={"Modelos", "Aplicaciones y herramientas", "Diagnóstico", "Exportar copia cifrada", "Restaurar copia cifrada", "Probar voz sin conexión"};
         new AlertDialog.Builder(this).setTitle("Luna").setItems(actions,(dlg,which)->{
             if(which==0) showModelSetup();
             if(which==1) connectionsMenu();
@@ -295,6 +303,7 @@ public final class MainActivity extends Activity {
             }
             if(which==3) askPassword(BACKUP);
             if(which==4) askPassword(RESTORE);
+            if(which==5) playVoice("Prueba de voz: siete.",true);
         }).show();
     }
 
@@ -687,7 +696,7 @@ public final class MainActivity extends Activity {
         if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED){
             requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO},MIC); return;
         }
-        if(tts!=null)tts.stop();
+        stopVoice();
         dictation.start();
     }
     @Override public void onRequestPermissionsResult(int code,String[] requested,int[] grants){
@@ -696,14 +705,65 @@ public final class MainActivity extends Activity {
             "Micrófono habilitado. Pulsa Dictar para empezar.":"No se activó el micrófono.");
     }
     private void speak(){
-        if(lastAnswer.isBlank()||!voiceReady||tts==null){status.setText("Aún no hay respuesta o voz disponible.");return;}
-        for(Voice voice:tts.getVoices()==null?java.util.Collections.<Voice>emptySet():tts.getVoices()){
+        if(lastAnswer.isBlank()){status.setText("Todavía no hay una respuesta para leer.");return;}
+        playVoice(lastAnswer,false);
+    }
+
+    private UtteranceProgressListener voiceListener(){
+        return new UtteranceProgressListener(){
+            @Override public void onStart(String id){voiceUi.post(()->{
+                if(!isDestroyed()&&playback.current(id))status.setText("Android está reproduciendo la voz local…");
+            });}
+            @Override public void onDone(String id){voiceUi.post(()->finishVoice(id,true));}
+            @Override public void onError(String id){voiceUi.post(()->finishVoice(id,false));}
+            @Override public void onError(String id,int error){voiceUi.post(()->finishVoice(id,false));}
+            @Override public void onStop(String id,boolean interrupted){voiceUi.post(()->finishVoice(id,false));}
+        };
+    }
+
+    private void finishVoice(String id,boolean completed){
+        if(isDestroyed())return;
+        LunaPlayback.Kind kind=playback.finish(id);
+        if(kind==null)return;
+        clearVoiceDeadline();
+        if(completed&&kind==LunaPlayback.Kind.TEST)
+            status.setText("Android terminó la prueba. Comprueba si oíste «Prueba de voz: siete».");
+        else status.setText(completed?"Android terminó de leer.":"Android no completó la voz.");
+    }
+
+    private void clearVoiceDeadline(){
+        if(voiceDeadline!=null)voiceUi.removeCallbacks(voiceDeadline);
+        voiceDeadline=null;
+    }
+
+    private void stopVoice(){
+        clearVoiceDeadline();
+        playback.cancel();
+        if(tts!=null)tts.stop();
+    }
+
+    private void playVoice(String text,boolean test){
+        if(!voiceReady||tts==null){status.setText("Android aún no tiene disponible la voz local.");return;}
+        stopVoice();
+        dictation.stop();
+        var voices=tts.getVoices();
+        for(Voice voice:voices==null?java.util.Collections.<Voice>emptySet():voices){
             if(!voice.isNetworkConnectionRequired()&&voice.getLocale().getLanguage().equals("es")&&
                 (voice.getFeatures()==null||!voice.getFeatures().contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED)) &&
                 tts.setVoice(voice)==TextToSpeech.SUCCESS){
-                String fragment=tail(lastAnswer,Math.min(3900,TextToSpeech.getMaxSpeechInputLength()/2));
-                if(tts.speak(fragment,TextToSpeech.QUEUE_FLUSH,null,"luna-local")!=TextToSpeech.SUCCESS)
-                    status.setText("Android no pudo iniciar la voz.");
+                String fragment=tail(text,Math.min(3900,TextToSpeech.getMaxSpeechInputLength()/2));
+                String id=playback.begin(test?LunaPlayback.Kind.TEST:LunaPlayback.Kind.REPLY);
+                if(tts.speak(fragment,TextToSpeech.QUEUE_FLUSH,null,id)!=TextToSpeech.SUCCESS){
+                    finishVoice(id,false);
+                    return;
+                }
+                status.setText(test?"Prueba en cola. Escucha el altavoz.":"Lectura en cola…");
+                voiceDeadline=()->{
+                    if(!playback.current(id)||isDestroyed())return;
+                    stopVoice();
+                    status.setText("Android no confirmó que terminara la voz.");
+                };
+                voiceUi.postDelayed(voiceDeadline,test?12_000:150_000);
                 return;
             }
         }
@@ -714,9 +774,10 @@ public final class MainActivity extends Activity {
         super.onSaveInstanceState(out);
     }
     @Override protected void onStart(){super.onStart();modelForeground=true;refreshDownload();}
-    @Override protected void onStop(){modelForeground=false;modelUi.removeCallbacks(modelTick);dictation.stop();if(tts!=null)tts.stop();super.onStop();}
+    @Override protected void onStop(){modelForeground=false;modelUi.removeCallbacks(modelTick);dictation.stop();stopVoice();super.onStop();}
     @Override protected void onDestroy(){
         clearPassword();
+        voiceUi.removeCallbacksAndMessages(null);
         if(tts!=null)tts.shutdown();
         WORK.execute(()->{engine.close();store.close();});
         super.onDestroy();
