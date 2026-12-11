@@ -978,6 +978,12 @@ class MemoriaChat:
             not isinstance(mensajes, list) for mensajes in datos.values()
         ):
             raise LunaError("Formato de memoria de Telegram inválido; se conservó el archivo")
+        try:
+            # Comprueba también las claves y los campos históricos que se vuelven a guardar.
+            for fragmento in json.JSONEncoder(ensure_ascii=False).iterencode(datos):
+                fragmento.encode("utf-8")
+        except (UnicodeError, RecursionError):
+            raise LunaError("Formato de memoria de Telegram inválido; se conservó el archivo") from None
         self.datos = datos
 
     def obtener(self, chat_id: int, consulta: str = "") -> list[dict[str, str]]:

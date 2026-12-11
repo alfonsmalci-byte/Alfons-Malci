@@ -533,6 +533,29 @@ class MemoriaYPropietarioTests(unittest.TestCase):
                         MemoriaChat(ruta)
                     self.assertEqual(ruta.read_bytes(), contenido)
 
+    def test_memoria_unicode_invalida_se_conserva_al_iniciar(self):
+        with tempfile.TemporaryDirectory() as temporal:
+            ruta = Path(temporal) / "memoria_telegram.json"
+            for contenido in (
+                br'{"123":[{"role":"user","content":"\ud800"}]}',
+                br'{"123":[{"role":"user","content":"hola","nota":"\udfff"}]}',
+            ):
+                with self.subTest(contenido=contenido):
+                    ruta.write_bytes(contenido)
+                    with self.assertRaisesRegex(LunaError, "se conservó"):
+                        MemoriaChat(ruta)
+                    self.assertEqual(ruta.read_bytes(), contenido)
+
+    def test_memoria_unicode_valida_se_puede_volver_a_guardar(self):
+        with tempfile.TemporaryDirectory() as temporal:
+            ruta = Path(temporal) / "memoria_telegram.json"
+            ruta.write_bytes(br'{"123":[{"role":"user","content":"\ud83c\udf19"}]}')
+            memoria = MemoriaChat(ruta)
+            memoria.agregar(123, "¿Sigues ahí?", "Sí")
+            historial = MemoriaChat(ruta).obtener(123)
+            self.assertEqual([mensaje["content"] for mensaje in historial], ["🌙", "¿Sigues ahí?", "Sí"])
+            self.assertIn("🌙".encode("utf-8"), ruta.read_bytes())
+
     def test_respuesta_larga_conserva_el_turno_reciente(self):
         with tempfile.TemporaryDirectory() as temporal:
             ruta = Path(temporal) / "memoria_telegram.json"
