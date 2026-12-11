@@ -140,6 +140,13 @@ def comparar_copia(root, copia):
     ):
         origen = root / nombre
         destino = copia / nombre
+        try:
+            mismo_archivo = os.path.samestat(origen.lstat(), destino.lstat())
+        except FileNotFoundError:
+            mismo_archivo = False
+        if mismo_archivo:
+            resultado[nombre] = "mismo_archivo"
+            continue
         antes = leer_acotado(origen, limite)
         respaldo = leer_acotado(destino, limite)
         despues = leer_acotado(origen, limite)

@@ -154,3 +154,5 @@ Al iniciar, Luna solo lee archivos regulares de propietario, historial y cursor.
 ### Seguimiento local de un cálculo en Telegram
 
 Una instrucción explícita como «al resultado súmale 3» o «al resultado réstale 1» usa el cálculo directo inmediatamente anterior del mismo chat. Luna recalcula la expresión y verifica la respuesta guardada antes de usarla. Si falta un resultado local válido, pide que se indique la operación original. No consulta modelos, búsqueda ni conversaciones de otros chats. La prueba guarda el turno sintético `2 + 5`, vuelve a abrir el historial y obtiene `10` al sumar tres. También comprueba fracciones y aislamiento entre chats. La prueba no mide un modelo generativo ni se desplegó en Telegram.
+
+Al comparar directorios, un archivo con los mismos bytes puede seguir apuntando al mismo objeto del sistema de archivos. El verificador rechaza ese caso como `mismo_archivo`, incluso si el resto del respaldo coincide. Un enlace duro que comparte el cursor del original no sirve como copia independiente. Se verificó con dos directorios y un enlace duro sintético en Linux. Falta comprobar el respaldo real del teléfono con los escritores detenidos.

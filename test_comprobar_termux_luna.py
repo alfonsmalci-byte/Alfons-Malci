@@ -1,5 +1,6 @@
 import io
 import json
+import os
 import sqlite3
 import tarfile
 import tempfile
@@ -95,6 +96,26 @@ class ComprobacionTermuxTests(unittest.TestCase):
             self.assertEqual(resultado["archivos"]["memoria_telegram_offset.json"], "diferente")
             (copia / "memoria_privada.json").symlink_to(origen / ".env")
             self.assertEqual(comparar_copia(origen, copia)["archivos"]["memoria_privada.json"], "no_legible")
+
+    def test_copia_con_enlace_duro_no_es_un_respaldo_independiente(self):
+        with tempfile.TemporaryDirectory() as temporal:
+            root = Path(temporal)
+            origen, copia = root / "origen", root / "copia"
+            for ruta in (origen, copia):
+                ruta.mkdir()
+                (ruta / ".telegram_owner").write_text("123")
+                (ruta / "memoria_telegram.json").write_text('{"123":[]}')
+            cursor = origen / "memoria_telegram_offset.json"
+            cursor.write_text("42")
+            enlace = copia / cursor.name
+            os.link(cursor, enlace)
+
+            resultado = comparar_copia(origen, copia)
+            self.assertTrue(resultado["formato_valido"])
+            self.assertFalse(resultado["coincide"])
+            self.assertEqual(resultado["archivos"][cursor.name], "mismo_archivo")
+            self.assertEqual(cursor.read_text(), "42")
+            self.assertEqual(enlace.read_text(), "42")
 
 
 class ArchivoTermuxTests(unittest.TestCase):
