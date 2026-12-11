@@ -36,3 +36,13 @@ en todos esos casos; no aconsejar desinstalar ni reemplazar la clave.
 En Linux con el `script` de util-linux, ejecutar `bash release/test-installer-preflight.sh`
 para verificar las rutas de diagnóstico simuladas. El acceso de `adb shell` al paquete no
 sustituye a comprobar la consulta y lectura desde Termux sin root en Android 15/ARM64.
+
+### Comprobación del manifiesto sin `aapt` en el teléfono
+
+El instalador lee el manifiesto con el analizador binario del propio `apksigner.jar` que
+Termux ya instala como dependencia de firma, usando Java. Comprueba paquete, versión y
+`extractNativeLibs` sin invocar el ejecutable nativo que puede fallar por bibliotecas
+incompatibles. Conserva el cotejo de la huella y la alineación de 16 KiB, y se detiene si
+faltan el lector o un manifiesto compatible. El empaquetador de escritorio conserva
+`aapt` como comprobación independiente previa a armar el ZIP. No se requiere actualizar
+todo Termux para esta vía.

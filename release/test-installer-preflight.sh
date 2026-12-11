@@ -7,9 +7,9 @@ d=$(mktemp -d)
 trap 'rm -rf -- "$d"' EXIT
 export HOME=$d/home PREFIX=$d/prefix MOCK_ROOT=$d PATH=$d/bin:$PATH
 unset LUNA_SIGNING_IDENTITY
-mkdir -p "$d/bin" "$d/apk" "$HOME/.ssh" "$HOME/storage/downloads" "$PREFIX/bin"
+mkdir -p "$d/bin" "$d/apk" "$HOME/.ssh" "$HOME/storage/downloads" "$PREFIX/bin" "$PREFIX/share/java"
 touch "$HOME/.ssh/test_firma" "$HOME/storage/downloads/Actualizar-Luna.zip" \
-  "$HOME/storage/downloads/Luna-Respaldo-Firma-Cifrado.zip" "$d/apk/base.apk"
+  "$HOME/storage/downloads/Luna-Respaldo-Firma-Cifrado.zip" "$d/apk/base.apk" "$PREFIX/share/java/apksigner.jar"
 sed -e 's/@KEY_BASENAME@/test_firma/g' -e 's/@TARGET_CODE@/3/g' \
   -e 's/@TARGET_NAME@/1.2.0/g' -e 's/@APK_BYTES@/1000/g' -e 's/@APK_SHA@/unused/g' \
   "$release_dir/actualizar-luna.template.sh" >"$d/install.sh"
@@ -39,7 +39,7 @@ cat >"$d/bin/apksigner" <<'MOCK'
 case $CASE in
   unverified) echo PRIVATE-FAILURE-SENTINEL >&2; exit 1 ;;
   wrong) cert=$(printf '%064x' 4) ;;
-  current|currentV37|multipleV37) cert=$TEST_CERT ;;
+  current|currentV37|multipleV37|badManifest) cert=$TEST_CERT ;;
   *) exit 99 ;;
 esac
 printf 'Verified using v3 scheme (APK Signature Scheme v3): true\n'
@@ -49,11 +49,13 @@ case $CASE in
 esac
 if [[ $CASE == multipleV37 ]]; then printf 'V3.1 Signer: certificate SHA-256 digest: %064x\n' 4; fi
 MOCK
-cat >"$d/bin/aapt" <<'MOCK'
+cat >"$d/bin/java" <<'MOCK'
 #!/usr/bin/env bash
-printf "package: name='org.luna.autonoma' versionCode='3'\n"
+[[ $1 == -cp && -f $2 && -f $3 && $4 == "$MOCK_ROOT/apk/base.apk" ]] || exit 99
+if [[ $CASE == badManifest ]]; then exit 1; fi
+printf "3 true\n"
 MOCK
-for dep in age python termux-open keytool; do
+for dep in age python termux-open keytool aapt; do
   cat >"$d/bin/$dep" <<'MOCK'
 #!/usr/bin/env bash
 touch "$MOCK_ROOT/UNEXPECTED"
@@ -82,4 +84,5 @@ check_case wrong '[ANDROID_SIGNER_MISMATCH]' 1
 check_case current 'ya est' 0
 check_case currentV37 'ya est' 0
 check_case multipleV37 '[ANDROID_SIGNER_MISMATCH]' 1
-printf 'Diez casos simulados correctos; no se descifró, firmó ni instaló nada.\n'
+check_case badManifest '[ANDROID_MANIFEST_INVALID]' 1
+printf 'Once casos simulados correctos; no se descifró, firmó ni instaló nada.\n'

@@ -44,12 +44,14 @@ mapfile -t current < <(sed -nE 's|^package:(/[^[:cntrl:]]+/base\.apk)$|\1|p' <<<
 [[ -f ${current[0]} && -r ${current[0]} ]] ||
     die "[ANDROID_APK_UNREADABLE] Android mostró Luna, pero Termux no puede leer su APK base."
 missing=()
-for dep in python age apksigner aapt; do command -v "$dep" >/dev/null || missing+=("$dep"); done
+for dep in python age apksigner java; do command -v "$dep" >/dev/null || missing+=("$dep"); done
 if (( ${#missing[@]} )); then
   printf 'Preparando herramientas gratuitas de Termux: %s\n' "${missing[*]}"
   "$PREFIX/bin/pkg" install -y "${missing[@]}" || die "Termux no pudo instalar las herramientas necesarias."
 fi
 command -v keytool >/dev/null || die "Falta keytool (Java, dependencia de apksigner)."
+apksig_jar="$PREFIX/share/java/apksigner.jar"
+[[ -f $apksig_jar && -r $apksig_jar ]] || die "[TERMUX_APKSIG_MISSING] Falta el lector de manifiestos de apksigner en Termux."
 work=$(mktemp -d "$HOME/.luna-firma.XXXXXXXX") || die "No pude preparar una carpeta privada."
 cleanup() { rm -rf -- "$work"; }
 trap cleanup EXIT
@@ -65,10 +67,79 @@ identity() {
   [[ -n $digests ]] || return 1
   [[ $digests == "$cert" ]] || return 2
 }
-version() {
-  local report
-  report=$(aapt dump badging "$1") || return 1
-  sed -nE "s/^package: name='org\.luna\.autonoma' versionCode='([0-9]{1,9})'.*/\1/p" <<<"$report"
+cat >"$work/LunaManifest.java" <<'LUNA_MANIFEST'
+import java.nio.ByteBuffer;
+import java.util.zip.ZipFile;
+import com.android.apksig.internal.apk.AndroidBinXmlParser;
+
+class LunaManifest {
+    static final String SYSTEM_NS="http://schemas.android.com/apk/res/android";
+    static final int LIMIT=512 * 1024;
+
+    private static void require(boolean valid) {
+        if (!valid) throw new IllegalArgumentException();
+    }
+
+    public static void main(String[] args) {
+        try (ZipFile apk=new ZipFile(args[0])) {
+            var entries=apk.stream().filter(e->e.getName().equals("AndroidManifest.xml")).limit(2).toList();
+            require(entries.size()==1);
+            var entry=entries.get(0);
+            require(entry.getSize()>0&&entry.getSize()<=LIMIT);
+            byte[] binary;
+            try(var manifest=apk.getInputStream(entry)){binary=manifest.readNBytes(LIMIT+1);}
+            require(binary.length==entry.getSize());
+            var xml=new AndroidBinXmlParser(ByteBuffer.wrap(binary));
+            String pkg=null;
+            Integer version=null;
+            boolean foundRoot=false, foundApp=false, foundMajor=false, foundExtract=false, extract=false;
+            for(int event;(event=xml.next())!=AndroidBinXmlParser.EVENT_END_DOCUMENT;){
+                if(event!=AndroidBinXmlParser.EVENT_START_ELEMENT)continue;
+                int depth=xml.getDepth();
+                if(depth==1) {
+                    require(!foundRoot&&"manifest".equals(xml.getName())&&noNamespace(xml.getNamespace()));
+                    foundRoot=true;
+                    for(int i=0;i<xml.getAttributeCount();i++){
+                        String ns=xml.getAttributeNamespace(i), name=xml.getAttributeName(i);
+                        if(noNamespace(ns)&&"package".equals(name)){
+                            require(pkg==null&&xml.getAttributeValueType(i)==AndroidBinXmlParser.VALUE_TYPE_STRING);
+                            pkg=xml.getAttributeStringValue(i);
+                        }else if(SYSTEM_NS.equals(ns)&&"versionCode".equals(name)){
+                            require(version==null&&xml.getAttributeValueType(i)==AndroidBinXmlParser.VALUE_TYPE_INT);
+                            version=xml.getAttributeIntValue(i);
+                        }else if(SYSTEM_NS.equals(ns)&&"versionCodeMajor".equals(name)){
+                            require(!foundMajor&&xml.getAttributeValueType(i)==AndroidBinXmlParser.VALUE_TYPE_INT
+                                &&xml.getAttributeIntValue(i)==0);
+                            foundMajor=true;
+                        }
+                    }
+                } else if(depth==2&&"application".equals(xml.getName())&&noNamespace(xml.getNamespace())){
+                    require(!foundApp);
+                    foundApp=true;
+                    for(int i=0;i<xml.getAttributeCount();i++){
+                        if(!SYSTEM_NS.equals(xml.getAttributeNamespace(i))||
+                            !"extractNativeLibs".equals(xml.getAttributeName(i)))continue;
+                        require(!foundExtract&&xml.getAttributeValueType(i)==AndroidBinXmlParser.VALUE_TYPE_BOOLEAN);
+                        foundExtract=true;
+                        extract=xml.getAttributeBooleanValue(i);
+                    }
+                }
+            }
+            require(foundRoot&&foundApp&&"org.luna.autonoma".equals(pkg)&&version!=null&&version>0&&version<=999999999);
+            System.out.println(version+" "+extract);
+        } catch(Exception failure) {
+            System.exit(1);
+        }
+    }
+
+    private static boolean noNamespace(String value) { return value==null||value.isEmpty(); }
+}
+LUNA_MANIFEST
+manifest_info() {
+  local data
+  data=$(java -cp "$apksig_jar" "$work/LunaManifest.java" "$1" </dev/null 2>/dev/null) || return 1
+  [[ $data =~ ^[1-9][0-9]{0,8}\ (true|false)$ ]] || return 1
+  printf '%s\n' "$data"
 }
 if identity "${current[0]}"; then
   :
@@ -78,8 +149,8 @@ else
     *) die "[ANDROID_SIGNER_UNVERIFIED] No pude comprobar la firma del APK instalado. No se tocó Luna." ;;
   esac
 fi
-old=$(version "${current[0]}")
-[[ $old =~ ^[1-9][0-9]{0,8}$ ]] || die "No pude leer la versión de Luna instalada."
+old_info=$(manifest_info "${current[0]}") || die "[ANDROID_MANIFEST_INVALID] No pude comprobar paquete y versión de Luna instalada."
+old=${old_info%% *}
 if (( old == release )); then
   printf 'Luna %s ya está instalada con la firma correcta. No cambié nada.\n' "$release_name"
   exit 0
@@ -104,7 +175,8 @@ except (AssertionError, OSError, ValueError, zipfile.BadZipFile, RuntimeError):
     sys.exit(1)
 PY
 apk="$work/app-release-unsigned.apk"
-[[ $(version "$apk") == "$release" ]] || die "El APK no corresponde a la actualización esperada."
+unsigned_info=$(manifest_info "$apk") || die "[UPDATE_MANIFEST_INVALID] No pude comprobar el paquete del APK del ZIP."
+[[ ${unsigned_info%% *} == "$release" ]] || die "El APK no corresponde a la actualización esperada."
 printf 'Firma instalada y APK comprobados. Abriendo el respaldo solo en este móvil.\n'
 age --decrypt -i "$key" -o "$work/firma.tar.gz" "$work/firma-luna.tar.gz.age" || die "La clave local no abrió el respaldo. No hubo ningún cambio en Luna."
 python - "$work" <<'PY' || die "No encontré un almacén de firma válido en el respaldo."
@@ -167,10 +239,9 @@ apksigner sign --ks "$work/store.p12" --ks-pass "file:$passfile" \
     --v1-signing-enabled false --v2-signing-enabled true --v3-signing-enabled true --v4-signing-enabled false \
     --out "$signed" "$apk" >"$work/sign.log" 2>&1 || die "No se pudo firmar el APK con el almacén recuperado."
 identity "$signed" || die "El certificado recuperado no coincide. No se abrirá el instalador."
-[[ $(version "$signed") == "$release" ]] || die "El APK firmado no tiene la versión esperada."
-manifest=$(aapt dump xmltree "$signed" AndroidManifest.xml) || die "No pude leer el manifiesto firmado."
-extract=false
-if grep -Eq 'android:extractNativeLibs.*0xffffffff' <<<"$manifest"; then extract=true; fi
+signed_info=$(manifest_info "$signed") || die "No pude comprobar el manifiesto firmado."
+[[ $signed_info == "$unsigned_info" ]] || die "El APK firmado no coincide con el paquete y la versión esperados."
+extract=${signed_info##* }
 python - "$signed" "$extract" <<'PYALIGN' || die "El APK firmado no cumple la alineación de 16 KB."
 import struct, sys, zipfile
 def require(condition):
