@@ -271,6 +271,22 @@ jobs:
           SHAPES = (("micro", "VM.Standard.E2.1.Micro", None),
                     ("a1", "VM.Standard.A1.Flex", (2, 12)))
           STATES = {"AVAILABLE", "OUT_OF_HOST_CAPACITY", "HARDWARE_NOT_SUPPORTED"}
+          SAFE_SERVICE_CODES = {"NotAuthenticated", "NotAuthorizedOrNotFound", "NotFound",
+                                "InvalidParameter", "TooManyRequests", "LimitExceeded",
+                                "QuotaExceeded", "ServiceUnavailable", "InternalServerError"}
+          
+          
+          def service_code(exc):
+              code = getattr(exc, "code", None)
+              return code if isinstance(code, str) and code in SAFE_SERVICE_CODES else "UNCLASSIFIED"
+          
+          
+          def capacity_state(item):
+              state = item.availability_status
+              count = item.available_count
+              if state == "AVAILABLE" and (type(count) is not int or count < 1):
+                  return "INCONCLUSIVE"
+              return state if state in STATES else "INCONCLUSIVE"
           
           
           def comprobar(config):
@@ -300,7 +316,7 @@ jobs:
                       try:
                           result = compute.create_compute_capacity_report(data, retry_strategy=retry).data
                       except oci.exceptions.ServiceError as exc:
-                          print("CAPACIDAD", index, label, "HTTP", int(exc.status))
+                          print("CAPACIDAD", index, label, "HTTP", int(exc.status), service_code(exc))
                           continue
                       states = Counter()
                       for item in result.shape_availabilities or []:
@@ -309,10 +325,7 @@ jobs:
                           actual = item.instance_shape_config
                           if flex and (actual is None or (actual.ocpus, actual.memory_in_gbs) != flex):
                               continue
-                          state = item.availability_status
-                          if state == "AVAILABLE" and item.available_count == 0:
-                              state = "INCONCLUSIVE"
-                          states[state if state in STATES else "INCONCLUSIVE"] += 1
+                          states[capacity_state(item)] += 1
                       if set(states) & STATES:
                           reports += 1
                       status = "AVAILABLE" if "AVAILABLE" in states else (
@@ -337,7 +350,7 @@ jobs:
               try:
                   main()
               except oci.exceptions.ServiceError as exc:
-                  raise SystemExit(f"CAPACIDAD ERROR HTTP {int(exc.status)}") from None
+                  raise SystemExit(f"CAPACIDAD ERROR HTTP {int(exc.status)} {service_code(exc)}") from None
               except Exception as exc:
                   raise SystemExit(f"CAPACIDAD ERROR {type(exc).__name__}") from None
           PY
