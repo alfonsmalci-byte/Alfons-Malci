@@ -149,14 +149,7 @@ public class MainActivity extends Activity {
          String reply = "";
          HttpURLConnection connection = null;
          try {
-             URL u = new URL(base);
-             boolean local = u.getHost().equals("127.0.0.1") || u.getHost().equals("localhost");
-             if (u.getHost().isEmpty() || u.getUserInfo() != null || u.getQuery() != null ||
-                     u.getRef() != null ||
-                     !("https".equals(u.getProtocol()) || (local && "http".equals(u.getProtocol())))) {
-                 throw new MalformedURLException();
-             }
-             connection = (HttpURLConnection) new URL(base + (health ? "/health" : "/chat")).openConnection();
+             connection = LunaConnection.open(LunaConnection.endpoint(base, health));
              connection.setInstanceFollowRedirects(false);
              connection.setConnectTimeout(10000);
              connection.setReadTimeout(health ? 8000 : 90000);

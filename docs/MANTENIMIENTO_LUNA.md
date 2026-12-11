@@ -138,3 +138,7 @@ Un cursor ausente permite un primer arranque. Un cursor existente ilegible o inv
 ### Prueba privada de conexión desde Termux
 
 Con un puente ya iniciado y autorizado, ejecutar `python comprobar_termux_luna.py --comprobar-puente` en Termux. Pide el token en un terminal sin eco y hace dos consultas GET de solo lectura a `127.0.0.1:8765/health`: primero debe rechazar la falta de token y luego contestar a la autenticación. Informa por separado si el propietario está vinculado y si el chat figura configurado. No lee `.env`, no recibe el token por argumentos, no usa proxies ni redirecciones y no envía mensajes ni llama a proveedores. Es una comprobación del puente desde Termux. La apertura desde el APK y la generación de respuestas requieren sus propias pruebas. El ensayo de CI usa sockets de loopback reales y un proveedor que no puede ser invocado.
+
+### Conexión directa al puente local de Android
+
+Para `localhost` y `127.0.0.1`, el cliente abre la conexión directa, aunque Android tenga un proxy configurado. El token del puente se usa solo después de validar el destino. HTTPS remoto conserva la configuración de red del dispositivo y siguen deshabilitadas las redirecciones. Las pruebas JVM comprueban ambas rutas y que una URL local seleccione explícitamente `NO_PROXY`. Queda pendiente probarlo en el teléfono con Termux.

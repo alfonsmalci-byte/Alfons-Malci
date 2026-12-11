@@ -15,6 +15,7 @@ public final class LunaStatusTest {
             throw new AssertionError("El dictado debe conservar el borrador y su límite Unicode");
         }
         pruebaDocumento();
+        pruebaConexionDirecta();
         pruebaCallbacks();
         contiene(LunaStatus.health(401, false, false), "rechazó el token");
         contiene(LunaStatus.health(503, false, false), "Vincula primero");
@@ -44,6 +45,38 @@ public final class LunaStatusTest {
                 // El borrador solo se modifica después de una lectura válida.
             }
         }
+    }
+
+    private static void pruebaConexionDirecta() throws java.io.IOException {
+        if (!"/health".equals(LunaConnection.endpoint("http://127.0.0.1:8765", true).getPath()) ||
+                !"/chat".equals(LunaConnection.endpoint("https://example.org", false).getPath())) {
+            throw new AssertionError("Rutas del puente incorrectas");
+        }
+        for (String base : new String[] {"http://example.org", "http://localhost.example.org",
+                "https://user@127.0.0.1", "http://localhost:8765?credencial=valor"}) {
+            try {
+                LunaConnection.endpoint(base, true);
+                throw new AssertionError("Se aceptó un destino inválido");
+            } catch (java.net.MalformedURLException expected) {
+                // No enviar credenciales a una URL inválida.
+            }
+        }
+        java.net.URLStreamHandler rutaLocal = new java.net.URLStreamHandler() {
+            @Override protected java.net.URLConnection openConnection(java.net.URL target) {
+                throw new AssertionError("Una conexión local no debe consultar el proxy");
+            }
+
+            @Override protected java.net.URLConnection openConnection(java.net.URL target, java.net.Proxy proxy) {
+                if (proxy != java.net.Proxy.NO_PROXY) throw new AssertionError("Se eligió un proxy");
+                return new java.net.HttpURLConnection(target) {
+                    @Override public void connect() {}
+                    @Override public void disconnect() {}
+                    @Override public boolean usingProxy() { return false; }
+                };
+            }
+        };
+        LunaConnection.open(new java.net.URL(null, "http://127.0.0.1:8765/health", rutaLocal)).disconnect();
+        LunaConnection.open(new java.net.URL(null, "http://LOCALHOST:8765/chat", rutaLocal)).disconnect();
     }
 
     private static void pruebaCallbacks() {
