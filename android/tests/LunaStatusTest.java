@@ -23,6 +23,8 @@ public final class LunaStatusTest {
         contiene(LunaStatus.error(503, "chat_disabled"), "desactivada");
         contiene(LunaStatus.error(503, "reply_unavailable"), "ocupada");
         contiene(LunaStatus.error(302, ""), "HTTP 302");
+        contiene(LunaStatus.timeout(true), "comprobación de conexión");
+        contiene(LunaStatus.timeout(false), "Revisa el historial");
     }
 
     private static void pruebaDocumento() throws java.io.IOException {

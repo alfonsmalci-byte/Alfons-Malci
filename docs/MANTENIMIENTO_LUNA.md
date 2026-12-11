@@ -126,3 +126,7 @@ La recuperación del historial encuentra también los turnos antiguos en los que
 El puente puede atender `/health` mientras un turno Android espera a un proveedor. Acepta hasta cuatro conexiones locales simultáneas y mantiene un máximo de un turno Android en curso. Si llega otro turno, devuelve «Luna está ocupada» antes de llamar al proveedor. El bloqueo existente de la memoria y del único motor se conserva. El cierre espera a los trabajadores activos antes de liberar el proceso.
 
 La prueba abrió conexiones HTTP reales en loopback con un proveedor detenido deliberadamente mediante un evento de prueba. Verificó la respuesta inmediata de salud y el rechazo del segundo turno. No se usaron proveedores reales ni se activó en producción. Falta el canario en el teléfono.
+
+### Diagnóstico independiente en el cliente Android
+
+«Comprobar conexión» puede abrir una consulta de salud mientras la conversación espera una respuesta. El resultado aparece en Conexión y ajustes, separado del estado del mensaje y del borrador. La consulta tiene un límite de espera de ocho segundos para leer su respuesta. El botón Enviar sigue bloqueado durante su propio turno. Las pruebas Java distinguen ambos mensajes de tiempo agotado. La prueba previa por HTTP local verificó las peticiones simultáneas contra el puente con proveedor simulado. Queda pendiente probar los controles y el único motor en el teléfono real.

@@ -30,6 +30,7 @@ public class MainActivity extends Activity {
  private LunaDictation dictation;
  private TextView dictationStatus;
  private boolean visible;
+ private TextView connectionStatus;
  private LinearLayout conversation;
  private ScrollView conversationScroll;
  private void bubble(String label, String message) {
@@ -62,6 +63,11 @@ public class MainActivity extends Activity {
  token=field(settings,"Token privado",""); token.setSaveEnabled(false); token.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
  endpoint.setTextColor(0xfff4f6fb); token.setTextColor(0xfff4f6fb); endpoint.setHintTextColor(0xffb5c1d0); token.setHintTextColor(0xffb5c1d0);
  check=button(settings,"Comprobar conexión",()->request(true));
+ connectionStatus = new TextView(this);
+ connectionStatus.setTextColor(0xffb5c1d0);
+ connectionStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+ connectionStatus.setText("Conexión pendiente");
+ settings.addView(connectionStatus);
  button(settings,"Probar voz",()->speakLocally(VOICE_SAMPLE,true));
  conversationScroll=new ScrollView(this); conversation=new LinearLayout(this); conversation.setOrientation(LinearLayout.VERTICAL); conversationScroll.addView(conversation);
  root.addView(conversationScroll,new LinearLayout.LayoutParams(-1,0,1));
@@ -108,7 +114,10 @@ public class MainActivity extends Activity {
  EditText field(LinearLayout root,String hint,String value){EditText e=new EditText(this);e.setHint(hint);e.setText(value);root.addView(e);return e;}
  Button button(LinearLayout root,String label,Runnable action){Button b=new Button(this);b.setText(label);b.setOnClickListener(v->action.run());root.addView(b);return b;}
  void request(boolean health) {
-     if (dictation.active()) {
+     Button action = health ? check : send;
+     TextView statusView = health ? connectionStatus : output;
+     if (!action.isEnabled()) return;
+     if (!health && dictation.active()) {
          dictation.stop();
          dictationStatus.setText("Dictado cancelado.");
      }
@@ -116,16 +125,15 @@ public class MainActivity extends Activity {
      String key = token.getText().toString().trim();
      String message = prompt.getText().toString().trim();
      if (!key.matches("[A-Za-z0-9_-]{32,128}")) {
-         output.setText("Introduce un token válido del puente Luna.");
+         statusView.setText("Introduce un token válido del puente Luna.");
          return;
      }
      if (!health && (message.isEmpty() || message.startsWith("/") ||
              message.codePointCount(0, message.length()) > 6000)) {
-         output.setText("Envía entre 1 y 6000 caracteres de conversación, sin comandos.");
+         statusView.setText("Envía entre 1 y 6000 caracteres de conversación, sin comandos.");
          return;
      }
-     send.setEnabled(false);
-     check.setEnabled(false);
+     action.setEnabled(false);
      if (!health) {
          last = "";
          listen.setEnabled(false);
@@ -135,7 +143,7 @@ public class MainActivity extends Activity {
          }
      }
      if (!health) bubble("Tú", message);
-     output.setText("Conectando…");
+     statusView.setText(health ? "Comprobando la conexión…" : "Esperando la respuesta…");
      new Thread(() -> {
          String result;
          String reply = "";
@@ -151,7 +159,7 @@ public class MainActivity extends Activity {
              connection = (HttpURLConnection) new URL(base + (health ? "/health" : "/chat")).openConnection();
              connection.setInstanceFollowRedirects(false);
              connection.setConnectTimeout(10000);
-             connection.setReadTimeout(90000);
+             connection.setReadTimeout(health ? 8000 : 90000);
              connection.setRequestProperty("Authorization", "Bearer " + key);
              if (!health) {
                  connection.setRequestMethod("POST");
@@ -188,8 +196,7 @@ public class MainActivity extends Activity {
          } catch (MalformedURLException error) {
              result = "Usa una URL HTTPS o el puente HTTP local de Termux.";
          } catch (SocketTimeoutException error) {
-             result = health ? "El puente no respondió a tiempo." :
-                     "Tiempo de espera agotado. La respuesta pudo guardarse. Revisa el historial antes de reenviar.";
+             result = LunaStatus.timeout(health);
          } catch (Exception error) {
              result = "Luna devolvió una respuesta inválida o el puente no está accesible.";
          } finally {
@@ -199,14 +206,13 @@ public class MainActivity extends Activity {
          String spokenReply = reply;
          runOnUiThread(() -> {
              if (isDestroyed()) return;
-             output.setText(display);
+             statusView.setText(display);
              if (!health) {
                  last = spokenReply;
                  if (!spokenReply.isEmpty()) { bubble("Luna", spokenReply); if (prompt.getText().toString().trim().equals(message)) prompt.setText(""); }
                  listen.setEnabled(!last.isEmpty());
              }
-             send.setEnabled(true);
-             check.setEnabled(true);
+             action.setEnabled(true);
          });
      }).start();
  }

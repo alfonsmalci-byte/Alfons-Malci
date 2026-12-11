@@ -27,6 +27,11 @@ final class LunaStatus {
         return "Puente conectado. La ruta gratuita está configurada. Falta probar una respuesta.";
     }
 
+    static String timeout(boolean health) {
+        if (health) return "El puente no respondió a la comprobación de conexión a tiempo.";
+        return "Tiempo de espera agotado. La respuesta pudo guardarse. Revisa el historial antes de reenviar.";
+    }
+
     static String error(int status, String code) {
         switch (status) {
             case 401:
