@@ -303,21 +303,79 @@ public final class MainActivity extends Activity {
     }
 
     private void connectionsMenu(){
-        String[] options=new String[CredentialVault.IDS.length+1];
+        String[] options=new String[CredentialVault.IDS.length+2];
         for(int i=0;i<CredentialVault.IDS.length;i++){
             boolean saved=vault.has(CredentialVault.IDS[i]);
             options[i]=CredentialVault.NAMES[i]+(saved?" · clave guardada":" · sin clave");
             if(i!=0)options[i]+=" · sin ruta gratuita verificada";
         }
-        options[options.length-1]="Comprobar clave OpenRouter (solo lectura)";
+        options[CredentialVault.IDS.length]="Comprobar clave OpenRouter (solo lectura)";
+        options[options.length-1]="Buscar en Internet sin clave (Tavily)";
         new AlertDialog.Builder(this).setTitle("Aplicaciones y herramientas")
             .setItems(options,(dialog,index)->{
                 if(index==CredentialVault.IDS.length) configureFallback();
+                else if(index==CredentialVault.IDS.length+1) askSearch();
                 else configureKey(index);
             }).setNeutralButton("Herramientas locales",(d,w)->new AlertDialog.Builder(this)
                 .setTitle("Herramientas locales").setMessage(LocalTools.summary())
                 .setPositiveButton("Cerrar",null).show())
             .setNegativeButton("Cerrar",null).show();
+    }
+
+    private void askSearch(){
+        EditText query=new EditText(this);
+        query.setSingleLine(true);
+        query.setInputType(InputType.TYPE_CLASS_TEXT);
+        query.setFilters(new InputFilter[]{new InputFilter.LengthFilter(TavilySearch.QUERY_LIMIT)});
+        query.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        query.setSaveEnabled(false);
+        query.setHint("Consulta pública");
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Buscar en Internet sin clave")
+            .setMessage("Tavily solo recibirá lo que escribas aquí. No incluyas datos privados.")
+            .setView(query).setNegativeButton("Cancelar",null).setPositiveButton("Revisar",null).create();
+        dialog.setOnShowListener(ignored->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+            final String exact;
+            try {exact=TavilySearch.preview(query.getText().toString());}
+            catch(IllegalArgumentException ex){query.setError(ex.getMessage());return;}
+            new AlertDialog.Builder(this).setTitle("¿Enviar esta consulta a Tavily?")
+                .setMessage(exact).setNegativeButton("Volver",null).setPositiveButton("Buscar",(d,w)->{
+                    dialog.dismiss();
+                    searchWeb(exact);
+                }).show();
+        }));
+        dialog.show();
+    }
+
+    private void searchWeb(String confirmed){
+        if(busy)return;
+        status.setText("Buscando en Internet sin cuenta…");
+        runTask(()->{
+            final List<TavilySearch.Result> results;
+            try {results=TavilySearch.search(confirmed);}
+            catch(TavilySearch.Unavailable ex){throw new LocalProblem(ex.getMessage());}
+            catch(IOException|org.json.JSONException ex){
+                throw new LocalProblem("No se pudo completar la búsqueda gratuita. No se usó otra cuenta ni servicio.");
+            }
+            runOnUiThread(()->{
+                if(isDestroyed()||isFinishing())return;
+                status.setText("Búsqueda finalizada · sin guardar en el historial");
+                StringBuilder summary=new StringBuilder();
+                for(TavilySearch.Result item:results){
+                    if(summary.length()>0)summary.append("\n\n");
+                    summary.append(item.title()).append("\n").append(item.url());
+                    if(!item.snippet().isEmpty())summary.append("\n").append(item.snippet());
+                }
+                TextView text=new TextView(this);
+                text.setText(summary.length()==0?"No se encontraron fuentes válidas.":summary.toString());
+                text.setTextIsSelectable(true);
+                int pad=px(18);
+                text.setPadding(pad,pad,pad,pad);
+                ScrollView resultView=new ScrollView(this);
+                resultView.addView(text);
+                new AlertDialog.Builder(this).setTitle("Fuentes web · Tavily sin clave")
+                    .setView(resultView).setPositiveButton("Cerrar",null).show();
+            });
+        });
     }
 
     private void configureKey(int index){

@@ -26,6 +26,14 @@ jobs:
           java -cp "$classes" org.luna.autonoma.LocalToolsTest
           java -cp "$classes" org.luna.autonoma.LunaContextTest
           java -cp "$classes" org.luna.autonoma.LunaBrainTest
+      - name: Probar privacidad y límites de búsqueda sin clave
+        run: |
+          set -euo pipefail
+          classes=$(mktemp -d)
+          curl -q --proto '=https' -fsS --max-time 25 -o "$classes/json.jar" https://repo.maven.apache.org/maven2/org/json/json/20250517/json-20250517.jar
+          printf '%s  %s\n' 3ea61b2a06e31edf1c91134fe9106b0ebb16628be169f3db75bc7a2b06b45796 "$classes/json.jar" | sha256sum -c
+          javac -encoding UTF-8 -cp "$classes/json.jar" -d "$classes" android-autonoma/app/src/main/java/org/luna/autonoma/TavilySearch.java android-autonoma/tests/TavilySearchTest.java
+          java -cp "$classes:$classes/json.jar" org.luna.autonoma.TavilySearchTest
       - name: Compilar y comprobar Android
         run: gradle -p android-autonoma :app:assembleRelease :app:lintRelease
       - name: Verificar paquete independiente, permisos y alineación
