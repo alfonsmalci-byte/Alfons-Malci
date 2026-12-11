@@ -224,18 +224,13 @@ public final class MainActivity extends Activity {
             }:null;
             android.content.SharedPreferences profile=getSharedPreferences("luna_profile_v1",MODE_PRIVATE);
             String known=profile.getString("display_name",null);
-            String introduced=draftNameCandidate(text,containsAttachment);
-            if(known==null&&introduced==null){
-                // Recover a name from explicitly authored statements, never from model replies.
-                for(LocalStore.Turn old:store.recent(40)){
-                    String prior=LunaContext.introducedName(old.prompt);
-                    if(prior!=null)known=prior;
-                }
-            }
-            if(introduced!=null)known=introduced;
-            if(known!=null&&!known.equals(profile.getString("display_name",null)))
-                if(!profile.edit().putString("display_name",known).commit())
+            // Stored history has no attachment provenance. Learn only from the current typed draft.
+            String introduced=LunaContext.introducedNameFromDraft(text,containsAttachment);
+            if(introduced!=null&&!introduced.equals(known)){
+                if(!profile.edit().putString("display_name",introduced).commit())
                     throw new LocalProblem("No se pudo guardar tu nombre en este móvil.");
+                known=introduced;
+            }
             String simple=LunaContext.profileReply(text,known,introduced);
             LunaBrain.Result answer;
             try{answer=simple!=null?new LunaBrain.Result(simple,LunaBrain.Route.IDENTITY):
@@ -255,9 +250,6 @@ public final class MainActivity extends Activity {
             };
             loadHistory(route+" · guardado en este móvil");
         });
-    }
-    private static String draftNameCandidate(String text,boolean attachment){
-        return attachment?null:LunaContext.introducedName(text);
     }
     private static String tail(String s,int limit) {
         int count=s.codePointCount(0,s.length());

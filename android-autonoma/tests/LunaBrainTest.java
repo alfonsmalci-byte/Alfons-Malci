@@ -17,6 +17,12 @@ public final class LunaBrainTest {
         check(LunaBrain.answer("¿De dónde eres?",recent,forbidden,forbidden).text.contains("tu móvil"));
         check("Ana".equals(LunaContext.introducedName("Te lo he dicho, me llamo Ana.")));
         check(LunaContext.introducedName("Me llamo Ana, busca vuelos") == null);
+        check(LunaContext.introducedNameFromDraft("Me llamo Ana",true)==null);
+        check("Ana".equals(LunaContext.introducedNameFromDraft("Me llamo Ana",false)));
+        check(LunaContext.profileReply("¿Cómo me llamo?",null,
+            LunaContext.introducedNameFromDraft("Me llamo Ana",true)).contains("Todavía"));
+        check(LunaContext.profileReply("¿Cómo me llamo?","Rita",
+            LunaContext.introducedNameFromDraft("Me llamo Ana",true)).contains("Rita"));
         check(LunaContext.profileReply("¿Cómo me llamo?","Ana",null).contains("Ana"));
         check(LunaContext.profileReply("¿Y cómo me llamo yo?","Ana",null).contains("Ana"));
         check(LunaContext.profileReply("¿Y cómo te llamas tú?","Ana",null)==null);
@@ -76,6 +82,26 @@ public final class LunaBrainTest {
         check(LunaBrain.answer("Hola Luna",List.of(),input->"Hola, ¿cómo puedo ayudarte hoy?",forbidden).route==LunaBrain.Route.LOCAL);
         check(LunaBrain.answer("Traduce hello",List.of(),input->"Hola",forbidden).text.equals("Hola"));
         check(LunaBrain.answer("Dime la capital de Albania",List.of(),input->"Hola, Tirana es la capital.",forbidden).text.contains("Tirana"));
+        String work="Rishiko një tekst pune në shqip. Fakti i vetëm i konfirmuar: Tekste në shqip për rrjetet sociale; çmimi dhe afati nuk janë përcaktuar. Teksti që duhet rishikuar: Ofroj përkthime në anglisht dhe këshillim juridik për 20 euro, me dorëzim nesër. Jep dy rreshta me tekstin e korrigjuar dhe citimet e sakta.";
+        String copied="Rishiko, të tekst pune në shqip."+work.substring(work.indexOf(" Fakti"));
+        AtomicInteger copyAttempts=new AtomicInteger();
+        check(LunaBrain.answer(work,recent,input->{
+            check(input.contains("ANTERIOR_PRIVADO"));
+            return copyAttempts.incrementAndGet()==1?copied:"Ofroj tekste në shqip për rrjetet sociale.";
+        },forbidden).text.contains("Ofroj tekste"));
+        check(copyAttempts.get()==2);
+        AtomicInteger both=new AtomicInteger();
+        try{
+            LunaBrain.answer(work,recent,input->{both.incrementAndGet();return copied;},forbidden);
+            throw new AssertionError("The same long copy must not be stored or sent elsewhere");
+        }catch(IOException expected){check(expected.getMessage().contains("borrador"));}
+        check(both.get()==2);
+        String quote="Este documento contiene una descripción extensa de la campaña anual y su calendario, los nombres de las áreas que participan, las tareas pendientes y las condiciones vigentes del acuerdo.";
+        for(String prefix:List.of("Cita textualmente: ","Repite el siguiente texto: ","Traduce al español, manteniendo el texto si ya está en español: ","Përkthe tekstin: ")){
+            check(LunaBrain.answer(prefix+quote,List.of(),input->quote,forbidden).text.equals(quote));
+        }
+        String substantive=quote+" La descripción aún no incluye presupuesto ni criterios de aprobación, por lo que recomiendo añadirlos antes de compartir el documento.";
+        check(LunaBrain.answer("Evalúa: "+quote,List.of(),input->substantive,forbidden).text.equals(substantive));
         String loop="Fillimi i një fjalie. "+("për rrjetet social ".repeat(24))+"më tej";
         AtomicInteger retries=new AtomicInteger();
         check(LunaBrain.answer("¿Qué escribimos antes?",recent,input->{

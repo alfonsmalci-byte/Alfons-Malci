@@ -2,6 +2,7 @@ package org.luna.autonoma;
 
 import java.io.IOException;
 import java.io.InterruptedIOException;
+import java.text.Normalizer;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -18,6 +19,13 @@ final class LunaBrain {
         Result(String text,Route route){this.text=text;this.route=route;}
     }
     private static final Pattern WORD=Pattern.compile("[\\p{L}\\p{M}\\p{N}]+");
+    private static final Pattern COPY_ALLOWED=Pattern.compile(
+        "^(?:(?:por favor |please |te lutem )?(?:cita|citar|c[ií]tame|copia|copiar|repite|repetir|transcribe|transcribir|"
+            +"traduce|traducir|trad[uú]ceme|quote|repeat|copy|transcribe|translate|cito|kopjo|p[eë]rs[eë]rit|p[eë]rkthe)"
+            +"\\b|(?:dime textualmente|como se dice|c[oó]mo se dice)\\b)");
+    private static final class PersistentCopy extends IOException {
+        PersistentCopy(){super("El modelo copió tu solicitud. Conservé tu borrador.");}
+    }
     private LunaBrain(){}
 
     static Result answer(String user,List<String[]> recent,Answerer local,Answerer freeExternal)throws Exception{
@@ -33,17 +41,22 @@ final class LunaBrain {
                 if(unresponsive(user,response,recent)){
                    // One corrective attempt at most; no history written until a substantive answer arrives.
                    boolean loop=loopsInside(response);
-                   String request=(loop
-                       ?"Responde brevemente a la solicitud original, sin repetir frases: "
+                   boolean copy=copiesRequest(user,response);
+                   String request=(copy
+                       ?"Realiza esta tarea y da el resultado, sin copiar el enunciado: "
+                       :loop?"Responde brevemente a la solicitud original, sin repetir frases: "
                        :"Da una respuesta concreta a esta pregunta, sin saludos ni plantillas: ")+user;
-                   List<String[]> correctionHistory=(loop||LunaContext.isGenericSalutation(user,response))
+                   List<String[]> correctionHistory=(loop||copy||LunaContext.isGenericSalutation(user,response))
                        ?recent:Collections.emptyList();
+                   if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();
                    response=clean(local.respond(LunaContext.prompt(request,correctionHistory)));
+                   if(copiesRequest(user,response)||copy&&copiesRequest(request,response))throw new PersistentCopy();
                    if(unresponsive(user,response,recent))
                        throw new IOException("El modelo no respondió a tu pregunta. Conservé tu borrador.");
                 }
                 return new Result(response,Route.LOCAL);
             }catch(InterruptedIOException interrupted){throw interrupted;}
+            catch(PersistentCopy copy){throw copy;}
             catch(IOException unavailable){localFailure=unavailable;}
         }
         if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();
@@ -58,7 +71,7 @@ final class LunaBrain {
     }
 
     private static boolean unresponsive(String user,String reply,List<String[]> recent){
-        return repeated(user,reply,recent)||echoesContext(reply)||loopsInside(reply)
+        return repeated(user,reply,recent)||echoesContext(reply)||loopsInside(reply)||copiesRequest(user,reply)
             ||LunaContext.isGenericSalutation(user,reply);
     }
 
@@ -81,6 +94,39 @@ final class LunaBrain {
             }
         }
         return false;
+    }
+
+    /** Detect a mostly contiguous transcription of the long request, not common vocabulary. */
+    private static boolean copiesRequest(String request,String reply){
+        if(request==null||request.length()<100||reply.length()<100||request.length()>4096||reply.length()>4096)return false;
+        String original=fold(request);
+        if(COPY_ALLOWED.matcher(original.replaceFirst("^[\\p{P}\\s]+","")).find())return false;
+        List<String> from=copyWords(original), got=copyWords(fold(reply));
+        if(from.size()<16||got.size()<16)return false;
+        int[] run=new int[got.size()+1];
+        for(String word:from){
+            for(int i=got.size();i>0;i--){
+                run[i]=word.equals(got.get(i-1))?run[i-1]+1:0;
+                // Require a dominant exact stretch in both, ignoring case, accents and punctuation only.
+                if(run[i]>=16&&run[i]*5>=from.size()*4&&run[i]*5>=got.size()*4)return true;
+            }
+        }
+        return false;
+    }
+
+    private static String fold(String value){
+        return Normalizer.normalize(value.toLowerCase(Locale.ROOT),Normalizer.Form.NFD)
+            .replaceAll("\\p{M}+","").strip();
+    }
+
+    private static List<String> copyWords(String value){
+        var match=WORD.matcher(value);
+        List<String> words=new ArrayList<>();
+        while(match.find()){
+            if(words.size()>=384)return Collections.emptyList();
+            words.add(match.group());
+        }
+        return words;
     }
 
     private static boolean echoesContext(String reply){

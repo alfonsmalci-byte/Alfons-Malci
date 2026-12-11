@@ -94,6 +94,11 @@ public final class LunaContext {
         return null;
     }
 
+    /** A document or camera scan is never a statement about the current user. */
+    static String introducedNameFromDraft(String input,boolean containsAttachment) {
+        return containsAttachment?null:introducedName(input);
+    }
+
     /** Only explicit first-person self-introductions are treated as durable personal data. */
     static String introducedName(String input) {
         if(input==null||input.length()>100)return null;
