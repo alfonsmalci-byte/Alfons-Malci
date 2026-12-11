@@ -4,8 +4,8 @@ import hmac
 import json
 import re
 from http.client import HTTPSConnection
-from http.server import BaseHTTPRequestHandler, HTTPServer
-from threading import Thread
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import BoundedSemaphore, Lock, Thread
 
 
 def responder_openrouter_gratis(clave, mensajes):
@@ -41,6 +41,29 @@ def iniciar_puente(token, responder, listo, puerto=8765, chat_habilitado=lambda:
     if not re.fullmatch(r"[A-Za-z0-9_-]{32,128}", token):
         raise ValueError("El token del puente debe tener entre 32 y 128 caracteres válidos")
     credencial = ("Bearer " + token).encode("ascii")
+
+    conexiones = BoundedSemaphore(4)
+    turno_android = Lock()
+
+    class ServidorLocal(ThreadingHTTPServer):
+        # Espera a que finalice el turno en curso antes de liberar el proceso único.
+        daemon_threads = False
+
+        def process_request(self, request, client_address):
+            if not conexiones.acquire(blocking=False):
+                self.shutdown_request(request)
+                return
+            try:
+                super().process_request(request, client_address)
+            except BaseException:
+                conexiones.release()
+                raise
+
+        def process_request_thread(self, request, client_address):
+            try:
+                super().process_request_thread(request, client_address)
+            finally:
+                conexiones.release()
 
     class Handler(BaseHTTPRequestHandler):
         def setup(self):
@@ -103,13 +126,18 @@ def iniciar_puente(token, responder, listo, puerto=8765, chat_habilitado=lambda:
             if not chat_habilitado():
                 self.enviar(503, {"code": "chat_disabled", "error": "Conversación gratuita no habilitada"})
                 return
+            if not turno_android.acquire(blocking=False):
+                self.enviar(503, {"code": "reply_unavailable", "error": "Luna está ocupada"})
+                return
             try:
                 respuesta = responder(texto)
             except Exception:
                 self.enviar(503, {"code": "reply_unavailable", "error": "Luna no pudo responder"})
                 return
+            finally:
+                turno_android.release()
             self.enviar(200, {"reply": respuesta})
 
-    servidor = HTTPServer(("127.0.0.1", puerto), Handler)
+    servidor = ServidorLocal(("127.0.0.1", puerto), Handler)
     Thread(target=servidor.serve_forever, name="Luna-Android", daemon=True).start()
     return servidor

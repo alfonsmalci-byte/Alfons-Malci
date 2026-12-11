@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from pathlib import Path
 from contextlib import ExitStack
 from functools import partial
+from threading import Event, Thread
 
 import puente_luna
 import telegram_luna as luna
@@ -24,6 +25,43 @@ class MotorPrueba:
 
 
 class PuenteTests(unittest.TestCase):
+    def test_salud_responde_durante_un_turno_y_no_se_inicia_otro(self):
+        empezo = Event()
+        terminar = Event()
+        respuestas = []
+
+        def responder(texto):
+            empezo.set()
+            if not terminar.wait(5):
+                raise TimeoutError()
+            return texto
+
+        token = "t" * 32
+        servidor = iniciar_puente(token, responder, lambda: True, puerto=0)
+
+        def pedir(metodo, ruta, cuerpo=None):
+            cliente = http.client.HTTPConnection("127.0.0.1", servidor.server_port, timeout=2)
+            try:
+                cliente.request(metodo, ruta, body=cuerpo, headers={"Authorization": f"Bearer {token}"})
+                respuesta = cliente.getresponse()
+                return respuesta.status, json.loads(respuesta.read())
+            finally:
+                cliente.close()
+
+        consulta = Thread(target=lambda: respuestas.append(pedir("POST", "/chat", '{"message":"primero"}')))
+        consulta.start()
+        try:
+            self.assertTrue(empezo.wait(2))
+            self.assertEqual(pedir("GET", "/health"), (200, {"ready": True, "chat_enabled": True}))
+            codigo, datos = pedir("POST", "/chat", '{"message":"segundo"}')
+            self.assertEqual((codigo, datos["code"]), (503, "reply_unavailable"))
+        finally:
+            terminar.set()
+            consulta.join(5)
+            servidor.shutdown()
+            servidor.server_close()
+        self.assertEqual(respuestas, [(200, {"reply": "primero"})])
+
     def test_conexion_local_autenticada_y_memoria_compartida(self):
         with tempfile.TemporaryDirectory() as temporal:
             ruta = Path(temporal)

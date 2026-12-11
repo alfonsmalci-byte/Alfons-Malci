@@ -120,3 +120,9 @@ La rama de trabajo amplía su enrutador local. Una petición explícita como «�
 ### Recuperar términos aportados por Luna
 
 La recuperación del historial encuentra también los turnos antiguos en los que un término aparece solo en la respuesta de Luna. Da mayor peso a las palabras de la pregunta original del usuario y conserva los límites de contexto y la separación por chat. La selección no reescribe el historial. En Android se usa esta selección únicamente si el propietario ya habilitó la opción independiente de compartir historial. Las pruebas sintéticas verifican un término acentuado, aislamiento entre chats y que el archivo se conserve byte a byte. Este cambio no se ha desplegado.
+
+### Comprobación del puente mientras Luna responde
+
+El puente puede atender `/health` mientras un turno Android espera a un proveedor. Acepta hasta cuatro conexiones locales simultáneas y mantiene un máximo de un turno Android en curso. Si llega otro turno, devuelve «Luna está ocupada» antes de llamar al proveedor. El bloqueo existente de la memoria y del único motor se conserva. El cierre espera a los trabajadores activos antes de liberar el proceso.
+
+La prueba abrió conexiones HTTP reales en loopback con un proveedor detenido deliberadamente mediante un evento de prueba. Verificó la respuesta inmediata de salud y el rechazo del segundo turno. No se usaron proveedores reales ni se activó en producción. Falta el canario en el teléfono.
