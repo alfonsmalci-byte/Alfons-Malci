@@ -167,6 +167,26 @@ class ArchivoTermuxTests(unittest.TestCase):
             self.assertTrue(comparar_archivo(origen, archivo)["coincide"])
             self.assertEqual(archivo.read_bytes(), antes)
 
+    def test_copias_identicas_con_memoria_privada_invalida_no_aprueban(self):
+        with tempfile.TemporaryDirectory() as temporal:
+            root = Path(temporal)
+            origen, copia, archivo = root / "origen", root / "copia", root / "copia.tar.gz"
+            contenido = b"{ \"truncado\":"
+            entrada = tarfile.TarInfo("luna/memoria_privada.json")
+            entrada.size = len(contenido)
+            self.crear(origen, archivo, extra=(entrada, contenido))
+            copia.mkdir()
+            (origen / "memoria_privada.json").write_bytes(contenido)
+            for ruta in origen.iterdir():
+                (copia / ruta.name).write_bytes(ruta.read_bytes())
+
+            resultado = comparar_copia(origen, copia)
+            self.assertEqual(resultado["archivos"]["memoria_privada.json"], "igual")
+            self.assertFalse(resultado["formato_valido"])
+            self.assertFalse(resultado["coincide"])
+            self.assertFalse(validar_archivo(archivo)["formato_valido"])
+            self.assertEqual((copia / "memoria_privada.json").read_bytes(), contenido)
+
     def test_ensayo_rechaza_destino_existente_sin_escribir(self):
         with tempfile.TemporaryDirectory() as temporal:
             root = Path(temporal)

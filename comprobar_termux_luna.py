@@ -161,23 +161,21 @@ def comparar_copia(root, copia):
         return {"directorios_distintos": False, "coincide": False}
 
     resultado = {}
-    for nombre, limite in (
-        (".telegram_owner", 64),
-        ("memoria_telegram.json", MAX_MEMORIA),
-        ("memoria_telegram_offset.json", 64),
-        ("memoria_privada.json", MAX_MEMORIA),
-    ):
+    estado_copia = {}
+    for nombre, limite in ESTADO_RESPALDABLE.items():
         origen = root / nombre
         destino = copia / nombre
         try:
             mismo_archivo = os.path.samestat(origen.lstat(), destino.lstat())
         except FileNotFoundError:
             mismo_archivo = False
+        antes = leer_acotado(origen, limite)
+        respaldo = leer_acotado(destino, limite)
+        if respaldo is not None:
+            estado_copia[nombre] = respaldo
         if mismo_archivo:
             resultado[nombre] = "mismo_archivo"
             continue
-        antes = leer_acotado(origen, limite)
-        respaldo = leer_acotado(destino, limite)
         despues = leer_acotado(origen, limite)
         if nombre == "memoria_privada.json" and antes is None and despues is None:
             if not os.path.lexists(origen) and not os.path.lexists(destino):
@@ -193,8 +191,7 @@ def comparar_copia(root, copia):
             estado = "igual"
         resultado[nombre] = estado
 
-    owner = entero(copia / ".telegram_owner", positivo=True)
-    formato_valido = memoria_valida(copia, owner) and entero(copia / "memoria_telegram_offset.json") is not None
+    formato_valido = _formato_estado(estado_copia)
     return {
         "directorios_distintos": True,
         "archivos": resultado,

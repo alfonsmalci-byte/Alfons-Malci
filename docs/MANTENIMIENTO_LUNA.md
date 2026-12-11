@@ -174,3 +174,5 @@ El verificador de copias de Termux aplica la misma comprobación UTF-8 que el le
 ### Ensayo aislado de restauración de Termux
 
 Dos regresiones reproducen la restauración de propietario, historial y cursor desde un tar.gz sintético. Usan el lector de respaldos existente y los lectores reales del motor en un directorio temporal nuevo. Tras guardar un turno y volver a abrir la memoria, se verifican el historial, el propietario y el cursor. El respaldo y el origen conservan los datos. El ensayo rechaza un destino existente sin escribir y no copia la configuración. Pasaron 177 pruebas locales. El ensayo solo existe en las pruebas, sin arranque de Telegram ni restauración en el teléfono. Siguen pendientes la copia real y su aceptación en Termux.
+
+La comparación de directorios valida el formato sobre los mismos bytes que acaba de comparar y usa las mismas reglas que para un tar.gz. Dos copias idénticas con memoria privada opcional truncada quedan rechazadas en ambos modos. La regresión usa datos sintéticos y comprueba que el archivo dañado se conserva. Pasaron 178 pruebas locales.
