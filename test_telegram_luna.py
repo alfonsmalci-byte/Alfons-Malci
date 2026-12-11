@@ -520,6 +520,19 @@ class MemoriaYPropietarioTests(unittest.TestCase):
                 MemoriaChat(ruta)
             self.assertEqual(ruta.read_bytes(), b'{"123":')
 
+    def test_memoria_con_claves_duplicadas_se_conserva_al_iniciar(self):
+        with tempfile.TemporaryDirectory() as temporal:
+            ruta = Path(temporal) / "memoria_telegram.json"
+            for contenido in (
+                b'{"123":[{"role":"user","content":"original"}],"123":[]}',
+                b'{"123":[{"role":"user","content":"original","content":"otro"}]}',
+            ):
+                with self.subTest(contenido=contenido):
+                    ruta.write_bytes(contenido)
+                    with self.assertRaisesRegex(LunaError, "se conservó"):
+                        MemoriaChat(ruta)
+                    self.assertEqual(ruta.read_bytes(), contenido)
+
     def test_respuesta_larga_conserva_el_turno_reciente(self):
         with tempfile.TemporaryDirectory() as temporal:
             ruta = Path(temporal) / "memoria_telegram.json"

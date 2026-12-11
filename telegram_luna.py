@@ -957,8 +957,19 @@ class MemoriaChat:
         self._cargar()
 
     def _cargar(self) -> None:
+        def sin_claves_repetidas(pares):
+            objeto = {}
+            for clave, valor in pares:
+                if clave in objeto:
+                    raise ValueError("Clave de historial duplicada")
+                objeto[clave] = valor
+            return objeto
+
         try:
-            datos = json.loads(_leer_estado_privado(self.ruta, MAX_CHAT_MEMORY_BYTES))
+            datos = json.loads(
+                _leer_estado_privado(self.ruta, MAX_CHAT_MEMORY_BYTES),
+                object_pairs_hook=sin_claves_repetidas,
+            )
         except FileNotFoundError:
             return
         except (OSError, ValueError, RecursionError):
