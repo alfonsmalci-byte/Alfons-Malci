@@ -1,0 +1,24 @@
+# Preparar una actualización Luna Autónoma (no publicar automáticamente)
+
+Solo para `org.luna.autonoma`. No usar para el cliente Termux ni para otra aplicación.
+Conservar el ID de paquete, incrementar `versionCode` y comprobar el SHA-256 del APK construido
+en el job Android de la revisión aprobada. No subir aquí el APK firmado, el respaldo cifrado,
+la clave SSH, el almacén, las contraseñas ni datos del teléfono.
+
+```bash
+python3 release/pack-luna-update.py APK_SIN_FIRMAR SHA256_REVISADO Actualizar-Luna.zip \
+  --aapt RUTA_BUILD_TOOLS/aapt --apksigner RUTA_BUILD_TOOLS/apksigner
+```
+
+El ZIP se prepara sin secretos. Con el mismo APK, plantilla y versión de compresión, los bytes
+son reproducibles. Contiene la plantilla resuelta y el APK sin firmar; no es una actualización
+instalable hasta la firma local. El script valida el certificado del APK instalado y de la copia
+firmada antes de abrir el instalador normal de Android. Rechaza una versión más antigua, no
+reinstala una versión igual y no desinstala nada. La firma de publicación no se reemplaza.
+
+Para el entorno local del propietario, `LUNA_SIGNING_IDENTITY` puede indicar una ruta local distinta
+a la predeterminada. Se descifra el respaldo únicamente en el almacenamiento privado de Termux;
+el APK firmado es el único resultado que se guarda en Descargas. No se requiere Termux para
+ejecutar Luna instalada. La actualización debe conservar el historial: comprobarlo en el dispositivo
+del propietario y confirmar al menos una respuesta local antes de declarar éxito. El resultado
+de CI y las pruebas con claves desechables no demuestran la instalación sobre datos reales.
