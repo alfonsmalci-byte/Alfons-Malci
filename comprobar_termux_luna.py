@@ -90,6 +90,23 @@ def servicio(prefix, nombre, ejecutar):
     return "no_verificado", None
 
 
+def _historial_valido(info, owner):
+    if not isinstance(info, dict) or owner is None or str(owner) not in info:
+        return False
+    for mensajes in info.values():
+        if not isinstance(mensajes, list):
+            return False
+        for mensaje in mensajes:
+            if (not isinstance(mensaje, dict) or mensaje.get("role") not in ("user", "assistant")
+                    or not isinstance(mensaje.get("content"), str)):
+                return False
+            try:
+                mensaje["content"].encode("utf-8")
+            except UnicodeError:
+                return False
+    return True
+
+
 def memoria_valida(root, owner):
     dato = leer_acotado(root / "memoria_telegram.json", MAX_MEMORIA)
     if dato is None:
@@ -98,9 +115,7 @@ def memoria_valida(root, owner):
         info = json.loads(dato)
     except (ValueError, UnicodeError, RecursionError):
         return False
-    if not isinstance(info, dict) or not all(isinstance(v, list) for v in info.values()):
-        return False
-    return owner is not None and isinstance(info.get(str(owner)), list)
+    return _historial_valido(info, owner)
 
 
 def inspeccionar(root, prefix, ejecutar=subprocess.run):
@@ -238,8 +253,7 @@ def _formato_estado(datos):
         return bool(
             re.fullmatch(rb"[0-9]{1,20}", titular) and int(titular) > 0
             and re.fullmatch(rb"[0-9]{1,20}", id_cursor)
-            and isinstance(historial, dict) and all(isinstance(v, list) for v in historial.values())
-            and str(int(titular)) in historial
+            and _historial_valido(historial, int(titular))
         )
     except (KeyError, ValueError, UnicodeError, RecursionError):
         return False

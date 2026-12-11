@@ -22,7 +22,7 @@ class ComprobacionTermuxTests(unittest.TestCase):
                 (prefix / "var/service" / nombre).mkdir(parents=True)
             archivos = {".env": "TELEGRAM_TOKEN=NO-DIVULGAR",
                         ".telegram_owner": "123456789",
-                        "memoria_telegram.json": '{"123456789":[{"content":"NO-DIVULGAR"}]}',
+                        "memoria_telegram.json": '{"123456789":[{"role":"user","content":"NO-DIVULGAR"}]}',
                         "memoria_telegram_offset.json": "987654321",
                         ".luna_telegram.lock": "424242",
                         "telegram_luna.py": "# CÓDIGO LOCAL"}
@@ -79,7 +79,7 @@ class ComprobacionTermuxTests(unittest.TestCase):
             for ruta in (origen, copia):
                 ruta.mkdir()
                 (ruta / ".telegram_owner").write_text("12345")
-                (ruta / "memoria_telegram.json").write_text('{"12345":[{"content":"privado"}]}')
+                (ruta / "memoria_telegram.json").write_text('{"12345":[{"role":"user","content":"privado"}]}')
                 (ruta / "memoria_telegram_offset.json").write_text("54321")
                 (ruta / ".env").write_text("clave que no debe leerse")
             with patch("comprobar_termux_luna.leer_acotado", wraps=leer_acotado) as leer:
@@ -121,7 +121,7 @@ class ComprobacionTermuxTests(unittest.TestCase):
 class ArchivoTermuxTests(unittest.TestCase):
     def crear(self, root, ruta, extra=None, prefijo="luna/"):
         datos = {".telegram_owner": b"23456",
-                 "memoria_telegram.json": b'{"23456":[{"content":"NO-DIVULGAR"}]}',
+                 "memoria_telegram.json": b'{"23456":[{"role":"user","content":"NO-DIVULGAR"}]}',
                  "memoria_telegram_offset.json": b"87654"}
         root.mkdir(exist_ok=True)
         for nombre, contenido in datos.items():
@@ -159,6 +159,30 @@ class ArchivoTermuxTests(unittest.TestCase):
             self.assertFalse(validar_archivo(archivo)["formato_valido"])
             archivo.write_bytes(b"archivo roto")
             self.assertFalse(validar_archivo(archivo)["archivo_valido"])
+
+    def test_historial_inutilizable_no_aprueba_aunque_el_archivo_sea_legible(self):
+        for mensaje in ({"content": "sin rol"}, {"role": "user", "content": 12},
+                        {"role": "system", "content": "dato"}, {"role": "assistant", "content": "\ud800"}):
+            with self.subTest(mensaje=mensaje), tempfile.TemporaryDirectory() as temporal:
+                root = Path(temporal) / "estado"
+                root.mkdir()
+                archivo = Path(temporal) / "copia.tar.gz"
+                datos = {".telegram_owner": b"123",
+                         "memoria_telegram.json": json.dumps({"123": [mensaje]}).encode(),
+                         "memoria_telegram_offset.json": b"42"}
+                with tarfile.open(archivo, "w:gz") as respaldo:
+                    for nombre, contenido in datos.items():
+                        (root / nombre).write_bytes(contenido)
+                        item = tarfile.TarInfo("luna/" + nombre)
+                        item.size = len(contenido)
+                        respaldo.addfile(item, io.BytesIO(contenido))
+
+                resultado = validar_archivo(archivo)
+                self.assertTrue(resultado["archivo_valido"])
+                self.assertFalse(resultado["formato_valido"])
+                self.assertFalse(comparar_archivo(root, archivo)["coincide"])
+                self.assertFalse(inspeccionar(root, root / "prefix")["memoria_propietario_legible"])
+                self.assertEqual((root / "memoria_telegram.json").read_bytes(), datos["memoria_telegram.json"])
 
     def test_compara_sin_extraer_o_mostrar_archivos(self):
         for prefijo in ("./", "luna/"):
