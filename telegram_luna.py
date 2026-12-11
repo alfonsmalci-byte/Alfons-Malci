@@ -45,7 +45,7 @@ from luna import (
     search_web,
     tavily_search,
 )
-from cerebro_local_luna import responder_local
+from cerebro_local_luna import calcular_seguimiento, responder_local
 from viajes_luna import comprobar_serpapi, es_consulta_vuelo, responder_consulta_vuelo
 from poliglota_luna import (
     EXTENSIONES_TEXTO_CODIGO,
@@ -1877,6 +1877,8 @@ class Aplicacion:
 
         if not tiene_adjunto and texto_comando:
             respuesta_local = responder_local(texto_comando)
+            if respuesta_local is None:
+                respuesta_local = calcular_seguimiento(texto_comando, lambda: self.memoria_chat.obtener(chat_id))
             if respuesta_local is not None:
                 enviar(chat_id, self._recordar(chat_id, texto_comando, respuesta_local))
                 return

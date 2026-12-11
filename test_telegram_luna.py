@@ -639,6 +639,24 @@ class TelegramTests(unittest.TestCase):
                     self.assertEqual(app.telegram.enviados[-1], (1, esperado))
                     self.assertEqual(app.memoria_chat.guardado, (1, pregunta, esperado))
 
+    def test_seguimiento_de_calculo_usa_el_ultimo_turno_del_mismo_chat(self):
+        with tempfile.TemporaryDirectory() as temporal:
+            ruta = Path(temporal) / "memoria_telegram.json"
+            app = _aplicacion_falsa(object())
+            app.memoria_chat = MemoriaChat(ruta)
+            with patch("telegram_luna.buscar_contexto", side_effect=AssertionError("No usar la web")):
+                app.manejar({"chat": {"id": 1, "type": "private"}, "text": "calcula 2 + 5"})
+                self.assertEqual(app.telegram.enviados[-1], (1, "El resultado es 7."))
+                app.memoria_chat = MemoriaChat(ruta)
+                app.manejar({"chat": {"id": 1, "type": "private"}, "text": "Al resultado súmale 3"})
+                self.assertEqual(app.telegram.enviados[-1], (1, "El resultado exacto es 10."))
+
+                app.manejar({"chat": {"id": 1, "type": "private"}, "text": "calcula 3/2"})
+                app.manejar({"chat": {"id": 2, "type": "private"}, "text": "al resultado réstale 1"})
+                self.assertIn("No encuentro", app.telegram.enviados[-1][1])
+                app.manejar({"chat": {"id": 1, "type": "private"}, "text": "al resultado réstale 1"})
+                self.assertEqual(app.telegram.enviados[-1], (1, "El resultado exacto es 1/2."))
+
     def test_calculo_local_no_interpreta_fragmentos_ni_entrada_no_admitida(self):
         from cerebro_local_luna import responder_local
 

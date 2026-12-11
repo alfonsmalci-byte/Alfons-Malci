@@ -150,3 +150,7 @@ El puente valida la longitud declarada y la codificación UTF-8 del cuerpo antes
 ### Lectura segura de estado privado durante un traspaso
 
 Al iniciar, Luna solo lee archivos regulares de propietario, historial y cursor. Rechaza enlaces simbólicos y canales especiales sin seguirlos ni bloquearse. Comprueba el tamaño del archivo abierto y acota también la lectura, para que un archivo que crezca no supere el límite. La ausencia mantiene el comportamiento del primer arranque; un archivo inválido se conserva y detiene la lectura. Las pruebas usan archivos y enlaces sintéticos, incluido un FIFO, sin tocar copias reales ni iniciar otro consumidor. Una copia preparada para el traspaso debe usar archivos regulares.
+
+### Seguimiento local de un cálculo en Telegram
+
+Una instrucción explícita como «al resultado súmale 3» o «al resultado réstale 1» usa el cálculo directo inmediatamente anterior del mismo chat. Luna recalcula la expresión y verifica la respuesta guardada antes de usarla. Si falta un resultado local válido, pide que se indique la operación original. No consulta modelos, búsqueda ni conversaciones de otros chats. La prueba guarda el turno sintético `2 + 5`, vuelve a abrir el historial y obtiene `10` al sumar tres. También comprueba fracciones y aislamiento entre chats. La prueba no mide un modelo generativo ni se desplegó en Telegram.

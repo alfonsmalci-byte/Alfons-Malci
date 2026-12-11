@@ -10,20 +10,50 @@ EXPRESION = re.compile(
     r"([+-]?[0-9]{1,9})\s*([+\-*×/÷])\s*([+-]?[0-9]{1,9})\s*[?]?\s*",
     re.IGNORECASE,
 )
+SEGUIMIENTO = re.compile(
+    r"\s*[¿?]?\s*al\s+resultado\s+(s[uú]male|r[eé]stale)\s+([+-]?[0-9]{1,9})\s*[?.]?\s*",
+    re.IGNORECASE,
+)
 OPERACIONES = {"+": add, "-": sub, "*": mul, "×": mul}
+
+
+def _resultado(expresion):
+    izquierda, simbolo, derecha = expresion.groups()
+    a, b = int(izquierda), int(derecha)
+    if simbolo in OPERACIONES:
+        return OPERACIONES[simbolo](a, b)
+    return Fraction(a, b) if b else None
 
 
 def calcular_local(texto):
     expresion = EXPRESION.fullmatch(texto)
     if expresion is None:
         return None
-    izquierda, simbolo, derecha = expresion.groups()
-    a, b = int(izquierda), int(derecha)
-    if simbolo in OPERACIONES:
-        return f"El resultado es {OPERACIONES[simbolo](a, b)}."
-    if b == 0:
+    resultado = _resultado(expresion)
+    if resultado is None:
         return "La división por cero no está definida."
-    return f"El resultado exacto es {Fraction(a, b)}."
+    if isinstance(resultado, Fraction):
+        return f"El resultado exacto es {resultado}."
+    return f"El resultado es {resultado}."
+
+
+def calcular_seguimiento(texto, obtener_historial):
+    seguimiento = SEGUIMIENTO.fullmatch(texto)
+    if seguimiento is None:
+        return None
+    historial = obtener_historial()
+    if len(historial) >= 2:
+        usuario, asistente = historial[-2:]
+        if usuario["role"] == "user" and asistente["role"] == "assistant":
+            pregunta = usuario["content"]
+            expresion = EXPRESION.fullmatch(pregunta)
+            if expresion is not None and calcular_local(pregunta) == asistente["content"]:
+                anterior = _resultado(expresion)
+                if anterior is not None:
+                    verbo, numero = seguimiento.groups()
+                    operacion = add if verbo.lower().startswith("s") else sub
+                    return f"El resultado exacto es {operacion(anterior, int(numero))}."
+    return "Indícame el cálculo original. No encuentro un resultado local inmediatamente anterior."
 
 
 def normalizar(texto):
