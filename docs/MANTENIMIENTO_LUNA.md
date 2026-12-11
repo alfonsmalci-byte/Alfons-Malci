@@ -116,3 +116,7 @@ La rama de trabajo conecta a Telegram el módulo determinista de fecha y hora qu
 ### Cálculos locales de dos enteros en Telegram
 
 La rama de trabajo amplía su enrutador local. Una petición explícita como «¿Cuánto es -9 × 7?» o «calcula 18 / 12» usa aritmética exacta con dos enteros de hasta nueve cifras. La división devuelve una fracción reducida o explica la división por cero. Una fecha aislada, una frase más larga o una expresión fuera del formato conserva su flujo anterior. El camino local no solicita un proveedor ni usa búsqueda y guarda el turno por el canal existente. Las pruebas invocan el controlador con un bot simulado. No se habilitó en el servicio de producción.
+
+### Recuperar términos aportados por Luna
+
+La recuperación del historial encuentra también los turnos antiguos en los que un término aparece solo en la respuesta de Luna. Da mayor peso a las palabras de la pregunta original del usuario y conserva los límites de contexto y la separación por chat. La selección no reescribe el historial. En Android se usa esta selección únicamente si el propietario ya habilitó la opción independiente de compartir historial. Las pruebas sintéticas verifican un término acentuado, aislamiento entre chats y que el archivo se conserve byte a byte. Este cambio no se ha desplegado.

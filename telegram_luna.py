@@ -965,9 +965,12 @@ class MemoriaChat:
         for indice, (usuario, asistente) in enumerate(zip(antiguos, antiguos[1:])):
             if (usuario["role"], asistente["role"]) != ("user", "assistant"):
                 continue
-            coincidencias = len(terminos & _terminos_relevantes(usuario["content"]))
-            if coincidencias:
-                candidatos.append((coincidencias, indice))
+            coincidencias_usuario = terminos & _terminos_relevantes(usuario["content"])
+            pendientes = terminos - coincidencias_usuario
+            coincidencias_respuesta = pendientes & _terminos_relevantes(asistente["content"]) if pendientes else set()
+            puntuacion = 2 * len(coincidencias_usuario) + len(coincidencias_respuesta)
+            if puntuacion:
+                candidatos.append((puntuacion, indice))
         espacio = MAX_HISTORY_CHARS - sum(len(mensaje["content"]) for mensaje in recientes)
         elegidos = []
         for _, indice in sorted(candidatos, reverse=True):
@@ -1761,7 +1764,7 @@ class Aplicacion:
         )
         mensajes = [{"role": "system", "content": prompt}]
         if compartir_historial:
-            mensajes.extend(self.memoria_chat.obtener(chat_id))
+            mensajes.extend(self.memoria_chat.obtener(chat_id, texto))
         mensajes.append({"role": "user", "content": texto})
         respuesta = responder_texto(mensajes)
         if not isinstance(respuesta, str) or not respuesta.strip():

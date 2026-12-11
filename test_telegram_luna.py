@@ -493,6 +493,25 @@ class MemoriaYPropietarioTests(unittest.TestCase):
             self.assertEqual(len(recargada.datos["123"]), 26)
             self.assertLessEqual(len(historial), 16)
 
+    def test_recuerda_terminos_de_respuestas_antiguas_sin_mezclar_chats(self):
+        with tempfile.TemporaryDirectory() as temporal:
+            ruta = Path(temporal) / "memoria_telegram.json"
+            memoria = MemoriaChat(ruta)
+            memoria.agregar(123, "¿Cómo llamaremos el proyecto?", "El código propuesto es Ámbar.")
+            memoria.agregar(456, "Proyecto", "Ámbar de otro chat")
+            for indice in range(12):
+                memoria.agregar(123, f"Pregunta {indice}", f"Respuesta {indice}")
+
+            antes = ruta.read_bytes()
+            historial = MemoriaChat(ruta).obtener(123, "¿A qué se refería ambar?")
+            self.assertEqual(
+                [mensaje["content"] for mensaje in historial[:2]],
+                ["¿Cómo llamaremos el proyecto?", "El código propuesto es Ámbar."],
+            )
+            self.assertEqual(historial[-1]["content"], "Respuesta 11")
+            self.assertNotIn("Ámbar de otro chat", [mensaje["content"] for mensaje in historial])
+            self.assertEqual(ruta.read_bytes(), antes)
+
     def test_memoria_danada_no_se_reemplaza(self):
         with tempfile.TemporaryDirectory() as temporal:
             ruta = Path(temporal) / "memoria_telegram.json"
