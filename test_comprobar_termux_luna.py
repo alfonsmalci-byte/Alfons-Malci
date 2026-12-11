@@ -11,6 +11,8 @@ from types import SimpleNamespace
 
 from puente_luna import iniciar_puente
 from comprobar_termux_luna import comprobar_puente_local, comparar_archivo, comparar_copia, inspeccionar, inventario_trabajo, leer_acotado, validar_archivo
+from comprobar_termux_luna import _formato_estado, _leer_archivo_estado
+from telegram_luna import MemoriaChat, Propietario, cargar_offset
 
 
 class ComprobacionTermuxTests(unittest.TestCase):
@@ -133,6 +135,50 @@ class ArchivoTermuxTests(unittest.TestCase):
                 respaldo.addfile(item, io.BytesIO(contenido))
             if extra:
                 respaldo.addfile(extra[0], io.BytesIO(extra[1]))
+
+    def copiar_estado_para_ensayo(self, archivo, destino):
+        datos = _leer_archivo_estado(archivo)
+        self.assertTrue(_formato_estado(datos))
+        destino.mkdir(mode=0o700)
+        for nombre, contenido in datos.items():
+            with (destino / nombre).open("xb") as salida:
+                salida.write(contenido)
+
+    def test_ensayo_de_restauracion_con_lectores_reales(self):
+        with tempfile.TemporaryDirectory() as temporal:
+            root = Path(temporal)
+            origen, archivo, destino = root / "origen", root / "copia.tar.gz", root / "ensayo"
+            self.crear(origen, archivo)
+            antes = archivo.read_bytes()
+            self.copiar_estado_para_ensayo(archivo, destino)
+            self.assertTrue(comparar_archivo(destino, archivo)["coincide"])
+            ruta_memoria = destino / "memoria_telegram.json"
+            memoria = MemoriaChat(ruta_memoria)
+            anteriores = memoria.obtener(23456)
+            self.assertEqual(anteriores, [{"role": "user", "content": "NO-DIVULGAR"}])
+            memoria.agregar(23456, "Pregunta de prueba", "Respuesta de prueba")
+            self.assertEqual(MemoriaChat(ruta_memoria).obtener(23456), anteriores + [
+                {"role": "user", "content": "Pregunta de prueba"},
+                {"role": "assistant", "content": "Respuesta de prueba"},
+            ])
+            self.assertEqual(Propietario(destino / ".telegram_owner").chat_id, 23456)
+            self.assertEqual(cargar_offset(destino / "memoria_telegram_offset.json"), 87654)
+            self.assertFalse((destino / ".env").exists())
+            self.assertTrue(comparar_archivo(origen, archivo)["coincide"])
+            self.assertEqual(archivo.read_bytes(), antes)
+
+    def test_ensayo_rechaza_destino_existente_sin_escribir(self):
+        with tempfile.TemporaryDirectory() as temporal:
+            root = Path(temporal)
+            archivo, destino = root / "copia.tar.gz", root / "ensayo"
+            self.crear(root / "origen", archivo)
+            destino.mkdir()
+            existente = destino / ".telegram_owner"
+            existente.write_bytes(b"123")
+            with self.assertRaises(FileExistsError):
+                self.copiar_estado_para_ensayo(archivo, destino)
+            self.assertEqual(list(destino.iterdir()), [existente])
+            self.assertEqual(existente.read_bytes(), b"123")
 
     def test_valida_un_respaldo_sin_original_ni_credenciales(self):
         with tempfile.TemporaryDirectory() as temporal:
