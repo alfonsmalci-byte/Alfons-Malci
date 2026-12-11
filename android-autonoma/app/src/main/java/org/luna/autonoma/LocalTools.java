@@ -7,7 +7,9 @@ import java.text.Normalizer;
 import java.time.Clock;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.List;
 import java.util.Locale;
+import java.util.regex.Pattern;
 
 final class LocalTools {
     private static final Locale SPANISH = new Locale("es", "ES");
@@ -17,7 +19,41 @@ final class LocalTools {
     private static final MathContext MATH = new MathContext(24, RoundingMode.HALF_EVEN);
     private static final BigDecimal MAX_MAGNITUDE = new BigDecimal("1e24");
 
+    private static final String NUMERIC_ONLY =
+        "(\\s*[,;]?\\s*(?:y\\s+)?responde\\s+solo\\s+con\\s+el\\s+n[úu]mero)?";
+    private static final Pattern CALCULATE = Pattern.compile(
+        "(?iu)^\\s*calcula\\s+([0-9+×÷−*/(),.\\- \\t]{1,96}?)"+NUMERIC_ONLY+"\\s*[?!.]?\\s*$");
+    private static final Pattern DOUBLE = Pattern.compile(
+        "(?iu)^\\s*(?:ahora\\s+)?duplica\\s+(?:ese|el)\\s+resultado"+NUMERIC_ONLY+"\\s*[?!.]?\\s*$");
+    private static final Pattern ARITHMETIC_SIGN = Pattern.compile("[+×÷−*/\\-]");
+    private static final Pattern NUMBER = Pattern.compile("-?[0-9]{1,25}(?:,[0-9]{1,24})?");
+
     private LocalTools() {}
+
+    static String routeWithHistory(String input,List<String[]> recent) {
+        String direct=route(input);
+        if(direct!=null||input==null||input.length()>160)return direct;
+        var follow=DOUBLE.matcher(input);
+        if(!follow.matches())return null;
+        // Treat the stored reply as corroboration, not as the source for an exact calculation.
+        if(recent==null||recent.isEmpty())return "No encuentro un cálculo anterior que pueda comprobar.";
+        String[] last=recent.get(recent.size()-1);
+        String previous=last!=null&&last.length==2?route(last[0]):null;
+        if(previous==null||!previous.equals(last[1]))
+            return "No encuentro un cálculo anterior que pueda comprobar.";
+        String value=previous.startsWith("= ")?previous.substring(2):previous;
+        if(!NUMBER.matcher(value).matches())return "No encuentro un cálculo anterior que pueda comprobar.";
+        try {
+            BigDecimal doubled=bound(new BigDecimal(value.replace(',','.')).multiply(BigDecimal.valueOf(2),MATH));
+            return pretty(doubled,follow.group(1)!=null);
+        } catch(ArithmeticException ex) {
+            return "No se puede calcular: resultado fuera del límite.";
+        }
+    }
+
+    private static String pretty(BigDecimal value,boolean numericOnly) {
+        return (numericOnly?"":"= ")+value.stripTrailingZeros().toPlainString().replace('.',',');
+    }
 
     static String summary() {
         return "Locales, sin Internet: fecha y hora del móvil y cálculo básico. "
@@ -52,9 +88,17 @@ final class LocalTools {
 
         String lower = raw.toLowerCase(Locale.ROOT);
         if (lower.equals("/calcular")) return "Escribe, por ejemplo, /calcular (3+5)*2.";
-        if (!lower.startsWith("/calcular ")) return null;
-        String expression = raw.substring("/calcular ".length()).trim()
-                .replace('×', '*').replace('÷', '/').replace('−', '-');
+        boolean numericOnly=false;
+        String expression;
+        if(lower.startsWith("/calcular ")) {
+            expression=raw.substring("/calcular ".length()).trim();
+        } else {
+            var match=CALCULATE.matcher(raw);
+            if(!match.matches()||!ARITHMETIC_SIGN.matcher(match.group(1)).find())return null;
+            expression=match.group(1).trim();
+            numericOnly=match.group(2)!=null;
+        }
+        expression=expression.replace('×', '*').replace('÷', '/').replace('−', '-');
         if (expression.isEmpty() || expression.length() > 96) {
             return "El cálculo admite hasta 96 caracteres.";
         }
@@ -63,7 +107,7 @@ final class LocalTools {
             BigDecimal result = parser.expression(0);
             parser.space();
             if (parser.pos != expression.length()) throw new IllegalArgumentException();
-            return "= " + result.stripTrailingZeros().toPlainString().replace('.', ',');
+            return pretty(result,numericOnly);
         } catch (ArithmeticException exception) {
             return "No se puede calcular: división por cero o resultado fuera del límite.";
         } catch (IllegalArgumentException exception) {

@@ -23,7 +23,7 @@ final class LunaBrain {
     static Result answer(String user,List<String[]> recent,Answerer local,Answerer freeExternal)throws Exception{
         String identity=LunaContext.direct(user);
         if(identity!=null)return new Result(identity,Route.IDENTITY);
-        String tool=LocalTools.route(user);
+        String tool=LocalTools.routeWithHistory(user,recent);
         if(tool!=null)return new Result(tool,Route.TOOL);
         if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();
         IOException localFailure=null;

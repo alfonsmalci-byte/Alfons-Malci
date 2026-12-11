@@ -26,6 +26,23 @@ public final class LunaBrainTest {
             "Anterior Luna: no entiendo tu pregunta." : "Prueba a elegir una tarea.",forbidden).route==LunaBrain.Route.LOCAL);
         check(echoes.get()==2);
         check(LunaBrain.answer("/calcular 3+7",recent,forbidden,forbidden).route==LunaBrain.Route.TOOL);
+        String arithmetic="Calcula 2+5 y responde solo con el número.";
+        String follow="Ahora duplica ese resultado; responde solo con el número.";
+        var calculated=LunaBrain.answer(arithmetic,List.of(),forbidden,forbidden);
+        check(calculated.route==LunaBrain.Route.TOOL&&calculated.text.equals("7"));
+        var reloaded=Collections.singletonList(new String[]{arithmetic,new String(calculated.text)});
+        var doubled=LunaBrain.answer(follow,reloaded,forbidden,forbidden);
+        check(doubled.route==LunaBrain.Route.TOOL&&doubled.text.equals("14"));
+        for(String[] wrong:new String[][]{
+            {arithmetic,"8"},{"¿Cuánto mide esa calle?","7"},{"/calcular 1/0","7"}
+        }){
+            check(LunaBrain.answer(follow,Collections.singletonList(wrong),forbidden,forbidden).text.contains("No encuentro"));
+        }
+        var contextWithInterruption=java.util.Arrays.asList(
+            new String[]{arithmetic,"7"},new String[]{"Hola","Hola"});
+        check(LunaBrain.answer(follow,contextWithInterruption,forbidden,forbidden).text.contains("No encuentro"));
+        check(LunaBrain.answer(follow,List.of(),forbidden,forbidden).text.contains("No encuentro"));
+
         check(LunaBrain.answer("Explica una estrella",recent,input->{
             check(input.contains("ANTERIOR_PRIVADO"));return "Una estrella es un cuerpo que emite luz.";
         },forbidden).route==LunaBrain.Route.LOCAL);
