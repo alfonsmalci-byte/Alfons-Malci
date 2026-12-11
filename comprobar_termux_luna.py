@@ -245,6 +245,19 @@ def _formato_estado(datos):
         return False
 
 
+def validar_archivo(archivo):
+    """Verifica el estado básico de un respaldo histórico sin la instalación original."""
+    try:
+        datos = _leer_archivo_estado(archivo)
+    except (OSError, EOFError, ValueError, tarfile.TarError, zlib.error):
+        return {"archivo_valido": False, "formato_valido": False}
+    return {
+        "archivo_valido": True,
+        "formato_valido": _formato_estado(datos),
+        "archivos_presentes": {nombre: nombre in datos for nombre in ESTADO_RESPALDABLE},
+    }
+
+
 def comparar_archivo(root, archivo):
     def estado_local():
         return {n: (os.path.lexists(root / n), leer_acotado(root / n, limite))
@@ -385,6 +398,10 @@ if __name__ == "__main__":
         help="compara un respaldo tar.gz sin extraer a disco",
     )
     respaldo.add_argument(
+        "--validar-archivo", type=Path, metavar="ARCHIVO_TAR_GZ",
+        help="valida un respaldo histórico sin consultar ~/luna ni extraer archivos",
+    )
+    respaldo.add_argument(
         "--inventario-trabajo", type=Path, metavar="COPIA_AISLADA",
         help="verifica el esquema legado de Luna Trabajo sin consultar datos de la base",
     )
@@ -407,6 +424,10 @@ if __name__ == "__main__":
         exportar = inventario_trabajo(opciones.inventario_trabajo)
         print("LUNA-TRABAJO-INVENTARIO", json.dumps(exportar, ensure_ascii=False, separators=(",", ":")))
         raise SystemExit(0 if exportar["base"] == "esquema_identificado" else 1)
+    if opciones.validar_archivo is not None:
+        exportar = validar_archivo(opciones.validar_archivo)
+        print("LUNA-ARCHIVE-VALIDATION", json.dumps(exportar, ensure_ascii=False, separators=(",", ":")))
+        raise SystemExit(0 if exportar["formato_valido"] else 1)
     root = Path.home() / "luna"
     if opciones.comparar_archivo is not None:
         exportar = comparar_archivo(root, opciones.comparar_archivo)

@@ -10,7 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from puente_luna import iniciar_puente
-from comprobar_termux_luna import comprobar_puente_local, comparar_archivo, comparar_copia, inspeccionar, inventario_trabajo, leer_acotado
+from comprobar_termux_luna import comprobar_puente_local, comparar_archivo, comparar_copia, inspeccionar, inventario_trabajo, leer_acotado, validar_archivo
 
 
 class ComprobacionTermuxTests(unittest.TestCase):
@@ -133,6 +133,32 @@ class ArchivoTermuxTests(unittest.TestCase):
                 respaldo.addfile(item, io.BytesIO(contenido))
             if extra:
                 respaldo.addfile(extra[0], io.BytesIO(extra[1]))
+
+    def test_valida_un_respaldo_sin_original_ni_credenciales(self):
+        with tempfile.TemporaryDirectory() as temporal:
+            root = Path(temporal) / "estado"
+            archivo = Path(temporal) / "copia.tar.gz"
+            self.crear(root, archivo)
+            extractfile = tarfile.TarFile.extractfile
+
+            def leer(tar, item):
+                self.assertFalse(item.name.endswith(".env"))
+                return extractfile(tar, item)
+
+            with patch.object(tarfile.TarFile, "extractfile", leer):
+                resultado = validar_archivo(archivo)
+            self.assertTrue(resultado["archivo_valido"])
+            self.assertTrue(resultado["formato_valido"])
+            self.assertTrue(resultado["archivos_presentes"][".telegram_owner"])
+            self.assertNotIn("NO-LEER-CLAVES", json.dumps(resultado))
+            with tarfile.open(archivo, "w:gz") as respaldo:
+                datos = b"123"
+                item = tarfile.TarInfo("luna/.telegram_owner")
+                item.size = len(datos)
+                respaldo.addfile(item, io.BytesIO(datos))
+            self.assertFalse(validar_archivo(archivo)["formato_valido"])
+            archivo.write_bytes(b"archivo roto")
+            self.assertFalse(validar_archivo(archivo)["archivo_valido"])
 
     def test_compara_sin_extraer_o_mostrar_archivos(self):
         for prefijo in ("./", "luna/"):
