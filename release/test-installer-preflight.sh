@@ -39,10 +39,15 @@ cat >"$d/bin/apksigner" <<'MOCK'
 case $CASE in
   unverified) echo PRIVATE-FAILURE-SENTINEL >&2; exit 1 ;;
   wrong) cert=$(printf '%064x' 4) ;;
-  current) cert=$TEST_CERT ;;
+  current|currentV37|multipleV37) cert=$TEST_CERT ;;
   *) exit 99 ;;
 esac
-printf 'Verified using v3 scheme (APK Signature Scheme v3): true\nSigner #1 certificate SHA-256 digest: %s\n' "$cert"
+printf 'Verified using v3 scheme (APK Signature Scheme v3): true\n'
+case $CASE in
+  currentV37|multipleV37) printf 'V3.0 Signer: certificate SHA-256 digest: %s\n' "$cert" ;;
+  *) printf 'Signer #1 certificate SHA-256 digest: %s\n' "$cert" ;;
+esac
+if [[ $CASE == multipleV37 ]]; then printf 'V3.1 Signer: certificate SHA-256 digest: %064x\n' 4; fi
 MOCK
 cat >"$d/bin/aapt" <<'MOCK'
 #!/usr/bin/env bash
@@ -75,4 +80,6 @@ check_case unreadable '[ANDROID_APK_UNREADABLE]' 1
 check_case unverified '[ANDROID_SIGNER_UNVERIFIED]' 1
 check_case wrong '[ANDROID_SIGNER_MISMATCH]' 1
 check_case current 'ya est' 0
-printf 'Ocho casos simulados correctos; no se descifró, firmó ni instaló nada.\n'
+check_case currentV37 'ya est' 0
+check_case multipleV37 '[ANDROID_SIGNER_MISMATCH]' 1
+printf 'Diez casos simulados correctos; no se descifró, firmó ni instaló nada.\n'

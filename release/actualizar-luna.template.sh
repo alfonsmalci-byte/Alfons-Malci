@@ -32,8 +32,10 @@ for check in pm getprop termux-open; do command -v "$check" >/dev/null || die "T
 [[ $(getprop ro.build.version.sdk) =~ ^[0-9]+$ ]] || die "No pude leer tu versión de Android."
 (( $(getprop ro.build.version.sdk) >= 35 )) || die "Esta edición requiere Android 15 o posterior."
 [[ ,$(getprop ro.product.cpu.abilist), == *,arm64-v8a,* ]] || die "Esta edición necesita Android ARM64."
-pm_result=$(pm path "$pkgname" 2>/dev/null) ||
-    die "[ANDROID_QUERY_FAILED] Termux no pudo consultar el gestor de paquetes. No confirma que Luna falte."
+if ! pm_result=$(pm path "$pkgname" </dev/null 2>/dev/null); then
+    pm_result=$(env -u LD_PRELOAD -u LD_LIBRARY_PATH PATH=/system/bin /system/bin/cmd package path "$pkgname" </dev/null 2>/dev/null) ||
+        die "[ANDROID_QUERY_FAILED] Termux no pudo consultar el gestor de paquetes. No confirma que Luna falte."
+fi
 [[ -n $pm_result ]] ||
     die "[ANDROID_PACKAGE_NOT_VISIBLE] Android no mostró Luna a Termux. No desinstales ni crees otra Luna."
 mapfile -t current < <(sed -nE 's|^package:(/[^[:cntrl:]]+/base\.apk)$|\1|p' <<<"$pm_result")
@@ -58,7 +60,7 @@ identity() {
   local report digests
   report=$(apksigner verify --verbose --print-certs "$1" 2>/dev/null) || return 1
   grep -Eq '^Verified using v[23] scheme .*: true$' <<<"$report" || return 1
-  digests=$(sed -nE 's/^Signer #[0-9]+ certificate SHA-256 digest: ([[:xdigit:]]{64})$/\1/p' <<<"$report" |
+  digests=$(sed -nE 's/^(Signer #[0-9]+ |V[0-9]+(\.[0-9]+)* Signer: )certificate SHA-256 digest: ([[:xdigit:]]{64})$/\3/p' <<<"$report" |
     tr '[:upper:]' '[:lower:]' | sort -u)
   [[ -n $digests ]] || return 1
   [[ $digests == "$cert" ]] || return 2
