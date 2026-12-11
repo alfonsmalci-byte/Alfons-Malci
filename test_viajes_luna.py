@@ -161,13 +161,22 @@ class SerpApiVueloTests(unittest.TestCase):
         self.assertIn("falta la fecha exacta", texto)
         self.assertNotIn("completada", texto.lower())
 
+    def test_ida_y_vuelta_no_se_envia_como_solo_ida(self):
+        consulta = "vuelo TIA a MXP ida y vuelta el 27/09/2099"
+        self.assertIn("ida y vuelta", viajes_luna.responder_consulta_vuelo(consulta, {}))
+
+        def solicitante(*_args):
+            self.fail("La petición de ida y vuelta no debe llegar al proveedor")
+
+        with self.assertRaisesRegex(viajes_luna.ViajesError, "ida y vuelta"):
+            viajes_luna.buscar_vuelos_serpapi(consulta, clave="sintetica", solicitante=solicitante)
+
     def test_sin_serpapi_no_finge_precio(self):
         texto = viajes_luna.responder_consulta_vuelo(
             "vuelo Albania a Milano Malpense 27/09/2099",
             {},
         )
-        self.assertIn("falta SERPAPI_API_KEY", texto)
-        self.assertIn("No voy a llamar", texto)
+        self.assertEqual(texto, viajes_luna.INVENTARIO_DESHABILITADO)
 
     def test_comprueba_cuenta_sin_consumir_busqueda(self):
         recibida = []
