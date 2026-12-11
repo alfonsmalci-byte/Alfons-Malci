@@ -53,16 +53,26 @@ jobs:
               var noExternal=(LunaBrain.Answerer) message->{throw new AssertionError("El respaldo externo no debe invocarse");};
               var identity=LunaBrain.answer("¿Quién eres?",Collections.emptyList(),noExternal,noExternal);
               if(identity.route!=LunaBrain.Route.IDENTITY)throw new AssertionError("Identidad sin resolver");
-              EngineConfig config = new EngineConfig(args[0], new Backend.CPU(2,null),null,null,Integer.parseInt(args[1]),null,":nocache");
+              String question="¿De qué color es el cielo despejado durante el día? Responde en una frase.";
+              var local=(LunaBrain.Answerer) prompt -> generate(args[0], Integer.parseInt(args[1]), prompt);
+              var result = LunaBrain.answer(question, Collections.emptyList(),local,noExternal);
+              if(result.route!=LunaBrain.Route.LOCAL || !result.text.toLowerCase(Locale.ROOT).contains("azul"))
+                throw new AssertionError("El modelo real no acertó con el prompt de Luna");
+              System.out.println("LUNA_CPU_SMOKE: "+result.route+" · "+result.text);
+              var past = Collections.singletonList(new String[]{question,result.text});
+              var next = LunaBrain.answer("¿Cómo se dice ese color en inglés? Responde con una palabra.",past,local,noExternal);
+              if(next.route!=LunaBrain.Route.LOCAL || !next.text.toLowerCase(Locale.ROOT).matches("(?s).*\\bblue\\b.*"))
+                throw new AssertionError("El modelo no recuperó el color del turno anterior: "+next.text);
+              System.out.println("LUNA_CPU_FOLLOWUP: "+next.route+" · "+next.text);
+            }
+            private static String generate(String model, int context, String prompt) throws Exception {
+              // Recreate engine/conversation per request as Android does; only the routed prompt carries history.
+              EngineConfig config = new EngineConfig(model, new Backend.CPU(2,null),null,null,context,null,":nocache");
               try (Engine engine = new Engine(config)) {
                 engine.initialize();
                 ConversationConfig conversationConfig = new ConversationConfig(null, Collections.emptyList(), Collections.emptyList(), null, false);
                 try (Conversation conversation = engine.createConversation(conversationConfig)) {
-                  var result = LunaBrain.answer("¿De qué color es el cielo despejado durante el día? Responde en una frase.",Collections.emptyList(),
-                    prompt -> conversation.sendMessage(prompt,Collections.emptyMap(),null,null,null,80).toString().trim(),noExternal);
-                  if(result.route!=LunaBrain.Route.LOCAL || !result.text.toLowerCase(Locale.ROOT).contains("azul"))
-                    throw new AssertionError("El modelo real no acertó con el prompt de Luna");
-                  System.out.println("LUNA_CPU_SMOKE: "+result.route+" · "+result.text);
+                  return conversation.sendMessage(prompt,Collections.emptyMap(),null,null,null,220).toString().trim();
                 }
               }
             }
@@ -70,10 +80,7 @@ jobs:
           EOF
           cp='engine.jar:kotlin.jar:reflect.jar:coroutines.jar:gson.jar'
           javac -encoding UTF-8 -cp "$cp" -d . "$src/LocalTools.java" "$src/LunaContext.java" "$src/LunaBrain.java" Smoke.java
-          # The metric includes JVM/native initialization, not download time. It is not Android RAM.
-          # Separate fresh processes on the same runner; isolate context length from thread count.
-          for context in 1536 768; do
-            printf 'LUNA_CPU_CONFIG threads=2 context=%s max_new_tokens=80 model_bytes=%s\n' "$context" "$(wc -c < qwen.litertlm)"
-            LC_ALL=C /usr/bin/time -f "LUNA_CPU_PROFILE context=$context peak_rss_kib=%M wall_seconds=%e" \
-              timeout 90s java --class-path ".:$cp" org.luna.autonoma.Smoke "$d/qwen.litertlm" "$context"
-          done
+          # Both turns use fresh engine/conversation; RSS is Linux JVM and native memory, not Android RAM.
+          printf 'LUNA_CPU_CONFIG threads=2 context=1536 max_new_tokens=220 model_bytes=%s\n' "$(wc -c < qwen.litertlm)"
+          LC_ALL=C /usr/bin/time -f 'LUNA_CPU_PROFILE peak_rss_kib=%M wall_seconds=%e' \
+              timeout 90s java --class-path ".:$cp" org.luna.autonoma.Smoke "$d/qwen.litertlm" 1536
