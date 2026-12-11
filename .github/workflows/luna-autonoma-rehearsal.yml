@@ -11,6 +11,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 18
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Download exact unsigned candidate
         uses: actions/download-artifact@v4
         with:
@@ -45,6 +48,23 @@ jobs:
           keytool -genkeypair -keystore "$QA/qatest.p12" -storetype PKCS12 -storepass:env QA_PW -alias luna-qa -keyalg RSA -keysize 3072 -validity 1 -dname 'CN=Luna QA only' > /dev/null 2>&1
           "$BT/apksigner" sign --ks "$QA/qatest.p12" --ks-key-alias luna-qa --ks-pass env:QA_PW --out "$RUNNER_TEMP/luna-test.apk" "$APK"
           "$BT/apksigner" verify --verbose "$RUNNER_TEMP/luna-test.apk"
+          PLATFORM="$ANDROID_HOME/platforms/android-35/android.jar"
+          if ! test -f "$PLATFORM"; then sdkmanager 'platforms;android-35'; fi
+          mkdir "$QA/classes" "$QA/dex"
+          javac --release 17 -encoding UTF-8 -cp "$PLATFORM" -d "$QA/classes" android-autonoma/tests/rehearsal/RestoreRehearsal.java
+          "$BT/d8" --min-api 35 --lib "$PLATFORM" --output "$QA/dex" "$QA/classes/org/luna/rehearsal/RestoreRehearsal.class"
+          cat >"$QA/AndroidManifest.xml" <<'XML'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.luna.rehearsal">
+            <uses-sdk android:minSdkVersion="35" android:targetSdkVersion="35"/>
+            <application android:label="Luna isolated test"/>
+            <instrumentation android:name="org.luna.rehearsal.RestoreRehearsal" android:targetPackage="org.luna.autonoma"/>
+          </manifest>
+          XML
+          "$BT/aapt2" link -I "$PLATFORM" --manifest "$QA/AndroidManifest.xml" -o "$QA/harness.apk"
+          zip -qj "$QA/harness.apk" "$QA/dex/classes.dex"
+          "$BT/zipalign" -f 4 "$QA/harness.apk" "$QA/harness-aligned.apk"
+          "$BT/apksigner" sign --ks "$QA/qatest.p12" --ks-key-alias luna-qa --ks-pass env:QA_PW --out "$RUNNER_TEMP/luna-harness.apk" "$QA/harness-aligned.apk"
+          "$BT/apksigner" verify "$RUNNER_TEMP/luna-harness.apk"
       - name: Boot a clean Android 15 emulator
         shell: bash
         run: |
@@ -116,6 +136,13 @@ jobs:
           adb shell am start -W -n "$P/.MainActivity"
           python "$UI" wait 'Hoy es'
           echo 'ANDROID_15_INSTALL_OFFLINE_DATE_PERSISTED'
+      - name: Restore a synthetic 1.0-format chat on actual Android SQLite
+        shell: bash
+        run: |
+          set -euo pipefail
+          adb install "$RUNNER_TEMP/luna-harness.apk"
+          adb shell am instrument -w org.luna.rehearsal/org.luna.rehearsal.RestoreRehearsal | tee "$RUNNER_TEMP/luna-restore-result"
+          grep -Fx 'INSTRUMENTATION_RESULT: luna_restore=PASS' "$RUNNER_TEMP/luna-restore-result"
       - name: Stop isolated emulator
         if: always()
         run: adb emu kill || true
