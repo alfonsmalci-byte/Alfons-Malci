@@ -53,7 +53,7 @@ jobs:
               var noExternal=(LunaBrain.Answerer) message->{throw new AssertionError("El respaldo externo no debe invocarse");};
               var identity=LunaBrain.answer("¿Quién eres?",Collections.emptyList(),noExternal,noExternal);
               if(identity.route!=LunaBrain.Route.IDENTITY)throw new AssertionError("Identidad sin resolver");
-              EngineConfig config = new EngineConfig(args[0], new Backend.CPU(2,null),null,null,1536,null,":nocache");
+              EngineConfig config = new EngineConfig(args[0], new Backend.CPU(2,null),null,null,Integer.parseInt(args[1]),null,":nocache");
               try (Engine engine = new Engine(config)) {
                 engine.initialize();
                 ConversationConfig conversationConfig = new ConversationConfig(null, Collections.emptyList(), Collections.emptyList(), null, false);
@@ -71,6 +71,9 @@ jobs:
           cp='engine.jar:kotlin.jar:reflect.jar:coroutines.jar:gson.jar'
           javac -encoding UTF-8 -cp "$cp" -d . "$src/LocalTools.java" "$src/LunaContext.java" "$src/LunaBrain.java" Smoke.java
           # The metric includes JVM/native initialization, not download time. It is not Android RAM.
-          printf 'LUNA_CPU_CONFIG threads=2 context=1536 max_new_tokens=80 model_bytes=%s\n' "$(wc -c < qwen.litertlm)"
-          LC_ALL=C /usr/bin/time -f 'LUNA_CPU_PROFILE peak_rss_kib=%M wall_seconds=%e' \
-            timeout 90s java --class-path ".:$cp" org.luna.autonoma.Smoke "$d/qwen.litertlm"
+          # Separate fresh processes on the same runner; isolate context length from thread count.
+          for context in 1536 768; do
+            printf 'LUNA_CPU_CONFIG threads=2 context=%s max_new_tokens=80 model_bytes=%s\n' "$context" "$(wc -c < qwen.litertlm)"
+            LC_ALL=C /usr/bin/time -f "LUNA_CPU_PROFILE context=$context peak_rss_kib=%M wall_seconds=%e" \
+              timeout 90s java --class-path ".:$cp" org.luna.autonoma.Smoke "$d/qwen.litertlm" "$context"
+          done
