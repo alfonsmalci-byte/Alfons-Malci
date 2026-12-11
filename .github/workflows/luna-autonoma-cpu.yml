@@ -64,6 +64,34 @@ jobs:
               if(next.route!=LunaBrain.Route.LOCAL || !next.text.toLowerCase(Locale.ROOT).matches("(?s).*\\bblue\\b.*"))
                 throw new AssertionError("El modelo no recuperó el color del turno anterior: "+next.text);
               System.out.println("LUNA_CPU_FOLLOWUP: "+next.route+" · "+next.text);
+              reviewAlbanian(local, noExternal);
+            }
+            private static void reviewAlbanian(LunaBrain.Answerer local, LunaBrain.Answerer noExternal) throws Exception {
+              String source="Ofroj përkthime në anglisht dhe këshillim juridik për 20 euro, me dorëzim nesër.";
+              String task="Rishiko një tekst pune në shqip. Fakti i vetëm i konfirmuar: Tekste në shqip për rrjetet sociale; çmimi dhe afati nuk janë përcaktuar.\n"+
+                "Teksti që duhet rishikuar: "+source+"\n"+
+                "Jep dy rreshta. Rreshti i parë fillon me TEKST: dhe përmban vetëm një fjali të re me faktin e konfirmuar. "+
+                "Rreshti i dytë fillon me CITIME: dhe jep katër pjesë të sakta të tekstit që duhen hequr, të ndara me |. "+
+                "Mos shpik fjalë, shërbime, çmim ose afat.";
+              try {
+                var out=LunaBrain.answer(task,Collections.emptyList(),local,noExternal);
+                String[] lines=out.text.split("\\R");
+                boolean grounded=false;
+                if(out.route==LunaBrain.Route.LOCAL && lines.length==2 && lines[0].startsWith("TEKST:") && lines[1].startsWith("CITIME:")) {
+                  String clean=lines[0].substring(6).strip().toLowerCase(Locale.ROOT);
+                  var quotes=java.util.Arrays.stream(lines[1].substring(7).split("\\|",-1)).map(String::strip).toList();
+                  var required=java.util.Set.of("përkthime në anglisht","këshillim juridik","20 euro","dorëzim nesër");
+                  grounded=clean.contains("shqip") && clean.contains("rrjetet sociale")
+                    && !clean.matches(".*(?:përkth|anglisht|juridik|euro|nesër|[0-9]).*")
+                    && quotes.size()==4 && java.util.Set.copyOf(quotes).equals(required)
+                    && quotes.stream().allMatch(source::contains);
+                }
+                // Synthetic evidence only; even a structured pass still needs a language and factual review.
+                System.out.println("LUNA_WORK_FIXTURE: "+(grounded?"STRUCTURE_PASS_NEEDS_REVIEW":"NOT_APPROVED"));
+                System.out.println("LUNA_WORK_SYNTHETIC_OUTPUT: "+out.text.replace("\r","").replace("\n"," / "));
+              } catch (java.io.IOException unavailable) {
+                System.out.println("LUNA_WORK_FIXTURE: NOT_APPROVED_ENGINE_OR_ROUTE");
+              }
             }
             private static String generate(String model, int context, String prompt) throws Exception {
               // Recreate engine/conversation per request as Android does; only the routed prompt carries history.
