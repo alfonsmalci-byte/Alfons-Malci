@@ -5,6 +5,7 @@ import unittest
 from datetime import datetime, timezone
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from telegram_luna import (
@@ -830,6 +831,16 @@ class TelegramTests(unittest.TestCase):
         resolver.assert_called_once()
         self.assertEqual(app.telegram.enviados[-1][1], respuesta)
         self.assertEqual(app.memoria_chat.guardado[2], respuesta)
+
+    def test_vuelo_con_clave_no_envia_solicitudes_de_inventario(self):
+        app = _aplicacion_falsa(SimpleNamespace(entorno={"SERPAPI_API_KEY": "sintetica"}))
+        with patch("viajes_luna.urllib.request.urlopen") as red:
+            app.manejar({
+                "chat": {"id": 1, "type": "private"},
+                "text": "/busca vuelo TIA a MXP el 27/09/2099",
+            })
+        red.assert_not_called()
+        self.assertIn("coste cero", app.telegram.enviados[-1][1])
 
     def test_sustituye_negacion_del_modelo_por_resultados(self):
         class MotorFalso:

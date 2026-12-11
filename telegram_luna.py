@@ -46,7 +46,7 @@ from luna import (
     tavily_search,
 )
 from cerebro_local_luna import calcular_seguimiento, responder_local
-from viajes_luna import comprobar_serpapi, es_consulta_vuelo, responder_consulta_vuelo
+from viajes_luna import INVENTARIO_DESHABILITADO, comprobar_serpapi, es_consulta_vuelo, responder_consulta_vuelo
 from poliglota_luna import (
     EXTENSIONES_TEXTO_CODIGO,
     LENGUAJES_SOPORTADOS,
@@ -1571,7 +1571,7 @@ class Aplicacion:
             f"✅ IA con al menos una respuesta completa registrada: {', '.join(respuestas_reales) or 'ninguna todavía'}\n"
             f"🔧 Buscadores configurados: {', '.join(buscadores) or 'ninguno'}\n"
             f"🔎 Última búsqueda real: {busqueda_detalle}\n"
-            f"✈️ Vuelos exactos: {'SerpAPI configurada (autenticación no comprobada aquí)' if self.motor.entorno.get('SERPAPI_API_KEY', '').strip() or self.motor.entorno.get('SERPAPI_KEY', '').strip() else 'NO disponibles: falta SerpAPI'}\n"
+            f"✈️ {INVENTARIO_DESHABILITADO}\n"
             f"🔄 Último proveedor: {self.motor.ultimo_proveedor}\n"
             f"🤖 Último modelo: {self.motor.ultimo_modelo}\n"
             f"🖼️ Fotos: configuradas mediante {', '.join(vision) if vision else 'ningún proveedor de visión'}\n"

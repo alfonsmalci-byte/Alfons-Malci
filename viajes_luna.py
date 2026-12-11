@@ -25,6 +25,8 @@ TIMEZONE = "Europe/Tirane"
 FLIGHT_API_URL = "https://serpapi.com/search.json"
 ACCOUNT_API_URL = "https://serpapi.com/account.json"
 VIAJES_VERSION = "8.0.0"
+INVENTARIO_DESHABILITADO = "El inventario de vuelos está desactivado hasta verificar que las consultas tengan coste cero."
+VUELTA_NO_DISPONIBLE = "La búsqueda de ida y vuelta aún no está disponible. Puedes pedir solo la ida."
 
 
 class ViajesError(RuntimeError):
@@ -226,6 +228,10 @@ def analizar_consulta_vuelo(texto: str, *, hoy: date | None = None) -> dict:
         "destino": codigos[1] if len(codigos) > 1 else "",
         "fecha": fecha,
         "fecha_inferida": fecha_inferida,
+        "ida_y_vuelta": bool(re.search(
+            r"\b(?:ida\s+(?:y|i)\s+vuelta|(?:y|con)\s+(?:la\s+)?(?:vuelta|regreso|retorno)|round[ -]trip|andata\s+e\s+ritorno)\b",
+            normalizado,
+        )),
         "error_fecha": error_fecha,
         "ordenar": ordenar,
         "faltan": faltan,
@@ -325,16 +331,20 @@ def buscar_vuelos_serpapi(
     *,
     clave: str = "",
     hoy: date | None = None,
-    solicitante=_pedir_json_serpapi,
+    solicitante=None,
     limite: int = 3,
 ) -> dict:
     analisis = analizar_consulta_vuelo(texto, hoy=hoy)
     if not analisis.get("es_vuelo"):
         raise ViajesError("La consulta no parece una búsqueda de vuelos.")
+    if analisis["ida_y_vuelta"]:
+        raise ViajesError(VUELTA_NO_DISPONIBLE)
     if analisis.get("error_fecha"):
         raise ViajesError(str(analisis["error_fecha"]))
     if analisis.get("faltan"):
         raise ViajesError("Faltan datos: " + ", ".join(analisis["faltan"]))
+    if solicitante is None:
+        raise ViajesError(INVENTARIO_DESHABILITADO)
     clave = (
         clave.strip()
         or os.getenv("SERPAPI_API_KEY", "").strip()
@@ -464,6 +474,8 @@ def responder_consulta_vuelo(texto: str, entorno: dict[str, str]) -> str:
     analisis = analizar_consulta_vuelo(texto)
     if not analisis.get("es_vuelo"):
         raise ViajesError("La consulta no es de vuelos.")
+    if analisis["ida_y_vuelta"]:
+        return VUELTA_NO_DISPONIBLE
     ejemplo_fecha = (_hoy_tirana() + timedelta(days=1)).strftime("%d/%m/%Y")
     if analisis.get("error_fecha"):
         return (
@@ -492,7 +504,4 @@ def responder_consulta_vuelo(texto: str, entorno: dict[str, str]) -> str:
             "Tavily y Brave encuentran páginas, pero no ofrecen inventario de vuelos. "
             "No voy a llamar a eso una búsqueda completada."
         )
-    try:
-        return formatear_vuelos(buscar_vuelos_serpapi(texto, clave=clave))
-    except ViajesError as error:
-        return f"⚠️ No pude confirmar vuelos reales: {error} No voy a inventar horarios ni precios."
+    return INVENTARIO_DESHABILITADO
