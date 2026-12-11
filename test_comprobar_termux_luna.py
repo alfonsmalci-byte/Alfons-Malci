@@ -184,6 +184,32 @@ class ArchivoTermuxTests(unittest.TestCase):
                 self.assertFalse(inspeccionar(root, root / "prefix")["memoria_propietario_legible"])
                 self.assertEqual((root / "memoria_telegram.json").read_bytes(), datos["memoria_telegram.json"])
 
+    def test_historial_ambiguo_o_fuera_de_utf8_no_aprueba(self):
+        for historial in (
+            b'{"123":[{"role":"user","content":"original"}],"123":[]}',
+            b'{"123":[{"role":"user","content":"original","content":"otro"}]}',
+            '{"123":[]}'.encode("utf-16"),
+        ):
+            with self.subTest(historial=historial), tempfile.TemporaryDirectory() as temporal:
+                root = Path(temporal)
+                archivo = root / "copia.tar.gz"
+                with tarfile.open(archivo, "w:gz") as respaldo:
+                    for nombre, contenido in {
+                        ".telegram_owner": b"123",
+                        "memoria_telegram.json": historial,
+                        "memoria_telegram_offset.json": b"42",
+                    }.items():
+                        (root / nombre).write_bytes(contenido)
+                        item = tarfile.TarInfo("luna/" + nombre)
+                        item.size = len(contenido)
+                        respaldo.addfile(item, io.BytesIO(contenido))
+                informe = validar_archivo(archivo)
+                self.assertTrue(informe["archivo_valido"])
+                self.assertFalse(informe["formato_valido"])
+                self.assertFalse(comparar_archivo(root, archivo)["coincide"])
+                self.assertFalse(inspeccionar(root, root / "prefix")["memoria_propietario_legible"])
+                self.assertEqual((root / "memoria_telegram.json").read_bytes(), historial)
+
     def test_compara_sin_extraer_o_mostrar_archivos(self):
         for prefijo in ("./", "luna/"):
             with self.subTest(prefijo=prefijo), tempfile.TemporaryDirectory() as temporal:
