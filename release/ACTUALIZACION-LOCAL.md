@@ -7,7 +7,7 @@ la clave SSH, el almacén, las contraseñas ni datos del teléfono.
 
 ```bash
 python3 release/pack-luna-update.py APK_SIN_FIRMAR SHA256_REVISADO Actualizar-Luna.zip \
-  --aapt RUTA_BUILD_TOOLS/aapt --apksigner RUTA_BUILD_TOOLS/apksigner
+  --identity-name NOMBRE_ACORDADO --aapt RUTA_BUILD_TOOLS/aapt --apksigner RUTA_BUILD_TOOLS/apksigner
 ```
 
 El ZIP se prepara sin secretos. Con el mismo APK, plantilla y versión de compresión, los bytes
@@ -16,9 +16,11 @@ instalable hasta la firma local. El script valida el certificado del APK instala
 firmada antes de abrir el instalador normal de Android. Rechaza una versión más antigua, no
 reinstala una versión igual y no desinstala nada. La firma de publicación no se reemplaza.
 
-Para el entorno local del propietario, `LUNA_SIGNING_IDENTITY` puede indicar una ruta local distinta
-a la predeterminada. Se descifra el respaldo únicamente en el almacenamiento privado de Termux;
+Al empaquetar, `--identity-name` fija solo el nombre acordado del archivo en `~/.ssh`, no lee
+la clave ni publica su ubicación. El instalador conserva `LUNA_SIGNING_IDENTITY` como ajuste
+local explícito; nunca intenta descifrar con una clave alternativa por su cuenta. Se descifra el respaldo únicamente en el almacenamiento privado de Termux;
 el APK firmado es el único resultado que se guarda en Descargas. No se requiere Termux para
 ejecutar Luna instalada. La actualización debe conservar el historial: comprobarlo en el dispositivo
-del propietario y confirmar al menos una respuesta local antes de declarar éxito. El resultado
+del propietario y comprobar dos turnos consecutivos sin red, incluidos un prompt que dependa del anterior y
+una respuesta del modelo, no solo una consulta de identidad, antes de declarar éxito. El resultado
 de CI y las pruebas con claves desechables no demuestran la instalación sobre datos reales.

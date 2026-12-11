@@ -28,7 +28,9 @@ def zip_entry(name):
     return entry
 
 
-def pack(apk, expected, output, aapt, apksigner, template):
+def pack(apk, expected, output, aapt, apksigner, template, identity_name):
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", identity_name):
+        raise ValueError("El nombre de la clave local debe ser un nombre de archivo simple.")
     size = apk.stat().st_size
     if not 1000 <= size <= 30 * 1024 * 1024 or not re.fullmatch(r"[a-f0-9]{64}", expected):
         raise ValueError("Tamaño o huella del APK fuera del formato admitido.")
@@ -52,7 +54,8 @@ def pack(apk, expected, output, aapt, apksigner, template):
     if check.returncode == 0:
         raise ValueError("El APK de entrada ya está firmado.")
     script = template.read_text(encoding="utf-8")
-    fields = {"APK_SHA": expected, "APK_BYTES": str(size), "TARGET_CODE": match[1], "TARGET_NAME": match[2]}
+    fields = {"APK_SHA": expected, "APK_BYTES": str(size), "TARGET_CODE": match[1], "TARGET_NAME": match[2],
+              "KEY_BASENAME": identity_name}
     for field, value in fields.items():
         token = f"@{field}@"
         if token not in script:
@@ -80,12 +83,15 @@ def main():
     parser.add_argument("apk", type=Path)
     parser.add_argument("sha256")
     parser.add_argument("zip", type=Path)
+    parser.add_argument("--identity-name", required=True,
+                        help="Nombre del archivo local en ~/.ssh, sin enviar la clave")
     parser.add_argument("--aapt", default="aapt")
     parser.add_argument("--apksigner", default="apksigner")
     args = parser.parse_args()
     template = Path(__file__).with_name("actualizar-luna.template.sh")
     try:
-        version_code, version = pack(args.apk, args.sha256, args.zip, args.aapt, args.apksigner, template)
+        version_code, version = pack(args.apk, args.sha256, args.zip, args.aapt, args.apksigner,
+                                     template, args.identity_name)
         print(f"Luna Autónoma {version} ({version_code}): ZIP sin firma definitiva, verificado.")
     except (OSError, ValueError, subprocess.SubprocessError) as err:
         parser.exit(1, f"No se creó el ZIP: {err}\n")
