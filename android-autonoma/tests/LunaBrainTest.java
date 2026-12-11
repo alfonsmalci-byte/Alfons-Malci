@@ -59,6 +59,23 @@ public final class LunaBrainTest {
         check(LunaBrain.answer("Hola Luna",List.of(),input->"Hola, ¿cómo puedo ayudarte hoy?",forbidden).route==LunaBrain.Route.LOCAL);
         check(LunaBrain.answer("Traduce hello",List.of(),input->"Hola",forbidden).text.equals("Hola"));
         check(LunaBrain.answer("Dime la capital de Albania",List.of(),input->"Hola, Tirana es la capital.",forbidden).text.contains("Tirana"));
+        String loop="Fillimi i një fjalie. "+("për rrjetet social ".repeat(24))+"më tej";
+        AtomicInteger retries=new AtomicInteger();
+        check(LunaBrain.answer("¿Qué escribimos antes?",recent,input->{
+            check(input.contains("ANTERIOR_PRIVADO"));
+            return retries.incrementAndGet()==1?loop:"La frase trata sobre redes sociales.";
+        },forbidden).text.contains("trata"));
+        check(retries.get()==2);
+        AtomicInteger rejected=new AtomicInteger();
+        try{
+            LunaBrain.answer("Rishiko tekstin",recent,input->{rejected.incrementAndGet();return loop;},null);
+            throw new AssertionError("A looping answer must not be stored");
+        }catch(IOException expected){check(expected.getMessage().contains("borrador"));}
+        check(rejected.get()==2);
+        String shortRepeat="Rrjete sociale. Rrjete sociale. Rrjete sociale. Rrjete sociale.";
+        check(LunaBrain.answer("Repite la frase cuatro veces",List.of(),input->shortRepeat,forbidden).text.equals(shortRepeat));
+        String refrain="Volver a casa. Primero, cierra la puerta y mira hacia el puerto. Volver a casa. Luego, sigue las señales por la cuesta. Volver a casa. Al final, llama cuando hayas llegado a salvo.";
+        check(LunaBrain.answer("Escribe un poema con estribillo",List.of(),input->refrain,forbidden).text.equals(refrain));
         try{
             LunaBrain.answer("Otra pregunta",List.of(),null,null);
             throw new AssertionError("Missing models should fail");
