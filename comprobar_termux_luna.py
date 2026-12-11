@@ -112,10 +112,12 @@ def _historial_valido(info, owner):
             if (not isinstance(mensaje, dict) or mensaje.get("role") not in ("user", "assistant")
                     or not isinstance(mensaje.get("content"), str)):
                 return False
-            try:
-                mensaje["content"].encode("utf-8")
-            except UnicodeError:
-                return False
+    try:
+        # El servicio conserva las claves y los campos históricos al guardar.
+        for fragmento in json.JSONEncoder(ensure_ascii=False).iterencode(info):
+            fragmento.encode("utf-8")
+    except (UnicodeError, RecursionError):
+        return False
     return True
 
 

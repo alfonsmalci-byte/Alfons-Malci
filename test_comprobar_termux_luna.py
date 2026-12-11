@@ -184,11 +184,14 @@ class ArchivoTermuxTests(unittest.TestCase):
                 self.assertFalse(inspeccionar(root, root / "prefix")["memoria_propietario_legible"])
                 self.assertEqual((root / "memoria_telegram.json").read_bytes(), datos["memoria_telegram.json"])
 
-    def test_historial_ambiguo_o_fuera_de_utf8_no_aprueba(self):
-        for historial in (
-            b'{"123":[{"role":"user","content":"original"}],"123":[]}',
-            b'{"123":[{"role":"user","content":"original","content":"otro"}]}',
-            '{"123":[]}'.encode("utf-16"),
+    def test_formato_del_historial_coincide_al_validar_archivo_y_directorio(self):
+        for historial, valido in (
+            (b'{"123":[{"role":"user","content":"original"}],"123":[]}', False),
+            (b'{"123":[{"role":"user","content":"original","content":"otro"}]}', False),
+            ('{"123":[]}'.encode("utf-16"), False),
+            (br'{"123":[{"role":"user","content":"hola","nota":{"\udfff":1}}]}', False),
+            (br'{"123":[{"role":"user","content":"hola","nota":"\udfff"}]}', False),
+            (br'{"123":[{"role":"user","content":"hola","nota":"\ud83c\udf19"}]}', True),
         ):
             with self.subTest(historial=historial), tempfile.TemporaryDirectory() as temporal:
                 root = Path(temporal)
@@ -203,11 +206,13 @@ class ArchivoTermuxTests(unittest.TestCase):
                         item = tarfile.TarInfo("luna/" + nombre)
                         item.size = len(contenido)
                         respaldo.addfile(item, io.BytesIO(contenido))
+                antes = archivo.read_bytes()
                 informe = validar_archivo(archivo)
                 self.assertTrue(informe["archivo_valido"])
-                self.assertFalse(informe["formato_valido"])
-                self.assertFalse(comparar_archivo(root, archivo)["coincide"])
-                self.assertFalse(inspeccionar(root, root / "prefix")["memoria_propietario_legible"])
+                self.assertEqual(informe["formato_valido"], valido)
+                self.assertEqual(comparar_archivo(root, archivo)["coincide"], valido)
+                self.assertEqual(inspeccionar(root, root / "prefix")["memoria_propietario_legible"], valido)
+                self.assertEqual(archivo.read_bytes(), antes)
                 self.assertEqual((root / "memoria_telegram.json").read_bytes(), historial)
 
     def test_compara_sin_extraer_o_mostrar_archivos(self):
