@@ -548,6 +548,33 @@ class MemoriaYPropietarioTests(unittest.TestCase):
             propietario = Propietario(Path(temporal) / ".telegram_owner")
             self.assertEqual(propietario.autorizar(-100, "group"), (False, False))
 
+    def test_estado_privado_rechaza_enlaces_y_archivos_no_regulares(self):
+        with tempfile.TemporaryDirectory() as temporal:
+            root = Path(temporal)
+            original = root / "archivo"
+            original.write_text("123")
+            enlace = root / "enlace"
+            enlace.symlink_to(original)
+            for cargar in (MemoriaChat, Propietario, cargar_offset):
+                with self.subTest(cargar=cargar.__name__):
+                    with self.assertRaises(LunaError):
+                        cargar(enlace)
+            self.assertTrue(enlace.is_symlink())
+            self.assertEqual(original.read_text(), "123")
+
+            canal = root / "canal"
+            os.mkfifo(canal)
+            with self.assertRaisesRegex(LunaError, "cursor"):
+                cargar_offset(canal)
+
+    def test_cursor_demasiado_grande_se_conserva(self):
+        with tempfile.TemporaryDirectory() as temporal:
+            ruta = Path(temporal) / "memoria_telegram_offset.json"
+            ruta.write_bytes(b"1" * 65)
+            with self.assertRaisesRegex(LunaError, "cursor"):
+                cargar_offset(ruta)
+            self.assertEqual(ruta.read_bytes(), b"1" * 65)
+
     def test_cursor_danado_no_se_confunde_con_primera_ejecucion(self):
         with tempfile.TemporaryDirectory() as temporal:
             ruta = Path(temporal) / "memoria_telegram_offset.json"

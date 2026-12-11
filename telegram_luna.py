@@ -19,6 +19,7 @@ import mimetypes
 import os
 import re
 import secrets
+import stat
 import subprocess
 import sys
 import threading
@@ -924,6 +925,18 @@ def comprobar_respuestas_ia_reales(
     return estados
 
 
+def _leer_estado_privado(ruta: Path, limite: int) -> str:
+    descriptor = os.open(ruta, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(descriptor, "rb") as entrada:
+        info = os.fstat(entrada.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_size > limite:
+            raise ValueError("El archivo de estado no es regular o excede el límite")
+        contenido = entrada.read(limite + 1)
+        if len(contenido) > limite:
+            raise ValueError("El archivo de estado excede el límite")
+    return contenido.decode("utf-8")
+
+
 def _escribir_estado_privado(ruta: Path, contenido: str, prefijo: str) -> None:
     descriptor, nombre = tempfile.mkstemp(prefix=prefijo, suffix=".tmp", dir=ruta.parent)
     temporal = Path(nombre)
@@ -945,12 +958,10 @@ class MemoriaChat:
 
     def _cargar(self) -> None:
         try:
-            if self.ruta.stat().st_size > MAX_CHAT_MEMORY_BYTES:
-                raise LunaError("La memoria de Telegram supera el límite de lectura")
-            datos = json.loads(self.ruta.read_text(encoding="utf-8"))
+            datos = json.loads(_leer_estado_privado(self.ruta, MAX_CHAT_MEMORY_BYTES))
         except FileNotFoundError:
             return
-        except (OSError, UnicodeError, json.JSONDecodeError):
+        except (OSError, ValueError, RecursionError):
             raise LunaError("No se pudo leer la memoria de Telegram; se conservó el archivo") from None
         if not isinstance(datos, dict) or any(
             not isinstance(mensajes, list) for mensajes in datos.values()
@@ -1033,13 +1044,14 @@ class Propietario:
     def __init__(self, ruta: Path = OWNER_FILE):
         self.ruta = ruta
         self.chat_id: int | None = None
-        if ruta.exists():
-            try:
-                self.chat_id = int(ruta.read_text(encoding="utf-8").strip())
-            except (OSError, ValueError):
-                raise LunaError("No se pudo leer el propietario existente de Telegram") from None
-            if self.chat_id <= 0:
-                raise LunaError("El propietario existente de Telegram es inválido")
+        try:
+            self.chat_id = int(_leer_estado_privado(ruta, 64).strip())
+        except FileNotFoundError:
+            return
+        except (OSError, ValueError):
+            raise LunaError("No se pudo leer el propietario existente de Telegram") from None
+        if self.chat_id <= 0:
+            raise LunaError("El propietario existente de Telegram es inválido")
 
     def autorizar(self, chat_id: int, tipo_chat: str) -> tuple[bool, bool]:
         """Devuelve (autorizado, recién_vinculado)."""
@@ -1058,7 +1070,7 @@ class TelegramCursorError(LunaError):
 
 def cargar_offset(ruta: Path = OFFSET_FILE) -> int | None:
     try:
-        valor = int(ruta.read_text(encoding="utf-8").strip())
+        valor = int(_leer_estado_privado(ruta, 64).strip())
     except FileNotFoundError:
         return None
     except (OSError, ValueError):

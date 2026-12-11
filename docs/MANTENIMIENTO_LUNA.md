@@ -146,3 +146,7 @@ Para `localhost` y `127.0.0.1`, el cliente abre la conexión directa, aunque And
 ### Validación del texto en el puente
 
 El puente valida la longitud declarada y la codificación UTF-8 del cuerpo antes de llamar al motor. Rechaza JSON truncado y caracteres Unicode aislados que no puedan codificarse para el proveedor. Conserva la compatibilidad con mensajes UTF-8 normales, incluidos emojis. Las pruebas usan sockets HTTP locales, entradas sintéticas y un proveedor simulado para demostrar que ningún cuerpo rechazado llega al motor. No se cambió ni recompiló el cliente Android.
+
+### Lectura segura de estado privado durante un traspaso
+
+Al iniciar, Luna solo lee archivos regulares de propietario, historial y cursor. Rechaza enlaces simbólicos y canales especiales sin seguirlos ni bloquearse. Comprueba el tamaño del archivo abierto y acota también la lectura, para que un archivo que crezca no supere el límite. La ausencia mantiene el comportamiento del primer arranque; un archivo inválido se conserva y detiene la lectura. Las pruebas usan archivos y enlaces sintéticos, incluido un FIFO, sin tocar copias reales ni iniciar otro consumidor. Una copia preparada para el traspaso debe usar archivos regulares.
