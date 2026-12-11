@@ -6,6 +6,10 @@ on:
         description: Consultar solo Auditoría OCI y comprobar procedencia de volúmenes
         type: boolean
         default: false
+      iam_only:
+        description: Consultar visibilidad de identidad y políticas raíz sin modificar IAM
+        type: boolean
+        default: false
       capacity_only:
         description: Consultar capacidad física; no arranca ni reserva instancias
         type: boolean
@@ -23,7 +27,7 @@ jobs:
       - name: Install OCI SDK
         run: pip install --quiet oci
       - name: Check Oracle inventory
-        if: ${{ github.event_name == 'push' && github.ref_name == 'main' || github.event_name == 'workflow_dispatch' && !inputs.audit_only && !inputs.capacity_only }}
+        if: ${{ github.event_name == 'push' && github.ref_name == 'main' || github.event_name == 'workflow_dispatch' && !inputs.audit_only && !inputs.capacity_only && !inputs.iam_only }}
         env:
           OCI_CONFIG: ${{ secrets.OCI_CONFIG }}
           OCI_PRIVATE_KEY: ${{ secrets.OCI_PRIVATE_KEY }}
@@ -144,7 +148,7 @@ jobs:
               raise SystemExit(f"ERROR DE COMPROBACIÓN {type(exc).__name__}") from None
           PY
       - name: Check OCI Audit and boot volume provenance (read-only)
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.audit_only && !inputs.capacity_only }}
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.audit_only && !inputs.capacity_only && !inputs.iam_only }}
         env:
           OCI_CONFIG: ${{ secrets.OCI_CONFIG }}
           OCI_PRIVATE_KEY: ${{ secrets.OCI_PRIVATE_KEY }}
@@ -256,7 +260,7 @@ jobs:
               raise SystemExit(1) from None
           PY
       - name: Query OCI physical capacity without launching or reserving
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.capacity_only || github.event_name == 'push' && github.ref_name == 'luna-integracion-20261210' && contains(github.event.head_commit.message, '[luna-capacity-only]') }}
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.capacity_only && !inputs.iam_only || github.event_name == 'push' && github.ref_name == 'luna-integracion-20261210' && contains(github.event.head_commit.message, '[luna-capacity-only]') }}
         env:
           OCI_CONFIG: ${{ secrets.OCI_CONFIG }}
           OCI_PRIVATE_KEY: ${{ secrets.OCI_PRIVATE_KEY }}
@@ -353,4 +357,60 @@ jobs:
                   raise SystemExit(f"CAPACIDAD ERROR HTTP {int(exc.status)} {service_code(exc)}") from None
               except Exception as exc:
                   raise SystemExit(f"CAPACIDAD ERROR {type(exc).__name__}") from None
+          PY
+
+      - name: Check OCI IAM visibility for capacity report
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.iam_only }}
+        env:
+          OCI_CONFIG: ${{ secrets.OCI_CONFIG }}
+          OCI_PRIVATE_KEY: ${{ secrets.OCI_PRIVATE_KEY }}
+        run: |
+          python - <<'PY'
+          import configparser
+          import os
+          import re
+
+          import oci
+
+          def consultar(nombre, funcion, *args, **kwargs):
+              try:
+                  data = oci.pagination.list_call_get_all_results(funcion, *args, **kwargs).data
+              except oci.exceptions.ServiceError as error:
+                  print(nombre, "HTTP", int(error.status))
+                  return None
+              print(nombre, "LEGIBLE")
+              return data
+
+          try:
+              parser = configparser.ConfigParser(interpolation=None)
+              parser.read_string(os.environ["OCI_CONFIG"])
+              config = dict(parser["DEFAULT"])
+              config.pop("key_file", None)
+              config["key_content"] = os.environ["OCI_PRIVATE_KEY"]
+              oci.config.validate_config(config)
+              identidad = oci.identity.IdentityClient(config, timeout=(5, 15))
+              raiz = config["tenancy"]
+              sin_reintento = oci.retry.NoneRetryStrategy()
+              membresias = consultar(
+                  "MEMBRESÍAS PROPIAS", identidad.list_user_group_memberships,
+                  compartment_id=raiz, user_id=config["user"], retry_strategy=sin_reintento,
+              )
+              politicas = consultar(
+                  "POLÍTICAS RAÍZ", identidad.list_policies, compartment_id=raiz,
+                  retry_strategy=sin_reintento,
+              )
+              if politicas is not None:
+                  tipos = re.compile(r"\b(?:compute-capacity-reports|COMPUTE_CAPACITY_REPORT_CREATE|all-resources)\b", re.I)
+                  candidatas = sum(
+                      any(tipos.search(declaracion) for declaracion in politica.statements or ())
+                      for politica in politicas if politica.lifecycle_state == "ACTIVE"
+                  )
+                  print("POLÍTICAS CON TÉRMINOS RELEVANTES", candidatas)
+              print("PERMISO EFECTIVO Y CAPACIDAD FÍSICA: NO DETERMINADOS")
+              if membresias is None or politicas is None:
+                  raise SystemExit("Visibilidad de IAM parcial")
+          except oci.exceptions.ServiceError as error:
+              raise SystemExit(f"ERROR IAM HTTP {int(error.status)}") from None
+          except Exception as error:
+              raise SystemExit(f"ERROR IAM {type(error).__name__}") from None
           PY
