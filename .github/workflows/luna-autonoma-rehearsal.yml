@@ -1,0 +1,113 @@
+name: Luna Autónoma – isolated Android reinstall rehearsal
+on:
+  push:
+    branches: [luna-ensayo-recuperacion]
+    paths: ['.github/workflows/luna-autonoma-rehearsal.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  emulator:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - name: Download exact unsigned candidate
+        uses: actions/download-artifact@v4
+        with:
+          name: Luna-autonoma-sin-firmar
+          run-id: 48769132910
+          github-token: ${{ github.token }}
+          path: candidate
+      - name: Verify the artifact and sign with a disposable test key
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          APK=$(find candidate -type f -name app-release-unsigned.apk -print -quit)
+          test -n "$APK"
+          printf '%s  %s\n' 2056fc6b79e6282b84d091687cb71762a5bb3cb81e9ae835472585f5bb43c03d "$APK" | sha256sum -c -
+          BT="$ANDROID_HOME/build-tools/35.0.0"
+          if ! test -x "$BT/apksigner"; then sdkmanager 'build-tools;35.0.0'; fi
+          "$BT/zipalign" -c -P 16 4 "$APK"
+          "$BT/aapt" dump badging "$APK" > "$RUNNER_TEMP/luna-badging"
+          grep -F "package: name='org.luna.autonoma' versionCode='3'" "$RUNNER_TEMP/luna-badging"
+          QA=$(mktemp -d)
+          trap 'rm -rf "$QA"' EXIT
+          export QA_PW=$(openssl rand -hex 20)
+          keytool -genkeypair -keystore "$QA/qatest.p12" -storetype PKCS12 -storepass:env QA_PW -alias luna-qa -keyalg RSA -keysize 3072 -validity 1 -dname 'CN=Luna QA only' > /dev/null 2>&1
+          "$BT/apksigner" sign --ks "$QA/qatest.p12" --ks-key-alias luna-qa --ks-pass env:QA_PW --out "$RUNNER_TEMP/luna-test.apk" "$APK"
+          "$BT/apksigner" verify --verbose "$RUNNER_TEMP/luna-test.apk"
+      - name: Boot a clean Android 15 emulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          IMAGE='system-images;android-35;google_apis;x86_64'
+          sdkmanager "$IMAGE" 'platform-tools' emulator
+          echo no | avdmanager create avd --name luna-qa --package "$IMAGE" --force
+          nohup "$ANDROID_HOME/emulator/emulator" -avd luna-qa -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -memory 4096 > "$RUNNER_TEMP/emulator.log" 2>&1 < /dev/null &
+          timeout 240 adb wait-for-device || { tail -80 "$RUNNER_TEMP/emulator.log"; exit 1; }
+          for i in $(seq 1 90); do
+            if [[ $(adb shell getprop sys.boot_completed | tr -d '\r') == 1 ]]; then
+              adb shell getprop ro.build.version.sdk
+              adb shell getprop ro.product.cpu.abilist
+              exit 0
+            fi
+            sleep 3
+          done
+          tail -80 "$RUNNER_TEMP/emulator.log"
+          exit 1
+      - name: Install, open offline and verify history after reopening
+        shell: bash
+        run: |
+          set -euo pipefail
+          P=org.luna.autonoma
+          adb shell input keyevent 82
+          adb install "$RUNNER_TEMP/luna-test.apk"
+          adb shell pm path "$P"
+          adb shell svc wifi disable
+          adb shell svc data disable
+          adb shell am start -W -n "$P/.MainActivity"
+          cat >"$RUNNER_TEMP/luna-ui.py" <<'PY'
+          import re, subprocess as sp, sys, time, xml.etree.ElementTree as ET
+          def adb(*args):
+              return sp.check_output(['adb', *args], text=True, timeout=15)
+          def nodes():
+              adb('shell','uiautomator','dump','/sdcard/luna-qa.xml')
+              return list(ET.fromstring(adb('shell','cat','/sdcard/luna-qa.xml')).iter('node'))
+          action, target = sys.argv[1:]
+          for attempt in range(10):
+              try:
+                  ns = nodes()
+                  for n in ns:
+                      if target not in n.attrib.get('text','') and target not in n.attrib.get('class',''):
+                          continue
+                      if action == 'tap':
+                          x1,y1,x2,y2 = map(int,re.findall(r'\d+',n.attrib['bounds']))
+                          adb('shell','input','tap',str((x1+x2)//2),str((y1+y2)//2))
+                      print(f'Found expected UI element: {target}')
+                      sys.exit(0)
+              except (sp.SubprocessError, ET.ParseError):
+                  pass
+              time.sleep(2)
+          print('Expected UI element not visible:', target, file=sys.stderr)
+          try:
+              print([(n.attrib.get('class'), n.attrib.get('text')) for n in nodes()])
+          except (sp.SubprocessError, ET.ParseError):
+              pass
+          sys.exit(1)
+          PY
+          UI="$RUNNER_TEMP/luna-ui.py"
+          python "$UI" tap android.widget.EditText
+          adb shell input text /fecha
+          adb shell input keyevent 4
+          python "$UI" tap Enviar
+          python "$UI" wait 'Hoy es'
+          adb shell am force-stop "$P"
+          adb shell am start -W -n "$P/.MainActivity"
+          python "$UI" wait 'Hoy es'
+          echo 'ANDROID_15_INSTALL_OFFLINE_DATE_PERSISTED'
+      - name: Stop isolated emulator
+        if: always()
+        run: adb emu kill || true
