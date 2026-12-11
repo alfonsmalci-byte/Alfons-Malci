@@ -113,12 +113,18 @@ def iniciar_puente(token, responder, listo, puerto=8765, chat_habilitado=lambda:
                 self.enviar(413, {"error": "Cuerpo fuera del límite"})
                 return
             try:
-                datos = json.loads(self.rfile.read(int(longitud)))
+                cuerpo = self.rfile.read(int(longitud))
+                if len(cuerpo) != int(longitud):
+                    raise ValueError("Cuerpo incompleto")
+                datos = json.loads(cuerpo.decode("utf-8"))
                 texto = datos.get("message") if isinstance(datos, dict) else None
-            except (ValueError, UnicodeError, RecursionError, OSError):
+                if isinstance(texto, str):
+                    # Un escape JSON puede producir sustitutos Unicode aislados.
+                    texto.encode("utf-8")
+            except (ValueError, RecursionError, OSError):
                 texto = None
             if not isinstance(texto, str) or not texto.strip() or len(texto) > 6_000 or texto.strip().startswith("/"):
-                self.enviar(400, {"error": "Envía texto de conversación sin comandos"})
+                self.enviar(400, {"error": "Envía texto UTF-8 de conversación sin comandos"})
                 return
             if not listo():
                 self.enviar(503, {"code": "owner_unlinked", "error": "Vincula primero al propietario en Telegram"})

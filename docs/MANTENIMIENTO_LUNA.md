@@ -142,3 +142,7 @@ Con un puente ya iniciado y autorizado, ejecutar `python comprobar_termux_luna.p
 ### Conexión directa al puente local de Android
 
 Para `localhost` y `127.0.0.1`, el cliente abre la conexión directa, aunque Android tenga un proxy configurado. El token del puente se usa solo después de validar el destino. HTTPS remoto conserva la configuración de red del dispositivo y siguen deshabilitadas las redirecciones. Las pruebas JVM comprueban ambas rutas y que una URL local seleccione explícitamente `NO_PROXY`. Queda pendiente probarlo en el teléfono con Termux.
+
+### Validación del texto en el puente
+
+El puente valida la longitud declarada y la codificación UTF-8 del cuerpo antes de llamar al motor. Rechaza JSON truncado y caracteres Unicode aislados que no puedan codificarse para el proveedor. Conserva la compatibilidad con mensajes UTF-8 normales, incluidos emojis. Las pruebas usan sockets HTTP locales, entradas sintéticas y un proveedor simulado para demostrar que ningún cuerpo rechazado llega al motor. No se cambió ni recompiló el cliente Android.

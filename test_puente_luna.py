@@ -1,5 +1,6 @@
 import http.client
 import json
+import socket
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -25,6 +26,54 @@ class MotorPrueba:
 
 
 class PuenteTests(unittest.TestCase):
+    def test_cuerpo_invalido_no_llega_al_proveedor(self):
+        token = "t" * 32
+        llamadas = []
+
+        def responder(texto):
+            llamadas.append(texto)
+            return "respuesta"
+
+        servidor = iniciar_puente(token, responder, lambda: True, puerto=0)
+        self.addCleanup(servidor.server_close)
+        self.addCleanup(servidor.shutdown)
+        encabezados = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+        for cuerpo in (
+            b'{"message":"antes\\ud800despues"}',
+            '{"message":"hola"}'.encode("utf-16"),
+            b'{"message":"\xff"}',
+        ):
+            with self.subTest(cuerpo=cuerpo):
+                conexion = http.client.HTTPConnection("127.0.0.1", servidor.server_port, timeout=2)
+                try:
+                    conexion.request("POST", "/chat", body=cuerpo, headers=encabezados)
+                    respuesta = conexion.getresponse()
+                    self.assertEqual(respuesta.status, 400)
+                    respuesta.read()
+                finally:
+                    conexion.close()
+        conexion = http.client.HTTPConnection("127.0.0.1", servidor.server_port, timeout=2)
+        try:
+            conexion.request("POST", "/chat", body=b'{"message":"hola"}',
+                             headers={**encabezados, "Content-Length": "64"})
+            conexion.sock.shutdown(socket.SHUT_WR)
+            respuesta = conexion.getresponse()
+            self.assertEqual(respuesta.status, 400)
+            respuesta.read()
+        finally:
+            conexion.close()
+        self.assertEqual(llamadas, [])
+
+        conexion = http.client.HTTPConnection("127.0.0.1", servidor.server_port, timeout=2)
+        try:
+            conexion.request("POST", "/chat", body='{"message":"Luna 🌙"}'.encode(), headers=encabezados)
+            respuesta = conexion.getresponse()
+            self.assertEqual(respuesta.status, 200)
+            self.assertEqual(json.loads(respuesta.read()), {"reply": "respuesta"})
+        finally:
+            conexion.close()
+        self.assertEqual(llamadas, ["Luna 🌙"])
+
     def test_salud_responde_durante_un_turno_y_no_se_inicia_otro(self):
         empezo = Event()
         terminar = Event()
