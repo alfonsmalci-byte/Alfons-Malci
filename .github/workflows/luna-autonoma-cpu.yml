@@ -70,4 +70,7 @@ jobs:
           EOF
           cp='engine.jar:kotlin.jar:reflect.jar:coroutines.jar:gson.jar'
           javac -encoding UTF-8 -cp "$cp" -d . "$src/LocalTools.java" "$src/LunaContext.java" "$src/LunaBrain.java" Smoke.java
-          timeout 90s java --class-path ".:$cp" org.luna.autonoma.Smoke "$d/qwen.litertlm"
+          # The metric includes JVM/native initialization, not download time. It is not Android RAM.
+          printf 'LUNA_CPU_CONFIG threads=2 context=1536 max_new_tokens=80 model_bytes=%s\n' "$(wc -c < qwen.litertlm)"
+          LC_ALL=C /usr/bin/time -f 'LUNA_CPU_PROFILE peak_rss_kib=%M wall_seconds=%e' \
+            timeout 90s java --class-path ".:$cp" org.luna.autonoma.Smoke "$d/qwen.litertlm"
