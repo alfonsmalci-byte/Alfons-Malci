@@ -47,6 +47,38 @@ public final class LunaContext {
         return new HashSet<>(Arrays.asList(values));
     }
 
+    private static final Set<String> SALUTATIONS = set(
+        "hola", "buenas", "buenos dias", "buenas tardes", "buenas noches", "hola luna",
+        "hello", "hi", "hi luna", "ciao", "ciao luna", "pershendetje", "pershendetje luna"
+    );
+    private static final Set<String> SMALL_TALK = set(
+        "que tal", "como estas", "como vas", "hola que tal", "hola como estas",
+        "how are you", "hi how are you", "come stai", "si je"
+    );
+    private static final Set<String> HELP_FORMULA = set(
+        "como puedo ayudarte", "como puedo ayudarte hoy", "en que puedo ayudarte",
+        "en que puedo ayudarte hoy", "como te puedo ayudar", "como te puedo ayudar hoy",
+        "how can i help you", "how can i help you today", "how may i help you", "come posso aiutarti",
+        "si mund te te ndihmoj", "si mund t ju ndihmoj"
+    );
+
+    /** Detect only an exact greeting/formula, never discard an answer with substantive text. */
+    static boolean isGenericSalutation(String user,String answer) {
+        if(user==null||answer==null||answer.length()>160)return false;
+        String asked=key(user);
+        if(asked.isEmpty()||SALUTATIONS.contains(asked)||SMALL_TALK.contains(asked)
+            ||asked.matches("^(?:hola|hi|hello|ciao|pershendetje|buenas) (?:luna )?(?:que tal|como estas|come stai|how are you|si je)$")
+            ||asked.matches(".*\\b(?:traduce|traducir|traduceme|traduccion|translate|saludo|saludar|greeting|como se dice|responde solo con|di hola)\\b.*"))
+            return false;
+        String reply=key(answer);
+        if(SALUTATIONS.contains(reply)||HELP_FORMULA.contains(reply))return true;
+        for(String greeting:SALUTATIONS){
+            if(reply.startsWith(greeting+" ")&&HELP_FORMULA.contains(reply.substring(greeting.length()+1)))
+                return true;
+        }
+        return false;
+    }
+
     /** Exact, narrowly scoped identity route; null means use the normal router. */
     public static String direct(String user) {
         if (user == null || user.length() > 200) return null;
@@ -76,8 +108,7 @@ public final class LunaContext {
         if(introduced!=null)return "Entendido, "+introduced+". Tú eres "+introduced+" y yo soy Luna.";
         if(user==null||user.length()>120)return null;
         String intent=key(user);
-        if(intent.equals("como me llamo")||intent.equals("cual es mi nombre")||
-                intent.equals("como me llaman")||intent.equals("sabes como me llamo"))
+        if(intent.matches("^(?:y )?(?:como me llamo(?: yo)?|cual es mi nombre|como me llaman(?: a mi)?|sabes como me llamo(?: yo)?)$"))
             return known==null?"Todavía no me has dicho tu nombre. Puedes escribir «Me llamo …».":"Me dijiste que te llamas "+known+". Yo soy Luna.";
         if(known!=null && intent.equals("yo soy "+key(known)))return "Sí. Tú eres "+known+" y yo soy Luna.";
         return null;

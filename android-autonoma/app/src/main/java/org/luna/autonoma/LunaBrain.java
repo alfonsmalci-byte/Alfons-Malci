@@ -26,12 +26,13 @@ final class LunaBrain {
         if(local!=null){
             try{
                 String response=clean(local.respond(LunaContext.prompt(user,recent)));
-                if(repeated(user,response,recent)||echoesContext(response)){
+                if(unresponsive(user,response,recent)){
                    // One corrective attempt at most; no history written until a substantive answer arrives.
                    String request="Da una respuesta concreta a esta pregunta, sin saludos ni plantillas: "+user;
-                   response=clean(local.respond(LunaContext.prompt(request,Collections.emptyList())));
-                   if(repeated(user,response,recent)||echoesContext(response))
-                       throw new IOException("El modelo repite una respuesta anterior a una pregunta distinta.");
+                   List<String[]> correctionHistory=LunaContext.isGenericSalutation(user,response)?recent:Collections.emptyList();
+                   response=clean(local.respond(LunaContext.prompt(request,correctionHistory)));
+                   if(unresponsive(user,response,recent))
+                       throw new IOException("El modelo no respondió a tu pregunta. Conservé tu borrador.");
                 }
                 return new Result(response,Route.LOCAL);
             }catch(InterruptedIOException interrupted){throw interrupted;}
@@ -41,11 +42,15 @@ final class LunaBrain {
         if(freeExternal!=null){
             // Deliberately omit the SQLite history, device memory, and attached system metadata.
             String response=clean(freeExternal.respond(LunaContext.prompt(user,Collections.emptyList())));
-            if(repeated(user,response,recent))throw new IOException("La respuesta externa repitió otra anterior.");
+            if(unresponsive(user,response,recent))throw new IOException("El modelo externo no respondió a tu pregunta.");
             return new Result(response,Route.FREE_EXTERNAL);
         }
         if(localFailure!=null)throw localFailure;
         throw new IOException("Prepara el modelo en la app. Sin modelo o respaldo gratuito autorizado no se genera una respuesta.");
+    }
+
+    private static boolean unresponsive(String user,String reply,List<String[]> recent){
+        return repeated(user,reply,recent)||echoesContext(reply)||LunaContext.isGenericSalutation(user,reply);
     }
 
     private static boolean echoesContext(String reply){

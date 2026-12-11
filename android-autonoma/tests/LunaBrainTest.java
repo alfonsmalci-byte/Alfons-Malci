@@ -18,6 +18,8 @@ public final class LunaBrainTest {
         check("Ana".equals(LunaContext.introducedName("Te lo he dicho, me llamo Ana.")));
         check(LunaContext.introducedName("Me llamo Ana, busca vuelos") == null);
         check(LunaContext.profileReply("¿Cómo me llamo?","Ana",null).contains("Ana"));
+        check(LunaContext.profileReply("¿Y cómo me llamo yo?","Ana",null).contains("Ana"));
+        check(LunaContext.profileReply("¿Y cómo te llamas tú?","Ana",null)==null);
         check(LunaContext.profileReply("Yo soy Ana","Ana",null).equals("Sí. Tú eres Ana y yo soy Luna."));
         AtomicInteger echoes=new AtomicInteger();
         check(LunaBrain.answer("¿Qué hago hoy?",recent,input -> echoes.incrementAndGet()==1?
@@ -43,6 +45,20 @@ public final class LunaBrainTest {
             LunaBrain.answer("Otra pregunta",recent,input->"Esta es una respuesta anterior fuera de tema",null);
             throw new AssertionError("Repetition not detected");
         }catch(IOException expected){}
+        AtomicInteger greetings=new AtomicInteger();
+        var corrected=LunaBrain.answer("¿Qué mencioné antes?",recent,input->{
+            check(input.contains("ANTERIOR_PRIVADO"));
+            return greetings.incrementAndGet()==1 ? "¡Hola! ¿Cómo puedo ayudarte hoy?" :
+                "Mencionaste una pregunta anterior.";
+        },forbidden);
+        check(greetings.get()==2&&corrected.text.startsWith("Mencionaste"));
+        try{
+            LunaBrain.answer("Dime la capital de Albania",List.of(),input->"Hola, ¿cómo puedo ayudarte hoy?",null);
+            throw new AssertionError("A generic response must not be persisted");
+        }catch(IOException expected){check(expected.getMessage().contains("borrador"));}
+        check(LunaBrain.answer("Hola Luna",List.of(),input->"Hola, ¿cómo puedo ayudarte hoy?",forbidden).route==LunaBrain.Route.LOCAL);
+        check(LunaBrain.answer("Traduce hello",List.of(),input->"Hola",forbidden).text.equals("Hola"));
+        check(LunaBrain.answer("Dime la capital de Albania",List.of(),input->"Hola, Tirana es la capital.",forbidden).text.contains("Tirana"));
         try{
             LunaBrain.answer("Otra pregunta",List.of(),null,null);
             throw new AssertionError("Missing models should fail");
