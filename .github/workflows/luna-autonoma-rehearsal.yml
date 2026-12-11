@@ -8,7 +8,7 @@ permissions:
   actions: read
 jobs:
   emulator:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 18
     steps:
       - name: Download exact unsigned candidate
@@ -18,6 +18,14 @@ jobs:
           run-id: 48769132910
           github-token: ${{ github.token }}
           path: candidate
+      - name: Select the installed Android SDK tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_BIN=$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager -print | sort -V | tail -1)
+          test -x "$SDK_BIN"
+          dirname "$SDK_BIN" >> "$GITHUB_PATH"
+          printf '%s\n' "$ANDROID_HOME/platform-tools" "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
       - name: Verify the artifact and sign with a disposable test key
         shell: bash
         run: |
@@ -64,6 +72,7 @@ jobs:
           set -euo pipefail
           P=org.luna.autonoma
           adb shell input keyevent 82
+          adb shell settings put secure show_ime_with_hard_keyboard 0
           adb install "$RUNNER_TEMP/luna-test.apk"
           adb shell pm path "$P"
           adb shell svc wifi disable
@@ -101,7 +110,6 @@ jobs:
           UI="$RUNNER_TEMP/luna-ui.py"
           python "$UI" tap android.widget.EditText
           adb shell input text /fecha
-          adb shell input keyevent 4
           python "$UI" tap Enviar
           python "$UI" wait 'Hoy es'
           adb shell am force-stop "$P"
