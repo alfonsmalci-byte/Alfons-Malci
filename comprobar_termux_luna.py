@@ -2,6 +2,7 @@
 """Inspección local de solo lectura antes de conectar Luna Android a Termux."""
 
 import argparse
+import getpass
 import gzip
 import hashlib
 import json
@@ -10,6 +11,8 @@ import re
 import sqlite3
 import stat
 import subprocess
+import warnings
+from http.client import HTTPConnection, HTTPException
 import tarfile
 import zlib
 from pathlib import Path
@@ -328,6 +331,41 @@ def inventario_trabajo(copia):
     return resultado
 
 
+def comprobar_puente_local(token, puerto=8765):
+    """Comprueba el contrato de salud sin validar chat ni enviar conversación."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]{32,128}", token):
+        return {"estado": "token_invalido"}
+
+    def peticion(headers):
+        conexion = HTTPConnection("127.0.0.1", puerto, timeout=4)
+        try:
+            conexion.request("GET", "/health", headers=headers)
+            respuesta = conexion.getresponse()
+            return respuesta.status, respuesta.read(4097)
+        finally:
+            conexion.close()
+
+    try:
+        estado, _ = peticion({})
+        if estado != 401:
+            return {"estado": "autenticacion_no_verificada"}
+        estado, cuerpo = peticion({"Authorization": "Bearer " + token})
+        if estado == 401:
+            return {"estado": "token_rechazado"}
+        if estado not in (200, 503) or len(cuerpo) > 4096:
+            return {"estado": "respuesta_no_verificada"}
+        salud = json.loads(cuerpo)
+    except (OSError, HTTPException):
+        return {"estado": "puente_no_accesible"}
+    except (ValueError, RecursionError):
+        return {"estado": "respuesta_no_verificada"}
+    if not isinstance(salud, dict) or type(salud.get("ready")) is not bool or type(salud.get("chat_enabled")) is not bool:
+        return {"estado": "respuesta_no_verificada"}
+    if salud["ready"] != (estado == 200) or (not salud["ready"] and salud["chat_enabled"]):
+        return {"estado": "respuesta_no_verificada"}
+    return {"estado": "autenticado", "propietario_vinculado": salud["ready"], "chat_configurado": salud["chat_enabled"]}
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     respaldo = parser.add_mutually_exclusive_group()
@@ -343,7 +381,21 @@ if __name__ == "__main__":
         "--inventario-trabajo", type=Path, metavar="COPIA_AISLADA",
         help="verifica el esquema legado de Luna Trabajo sin consultar datos de la base",
     )
+    respaldo.add_argument(
+        "--comprobar-puente", action="store_true",
+        help="diagnostica /health en loopback; pide el token sin mostrarlo",
+    )
     opciones = parser.parse_args()
+    if opciones.comprobar_puente:
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("error", getpass.GetPassWarning)
+                token = getpass.getpass("Token privado del puente: ").strip()
+            exportar = comprobar_puente_local(token)
+        except (getpass.GetPassWarning, EOFError, KeyboardInterrupt, OSError):
+            exportar = {"estado": "entrada_privada_no_disponible"}
+        print("LUNA-BRIDGE-CHECK", json.dumps(exportar, ensure_ascii=False, separators=(",", ":")))
+        raise SystemExit(0 if exportar["estado"] == "autenticado" else 1)
     if opciones.inventario_trabajo is not None:
         exportar = inventario_trabajo(opciones.inventario_trabajo)
         print("LUNA-TRABAJO-INVENTARIO", json.dumps(exportar, ensure_ascii=False, separators=(",", ":")))

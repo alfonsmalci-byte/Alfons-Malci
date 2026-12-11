@@ -8,7 +8,8 @@ from unittest.mock import patch
 from pathlib import Path
 from types import SimpleNamespace
 
-from comprobar_termux_luna import comparar_archivo, comparar_copia, inspeccionar, inventario_trabajo, leer_acotado
+from puente_luna import iniciar_puente
+from comprobar_termux_luna import comprobar_puente_local, comparar_archivo, comparar_copia, inspeccionar, inventario_trabajo, leer_acotado
 
 
 class ComprobacionTermuxTests(unittest.TestCase):
@@ -214,3 +215,25 @@ class ArchivoTermuxTests(unittest.TestCase):
             archivo.unlink()
             archivo.write_bytes(b"x" * 1024)
             self.assertEqual(inventario_trabajo(root)["base"], "no_verificable")
+
+    def test_salud_autenticada_local_sin_modelo_ni_datos_privados(self):
+        token = "a" * 32
+        listo = False
+
+        def proveedor(_):
+            self.fail("La comprobación no debe enviar mensajes")
+
+        servidor = iniciar_puente(token, proveedor, lambda: listo, puerto=0, chat_habilitado=lambda: False)
+        self.addCleanup(servidor.server_close)
+        self.addCleanup(servidor.shutdown)
+        puerto = servidor.server_port
+        self.assertEqual(comprobar_puente_local("b" * 32, puerto), {"estado": "token_rechazado"})
+        self.assertEqual(comprobar_puente_local(token, puerto), {
+            "estado": "autenticado", "propietario_vinculado": False, "chat_configurado": False,
+        })
+        listo = True
+        informe = comprobar_puente_local(token, puerto)
+        self.assertEqual(informe, {
+            "estado": "autenticado", "propietario_vinculado": True, "chat_configurado": False,
+        })
+        self.assertNotIn(token, json.dumps(informe))

@@ -134,3 +134,7 @@ La prueba abrió conexiones HTTP reales en loopback con un proveedor detenido de
 ### Protección del cursor de Telegram
 
 Un cursor ausente permite un primer arranque. Un cursor existente ilegible o inválido detiene el inicio antes de pedir actualizaciones y conserva el archivo para recuperación. La escritura usa un archivo temporal privado, sincroniza su contenido y lo sustituye atómicamente. Si falla, conserva el cursor anterior, detiene el sondeo y no confirma ningún cursor posterior. Esto no garantiza que un mensaje ya respondido no reaparezca tras un fallo del disco. Las pruebas simulan un archivo corrupto y un fallo de sincronización con datos sintéticos. No se hizo una prueba de producción.
+
+### Prueba privada de conexión desde Termux
+
+Con un puente ya iniciado y autorizado, ejecutar `python comprobar_termux_luna.py --comprobar-puente` en Termux. Pide el token en un terminal sin eco y hace dos consultas GET de solo lectura a `127.0.0.1:8765/health`: primero debe rechazar la falta de token y luego contestar a la autenticación. Informa por separado si el propietario está vinculado y si el chat figura configurado. No lee `.env`, no recibe el token por argumentos, no usa proxies ni redirecciones y no envía mensajes ni llama a proveedores. Es una comprobación del puente desde Termux. La apertura desde el APK y la generación de respuestas requieren sus propias pruebas. El ensayo de CI usa sockets de loopback reales y un proveedor que no puede ser invocado.
