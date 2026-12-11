@@ -180,3 +180,5 @@ La comparación de directorios valida el formato sobre los mismos bytes que acab
 ### Inventario de vuelos desactivado hasta verificar coste cero
 
 La ruta de Telegram analiza los datos del viaje localmente. Una clave SerpAPI por sí sola no habilita solicitudes de inventario y el estado de Luna lo indica. La búsqueda de solo ida rechaza peticiones explícitas de ida y vuelta antes de consultar al proveedor. Las pruebas de regresión usan una clave sintética, comprueban cero solicitudes y verifican con respuestas simuladas que se descartan ofertas en la dirección inversa. No se consultó ninguna cuenta ni se desplegó el cambio.
+
+El diagnóstico de Telegram y `--check` y `--check-real` informan que el inventario está desactivado sin consultar la cuenta SerpAPI. Las peticiones completas reciben el mismo mensaje haya o no una clave configurada. Pasaron 181 pruebas locales, con credenciales sintéticas y servicios simulados para las tres rutas de diagnóstico.

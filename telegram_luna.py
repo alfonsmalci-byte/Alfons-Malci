@@ -46,7 +46,7 @@ from luna import (
     tavily_search,
 )
 from cerebro_local_luna import calcular_seguimiento, responder_local
-from viajes_luna import INVENTARIO_DESHABILITADO, comprobar_serpapi, es_consulta_vuelo, responder_consulta_vuelo
+from viajes_luna import INVENTARIO_DESHABILITADO, es_consulta_vuelo, responder_consulta_vuelo
 from poliglota_luna import (
     EXTENSIONES_TEXTO_CODIGO,
     LENGUAJES_SOPORTADOS,
@@ -1716,17 +1716,7 @@ class Aplicacion:
             )
         else:
             lineas.append("⚪ Búsqueda completa: todavía no hay una ejecución registrada")
-        clave_serpapi = (
-            self.motor.entorno.get("SERPAPI_API_KEY", "").strip()
-            or self.motor.entorno.get("SERPAPI_KEY", "").strip()
-        )
-        if clave_serpapi:
-            ok_vuelos, detalle_vuelos = comprobar_serpapi(clave_serpapi)
-            lineas.append(
-                f"{'🔑' if ok_vuelos else '❌'} serpapi/vuelos: {detalle_vuelos}"
-            )
-        else:
-            lineas.append("➖ serpapi/vuelos: NO CONFIGURADA; no se pueden afirmar horarios/precios")
+        lineas.append(f"✈️ {INVENTARIO_DESHABILITADO}")
         memoria, avisos = cargar_memoria_privada(ROOT / "memoria_privada.json")
         if avisos:
             lineas.append("❌ Memoria privada: " + "; ".join(avisos[:2]))
@@ -2071,17 +2061,7 @@ def ejecutar(check_only: bool = False, check_real: bool = False, check_telegram:
                 raise LunaError(
                     "falló la respuesta completa de: " + ", ".join(fallos_reales)
                 )
-        clave_serpapi = (
-            entorno.get("SERPAPI_API_KEY", "").strip()
-            or entorno.get("SERPAPI_KEY", "").strip()
-        )
-        if clave_serpapi:
-            ok_vuelos, detalle_vuelos = comprobar_serpapi(clave_serpapi)
-            print(f"{'✅' if ok_vuelos else '❌'} serpapi/vuelos: {detalle_vuelos}")
-            if not ok_vuelos:
-                raise LunaError("SerpAPI está configurada, pero no superó la comprobación")
-        else:
-            print("➖ serpapi/vuelos: no configurada (opcional; necesaria para horarios y precios)")
+        print(f"✈️ {INVENTARIO_DESHABILITADO}")
         estado_nube = comprobar_nube(entorno)
         print(formatear_estado_nube(estado_nube))
         modo = "REAL (generación y búsquedas ejecutadas)" if check_real else "AUTENTICACIÓN (sin generación ni búsqueda de pago)"

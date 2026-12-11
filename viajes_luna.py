@@ -494,14 +494,4 @@ def responder_consulta_vuelo(texto: str, entorno: dict[str, str]) -> str:
             "pero falta la fecha exacta. Escríbela, por ejemplo: "
             f"/busca vuelo {analisis['origen']} a {analisis['destino']} el {ejemplo_fecha}"
         )
-    clave = (
-        entorno.get("SERPAPI_API_KEY", "").strip()
-        or entorno.get("SERPAPI_KEY", "").strip()
-    )
-    if not clave:
-        return (
-            "❌ No puedo verificar horario y precio real: falta SERPAPI_API_KEY en ~/luna/.env. "
-            "Tavily y Brave encuentran páginas, pero no ofrecen inventario de vuelos. "
-            "No voy a llamar a eso una búsqueda completada."
-        )
     return INVENTARIO_DESHABILITADO

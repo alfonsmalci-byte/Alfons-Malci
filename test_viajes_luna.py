@@ -135,8 +135,7 @@ class SerpApiVueloTests(unittest.TestCase):
             "vuelo Albania a Milano Malpense 27/09/2099",
             {},
         )
-        self.assertIn("falta SERPAPI_API_KEY", texto)
-        self.assertIn("No voy a llamar", texto)
+        self.assertEqual(texto, viajes_luna.INVENTARIO_DESHABILITADO)
 
     def test_comprueba_cuenta_sin_consumir_busqueda(self):
         recibida = []

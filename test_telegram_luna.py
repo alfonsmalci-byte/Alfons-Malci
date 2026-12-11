@@ -3,10 +3,13 @@ import os
 import tempfile
 import unittest
 from datetime import datetime, timezone
+from contextlib import redirect_stdout
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
+
+import telegram_luna
 
 from telegram_luna import (
     Aplicacion,
@@ -841,6 +844,30 @@ class TelegramTests(unittest.TestCase):
             })
         red.assert_not_called()
         self.assertIn("coste cero", app.telegram.enviados[-1][1])
+
+    def test_diagnosticos_con_clave_no_consultan_la_cuenta_serpapi(self):
+        entorno = {"SERPAPI_API_KEY": "sintetica"}
+        motor = SimpleNamespace(
+            entorno=entorno, configurados=["groq"], rendimiento=SimpleNamespace(datos={}),
+        )
+        estados = dict.fromkeys(telegram_luna.ORDEN_CONEXIONES, (True, "fixture"))
+        salida = io.StringIO()
+        with (
+            patch("telegram_luna.cargar_env", return_value=entorno),
+            patch("telegram_luna.TelegramBot"),
+            patch("telegram_luna.MotorIA", return_value=motor),
+            patch("telegram_luna.comprobar_nueve_conexiones", return_value=estados),
+            patch("telegram_luna.comprobar_respuestas_ia_reales", return_value={"groq": (True, "fixture")}),
+            patch("telegram_luna.comprobar_nube"),
+            patch("telegram_luna.formatear_estado_nube", return_value="Nube simulada"),
+            patch("viajes_luna.urllib.request.urlopen") as red,
+            redirect_stdout(salida),
+        ):
+            self.assertIn("coste cero", _aplicacion_falsa(motor)._diagnostico())
+            self.assertEqual(telegram_luna.ejecutar(check_only=True), 0)
+            self.assertEqual(telegram_luna.ejecutar(check_real=True), 0)
+        self.assertEqual(salida.getvalue().count("coste cero"), 2)
+        red.assert_not_called()
 
     def test_sustituye_negacion_del_modelo_por_resultados(self):
         class MotorFalso:
