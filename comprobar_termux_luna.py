@@ -90,7 +90,7 @@ def servicio(prefix, nombre, ejecutar):
     return "no_verificado", None
 
 
-def _cargar_historial(datos):
+def _cargar_json_utf8(datos):
     def objeto_sin_duplicados(pares):
         objeto = {}
         for clave, valor in pares:
@@ -126,7 +126,7 @@ def memoria_valida(root, owner):
     if dato is None:
         return False
     try:
-        info = _cargar_historial(dato)
+        info = _cargar_json_utf8(dato)
     except (ValueError, UnicodeError, RecursionError):
         return False
     return _historial_valido(info, owner)
@@ -268,7 +268,7 @@ def _formato_estado(datos):
     try:
         titular = datos[".telegram_owner"].strip()
         id_cursor = datos["memoria_telegram_offset.json"].strip()
-        historial = _cargar_historial(datos["memoria_telegram.json"])
+        historial = _cargar_json_utf8(datos["memoria_telegram.json"])
         if "memoria_privada.json" in datos:
             json.loads(datos["memoria_privada.json"])
         return bool(
@@ -409,7 +409,7 @@ def comprobar_puente_local(token, puerto=8765):
             return {"estado": "token_rechazado"}
         if estado not in (200, 503) or len(cuerpo) > 4096:
             return {"estado": "respuesta_no_verificada"}
-        salud = json.loads(cuerpo)
+        salud = _cargar_json_utf8(cuerpo)
     except (OSError, HTTPException):
         return {"estado": "puente_no_accesible"}
     except (ValueError, RecursionError):

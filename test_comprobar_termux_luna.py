@@ -404,6 +404,20 @@ class ArchivoTermuxTests(unittest.TestCase):
             archivo.write_bytes(b"x" * 1024)
             self.assertEqual(inventario_trabajo(root)["base"], "no_verificable")
 
+    def test_salud_rechaza_json_ambiguo_o_fuera_de_utf8(self):
+        for cuerpo in (
+            b'{"ready":false,"ready":true,"chat_enabled":true}',
+            b'{"ready":true,"chat_enabled":false,"chat_enabled":true}',
+            '{"ready":true,"chat_enabled":true}'.encode("utf-16"),
+        ):
+            with self.subTest(cuerpo=cuerpo), patch("comprobar_termux_luna.HTTPConnection") as conectar:
+                respuestas = (
+                    SimpleNamespace(status=401, read=lambda _: b""),
+                    SimpleNamespace(status=200, read=lambda _: cuerpo),
+                )
+                conectar.return_value.getresponse.side_effect = respuestas
+                self.assertEqual(comprobar_puente_local("a" * 32), {"estado": "respuesta_no_verificada"})
+
     def test_salud_autenticada_local_sin_modelo_ni_datos_privados(self):
         token = "a" * 32
         listo = False
