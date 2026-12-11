@@ -24,3 +24,15 @@ ejecutar Luna instalada. La actualización debe conservar el historial: comproba
 del propietario y comprobar dos turnos consecutivos sin red, incluidos un prompt que dependa del anterior y
 una respuesta del modelo, no solo una consulta de identidad, antes de declarar éxito. El resultado
 de CI y las pruebas con claves desechables no demuestran la instalación sobre datos reales.
+
+### Diagnóstico previo en Termux
+
+El instalador distingue un fallo de consulta a Android (`ANDROID_QUERY_FAILED`), la ausencia
+de resultado visible o válido (`ANDROID_PACKAGE_NOT_VISIBLE` / `ANDROID_PACKAGE_PATH_INVALID`),
+un APK ilegible (`ANDROID_APK_UNREADABLE`) y una firma no verificable o no coincidente
+(`ANDROID_SIGNER_UNVERIFIED` / `ANDROID_SIGNER_MISMATCH`). Se detiene antes de descifrar
+en todos esos casos; no aconsejar desinstalar ni reemplazar la clave.
+
+En Linux con el `script` de util-linux, ejecutar `bash release/test-installer-preflight.sh`
+para verificar las rutas de diagnóstico simuladas. El acceso de `adb shell` al paquete no
+sustituye a comprobar la consulta y lectura desde Termux sin root en Android 15/ARM64.

@@ -32,9 +32,15 @@ for check in pm getprop termux-open; do command -v "$check" >/dev/null || die "T
 [[ $(getprop ro.build.version.sdk) =~ ^[0-9]+$ ]] || die "No pude leer tu versión de Android."
 (( $(getprop ro.build.version.sdk) >= 35 )) || die "Esta edición requiere Android 15 o posterior."
 [[ ,$(getprop ro.product.cpu.abilist), == *,arm64-v8a,* ]] || die "Esta edición necesita Android ARM64."
-pm_result=$(pm path "$pkgname") || die "Android no permitió localizar Luna."
-mapfile -t current < <(sed -n 's/^package:\(.*\/base\.apk\)$/\1/p' <<<"$pm_result")
-[[ ${#current[@]} == 1 && -r ${current[0]} ]] || die "No pude leer el APK de la Luna instalada. No se instalará otra aplicación."
+pm_result=$(pm path "$pkgname" 2>/dev/null) ||
+    die "[ANDROID_QUERY_FAILED] Termux no pudo consultar el gestor de paquetes. No confirma que Luna falte."
+[[ -n $pm_result ]] ||
+    die "[ANDROID_PACKAGE_NOT_VISIBLE] Android no mostró Luna a Termux. No desinstales ni crees otra Luna."
+mapfile -t current < <(sed -nE 's|^package:(/[^[:cntrl:]]+/base\.apk)$|\1|p' <<<"$pm_result")
+[[ ${#current[@]} == 1 ]] ||
+    die "[ANDROID_PACKAGE_PATH_INVALID] Android no devolvió un único APK base válido."
+[[ -f ${current[0]} && -r ${current[0]} ]] ||
+    die "[ANDROID_APK_UNREADABLE] Android mostró Luna, pero Termux no puede leer su APK base."
 missing=()
 for dep in python age apksigner aapt; do command -v "$dep" >/dev/null || missing+=("$dep"); done
 if (( ${#missing[@]} )); then
@@ -49,17 +55,27 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
 identity() {
-  local report
-  report=$(apksigner verify --verbose --print-certs "$1") || return 1
+  local report digests
+  report=$(apksigner verify --verbose --print-certs "$1" 2>/dev/null) || return 1
   grep -Eq '^Verified using v[23] scheme .*: true$' <<<"$report" || return 1
-  [[ $(sed -nE 's/^Signer #[0-9]+ certificate SHA-256 digest: ([[:xdigit:]]+)$/\1/p' <<<"$report" | tr '[:upper:]' '[:lower:]' | sort -u) == "$cert" ]]
+  digests=$(sed -nE 's/^Signer #[0-9]+ certificate SHA-256 digest: ([[:xdigit:]]{64})$/\1/p' <<<"$report" |
+    tr '[:upper:]' '[:lower:]' | sort -u)
+  [[ -n $digests ]] || return 1
+  [[ $digests == "$cert" ]] || return 2
 }
 version() {
   local report
   report=$(aapt dump badging "$1") || return 1
   sed -nE "s/^package: name='org\.luna\.autonoma' versionCode='([0-9]{1,9})'.*/\1/p" <<<"$report"
 }
-identity "${current[0]}" || die "La Luna instalada no tiene el certificado permanente esperado. No se tocó la app."
+if identity "${current[0]}"; then
+  :
+else
+  case $? in
+    2) die "[ANDROID_SIGNER_MISMATCH] La firma de Luna no coincide. No cambies la clave ni desinstales." ;;
+    *) die "[ANDROID_SIGNER_UNVERIFIED] No pude comprobar la firma del APK instalado. No se tocó Luna." ;;
+  esac
+fi
 old=$(version "${current[0]}")
 [[ $old =~ ^[1-9][0-9]{0,8}$ ]] || die "No pude leer la versión de Luna instalada."
 if (( old == release )); then
