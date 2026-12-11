@@ -548,6 +548,25 @@ class MemoriaYPropietarioTests(unittest.TestCase):
             propietario = Propietario(Path(temporal) / ".telegram_owner")
             self.assertEqual(propietario.autorizar(-100, "group"), (False, False))
 
+    def test_cursor_danado_no_se_confunde_con_primera_ejecucion(self):
+        with tempfile.TemporaryDirectory() as temporal:
+            ruta = Path(temporal) / "memoria_telegram_offset.json"
+            self.assertIsNone(cargar_offset(ruta))
+            ruta.write_text("estado dañado")
+            with self.assertRaisesRegex(LunaError, "cursor"):
+                cargar_offset(ruta)
+            self.assertEqual(ruta.read_text(), "estado dañado")
+
+    def test_error_de_escritura_del_cursor_conserva_valor_anterior(self):
+        with tempfile.TemporaryDirectory() as temporal:
+            ruta = Path(temporal) / "memoria_telegram_offset.json"
+            guardar_offset(321, ruta)
+            with patch("telegram_luna.os.fsync", side_effect=OSError("disco")):
+                with self.assertRaisesRegex(LunaError, "guardar el cursor"):
+                    guardar_offset(322, ruta)
+            self.assertEqual(cargar_offset(ruta), 321)
+            self.assertEqual(list(ruta.parent.glob("*.tmp")), [])
+
     def test_offset_persiste_con_permisos_privados(self):
         with tempfile.TemporaryDirectory() as temporal:
             ruta = Path(temporal) / "memoria_telegram_offset.json"

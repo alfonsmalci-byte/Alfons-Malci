@@ -130,3 +130,7 @@ La prueba abrió conexiones HTTP reales en loopback con un proveedor detenido de
 ### Diagnóstico independiente en el cliente Android
 
 «Comprobar conexión» puede abrir una consulta de salud mientras la conversación espera una respuesta. El resultado aparece en Conexión y ajustes, separado del estado del mensaje y del borrador. La consulta tiene un límite de espera de ocho segundos para leer su respuesta. El botón Enviar sigue bloqueado durante su propio turno. Las pruebas Java distinguen ambos mensajes de tiempo agotado. La prueba previa por HTTP local verificó las peticiones simultáneas contra el puente con proveedor simulado. Queda pendiente probar los controles y el único motor en el teléfono real.
+
+### Protección del cursor de Telegram
+
+Un cursor ausente permite un primer arranque. Un cursor existente ilegible o inválido detiene el inicio antes de pedir actualizaciones y conserva el archivo para recuperación. La escritura usa un archivo temporal privado, sincroniza su contenido y lo sustituye atómicamente. Si falla, conserva el cursor anterior, detiene el sondeo y no confirma ningún cursor posterior. Esto no garantiza que un mensaje ya respondido no reaparezca tras un fallo del disco. Las pruebas simulan un archivo corrupto y un fallo de sincronización con datos sintéticos. No se hizo una prueba de producción.

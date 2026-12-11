@@ -924,6 +924,19 @@ def comprobar_respuestas_ia_reales(
     return estados
 
 
+def _escribir_estado_privado(ruta: Path, contenido: str, prefijo: str) -> None:
+    descriptor, nombre = tempfile.mkstemp(prefix=prefijo, suffix=".tmp", dir=ruta.parent)
+    temporal = Path(nombre)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as salida:
+            salida.write(contenido)
+            salida.flush()
+            os.fsync(salida.fileno())
+        os.replace(temporal, ruta)
+    finally:
+        temporal.unlink(missing_ok=True)
+
+
 class MemoriaChat:
     def __init__(self, ruta: Path = CHAT_MEMORY_FILE):
         self.ruta = ruta
@@ -1009,18 +1022,10 @@ class MemoriaChat:
         contenido = json.dumps(datos, ensure_ascii=False, indent=2)
         if len(contenido.encode("utf-8")) > MAX_CHAT_MEMORY_BYTES:
             raise LunaError("La memoria de Telegram está llena; se conservó el archivo anterior")
-        descriptor, nombre = tempfile.mkstemp(prefix=".memoria_telegram.", suffix=".tmp", dir=self.ruta.parent)
-        temporal = Path(nombre)
         try:
-            with os.fdopen(descriptor, "w", encoding="utf-8") as salida:
-                salida.write(contenido)
-                salida.flush()
-                os.fsync(salida.fileno())
-            os.replace(temporal, self.ruta)
+            _escribir_estado_privado(self.ruta, contenido, ".memoria_telegram.")
         except OSError:
             raise LunaError("No se pudo guardar la memoria de Telegram") from None
-        finally:
-            temporal.unlink(missing_ok=True)
         self.datos = datos
 
 
@@ -1047,22 +1052,27 @@ class Propietario:
         return self.chat_id == chat_id, False
 
 
+class TelegramCursorError(LunaError):
+    """El cursor no puede consultarse o guardarse con seguridad."""
+
+
 def cargar_offset(ruta: Path = OFFSET_FILE) -> int | None:
-    if not ruta.exists():
-        return None
     try:
         valor = int(ruta.read_text(encoding="utf-8").strip())
-    except (OSError, ValueError):
+    except FileNotFoundError:
         return None
-    return valor if valor >= 0 else None
+    except (OSError, ValueError):
+        raise TelegramCursorError("No se pudo leer el cursor de Telegram; se conservó el archivo") from None
+    if valor < 0:
+        raise TelegramCursorError("El cursor de Telegram es inválido; se conservó el archivo")
+    return valor
 
 
 def guardar_offset(offset: int, ruta: Path = OFFSET_FILE) -> None:
-    temporal = ruta.with_name(".memoria_telegram_offset.tmp")
-    temporal.write_text(str(offset), encoding="utf-8")
-    os.chmod(temporal, 0o600)
-    os.replace(temporal, ruta)
-    os.chmod(ruta, 0o600)
+    try:
+        _escribir_estado_privado(ruta, str(offset), ".memoria_telegram_offset.")
+    except OSError:
+        raise TelegramCursorError("No se pudo guardar el cursor de Telegram") from None
 
 
 class TelegramBot:
@@ -2048,7 +2058,12 @@ def ejecutar(check_only: bool = False, check_real: bool = False, check_telegram:
         return 0
 
     bloqueo = adquirir_bloqueo()
-    aplicacion = Aplicacion(telegram, motor)
+    try:
+        aplicacion = Aplicacion(telegram, motor)
+        offset = cargar_offset()
+    except BaseException:
+        bloqueo.close()
+        raise
     turno = threading.Lock()
 
     clave_openrouter = entorno.get("OPENROUTER_API_KEY", "").strip()
@@ -2081,7 +2096,6 @@ def ejecutar(check_only: bool = False, check_real: bool = False, check_telegram:
 
     # Startup notification disabled.
 
-    offset = cargar_offset()
     espera_polling = True
     espera = 2
     fallo_telegram_desde: float | None = None
@@ -2127,8 +2141,10 @@ def ejecutar(check_only: bool = False, check_real: bool = False, check_telegram:
                                 file=sys.stderr,
                             )
                     if siguiente_offset is not None:
+                        guardar_offset(siguiente_offset)
                         offset = siguiente_offset
-                        guardar_offset(offset)
+            except TelegramCursorError:
+                raise
             except HttpJsonError as error:
                 if error.status == 409:
                     raise TelegramConflict(
