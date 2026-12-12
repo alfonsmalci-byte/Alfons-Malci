@@ -9,7 +9,7 @@ permissions:
 jobs:
   emulator:
     runs-on: ubuntu-24.04
-    timeout-minutes: 18
+    timeout-minutes: 22
     steps:
       - uses: actions/checkout@v4
         with:
@@ -80,6 +80,14 @@ jobs:
           "$BT/zipalign" -f 4 "$QA/harness.apk" "$QA/harness-aligned.apk"
           "$BT/apksigner" sign --ks "$QA/qatest.p12" --ks-key-alias luna-qa --ks-pass env:QA_PW --out "$RUNNER_TEMP/luna-harness.apk" "$QA/harness-aligned.apk"
           "$BT/apksigner" verify "$RUNNER_TEMP/luna-harness.apk"
+      - name: Download and verify the exact public Qwen fixture on host
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -q --proto '=https' -fsSL --connect-timeout 8 --max-time 120 --max-filesize 647377840 \
+            'https://huggingface.co/litert-community/Qwen2-0.5B-Instruct/resolve/6412f2b6afabca3cc299dcac80740dc856ef298d/Qwen2_0.5B_Instruct.litertlm' \
+            -o "$RUNNER_TEMP/qwen.litertlm"
+          printf '%s  %s\n' 0f01cc004b8eb62b92ba6be85ed05a248ba0d2f78af94c4949b313eccfb4c157 "$RUNNER_TEMP/qwen.litertlm" | sha256sum -c -
       - name: Boot a clean Android 15 emulator
         shell: bash
         run: |
@@ -96,7 +104,7 @@ jobs:
           avdmanager list avd
           test -f "$ANDROID_AVD_HOME/luna-qa.ini"
           "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx luna-qa
-          nohup "$ANDROID_HOME/emulator/emulator" -avd luna-qa -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -memory 4096 > "$RUNNER_TEMP/emulator.log" 2>&1 < /dev/null &
+          nohup "$ANDROID_HOME/emulator/emulator" -avd luna-qa -partition-size 4096 -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -memory 4096 > "$RUNNER_TEMP/emulator.log" 2>&1 < /dev/null &
           timeout 240 adb wait-for-device || { tail -80 "$RUNNER_TEMP/emulator.log"; exit 1; }
           for i in $(seq 1 90); do
             if [[ $(adb shell getprop sys.boot_completed | tr -d '\r') == 1 ]]; then
@@ -120,6 +128,29 @@ jobs:
           adb shell svc data disable
           adb shell am instrument -w -e mode seed org.luna.rehearsal/org.luna.rehearsal.RestoreRehearsal | tee "$RUNNER_TEMP/luna-seed"
           grep -Fx 'INSTRUMENTATION_RESULT: luna_seed=PASS' "$RUNNER_TEMP/luna-seed"
+          adb root
+          timeout 40 adb wait-for-device
+          test "$(adb shell id -u | tr -d '\r')" = 0
+          adb push "$RUNNER_TEMP/qwen.litertlm" /data/local/tmp/luna-fixture.litertlm
+          adb shell 'set -e
+            p=/data/user/0/org.luna.autonoma
+            test -d "$p"
+            uid=$(stat -c %u "$p")
+            gid=$(stat -c %g "$p")
+            mkdir -p "$p/files"
+            chown "$uid:$gid" "$p/files"
+            chmod 700 "$p/files"
+            model="$p/files/qwen2-05b.litertlm"
+            test ! -e "$model"
+            cp /data/local/tmp/luna-fixture.litertlm "$model"
+            chown "$uid:$gid" "$model"
+            chmod 600 "$model"
+            label=$(ls -Zd "$p/files" | cut -d " " -f 1)
+            test -n "$label"
+            chcon "$label" "$model"
+            rm /data/local/tmp/luna-fixture.litertlm'
+          adb unroot
+          timeout 40 adb wait-for-device
           adb shell am force-stop "$P"
           adb install -r "$RUNNER_TEMP/luna-update.apk"
           adb shell am instrument -w -e mode upgrade org.luna.rehearsal/org.luna.rehearsal.RestoreRehearsal | tee "$RUNNER_TEMP/luna-upgrade"
@@ -131,6 +162,13 @@ jobs:
           set -euo pipefail
           adb shell am instrument -w org.luna.rehearsal/org.luna.rehearsal.RestoreRehearsal | tee "$RUNNER_TEMP/luna-restore-result"
           grep -Fx 'INSTRUMENTATION_RESULT: luna_restore=PASS' "$RUNNER_TEMP/luna-restore-result"
+      - name: Verify preserved Qwen and genuine offline generation after upgrade
+        shell: bash
+        run: |
+          set -euo pipefail
+          trap 'adb logcat -d -t 180 | grep -Ei "Luna|litert|crash|low.memory" | tail -80 || true' ERR
+          timeout 150 adb shell am instrument -w -e mode model org.luna.rehearsal/org.luna.rehearsal.RestoreRehearsal | tee "$RUNNER_TEMP/luna-model"
+          grep -Fx 'INSTRUMENTATION_RESULT: luna_model_after_upgrade=PASS' "$RUNNER_TEMP/luna-model"
       - name: Stop isolated emulator
         if: always()
         run: adb emu kill || true
