@@ -134,6 +134,22 @@ public final class LunaBrainTest {
             check(LunaBrain.answer(wording,recent,input->"Respuesta específica de prueba.",forbidden)
                 .route==LunaBrain.Route.LOCAL);
         }
+        for(String wording:List.of(
+                "Búscame dónde venden: biçikleta të përdorura, con foto y precio",
+                "Busca anuncios actuales de una furgoneta corta con cambio manual en la ciudad",
+                "Busca un anuncio real de una mesa usada cerca del mercado")){
+            var actual=LunaBrain.answer(wording,recent,forbidden,forbidden);
+            check(actual.route==LunaBrain.Route.TOOL && actual.text.startsWith("No he buscado anuncios ni vendedores."));
+            check(!actual.text.contains("https://"));
+            List<String[]> listingHistory=Collections.singletonList(new String[]{wording,actual.text});
+            check(LunaBrain.answer("Pásame el enlace",listingHistory,forbidden,forbidden).text
+                .startsWith("No tengo un enlace confirmado del anuncio"));
+        }
+        for(String wording:List.of("Redacta un anuncio para mi mesa", "Traduce: busca anuncios de mesas",
+                "¿Cómo se escribe un anuncio de venta?", "Busca la palabra anuncios en este texto")){
+            check(LunaBrain.answer(wording,recent,input->"Respuesta específica de prueba.",forbidden)
+                .route==LunaBrain.Route.LOCAL);
+        }
         var song=LunaBrain.answer("¿Me puedes buscar una canción?",recent,forbidden,forbidden);
         check(song.route==LunaBrain.Route.TOOL && song.text.contains("título"));
         check(LunaBrain.answer("Traduce al albanés: Busca una canción en YouTube",recent,
