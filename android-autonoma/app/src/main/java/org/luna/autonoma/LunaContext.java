@@ -58,7 +58,8 @@ public final class LunaContext {
         "en que me puedes ayudar", "en que puedes ayudarme", "con que me puedes asistir",
         "en que puedes ayudar", "que puedes hacer", "que sabes hacer", "que me puedes hacer",
         "dime que puedes hacer", "que puedes hacer por mi", "cuales son tus capacidades",
-        "en que me puedes ayudar luna", "luna en que me puedes ayudar"
+        "en que me puedes ayudar luna", "luna en que me puedes ayudar",
+        "que tienes disponible ahora", "que puedes hacer sin internet"
     );
     private static final Set<String> ES_IMPROVEMENT = set(
         "como te puedo mejorar", "como puedo mejorarte", "como te puedo ayudar a mejorar",
@@ -97,15 +98,19 @@ public final class LunaContext {
         return false;
     }
 
+    /** Exact capability questions only; quoted requests and task-specific questions are not intercepted. */
+    static boolean asksCapabilities(String user) {
+        if (user == null || user.length() > 200) return false;
+        String intent = key(user);
+        return ES_CAPABILITIES.contains(intent)
+            || (intent.startsWith("y ") && ES_CAPABILITIES.contains(intent.substring(2)));
+    }
+
     /** Exact, narrowly scoped identity route; null means use the normal router. */
     public static String direct(String user) {
         if (user == null || user.length() > 200) return null;
         String intent = key(user);
         if (ES_HELLO.contains(intent)) return "Hola, soy Luna. ¿Qué quieres hacer?";
-        if (ES_CAPABILITIES.contains(intent) || intent.startsWith("y ") && ES_CAPABILITIES.contains(intent.substring(2))) {
-            return "Puedo ayudarte a redactar textos, explicar temas y hacer cálculos. También puedo extraer texto de imágenes y PDF con texto. "
-                 + "Con el modelo local preparado puedo conversar sin Internet. Por ejemplo, pídeme resumir un texto en tres puntos.";
-        }
         if (ES_IMPROVEMENT.contains(intent)) {
             return "Si me equivoco, dime qué parte está mal y cuál era el resultado esperado. Puedo usar tu corrección en la conversación, "
                  + "pero eso no entrena el modelo. Si quieres, hazme una pregunta concreta y comprobamos la respuesta.";

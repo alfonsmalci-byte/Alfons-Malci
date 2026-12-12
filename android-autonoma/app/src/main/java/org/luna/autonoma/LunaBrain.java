@@ -44,6 +44,8 @@ final class LunaBrain {
     private LunaBrain(){}
 
     static Result answer(String user,List<String[]> recent,Answerer local,Answerer freeExternal)throws Exception{
+        if(LunaContext.asksCapabilities(user))
+            return new Result(capabilityReport(local!=null,freeExternal!=null),Route.TOOL);
         String identity=LunaContext.direct(user);
         if(identity!=null)return new Result(identity,Route.IDENTITY);
         String publicSearch=publicSearchGuidance(user,recent);
@@ -86,6 +88,19 @@ final class LunaBrain {
         }
         if(localFailure!=null)throw localFailure;
         throw new IOException("Prepara el modelo en la app. Sin modelo o respaldo gratuito autorizado no se genera una respuesta.");
+    }
+
+    private static String capabilityReport(boolean localFileVisible,boolean externalPermittedForTurn) {
+        // A registered local route means the model file was present, not that it loaded or ran.
+        // An external route means policy permits a request this turn, not that the provider answered.
+        String local=localFileVisible
+            ?"Hay un modelo local en el móvil; todavía no he probado que pueda cargarlo para este turno."
+            :"No hay un modelo local preparado; no puedo generar respuestas sin Internet.";
+        String external=externalPermittedForTurn
+            ?"El respaldo externo está habilitado para este mensaje; no he comprobado conexión ni cuota."
+            :"El respaldo externo no está habilitado para este mensaje.";
+        return "Sin modelo puedo hacer cálculos y dar la fecha y hora del móvil. Desde Adjuntar puedo extraer texto de imágenes y de PDF con texto. "
+            +local+" "+external+" No hago búsquedas automáticas desde el chat.";
     }
 
     private static String searchRequest(String user) {

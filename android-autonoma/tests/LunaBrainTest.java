@@ -98,6 +98,18 @@ public final class LunaBrainTest {
             var capabilities=LunaBrain.answer(query,recent,forbidden,forbidden);
             check(capabilities.text.contains("cálculos")&&capabilities.text.contains("PDF con texto"));
         }
+        var noModel=LunaBrain.answer("¿Qué tienes disponible ahora?",recent,null,null);
+        check(noModel.route==LunaBrain.Route.TOOL && noModel.text.contains("No hay un modelo local preparado"));
+        check(noModel.text.contains("respaldo externo no está habilitado") && !noModel.text.contains("ANTERIOR_PRIVADO"));
+        var onlyLocal=LunaBrain.answer("¿Qué puedes hacer sin Internet?",recent,forbidden,null);
+        check(onlyLocal.text.contains("todavía no he probado") && onlyLocal.text.contains("respaldo externo no está habilitado"));
+        var onlyExternal=LunaBrain.answer("¿Qué sabes hacer?",recent,null,forbidden);
+        check(onlyExternal.text.contains("No hay un modelo local preparado") && onlyExternal.text.contains("no he comprobado conexión ni cuota"));
+        var both=LunaBrain.answer("¿Y con qué me puedes asistir?",recent,forbidden,forbidden);
+        check(both.text.contains("Hay un modelo local") && both.text.contains("No hago búsquedas automáticas"));
+        check(LunaBrain.answer("Traduce: ¿Qué tienes disponible ahora?",List.of(),
+            input->"Çfarë ke në dispozicion tani?",forbidden).route==LunaBrain.Route.LOCAL);
+        System.out.println("LUNA_CAPABILITY_REPORT_RUNTIME_GATE_PASS");
         check(LunaBrain.answer("¿Cómo te puedo mejorar?",recent,forbidden,forbidden).text.contains("no entrena"));
         check(LunaBrain.answer("Yo soy hombre y tú una inteligencia artificial",recent,forbidden,forbidden).text.contains("yo soy Luna"));
         check(LunaBrain.answer("Hola, resume este texto",List.of(),input->"Resumen útil.",forbidden).text.equals("Resumen útil."));

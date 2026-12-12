@@ -1,7 +1,7 @@
 name: LUNA AI AUTÓNOMA · compilación sin claves
 on:
   push:
-    branches: [luna-autonoma]
+    branches: [luna-autonoma, luna-os-nucleo-evidencia]
     paths: ['android-autonoma/**', '.github/workflows/luna-autonoma-build.yml']
 permissions:
   contents: read
@@ -15,8 +15,9 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-      - name: Probar herramientas locales de fecha, hora y cálculo
+      - name: Probar herramientas locales y estado de capacidades
         run: |
+          set -euo pipefail
           classes=$(mktemp -d)
           javac -encoding UTF-8 -d "$classes" android-autonoma/app/src/main/java/org/luna/autonoma/{LocalTools,LunaContext,LunaBrain,LunaVoicePack,LunaPlayback,LunaOfferReview}.java android-autonoma/tests/{LocalToolsTest,LunaContextTest,LunaBrainTest,LunaVoicePackTest,LunaPlaybackTest,LunaOfferReviewTest}.java
           java -cp "$classes" org.luna.autonoma.LocalToolsTest
