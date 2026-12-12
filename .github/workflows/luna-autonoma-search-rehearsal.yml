@@ -93,7 +93,7 @@ jobs:
           done
           tail -80 "$RUNNER_TEMP/emulator.log"
           exit 1
-      - name: Exercise send control and history across a disconnected process restart
+      - name: Verify chat and history after a process restart (network snapshots reported separately)
         shell: bash
         run: |
           set -euo pipefail
@@ -106,11 +106,24 @@ jobs:
           adb shell svc wifi disable
           adb shell svc data disable
           I=org.luna.rehearsal/org.luna.rehearsal.SearchRehearsal
+          ui_failed=0
           for mode in send reopen; do
             adb shell am force-stop org.luna.autonoma
-            timeout 65 adb shell am instrument -w -e mode "$mode" "$I" | tee "$RUNNER_TEMP/luna-search-${mode}"
-            grep -Fx "INSTRUMENTATION_RESULT: luna_search_${mode}=PASS" "$RUNNER_TEMP/luna-search-${mode}"
+            timeout 65 adb shell am instrument -w -e mode "$mode" "$I" | tee "$RUNNER_TEMP/luna-search-${mode}" || ui_failed=1
+            grep -Fx "INSTRUMENTATION_RESULT: luna_search_${mode}=PASS" "$RUNNER_TEMP/luna-search-${mode}" || ui_failed=1
           done
+          test "$ui_failed" = 0
+      - name: Summarize default network snapshots without inferring traffic
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo 'Network snapshots are diagnostic; not proof of isolation or traffic.'
+            for mode in send reopen; do
+              echo "Mode: $mode"
+              grep '^INSTRUMENTATION_RESULT: network_' "$RUNNER_TEMP/luna-search-${mode}" || true
+            done
+          } | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Stop isolated emulator
         if: always()
         run: adb emu kill || true
