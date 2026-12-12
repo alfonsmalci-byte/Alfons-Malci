@@ -1129,7 +1129,17 @@ class TelegramBot:
         return datos
 
     def get_me(self) -> dict:
-        return self.llamar("getMe").get("result", {})
+        identidad = self.llamar("getMe").get("result")
+        if (
+            not isinstance(identidad, dict)
+            or identidad.get("is_bot") is not True
+            or type(identidad.get("id")) is not int
+            or identidad["id"] <= 0
+            or not isinstance(identidad.get("username"), str)
+            or not identidad["username"].strip()
+        ):
+            raise LunaError("Telegram no devolvió una identidad de bot verificable")
+        return identidad
 
     def verificar_sin_webhook(self) -> None:
         resultado = self.llamar("getWebhookInfo").get("result")
@@ -2045,7 +2055,7 @@ def ejecutar(check_only: bool = False, check_real: bool = False, check_telegram:
     token = entorno.get("TELEGRAM_TOKEN", "").strip()
     telegram = TelegramBot(token)
     info = telegram.get_me()
-    usuario = info.get("username", "bot")
+    usuario = info["username"]
     print(f"✅ Telegram autenticado: @{usuario}")
     if check_telegram:
         telegram.verificar_sin_webhook()

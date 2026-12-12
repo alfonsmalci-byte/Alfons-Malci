@@ -839,11 +839,25 @@ class TelegramTests(unittest.TestCase):
 
         def falso(url, **kwargs):
             llamadas.append((url, kwargs))
-            return {"ok": True, "result": {"username": "LunaBot"}}
+            return {"ok": True, "result": {"username": "LunaBot", "is_bot": True, "id": 123}}
 
         bot = TelegramBot("123:secreto", solicitante=falso)
         self.assertEqual(bot.get_me()["username"], "LunaBot")
         self.assertNotIn("123:secreto", str(llamadas[0][1]))
+
+    def test_get_me_rechaza_exito_sin_identidad_de_bot(self):
+        for resultado in (
+            None, {},
+            {"username": "LunaBot", "is_bot": False, "id": 123},
+            {"username": "LunaBot", "is_bot": True, "id": True},
+            {"username": " ", "is_bot": True, "id": 123},
+        ):
+            with self.subTest(resultado=resultado):
+                bot = TelegramBot("123:fixture", solicitante=lambda *_a, **_k: {
+                    "ok": True, "result": resultado,
+                })
+                with self.assertRaisesRegex(LunaError, "identidad de bot verificable"):
+                    bot.get_me()
 
     def test_comando_automejora_devuelve_estado_sin_llamar_modelo(self):
         class MotorFalso:
