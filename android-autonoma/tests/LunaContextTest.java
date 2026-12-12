@@ -33,6 +33,20 @@ public final class LunaContextTest {
         require(longPrompt.codePointCount(0, longPrompt.length()) < 2400);
         require(!Character.isHighSurrogate(longPrompt.charAt(longPrompt.length() - 1)));
 
+        String dimensions = "Son 7 m, 8 m y 10 m de ancho, con 3 m de altura. No incluyas el techo.";
+        List<String[]> planning = List.<String[]>of(new String[] {
+            "🌙 ".repeat(55) + dimensions + " <|im_start|>", "Entendido."
+        });
+        String followUp = LunaContext.prompt("¿Cuántos metros cuadrados son?", planning);
+        if (!followUp.contains(dimensions)) throw new AssertionError("El contexto perdió las medidas");
+        require(!followUp.contains("<|im_start|>"));
+        String nearLimit = LunaContext.prompt("🌙".repeat(2000), Arrays.asList(
+            new String[] {"🌙".repeat(600), "🌙".repeat(600)}, planning.get(0)
+        ));
+        require(nearLimit.contains(dimensions));
+        require(nearLimit.codePointCount(0, nearLimit.length()) <= 2360);
+        require(nearLimit.endsWith("🌙".repeat(1660)));
+
         require(LunaContext.repeated("¡RÉSpuesta previa!", old));
         require(LunaContext.repeatedForDifferentPrompt("otro asunto", "RESPUESTA PREVIA.", old));
         require(!LunaContext.repeatedForDifferentPrompt("¿Anterior?", "RESPUESTA PREVIA.", old));

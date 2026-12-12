@@ -163,11 +163,16 @@ public final class LunaContext {
                     && i >= recent.size() - 8; i--) {
                 String[] pair = recent.get(i);
                 if (pair == null || pair.length < 2) continue;
-                String question = clean(pair[0], 95, false);
-                String answer = clean(pair[1], 125, false);
+                int budget = remaining - count("Usuario: «»\nLuna: «»\n");
+                if (budget < 32) break;
+                // Keep more of the newest request: a short follow-up can depend on
+                // details that were never repeated in the assistant's answer.
+                int questionLimit = history.isEmpty() ? 400 : 95;
+                String question = clean(pair[0], Math.min(questionLimit, budget - Math.min(125, budget / 3)), false);
+                String answer = clean(pair[1], Math.min(125, budget - count(question)), false);
                 if (question.isEmpty() || answer.isEmpty()) continue;
+                question = clean(pair[0], Math.min(questionLimit, budget - count(answer)), false);
                 String entry = "Usuario: «" + question + "»\nLuna: «" + answer + "»\n";
-                if (count(entry) > remaining) break;
                 remaining -= count(entry);
                 history.add(entry);
             }
