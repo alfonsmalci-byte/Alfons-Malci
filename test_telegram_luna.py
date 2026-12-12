@@ -859,6 +859,15 @@ class TelegramTests(unittest.TestCase):
                 with self.assertRaisesRegex(LunaError, "identidad de bot verificable"):
                     bot.get_me()
 
+    def test_sondeo_rechaza_respuestas_incompletas_sin_confundirlas_con_cola_vacia(self):
+        for respuesta in ([], {"ok": "true"}, {"ok": True}, {"ok": True, "result": [None]}):
+            with self.subTest(respuesta=respuesta):
+                bot = TelegramBot("123:fixture", solicitante=lambda *_a, **_k: respuesta)
+                with self.assertRaisesRegex(LunaError, "verificable"):
+                    bot.actualizaciones(42)
+        bot = TelegramBot("123:fixture", solicitante=lambda *_a, **_k: {"ok": True, "result": []})
+        self.assertEqual(bot.actualizaciones(42), [])
+
     def test_comando_automejora_devuelve_estado_sin_llamar_modelo(self):
         class MotorFalso:
             def responder(self, _mensajes):

@@ -1124,7 +1124,9 @@ class TelegramBot:
             cuerpo=cuerpo or {},
             timeout=timeout,
         )
-        if not datos.get("ok"):
+        if not isinstance(datos, dict) or type(datos.get("ok")) is not bool:
+            raise LunaError("Telegram no devolvió una respuesta verificable")
+        if not datos["ok"]:
             raise LunaError(f"Telegram rechazó {metodo}: {_detalle_seguro(str(datos.get('description', 'error')))}")
         return datos
 
@@ -1155,7 +1157,10 @@ class TelegramBot:
         cuerpo: dict = {"timeout": 45, "allowed_updates": ["message"]}
         if offset is not None:
             cuerpo["offset"] = offset
-        return self.llamar("getUpdates", cuerpo, timeout=55).get("result", [])
+        resultado = self.llamar("getUpdates", cuerpo, timeout=55).get("result")
+        if not isinstance(resultado, list) or any(not isinstance(item, dict) for item in resultado):
+            raise LunaError("Telegram no devolvió un lote de actualizaciones verificable")
+        return resultado
 
     def escribiendo(self, chat_id: int) -> None:
         try:
