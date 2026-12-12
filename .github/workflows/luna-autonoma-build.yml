@@ -6,6 +6,49 @@ on:
 permissions:
   contents: read
 jobs:
+  host-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Probar herramientas locales de fecha, hora y cálculo
+        run: |
+          classes=$(mktemp -d)
+          javac -encoding UTF-8 -d "$classes" android-autonoma/app/src/main/java/org/luna/autonoma/{LocalTools,LunaContext,LunaBrain,LunaVoicePack,LunaPlayback,LunaOfferReview}.java android-autonoma/tests/{LocalToolsTest,LunaContextTest,LunaBrainTest,LunaVoicePackTest,LunaPlaybackTest,LunaOfferReviewTest}.java
+          java -cp "$classes" org.luna.autonoma.LocalToolsTest
+          java -cp "$classes" org.luna.autonoma.LunaContextTest
+          java -cp "$classes" org.luna.autonoma.LunaBrainTest
+          java -cp "$classes" org.luna.autonoma.LunaVoicePackTest
+          java -cp "$classes" org.luna.autonoma.LunaPlaybackTest
+          java -cp "$classes" org.luna.autonoma.LunaOfferReviewTest
+      - uses: actions/cache@v4
+        with:
+          path: .ci-cache/json-20250517.jar
+          key: luna-autonoma-host-json-20250517-sha256-3ea61b2a06e31edf1c91134fe9106b0ebb16628be169f3db75bc7a2b06b45796
+      - name: Probar privacidad y límites de búsqueda sin clave
+        run: |
+          set -euo pipefail
+          classes=$(mktemp -d)
+          mkdir -p .ci-cache
+          jar=.ci-cache/json-20250517.jar
+          digest=3ea61b2a06e31edf1c91134fe9106b0ebb16628be169f3db75bc7a2b06b45796
+          verify() { printf '%s  %s\n' "$digest" "$1" | sha256sum -c -; }
+          if ! test -s "$jar" || ! verify "$jar"; then
+            version=org/json/json/20250517/json-20250517.jar
+            for host in https://repo.maven.apache.org/maven2 https://maven-central.storage-download.googleapis.com/maven2; do
+              if curl -q --proto '=https' -fS --retry 2 --retry-max-time 30 --max-time 20 -o "$classes/json.jar" "$host/$version" && verify "$classes/json.jar"; then
+                mv "$classes/json.jar" "$jar"
+                break
+              fi
+            done
+          fi
+          verify "$jar"
+          javac -encoding UTF-8 -cp "$jar" -d "$classes" android-autonoma/app/src/main/java/org/luna/autonoma/TavilySearch.java android-autonoma/tests/TavilySearchTest.java
+          java -cp "$classes:$jar" org.luna.autonoma.TavilySearchTest
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 18
@@ -19,24 +62,6 @@ jobs:
         with:
           gradle-version: '8.13'
           cache-read-only: false
-      - name: Probar herramientas locales de fecha, hora y cálculo
-        run: |
-          classes=$(mktemp -d)
-          javac -encoding UTF-8 -d "$classes" android-autonoma/app/src/main/java/org/luna/autonoma/{LocalTools,LunaContext,LunaBrain,LunaVoicePack,LunaPlayback,LunaOfferReview}.java android-autonoma/tests/{LocalToolsTest,LunaContextTest,LunaBrainTest,LunaVoicePackTest,LunaPlaybackTest,LunaOfferReviewTest}.java
-          java -cp "$classes" org.luna.autonoma.LocalToolsTest
-          java -cp "$classes" org.luna.autonoma.LunaContextTest
-          java -cp "$classes" org.luna.autonoma.LunaBrainTest
-          java -cp "$classes" org.luna.autonoma.LunaVoicePackTest
-          java -cp "$classes" org.luna.autonoma.LunaPlaybackTest
-          java -cp "$classes" org.luna.autonoma.LunaOfferReviewTest
-      - name: Probar privacidad y límites de búsqueda sin clave
-        run: |
-          set -euo pipefail
-          classes=$(mktemp -d)
-          curl -q --proto '=https' -fsS --max-time 25 -o "$classes/json.jar" https://repo.maven.apache.org/maven2/org/json/json/20250517/json-20250517.jar
-          printf '%s  %s\n' 3ea61b2a06e31edf1c91134fe9106b0ebb16628be169f3db75bc7a2b06b45796 "$classes/json.jar" | sha256sum -c
-          javac -encoding UTF-8 -cp "$classes/json.jar" -d "$classes" android-autonoma/app/src/main/java/org/luna/autonoma/TavilySearch.java android-autonoma/tests/TavilySearchTest.java
-          java -cp "$classes:$classes/json.jar" org.luna.autonoma.TavilySearchTest
       - name: Compilar y comprobar Android
         run: gradle -p android-autonoma :app:assembleRelease :app:lintRelease
       - name: Verificar paquete independiente, permisos y alineación
