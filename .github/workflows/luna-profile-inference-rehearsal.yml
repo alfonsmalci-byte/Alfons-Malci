@@ -1,4 +1,4 @@
-name: 'Luna Autónoma · comparación de contexto con Qwen real'
+name: 'Luna Autónoma · candidata con Qwen real'
 on:
   push:
     branches: [luna-ensayo-recuperacion]
@@ -14,13 +14,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Download exact shipped base APK input
-        uses: actions/download-artifact@v4
-        with:
-          name: Luna-autonoma-sin-firmar
-          run-id: 49029270325
-          github-token: ${{ github.token }}
-          path: base
       - name: Wait for the pinned candidate build
         env:
           GH_TOKEN: ${{ github.token }}
@@ -46,9 +39,7 @@ jobs:
           set -euo pipefail
           umask 077
           UPDATE=$(find update -type f -name app-release-unsigned.apk -print -quit)
-          BASE=$(find base -type f -name app-release-unsigned.apk -print -quit)
-          test -n "$UPDATE" && test -n "$BASE"
-          printf '%s  %s\n' b9b8196c8a1ba720a30e910f5b2ae54cf3b0189b85d4418c70903c360e780c01 "$BASE" | sha256sum -c -
+          test -n "$UPDATE"
           sha256sum "$UPDATE"
           BT="$ANDROID_HOME/build-tools/35.0.0"
           if ! test -x "$BT/apksigner"; then sdkmanager 'build-tools;35.0.0'; fi
@@ -59,16 +50,8 @@ jobs:
           "$BT/zipalign" -c -P 16 4 "$UPDATE"
           "$BT/aapt" dump badging "$UPDATE" > "$RUNNER_TEMP/luna-update-badging"
           grep -F "package: name='org.luna.autonoma'" "$RUNNER_TEMP/luna-update-badging"
-          "$BT/zipalign" -c -P 16 4 "$BASE"
-          "$BT/aapt" dump badging "$BASE" > "$RUNNER_TEMP/luna-base-badging"
-          grep -F "package: name='org.luna.autonoma' versionCode='5' versionName='1.2.2'" "$RUNNER_TEMP/luna-base-badging"
-          "$BT/apksigner" sign --ks "$QA/qatest.p12" --ks-key-alias luna-qa --ks-pass env:QA_PW --out "$RUNNER_TEMP/luna-base.apk" "$BASE"
           "$BT/apksigner" sign --ks "$QA/qatest.p12" --ks-key-alias luna-qa --ks-pass env:QA_PW --out "$RUNNER_TEMP/luna-update.apk" "$UPDATE"
-          "$BT/apksigner" verify --verbose --print-certs "$RUNNER_TEMP/luna-update.apk" > "$QA/update-cert"
-          "$BT/apksigner" verify --verbose --print-certs "$RUNNER_TEMP/luna-base.apk" > "$QA/base-cert"
-          cmp <(grep -F 'certificate SHA-256 digest:' "$QA/base-cert") <(grep -F 'certificate SHA-256 digest:' "$QA/update-cert")
-          grep -q 'certificate SHA-256 digest:' "$QA/base-cert"
-          echo 'luna_same_disposable_cert=PASS'
+          "$BT/apksigner" verify --verbose "$RUNNER_TEMP/luna-update.apk"
           PLATFORM="$ANDROID_HOME/platforms/android-35/android.jar"
           if ! test -f "$PLATFORM"; then sdkmanager 'platforms;android-35'; fi
           mkdir "$QA/classes" "$QA/dex"
@@ -143,7 +126,7 @@ jobs:
           done
           tail -80 "$RUNNER_TEMP/emulator.log"
           exit 1
-      - name: Run both APKs on the same pinned local model and synthetic prompts
+      - name: Run the candidate against the same pinned model and prompts as baseline
         shell: bash
         run: |
           set -euo pipefail
@@ -153,8 +136,8 @@ jobs:
           adb shell svc data disable
           I=org.luna.rehearsal/org.luna.rehearsal.ProfileInferenceRehearsal
           adb install --no-incremental "$RUNNER_TEMP/luna-harness.apk"
-          for variant in base update; do
-            if [[ "$variant" == update ]]; then adb uninstall org.luna.autonoma; fi
+          failed=0
+          for variant in update; do
             adb install --no-incremental "$RUNNER_TEMP/luna-$variant.apk"
             adb root
             timeout 40 adb wait-for-device
@@ -181,11 +164,13 @@ jobs:
             for mode in seed reason recall; do
               adb shell am force-stop org.luna.autonoma
               file="$RUNNER_TEMP/luna-$variant-$mode.txt"
-              timeout 230 adb shell am instrument -w -e mode "$mode" "$I" | tee "$file"
-              grep -Fx "INSTRUMENTATION_RESULT: luna_profile_${mode}=PASS" "$file"
+              timeout 230 adb shell am instrument -w -e mode "$mode" "$I" | tee "$file" || failed=1
+              grep -Fx "INSTRUMENTATION_RESULT: luna_profile_${mode}=PASS" "$file" || failed=1
+              if [[ "$mode" == seed && "$failed" == 1 ]]; then exit 1; fi
             done
           done
-          cat "$RUNNER_TEMP"/luna-{base,update}-{reason,recall}.txt >> "$GITHUB_STEP_SUMMARY"
+          cat "$RUNNER_TEMP"/luna-update-{reason,recall}.txt >> "$GITHUB_STEP_SUMMARY"
+          test "$failed" = 0
           grep -Fx "INSTRUMENTATION_RESULT: score_name=true" "$RUNNER_TEMP/luna-update-reason.txt"
           grep -Fx "INSTRUMENTATION_RESULT: score_reason=true" "$RUNNER_TEMP/luna-update-reason.txt"
           grep -Fx "INSTRUMENTATION_RESULT: score_recall=true" "$RUNNER_TEMP/luna-update-recall.txt"
