@@ -126,12 +126,31 @@ class ConfiguracionTests(unittest.TestCase):
 
                 bot = TelegramBot("123:fixture", solicitante=solicitar)
                 if error is None:
-                    bot.verificar_sin_webhook()
+                    bot.preparar_long_polling()
                 else:
                     with self.assertRaisesRegex(LunaError, error) as fallo:
-                        bot.verificar_sin_webhook()
+                        bot.preparar_long_polling()
                     self.assertNotIn("example.org", str(fallo.exception))
                 self.assertEqual(metodos, ["getWebhookInfo"])
+
+    def test_arranque_libera_bloqueo_si_telegram_usa_webhook(self):
+        with (
+            patch("telegram_luna.cargar_env", return_value={"TELEGRAM_TOKEN": "fixture"}),
+            patch("telegram_luna.TelegramBot") as crear_bot,
+            patch("telegram_luna.MotorIA", return_value=SimpleNamespace(configurados=["fixture"])),
+            patch("telegram_luna.Aplicacion"),
+            patch("telegram_luna.cargar_offset", return_value=42),
+            patch("telegram_luna.adquirir_bloqueo") as adquirir,
+            patch("telegram_luna.Vigilante") as vigilante,
+            redirect_stdout(io.StringIO()),
+        ):
+            bot = crear_bot.return_value
+            bot.preparar_long_polling.side_effect = LunaError("webhook activo")
+            with self.assertRaisesRegex(LunaError, "webhook activo"):
+                telegram_luna.ejecutar()
+            adquirir.return_value.close.assert_called_once_with()
+            bot.actualizaciones.assert_not_called()
+            vigilante.assert_not_called()
 
     def test_carga_env_con_comillas_y_export(self):
         with tempfile.TemporaryDirectory() as temporal:

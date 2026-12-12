@@ -1139,7 +1139,7 @@ class TelegramBot:
             raise LunaError("Telegram tiene un webhook activo. El traspaso por sondeo requiere revisarlo.")
 
     def preparar_long_polling(self) -> None:
-        self.llamar("deleteWebhook", {"drop_pending_updates": False})
+        self.verificar_sin_webhook()
 
     def actualizaciones(self, offset: int | None) -> list[dict]:
         cuerpo: dict = {"timeout": 45, "allowed_updates": ["message"]}
@@ -2101,6 +2101,7 @@ def ejecutar(check_only: bool = False, check_real: bool = False, check_telegram:
     try:
         aplicacion = Aplicacion(telegram, motor)
         offset = cargar_offset()
+        telegram.preparar_long_polling()
     except BaseException:
         bloqueo.close()
         raise
@@ -2123,7 +2124,6 @@ def ejecutar(check_only: bool = False, check_real: bool = False, check_telegram:
         finally:
             turno.release()
 
-    telegram.preparar_long_polling()
     try:
         intervalo = int(entorno.get("LUNA_HEALTH_INTERVAL", "600"))
     except ValueError:
