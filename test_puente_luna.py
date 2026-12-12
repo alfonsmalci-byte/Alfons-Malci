@@ -356,8 +356,8 @@ class PuenteTests(unittest.TestCase):
                     "LOCK_FILE": bloqueo,
                     "cargar_env": lambda: entorno,
                     "TelegramBot": lambda _: TelegramPrueba(),
-                    "MotorIA": lambda _: SimpleNamespace(
-                        configurados=["fixture"], entorno={},
+                    "MotorIA": lambda config: SimpleNamespace(
+                        configurados=["fixture"] if config.get("OPENROUTER_API_KEY") else [], entorno={},
                         responder=lambda _: ("Respuesta Telegram", "fixture", "fixture")),
                     "MemoriaChat": partial(MemoriaChat, memoria),
                     "Propietario": partial(Propietario, owner),

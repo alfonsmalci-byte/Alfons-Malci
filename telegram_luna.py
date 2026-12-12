@@ -2040,10 +2040,17 @@ def ejecutar(check_only: bool = False, check_real: bool = False, check_telegram:
     info = telegram.get_me()
     usuario = info.get("username", "bot")
     motor = MotorIA(entorno)
+    clave_puente = entorno.get("LUNA_ANDROID_TOKEN", "").strip()
+    android_local = entorno.get("LUNA_ANDROID_LOCAL_ONLY", "").strip() == "1"
+    arranque_local = (
+        not (check_only or check_real or check_telegram)
+        and android_local
+        and re.fullmatch(r"[A-Za-z0-9_-]{32,128}", clave_puente)
+    )
 
     print(f"✅ Telegram autenticado: @{usuario}")
     print("✅ Proveedores configurados: " + (", ".join(motor.configurados) or "ninguno"))
-    if not motor.configurados:
+    if not motor.configurados and not arranque_local:
         raise LunaError("No hay ninguna clave de IA configurada")
     if check_telegram:
         return 0
@@ -2092,7 +2099,6 @@ def ejecutar(check_only: bool = False, check_real: bool = False, check_telegram:
 
     clave_openrouter = entorno.get("OPENROUTER_API_KEY", "").strip()
     android_gratis = entorno.get("LUNA_ANDROID_OPENROUTER_FREE", "").strip() == "1" and bool(clave_openrouter)
-    android_local = entorno.get("LUNA_ANDROID_LOCAL_ONLY", "").strip() == "1"
     android_historial = entorno.get("LUNA_ANDROID_SHARE_HISTORY", "").strip() == "1"
 
     def responder_android(texto):
@@ -2126,7 +2132,6 @@ def ejecutar(check_only: bool = False, check_real: bool = False, check_telegram:
     fallo_telegram_desde: float | None = None
     puente = None
     try:
-        clave_puente = entorno.get("LUNA_ANDROID_TOKEN", "").strip()
         if clave_puente:
             from puente_luna import iniciar_puente
 
