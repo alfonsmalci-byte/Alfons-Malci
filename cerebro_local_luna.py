@@ -5,21 +5,27 @@ from datetime import datetime
 from fractions import Fraction
 from operator import add, mul, sub
 
+NUMERO = r"[+-]?[0-9]{1,9}(?:[.,][0-9]{1,6})?"
 EXPRESION = re.compile(
     r"\s*[¿?]?\s*(?:cu[aá]nto\s+es|calcula)\s+"
-    r"([+-]?[0-9]{1,9})\s*([+\-*×/÷]|%\s+de\s+)\s*([+-]?[0-9]{1,9})\s*[?]?\s*",
+    rf"({NUMERO})\s*([+\-*×/÷]|%\s+de\s+)\s*({NUMERO})\s*[?]?\s*",
     re.IGNORECASE,
 )
 SEGUIMIENTO = re.compile(
-    r"\s*[¿?]?\s*al\s+resultado\s+(s[uú]male|r[eé]stale)\s+([+-]?[0-9]{1,9})\s*[?.]?\s*",
+    rf"\s*[¿?]?\s*al\s+resultado\s+(s[uú]male|r[eé]stale)\s+({NUMERO})\s*[?.]?\s*",
     re.IGNORECASE,
 )
 OPERACIONES = {"+": add, "-": sub, "*": mul, "×": mul}
 
 
+def _numero_exacto(texto):
+    normalizado = texto.replace(",", ".")
+    return Fraction(normalizado) if "." in normalizado else int(normalizado)
+
+
 def _resultado(expresion):
     izquierda, simbolo, derecha = expresion.groups()
-    a, b = int(izquierda), int(derecha)
+    a, b = _numero_exacto(izquierda), _numero_exacto(derecha)
     if simbolo.startswith("%"):
         return Fraction(a * b, 100)
     if simbolo in OPERACIONES:
@@ -54,7 +60,7 @@ def calcular_seguimiento(texto, obtener_historial):
                 if anterior is not None:
                     verbo, numero = seguimiento.groups()
                     operacion = add if verbo.lower().startswith("s") else sub
-                    return f"El resultado exacto es {operacion(anterior, int(numero))}."
+                    return f"El resultado exacto es {operacion(anterior, _numero_exacto(numero))}."
     return "Indícame el cálculo original. No encuentro un resultado local inmediatamente anterior."
 
 

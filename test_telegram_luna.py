@@ -674,6 +674,9 @@ class TelegramTests(unittest.TestCase):
                 ("calcula 3 - -4", "El resultado es 7."),
                 ("calcula +12 + 34", "El resultado es 46."),
                 ("¿Cuánto es 15 % de 25?", "El resultado exacto es 15/4."),
+                ("calcula 0,1 + 0.2", "El resultado exacto es 3/10."),
+                ("calcula 2,5 % de 15,5", "El resultado exacto es 31/80."),
+                ("calcula 1,5 / 0,5", "El resultado exacto es 3."),
             ):
                 with self.subTest(pregunta=pregunta):
                     app.manejar({"chat": {"id": 1, "type": "private"}, "text": pregunta})
@@ -700,13 +703,16 @@ class TelegramTests(unittest.TestCase):
                 app.manejar({"chat": {"id": 1, "type": "private"}, "text": "calcula 15% de 25"})
                 app.manejar({"chat": {"id": 1, "type": "private"}, "text": "al resultado súmale 1"})
                 self.assertEqual(app.telegram.enviados[-1], (1, "El resultado exacto es 19/4."))
+                app.manejar({"chat": {"id": 1, "type": "private"}, "text": "calcula 0,1 + 0,2"})
+                app.manejar({"chat": {"id": 1, "type": "private"}, "text": "al resultado réstale 0,05"})
+                self.assertEqual(app.telegram.enviados[-1], (1, "El resultado exacto es 1/4."))
 
     def test_calculo_local_no_interpreta_fragmentos_ni_entrada_no_admitida(self):
         from cerebro_local_luna import responder_local
 
         for pregunta in (
             "Busca vuelos del 8/12", "8/12", "calcula 1000000000 + 2", "calcula 2+2+1",
-            "calcula 2 ** 8", "calcula 3.14 * 2", "calcula 5/2; otra cosa", "calcula llama(2+2)",
+            "calcula 2 ** 8", "calcula 3.1415927 * 2", "calcula 5/2; otra cosa", "calcula llama(2+2)",
             "calcula 15 % de 25 y descuenta el IVA", "calcula 15 % 25",
         ):
             with self.subTest(pregunta=pregunta):

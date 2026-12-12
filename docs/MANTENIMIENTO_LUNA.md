@@ -204,3 +204,5 @@ La comprobación autenticada de solo lectura de Termux indica `solo_local: true`
 El cliente Android muestra «Puente conectado en modo local» cuando el modo sin proveedor está activo. La comprobación acepta el contrato anterior del puente y rechaza un indicador local incompatible con el estado del chat. Las pruebas JVM cubren los tres casos. Pendiente comprobar el mensaje desde el teléfono.
 
 El puente rechaza cuerpos de conversación con claves JSON duplicadas antes de ejecutar el turno. La prueba por HTTP de loopback envía dos campos `message` y verifica que el motor simulado no recibe ninguno. Un mensaje UTF-8 normal con emoji sigue llegando intacto. Pasaron 183 pruebas locales.
+
+Los cálculos locales de Telegram y del puente aceptan decimales con coma o punto, con hasta seis cifras decimales y sin separadores de miles. Usan fracciones exactas para operaciones, porcentajes y repreguntas. Las pruebas verifican 0,1 + 0,2 = 3/10 y la continuación hasta 1/4 al restar 0,05. Se conservan los resultados históricos de los cálculos enteros. Pasaron 183 pruebas locales sin llamar a proveedores.
