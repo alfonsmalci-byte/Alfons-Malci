@@ -2039,21 +2039,21 @@ def ejecutar(check_only: bool = False, check_real: bool = False, check_telegram:
     telegram = TelegramBot(token)
     info = telegram.get_me()
     usuario = info.get("username", "bot")
+    print(f"✅ Telegram autenticado: @{usuario}")
+    if check_telegram:
+        return 0
     motor = MotorIA(entorno)
     clave_puente = entorno.get("LUNA_ANDROID_TOKEN", "").strip()
     android_local = entorno.get("LUNA_ANDROID_LOCAL_ONLY", "").strip() == "1"
     arranque_local = (
-        not (check_only or check_real or check_telegram)
+        not (check_only or check_real)
         and android_local
         and re.fullmatch(r"[A-Za-z0-9_-]{32,128}", clave_puente)
     )
 
-    print(f"✅ Telegram autenticado: @{usuario}")
     print("✅ Proveedores configurados: " + (", ".join(motor.configurados) or "ninguno"))
     if not motor.configurados and not arranque_local:
         raise LunaError("No hay ninguna clave de IA configurada")
-    if check_telegram:
-        return 0
     if check_only or check_real:
         estados = comprobar_nueve_conexiones(
             entorno,

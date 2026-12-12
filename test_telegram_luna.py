@@ -92,6 +92,24 @@ def _aplicacion_falsa(motor):
 
 
 class ConfiguracionTests(unittest.TestCase):
+    def test_check_telegram_autentica_sin_modelo_ni_sondeo(self):
+        with (
+            patch("telegram_luna.cargar_env", return_value={"TELEGRAM_TOKEN": "fixture"}),
+            patch("telegram_luna.TelegramBot") as crear_bot,
+            patch("telegram_luna.MotorIA") as crear_motor,
+            patch("telegram_luna.adquirir_bloqueo") as adquirir_bloqueo,
+            redirect_stdout(io.StringIO()) as salida,
+        ):
+            bot = crear_bot.return_value
+            bot.get_me.return_value = {"username": "fixture_bot"}
+            self.assertEqual(telegram_luna.ejecutar(check_telegram=True), 0)
+            bot.get_me.assert_called_once_with()
+            bot.preparar_long_polling.assert_not_called()
+            bot.actualizaciones.assert_not_called()
+            crear_motor.assert_not_called()
+            adquirir_bloqueo.assert_not_called()
+            self.assertIn("@fixture_bot", salida.getvalue())
+
     def test_carga_env_con_comillas_y_export(self):
         with tempfile.TemporaryDirectory() as temporal:
             ruta = Path(temporal) / ".env"
