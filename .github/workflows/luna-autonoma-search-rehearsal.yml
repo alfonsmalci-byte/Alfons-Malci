@@ -18,7 +18,7 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: Luna-autonoma-sin-firmar
-          run-id: 48978895845
+          run-id: 49012826155
           github-token: ${{ github.token }}
           path: update
       - name: Select the installed Android SDK tools
@@ -36,7 +36,7 @@ jobs:
           umask 077
           UPDATE=$(find update -type f -name app-release-unsigned.apk -print -quit)
           test -n "$UPDATE"
-          printf '%s  %s\n' a37c8c71c222f38a67fd80d35a61c5face24be9d3bdc88cc4972246b7e1ef2c6 "$UPDATE" | sha256sum -c -
+          printf '%s  %s\n' 8ab822ede0567d9921ac84c06672376ea13799dce5caac4469dd40d89c1e1a74 "$UPDATE" | sha256sum -c -
           BT="$ANDROID_HOME/build-tools/35.0.0"
           if ! test -x "$BT/apksigner"; then sdkmanager 'build-tools;35.0.0'; fi
           QA=$(mktemp -d)
@@ -109,7 +109,7 @@ jobs:
           ui_failed=0
           for mode in send reopen; do
             adb shell am force-stop org.luna.autonoma
-            timeout 65 adb shell am instrument -w -e mode "$mode" "$I" | tee "$RUNNER_TEMP/luna-search-${mode}" || ui_failed=1
+            timeout 65 adb shell am instrument -w -e suite natural -e mode "$mode" "$I" | tee "$RUNNER_TEMP/luna-search-${mode}" || ui_failed=1
             grep -Fx "INSTRUMENTATION_RESULT: luna_search_${mode}=PASS" "$RUNNER_TEMP/luna-search-${mode}" || ui_failed=1
           done
           test "$ui_failed" = 0
