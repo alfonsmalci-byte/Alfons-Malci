@@ -1,0 +1,80 @@
+name: Luna Autónoma · comparación local de albanés
+on:
+  push:
+    branches: [luna-ensayo-recuperacion]
+    paths: ['.github/workflows/luna-autonoma-albanian-rehearsal.yml']
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Fetch and verify the same runtime and two public models
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          wheel=litert_lm_api-0.19.0-py3-none-manylinux_2_27_x86_64.whl
+          curl -q --proto '=https' -fLsS --max-time 120 --max-filesize 150000000 "https://files.pythonhosted.org/packages/73/07/f2817c145fd04983607d830259e620700638a426ed7b9dda50722a737c90/$wheel" -o "$wheel"
+          printf '%s  %s\n' c5a8a9538acffbd01530eab812424c0e96a2c193b4b16b8f8df630a8d346be76 "$wheel" | sha256sum -c -
+          python -m venv luna-ab
+          luna-ab/bin/python -m pip install --no-deps --no-index "$wheel"
+          get() {
+            local repo="$1" rev="$2" file="$3" local_name="$4" bytes="$5" hash="$6"
+            curl -q --proto '=https' -fLsS --connect-timeout 12 --max-time 150 --max-filesize "$bytes" "https://huggingface.co/$repo/resolve/$rev/$file" -o "$local_name"
+            test "$(wc -c <"$local_name")" = "$bytes"
+            printf '%s  %s\n' "$hash" "$local_name" | sha256sum -c -
+          }
+          get litert-community/Qwen2-0.5B-Instruct 6412f2b6afabca3cc299dcac80740dc856ef298d Qwen2_0.5B_Instruct.litertlm qwen2.litertlm 647377840 0f01cc004b8eb62b92ba6be85ed05a248ba0d2f78af94c4949b313eccfb4c157 & p=$!
+          get litert-community/Qwen3-0.6B e6bb3e4a1eb3f663153f0c1c12b735d64be657a7 Qwen3-0.6B_dynamic_wi4b32_afp32.litertlm qwen3.litertlm 344671744 03e7da1eb1108b50dffaa9bb52cc7bcbad2eb0c66ca990267f480c1e545d2856 & q=$!
+          wait "$p"
+          wait "$q"
+      - name: Run the same translation fixtures with no history or external backend
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          export PYTHONUTF8=1
+          ulimit -c 0
+          cat > compare.py <<'PY'
+          import json, resource, sys, time, unicodedata
+          from pathlib import Path
+          import litert_lm as l
+          
+          cases = [
+              ("SQ_HELLO", "¿Cómo se dice hola en albanés? Responde solo con la traducción."),
+              ("SQ_TO_ES", "Traduce la palabra pershendetje del albanés al español. Responde solo con la traducción."),
+              ("SQ_DOOR", "Traduce al albanés: La puerta verde está cerrada. Responde solo con la traducción."),
+              ("SQ_NO", "Traduce al albanés: No tengo una llave. Responde solo con la traducción."),
+              ("IT_BASELINE", "Traduce al italiano: La puerta verde está cerrada. Responde solo con la traducción."),
+              ("ES_BASELINE", "Traduce al español: Buongiorno. Responde solo con la traducción."),
+          ]
+          l.set_min_log_severity(l.LogSeverity.ERROR)
+          t0 = time.perf_counter()
+          p = Path(sys.argv[1]).absolute()
+          with l.Engine(str(p), backend=l.Backend.CPU(thread_count=2), max_num_tokens=1536, cache_dir=":nocache") as engine:
+              print(json.dumps({"model":p.name,"bytes":p.stat().st_size,"opening_s":round(time.perf_counter()-t0,3)}, ensure_ascii=False), flush=True)
+              for label, prompt in cases:
+                  t = time.perf_counter()
+                  with engine.create_conversation(thinking_config=l.ThinkingConfig(enable_thinking=False),
+                          sampler_config=l.SamplerConfig(top_k=1), automatic_tool_calling=False, max_output_tokens=48) as session:
+                      result = session.send_message(prompt)
+                      content = "".join(x["text"] for x in result["content"] if x.get("type") == "text")
+                  print(json.dumps({"case":label,"reply":unicodedata.normalize("NFC",content),"turn_s":round(time.perf_counter()-t,3)},ensure_ascii=False),flush=True)
+          print(json.dumps({"peak_rss_kib":resource.getrusage(resource.RUSAGE_SELF).ru_maxrss}),flush=True)
+          PY
+          overall=0
+          for model in qwen2 qwen3; do
+            printf 'LUNA_SQ_AB_MODEL=%s\n' "$model"
+            if timeout 100 luna-ab/bin/python compare.py "$model.litertlm" > "$model.jsonl" 2> "$model.err"; then
+              cat "$model.jsonl"
+            else
+              cat "$model.jsonl" "$model.err"
+              overall=1
+            fi
+          done
+          exit "$overall"
