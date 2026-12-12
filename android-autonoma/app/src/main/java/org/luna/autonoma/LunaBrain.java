@@ -25,7 +25,7 @@ final class LunaBrain {
             +"\\b|(?:dime textualmente|como se dice|c[oó]mo se dice)\\b)");
     private static final String WEB_SITE = "(?:youtube|youtu\\.be|google|internet|(?:la )?web)";
     private static final String LOOKUP_ACTION =
-        "(?:(?:me )?(?:puedes?|podrias)\\s+)?(?:buscar|busca(?:lo|la|me|nos|s)?|"
+        "(?:(?:me )?(?:puedes?|podrias)\\s+|me (?=buscas\\b))?(?:buscar|busca(?:lo|la|me|nos|s)?|"
         + "encuentra(?:me)?|encontrar|consulta(?:r)?)\\b";
     private static final String SHARE_LINK =
         "(?:dame|pasame|mandame|enviame|comparte(?:me)?)\\s+(?:(?:el|un)\\s+)?(?:link|enlace|url)\\b";
