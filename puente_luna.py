@@ -36,9 +36,11 @@ def responder_openrouter_gratis(clave, mensajes):
         datos = resultado.read(262_145)
         if len(datos) > 262_144:
             raise ValueError("Respuesta de modelo demasiado grande")
-        texto = json.loads(datos)["choices"][0]["message"]["content"]
+        respuesta = json.loads(datos.decode("utf-8"), object_pairs_hook=_objeto_sin_duplicados)
+        texto = respuesta["choices"][0]["message"]["content"]
         if not isinstance(texto, str) or not texto.strip():
             raise ValueError("Respuesta de modelo vacía")
+        texto.encode("utf-8")
         return texto.strip()
     finally:
         conexion.close()

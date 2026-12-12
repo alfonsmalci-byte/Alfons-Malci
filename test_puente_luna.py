@@ -220,14 +220,25 @@ class PuenteTests(unittest.TestCase):
                     self.assertNotIn("tools", args)
                     self.assertEqual(args["provider"], {"data_collection": "deny", "zdr": True})
                     self.assertFalse(any(x["content"] == "Turno anterior" for x in args["messages"]))
+                    for cuerpo in (
+                        b'{"choices":[{"message":{"content":"uno","content":"dos"}}]}',
+                        br'{"choices":[{"message":{"content":"\ud800"}}]}',
+                        '{"choices":[{"message":{"content":"hola"}}]}'.encode("utf-16"),
+                    ):
+                        with self.subTest(cuerpo=cuerpo):
+                            remoto.getresponse.return_value = SimpleNamespace(status=200, read=lambda _: cuerpo)
+                            status, data = pedir("POST", "/chat", "Hola hoy")
+                            self.assertEqual((status, data["code"]), (503, "reply_unavailable"))
+                            self.assertEqual(archivo.read_bytes(), antes)
+                    conexion.reset_mock()
                     remoto.getresponse.return_value = SimpleNamespace(
-                        status=200, read=lambda _: b'{"choices":[{"message":{"content":"Resultado de prueba"}}]}')
+                        status=200, read=lambda _: '{"choices":[{"message":{"content":"Resultado de prueba 🌙"}}]}'.encode())
                     self.assertEqual(pedir("POST", "/chat", "Hola hoy"),
-                                     (200, {"reply": "Resultado de prueba"}))
+                                     (200, {"reply": "Resultado de prueba 🌙"}))
                     self.assertEqual(MemoriaChat(archivo).obtener(42)[-2:],
                                      [{"role": "user", "content": "Hola hoy"},
-                                      {"role": "assistant", "content": "Resultado de prueba"}])
-                    self.assertEqual(conexion.call_count, 2)
+                                      {"role": "assistant", "content": "Resultado de prueba 🌙"}])
+                    conexion.assert_called_once()
                     app.memoria_chat.agregar(42, "calcula 18 / 12", "El resultado exacto es 3/2.")
                     app.memoria_chat.agregar(43, "calcula 9 + 3", "El resultado es 12.")
                     compartir_historial = True
