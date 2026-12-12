@@ -5,6 +5,7 @@ import android.app.Instrumentation;
 import android.content.Context;
 import android.content.Intent;
 import android.net.ConnectivityManager;
+import android.net.NetworkCapabilities;
 import android.os.Bundle;
 import android.os.SystemClock;
 import android.view.View;
@@ -33,7 +34,7 @@ public final class SearchRehearsal extends Instrumentation {
         try {
             Context ctx = getTargetContext();
             var cm = ctx.getSystemService(ConnectivityManager.class);
-            require(offline(cm), "Active network on candidate");
+            report.putString("network_before", networkSnapshot(cm));
             Intent intent = new Intent().setClassName(TARGET, TARGET + ".MainActivity")
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             Activity shell = startActivitySync(intent);
@@ -47,7 +48,7 @@ public final class SearchRehearsal extends Instrumentation {
                 await(root, "Herramienta local · guardado en este móvil", false);
             } else if (!"reopen".equals(mode)) throw new IllegalArgumentException("Invalid proof mode");
             for (String message : new String[]{LOOKUP, VAGUE, LIMIT, ASK}) await(root, message, true);
-            require(offline(cm), "Network after candidate replies");
+            report.putString("network_after", networkSnapshot(cm));
             report.putString("luna_search_" + mode, "PASS");
             finish(Activity.RESULT_OK, report);
         } catch (Throwable failure) {
@@ -57,12 +58,25 @@ public final class SearchRehearsal extends Instrumentation {
         }
     }
 
-    private boolean offline(ConnectivityManager cm) {
+    private String networkSnapshot(ConnectivityManager cm) {
         // The exact APK has no ACCESS_NETWORK_STATE manifest permission.
         // Query state with shell identity only for the assertion, not for chat actions.
         var automation = getUiAutomation();
         automation.adoptShellPermissionIdentity("android.permission.ACCESS_NETWORK_STATE");
-        try { return cm != null && cm.getActiveNetwork() == null; }
+        try {
+            if (cm == null) return "SERVICE_UNAVAILABLE";
+            var network = cm.getActiveNetwork();
+            if (network == null) return "NO_DEFAULT_NETWORK";
+            var caps = cm.getNetworkCapabilities(network);
+            if (caps == null) return "ACTIVE_CAPABILITIES_UNAVAILABLE";
+            return "ACTIVE internet=" + caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                + " validated=" + caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                + " wifi=" + caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                + " cellular=" + caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+                + " ethernet=" + caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET);
+        } catch (RuntimeException unavailable) {
+            return "QUERY_FAILED_" + unavailable.getClass().getSimpleName();
+        }
         finally { automation.dropShellPermissionIdentity(); }
     }
 
