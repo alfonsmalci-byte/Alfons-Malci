@@ -182,6 +182,18 @@ public final class LocalStore extends SQLiteOpenHelper {
         SQLiteDatabase db = getWritableDatabase();
         db.beginTransaction();
         try {
+            // Legacy backups have no clock or sequence shared with this database.
+            // Keep the existing timeline authoritative; insert unknown turns before it.
+            long archiveId = 0;
+            try (Cursor oldest = db.rawQuery("SELECT MIN(id) FROM turns", null)) {
+                if (oldest.moveToFirst() && !oldest.isNull(0)) {
+                    long floor = Math.min(0L, oldest.getLong(0));
+                    if (floor < Long.MIN_VALUE + recovered.size()) {
+                        throw new IOException("No hay espacio de orden para recuperar la copia");
+                    }
+                    archiveId = floor - recovered.size();
+                }
+            }
             for (Turn turn : recovered) {
                 try (Cursor current = db.query(TABLE, COLS, "uid=?", new String[]{turn.uid},
                         null, null, null, "1")) {
@@ -192,7 +204,9 @@ public final class LocalStore extends SQLiteOpenHelper {
                         continue;
                     }
                 }
-                db.insertOrThrow(TABLE, null, values(turn));
+                ContentValues entry = values(turn);
+                if (archiveId < 0) entry.put("id", archiveId++);
+                db.insertOrThrow(TABLE, null, entry);
             }
             db.setTransactionSuccessful();
         } finally {
