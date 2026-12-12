@@ -12,6 +12,12 @@ import android.os.Bundle;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.security.MessageDigest;
+import java.util.HexFormat;
+import java.util.Locale;
+import java.util.regex.Pattern;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
@@ -47,6 +53,9 @@ public final class RestoreRehearsal extends Instrumentation {
             } else if ("upgrade".equals(mode)) {
                 uiTurns(false);
                 report.putString("luna_upgrade", "PASS");
+            } else if ("model".equals(mode)) {
+                modelInApp();
+                report.putString("luna_model_after_upgrade", "PASS");
             } else {
                 exercise();
             }
@@ -128,6 +137,57 @@ public final class RestoreRehearsal extends Instrumentation {
             Thread.sleep(250);
         }
         throw new AssertionError("Expected persisted reply: " + prefix);
+    }
+
+    private void modelInApp() throws Exception {
+        Context ctx = getTargetContext();
+        long code = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0).getLongVersionCode();
+        require(code == 4, "Expected upgrade before generation");
+        File model = new File(ctx.getFilesDir(), "qwen2-05b.litertlm");
+        require(model.length() == 647377840L, "Preserved Qwen file missing or truncated");
+        MessageDigest sha = MessageDigest.getInstance("SHA-256");
+        try (FileInputStream in = new FileInputStream(model)) {
+            byte[] buf = new byte[1 << 20];
+            for (int n; (n = in.read(buf)) >= 0;) sha.update(buf, 0, n);
+        }
+        require(HexFormat.of().formatHex(sha.digest()).equals(
+            "0f01cc004b8eb62b92ba6be85ed05a248ba0d2f78af94c4949b313eccfb4c157"),
+            "Model changed during update");
+        Intent launch = new Intent().setClassName(ctx.getPackageName(), "org.luna.autonoma.MainActivity")
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        Activity app = startActivitySync(launch);
+        String question = "¿De qué color es el cielo despejado durante el día? Responde en una frase.";
+        try {
+            send(app, question);
+            awaitModelAnswer(ctx, question, "azul");
+        } finally {
+            runOnMainSync(app::finish);
+            waitForIdleSync();
+        }
+    }
+
+    private void awaitModelAnswer(Context ctx, String question, String expected) throws Exception {
+        Class<?> storeClass = ctx.getClassLoader().loadClass("org.luna.autonoma.LocalStore");
+        Method recent = storeClass.getMethod("recent", int.class);
+        Method close = storeClass.getMethod("close");
+        Pattern answerWord = Pattern.compile("\\b" + expected + "\\b");
+        for (int i = 0; i < 180; i++) {
+            Object store = storeClass.getConstructor(Context.class).newInstance(ctx);
+            try {
+                for (Object turn : (List<?>) recent.invoke(store, 20)) {
+                    String prompt = (String) turn.getClass().getField("prompt").get(turn);
+                    if (!question.equals(prompt)) continue;
+                    String answer = (String) turn.getClass().getField("reply").get(turn);
+                    require(answerWord.matcher(answer.toLowerCase(Locale.ROOT)).find(),
+                        "Wrong offline model response: " + answer);
+                    return;
+                }
+            } finally {
+                close.invoke(store);
+            }
+            Thread.sleep(500);
+        }
+        throw new AssertionError("Offline Qwen did not persist a reply in 90 seconds");
     }
 
     private void exercise() throws Exception {
