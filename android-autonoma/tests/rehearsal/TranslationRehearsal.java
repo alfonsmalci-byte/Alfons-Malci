@@ -18,7 +18,7 @@ public final class TranslationRehearsal extends Instrumentation {
         try {
             Context ctx = getTargetContext();
             Class<?> type = ctx.getClassLoader().loadClass("org.luna.autonoma.QaTranslation");
-            if ("prepare".equals(mode)) type.getMethod("prepare").invoke(null);
+            if ("prepare".equals(mode)) type.getMethod("prepare", Context.class).invoke(null, ctx);
             else if ("offline".equals(mode)) type.getMethod("offline", Context.class).invoke(null, ctx);
             else throw new IllegalArgumentException("Expected translation probe mode");
             report.putString("luna_translation_" + mode, "PASS");

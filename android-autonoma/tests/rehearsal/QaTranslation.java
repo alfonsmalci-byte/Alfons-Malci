@@ -2,8 +2,11 @@ package org.luna.autonoma;
 
 import android.content.Context;
 import android.net.ConnectivityManager;
+import android.net.NetworkCapabilities;
 import android.os.Debug;
+import android.os.SystemClock;
 import com.google.android.gms.tasks.Tasks;
+import com.google.mlkit.common.MlKitException;
 import com.google.mlkit.common.model.DownloadConditions;
 import com.google.mlkit.common.model.RemoteModelManager;
 import com.google.mlkit.nl.translate.TranslateLanguage;
@@ -11,6 +14,8 @@ import com.google.mlkit.nl.translate.TranslateRemoteModel;
 import com.google.mlkit.nl.translate.Translation;
 import com.google.mlkit.nl.translate.TranslatorOptions;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeoutException;
 import java.util.stream.Collectors;
 
 /** Copied into the APK only by the isolated emulator test. */
@@ -25,13 +30,57 @@ public final class QaTranslation {
         return Tasks.await(RemoteModelManager.getInstance().isModelDownloaded(model), 10, TimeUnit.SECONDS);
     }
 
-    public static void prepare() throws Exception {
+    private static String wifiState(Context context) {
+        var connectivity = context.getSystemService(ConnectivityManager.class);
+        if (connectivity == null) return "NO_MANAGER";
+        var network = connectivity.getActiveNetwork();
+        if (network == null) return "NO_ACTIVE_NETWORK";
+        var caps = connectivity.getNetworkCapabilities(network);
+        if (caps == null) return "NO_CAPABILITIES";
+        if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) return "ACTIVE_NOT_WIFI";
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) ? "VALIDATED_WIFI" : "UNVALIDATED_WIFI";
+    }
+
+    private static void waitForWifi(Context context) throws InterruptedException {
+        long deadline = SystemClock.elapsedRealtime() + 30_000;
+        String previous = "";
+        do {
+            String state = wifiState(context);
+            if (!state.equals(previous)) android.util.Log.i("LunaQA", "LUNA_TRANSLATION_PREPARE_NETWORK=" + state);
+            if ("VALIDATED_WIFI".equals(state)) return;
+            previous = state;
+            Thread.sleep(1000);
+        } while (SystemClock.elapsedRealtime() < deadline);
+        throw new IllegalStateException("PREPARE_NETWORK:" + wifiState(context));
+    }
+
+    public static void prepare(Context context) throws Exception {
+        waitForWifi(context);
         var conditions = new DownloadConditions.Builder().requireWifi().build();
         var manager = RemoteModelManager.getInstance();
         for (String code : new String[]{"es", "sq"}) {
             var model = pack(code);
             android.util.Log.i("LunaQA", "LUNA_TRANSLATION_PACK_BEFORE=" + code + ":" + present(model));
-            Tasks.await(manager.download(model, conditions), 100, TimeUnit.SECONDS);
+            if (!"VALIDATED_WIFI".equals(wifiState(context)))
+                throw new IllegalStateException("BEFORE_PACK:" + code + ":" + wifiState(context));
+            long started = SystemClock.elapsedRealtime();
+            var download = manager.download(model, conditions);
+            try {
+                Tasks.await(download, 100, TimeUnit.SECONDS);
+            } catch (TimeoutException timeout) {
+                android.util.Log.w("LunaQA", "LUNA_TRANSLATION_PACK_RESULT=" + code
+                    + ":TIMEOUT active=" + wifiState(context) + " complete=" + download.isComplete()
+                    + " elapsed_ms=" + (SystemClock.elapsedRealtime() - started));
+                throw new IllegalStateException("PACK_TIMEOUT:" + code);
+            } catch (ExecutionException failed) {
+                Throwable cause = failed.getCause();
+                String sdk = cause instanceof MlKitException ? Integer.toString(((MlKitException) cause).getErrorCode()) : "unknown";
+                android.util.Log.w("LunaQA", "LUNA_TRANSLATION_PACK_RESULT=" + code + ":FAILED sdk_code="
+                    + sdk + " active=" + wifiState(context) + " elapsed_ms=" + (SystemClock.elapsedRealtime() - started));
+                throw new IllegalStateException("PACK_FAILED:" + code + ":sdk=" + sdk);
+            }
+            android.util.Log.i("LunaQA", "LUNA_TRANSLATION_PACK_RESULT=" + code + ":COMPLETE elapsed_ms="
+                + (SystemClock.elapsedRealtime() - started));
             if (!present(model)) throw new IllegalStateException("Pack did not become available: " + code);
         }
         var available = Tasks.await(manager.getDownloadedModels(TranslateRemoteModel.class), 10, TimeUnit.SECONDS);

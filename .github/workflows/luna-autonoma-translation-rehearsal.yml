@@ -127,13 +127,13 @@ jobs:
           set -euo pipefail
           I=org.luna.rehearsal/org.luna.rehearsal.TranslationRehearsal
           adb logcat -c
-          trap 'adb logcat -d -b crash -v brief; adb logcat -d -v brief -s LunaQA:I AndroidRuntime:E MlKit:E' ERR
+          trap 'adb logcat -d -v brief -s LunaQA:I' ERR
           adb shell input keyevent 82
           adb install --no-incremental "$RUNNER_TEMP/luna-update.apk"
           adb install --no-incremental "$RUNNER_TEMP/luna-harness.apk"
           adb shell svc wifi enable
           adb shell svc data disable
-          timeout 225 adb shell am instrument -w -e mode prepare "$I" | tee "$RUNNER_TEMP/luna-translation-prepare"
+          timeout 275 adb shell am instrument -w -e mode prepare "$I" | tee "$RUNNER_TEMP/luna-translation-prepare"
           grep -Fx 'INSTRUMENTATION_RESULT: luna_translation_prepare=PASS' "$RUNNER_TEMP/luna-translation-prepare"
           adb shell cmd connectivity airplane-mode enable
           adb shell svc wifi disable
