@@ -23,15 +23,21 @@ final class LunaBrain {
         "^(?:(?:por favor |please |te lutem )?(?:cita|citar|c[ií]tame|copia|copiar|repite|repetir|transcribe|transcribir|"
             +"traduce|traducir|trad[uú]ceme|quote|repeat|copy|transcribe|translate|cito|kopjo|p[eë]rs[eë]rit|p[eë]rkthe)"
             +"\\b|(?:dime textualmente|como se dice|c[oó]mo se dice)\\b)");
-    private static final String WEB_ACTION =
-        "^(?:(?:por favor\\s*[, ]\\s*|(?:me )?puedes?\\s+|podrias\\s+))?"
-        + "(?:(?:buscar|busca(?:lo|la|me)?|encuentra(?:me)?|encontrar|consulta(?:r)?|"
-        + "dame|pasame|pasa(?:r)?me|manda(?:me)?|enviame)\\b)";
-    private static final Pattern PUBLIC_WEB_REQUEST = Pattern.compile(WEB_ACTION
-        + ".*\\b(?:youtube|youtu\\.be|google|internet|en la web|en web)\\b");
+    private static final String WEB_SITE = "(?:youtube|youtu\\.be|google|internet|(?:la )?web)";
+    private static final String LOOKUP_ACTION =
+        "(?:(?:me )?(?:puedes?|podrias)\\s+)?(?:buscar|busca(?:lo|la|me|nos|s)?|"
+        + "encuentra(?:me)?|encontrar|consulta(?:r)?)\\b";
+    private static final String SHARE_LINK =
+        "(?:dame|pasame|mandame|enviame|comparte(?:me)?)\\s+(?:(?:el|un)\\s+)?(?:link|enlace|url)\\b";
+    private static final Pattern PUBLIC_WEB_REQUEST = Pattern.compile(
+        "^(?:" + LOOKUP_ACTION + ".*\\ben " + WEB_SITE + "\\b"
+        + "|en " + WEB_SITE + "\\b[\\s,;:]+(?:" + LOOKUP_ACTION + "|" + SHARE_LINK + ")"
+        + "|" + SHARE_LINK + ".*\\b(?:de|a) " + WEB_SITE + "\\b)");
+    private static final Pattern LINK_FOLLOW_UP = Pattern.compile("^(?:y )?" + SHARE_LINK + "[\\p{P}\\s]*$");
     private static final Pattern FIND_MEDIA = Pattern.compile(
-        "^(?:(?:me )?puedes?\\s+|podrias\\s+)?(?:buscar|busca(?:me)?|encuentra(?:me)?|encontrar)\\s+"
-        + "(?:(?:un|una)\\s+)(?:cancion|video)\\b");
+        "^" + LOOKUP_ACTION + "\\s+(?:un|una)\\s+(?:cancion|video)\\b");
+    private static final String NO_WEB_RESULT = "No he hecho esa búsqueda. Para buscar información pública, abre Opciones → Aplicaciones y herramientas → Buscar en Internet sin clave cuando tengas conexión. No te puedo dar un enlace verificado desde este chat.";
+    private static final String ASK_FOR_MEDIA = "¿Qué título, artista o frase recuerdas? No he buscado ninguna canción o vídeo todavía.";
     private static final class PersistentCopy extends IOException {
         PersistentCopy(){super("El modelo copió tu solicitud. Conservé tu borrador.");}
     }
@@ -40,7 +46,7 @@ final class LunaBrain {
     static Result answer(String user,List<String[]> recent,Answerer local,Answerer freeExternal)throws Exception{
         String identity=LunaContext.direct(user);
         if(identity!=null)return new Result(identity,Route.IDENTITY);
-        String publicSearch=publicSearchGuidance(user);
+        String publicSearch=publicSearchGuidance(user,recent);
         if(publicSearch!=null)return new Result(publicSearch,Route.TOOL);
         String tool=LocalTools.routeWithHistory(user,recent);
         if(tool!=null)return new Result(tool,Route.TOOL);
@@ -82,16 +88,30 @@ final class LunaBrain {
         throw new IOException("Prepara el modelo en la app. Sin modelo o respaldo gratuito autorizado no se genera una respuesta.");
     }
 
-    private static String publicSearchGuidance(String user){
-        if(user==null)return null;
-        String request=fold(user).replaceFirst("^[\\p{P}\\s]+","").replaceAll("\\s+"," ");
-        if(PUBLIC_WEB_REQUEST.matcher(request).find()){
-            return "No he hecho esa búsqueda. Para buscar información pública, abre Opciones → Aplicaciones y herramientas → Buscar en Internet sin clave cuando tengas conexión. No te puedo dar un enlace verificado desde este chat.";
+    private static String searchRequest(String user) {
+        return fold(user).replaceAll("\\s+"," ")
+            .replaceFirst("^[\\p{P}\\s]*(?:(?:luna|por favor)[\\s,;:]+[\\p{P}\\s]*){0,2}","");
+    }
+
+    private static String publicSearchGuidance(String user,List<String[]> recent){
+        if(user==null||user.length()>4096)return null;
+        String request=searchRequest(user);
+        if(PUBLIC_WEB_REQUEST.matcher(request).find())return NO_WEB_RESULT;
+        if(FIND_MEDIA.matcher(request).find())return ASK_FOR_MEDIA;
+        if(!LINK_FOLLOW_UP.matcher(request).matches())return null;
+        // Only the immediate turn qualifies. Exact expected replies avoid treating older,
+        // unrelated messages or a model's unverified link as a completed lookup.
+        if(recent!=null&&!recent.isEmpty()){
+            String[] last=recent.get(recent.size()-1);
+            if(last!=null&&last.length>=2&&last[0]!=null&&last[0].length()<=4096){
+                String prior=searchRequest(last[0]);
+                if(NO_WEB_RESULT.equals(last[1])&&PUBLIC_WEB_REQUEST.matcher(prior).find())
+                    return "No tengo un enlace verificado: no he hecho la búsqueda.";
+                if(ASK_FOR_MEDIA.equals(last[1])&&FIND_MEDIA.matcher(prior).find())
+                    return ASK_FOR_MEDIA;
+            }
         }
-        if(FIND_MEDIA.matcher(request).find()){
-            return "¿Qué título, artista o frase recuerdas? No he buscado ninguna canción o vídeo todavía.";
-        }
-        return null;
+        return "¿De qué página, vídeo o canción quieres el enlace?";
     }
 
     private static boolean unresponsive(String user,String reply,List<String[]> recent){

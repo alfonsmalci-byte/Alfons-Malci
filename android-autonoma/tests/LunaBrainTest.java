@@ -115,6 +115,25 @@ public final class LunaBrainTest {
         var lookup=LunaBrain.answer("Buscalo en Youtube la canción de luna y pásame el link",recent,forbidden,forbidden);
         check(lookup.route==LunaBrain.Route.TOOL && lookup.text.startsWith("No he hecho esa búsqueda"));
         check(!lookup.text.contains("https://"));
+        for(String wording:List.of("Luna, ¿me buscas la canción Río de prueba en YouTube?",
+                "En YouTube búscame la canción Río de prueba", "Por favor, pásame el enlace de YouTube",
+                "¿Podrías consultar los horarios en la web?")){
+            var actual=LunaBrain.answer(wording,recent,forbidden,forbidden);
+            check(actual.route==LunaBrain.Route.TOOL && actual.text.startsWith("No he hecho esa búsqueda"));
+            check(!actual.text.contains("https://"));
+        }
+        List<String[]> lookupHistory=Collections.singletonList(
+            new String[]{"Busca en YouTube una canción de prueba",lookup.text});
+        check(LunaBrain.answer("Y pásame el enlace",lookupHistory,forbidden,forbidden)
+            .text.startsWith("No tengo un enlace verificado"));
+        List<String[]> staleLookup=List.of(lookupHistory.get(0),recent.get(0));
+        check(LunaBrain.answer("Pásame el enlace",staleLookup,forbidden,forbidden).text.startsWith("¿De qué"));
+        for(String wording:List.of("Dame ideas sin usar internet", "No busques en YouTube",
+                "Busca la palabra YouTube en este texto", "Luna, traduce: busca un vídeo en YouTube",
+                "¿Qué es YouTube?")){
+            check(LunaBrain.answer(wording,recent,input->"Respuesta específica de prueba.",forbidden)
+                .route==LunaBrain.Route.LOCAL);
+        }
         var song=LunaBrain.answer("¿Me puedes buscar una canción?",recent,forbidden,forbidden);
         check(song.route==LunaBrain.Route.TOOL && song.text.contains("título"));
         check(LunaBrain.answer("Traduce al albanés: Busca una canción en YouTube",recent,
