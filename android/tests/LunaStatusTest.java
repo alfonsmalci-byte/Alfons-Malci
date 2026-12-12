@@ -56,6 +56,19 @@ public final class LunaStatusTest {
     }
 
     private static void pruebaConexionDirecta() throws java.io.IOException {
+        String respuesta = "{\"reply\":\"Luna 🌙\"}";
+        if (!respuesta.equals(LunaConnection.readResponse(new java.io.ByteArrayInputStream(
+                respuesta.getBytes(java.nio.charset.StandardCharsets.UTF_8))))) {
+            throw new AssertionError("La respuesta debe conservar el texto UTF-8");
+        }
+        for (byte[] cuerpo : new byte[][]{{(byte) 0xC3, 0x28}, new byte[1_048_577]}) {
+            try {
+                LunaConnection.readResponse(new java.io.ByteArrayInputStream(cuerpo));
+                throw new AssertionError("Se aceptó una respuesta fuera del contrato");
+            } catch (java.io.IOException expected) {
+                // No se presenta una respuesta inválida.
+            }
+        }
         if (!"/health".equals(LunaConnection.endpoint("http://127.0.0.1:8765", true).getPath()) ||
                 !"/chat".equals(LunaConnection.endpoint("https://example.org", false).getPath())) {
             throw new AssertionError("Rutas del puente incorrectas");

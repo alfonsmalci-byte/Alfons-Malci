@@ -169,7 +169,7 @@ public class MainActivity extends Activity {
                  InputStream stream = code == 200 ? connection.getInputStream() : connection.getErrorStream();
                  if (stream != null) {
                      try {
-                         data = readResponse(stream);
+                         data = new JSONObject(LunaConnection.readResponse(stream));
                      } catch (org.json.JSONException ignored) {
                          if (code == 200) throw ignored;
                      }
@@ -208,18 +208,6 @@ public class MainActivity extends Activity {
      }).start();
  }
 
- private JSONObject readResponse(InputStream stream) throws IOException, org.json.JSONException {
-     ByteArrayOutputStream buffer = new ByteArrayOutputStream();
-     try (InputStream input = stream) {
-         byte[] chunk = new byte[4096];
-         int count;
-         while ((count = input.read(chunk)) != -1) {
-             if (buffer.size() + count > 1_048_576) throw new IOException();
-             buffer.write(chunk, 0, count);
-         }
-     }
-     return new JSONObject(buffer.toString("UTF-8"));
- }
  private void speakLocally(String text, boolean test) {
      if (dictation.active()) {
          dictation.stop();

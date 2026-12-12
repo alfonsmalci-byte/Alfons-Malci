@@ -206,3 +206,5 @@ El cliente Android muestra «Puente conectado en modo local» cuando el modo sin
 El puente rechaza cuerpos de conversación con claves JSON duplicadas antes de ejecutar el turno. La prueba por HTTP de loopback envía dos campos `message` y verifica que el motor simulado no recibe ninguno. Un mensaje UTF-8 normal con emoji sigue llegando intacto. Pasaron 183 pruebas locales.
 
 Los cálculos locales de Telegram y del puente aceptan decimales con coma o punto, con hasta seis cifras decimales y sin separadores de miles. Usan fracciones exactas para operaciones, porcentajes y repreguntas. Las pruebas verifican 0,1 + 0,2 = 3/10 y la continuación hasta 1/4 al restar 0,05. Se conservan los resultados históricos de los cálculos enteros. Pasaron 183 pruebas locales sin llamar a proveedores.
+
+Android decodifica las respuestas del puente como UTF-8 estricto antes de interpretar el JSON. Conserva el límite de un MiB y los caracteres válidos, incluidos emojis. La prueba JVM comprueba respuestas válidas, bytes mal codificados y el rechazo de una respuesta demasiado grande. Pendiente comprobar el intercambio desde el teléfono.
