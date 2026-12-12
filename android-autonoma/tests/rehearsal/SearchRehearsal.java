@@ -14,6 +14,7 @@ import android.widget.Button;
 import android.widget.EditText;
 import android.widget.TextView;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 public final class SearchRehearsal extends Instrumentation {
     private static final String TARGET = "org.luna.autonoma";
@@ -21,11 +22,17 @@ public final class SearchRehearsal extends Instrumentation {
     private static final String VAGUE = "¿Me puedes buscar una canción?";
     private static final String LIMIT = "No he hecho esa búsqueda.";
     private static final String ASK = "¿Qué título, artista o frase recuerdas?";
+    private static final String NATURAL = "Luna, ¿me buscas la canción Río de prueba en YouTube?";
+    private static final String PLATFORM_FIRST = "En YouTube búscame la canción Mar de prueba";
+    private static final String FOLLOW_UP = "Pásame el enlace";
+    private static final String NO_LINK = "No tengo un enlace verificado: no he hecho la búsqueda.";
     private String mode;
+    private boolean natural;
 
     @Override public void onCreate(Bundle args) {
         super.onCreate(args);
         mode = args == null ? "" : args.getString("mode", "");
+        natural = args != null && "natural".equals(args.getString("suite"));
         start();
     }
 
@@ -43,11 +50,24 @@ public final class SearchRehearsal extends Instrumentation {
                 submit(root, LOOKUP);
                 await(root, LIMIT, true);
                 await(root, "Herramienta local · guardado en este móvil", false);
+                if (natural) {
+                    submit(root, NATURAL);
+                    awaitCount(root, LIMIT, 2);
+                    submit(root, FOLLOW_UP);
+                    await(root, NO_LINK, false);
+                    submit(root, PLATFORM_FIRST);
+                    awaitCount(root, LIMIT, 3);
+                }
                 submit(root, VAGUE);
                 await(root, ASK, true);
                 await(root, "Herramienta local · guardado en este móvil", false);
             } else if (!"reopen".equals(mode)) throw new IllegalArgumentException("Invalid proof mode");
             for (String message : new String[]{LOOKUP, VAGUE, LIMIT, ASK}) await(root, message, true);
+            if (natural) {
+                for (String message : new String[]{NATURAL, FOLLOW_UP, PLATFORM_FIRST, NO_LINK})
+                    await(root, message, false);
+                awaitCount(root, LIMIT, 3);
+            }
             report.putString("network_after", networkSnapshot(cm));
             report.putString("luna_search_" + mode, "PASS");
             finish(Activity.RESULT_OK, report);
@@ -104,6 +124,30 @@ public final class SearchRehearsal extends Instrumentation {
             SystemClock.sleep(120);
         } while (SystemClock.elapsedRealtime() < end);
         throw new AssertionError("Expected text not found: " + needle);
+    }
+
+    private void awaitCount(View root, String prefix, int expected) {
+        long end = SystemClock.elapsedRealtime() + 10_000;
+        AtomicInteger found = new AtomicInteger();
+        do {
+            runOnMainSync(() -> found.set(countReplies(root, prefix)));
+            if (found.get() == expected) return;
+            SystemClock.sleep(120);
+        } while (SystemClock.elapsedRealtime() < end);
+        throw new AssertionError("Expected " + expected + " matching replies, got " + found.get());
+    }
+
+    private static int countReplies(View view, String prefix) {
+        int count = 0;
+        if (view instanceof TextView text && !(view instanceof EditText)) {
+            String content = text.getText().toString();
+            if (content.startsWith(prefix) && !content.contains("https://")) count++;
+        }
+        if (view instanceof ViewGroup group) {
+            for (int i = 0; i < group.getChildCount(); i++)
+                count += countReplies(group.getChildAt(i), prefix);
+        }
+        return count;
     }
 
     private static TextView find(View v, String needle, Class<?> type, boolean prefix) {
