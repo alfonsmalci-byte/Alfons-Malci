@@ -58,7 +58,13 @@ public final class QaTranslation {
             {"NEGATION", "es", "sq", "No tengo una llave."},
             {"NUMBER", "es", "sq", "Necesito 3 llaves."},
             {"REVERSE", "sq", "es", "Përshëndetje"},
-            {"REVERSE_DETAIL", "sq", "es", "Dera e gjelbër është e mbyllur."}
+            {"REVERSE_DETAIL", "sq", "es", "Dera e gjelbër është e mbyllur."},
+            {"HELLO_IN_CONTEXT", "es", "sq", "Hola, ¿cómo estás?"},
+            {"REVERSE_UNACCENTED", "sq", "es", "pershendetje"},
+            {"CONTRAST_ES_SQ", "es", "sq", "No envíes 12 euros. Envía 3 euros mañana."},
+            {"CONTRAST_SQ_ES", "sq", "es", "Mos dërgo 12 euro. Dërgo 3 euro nesër."},
+            {"NAME_TIME_ES_SQ", "es", "sq", "Elira llega el jueves a las 16:30."},
+            {"NAME_TIME_SQ_ES", "sq", "es", "Elira mbërrin të enjten në orën 16:30."}
         };
         long sampledPss = Debug.getPss();
         for (String[] fixture : cases) {
