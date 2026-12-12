@@ -12,6 +12,7 @@ from threading import Event, Thread
 
 import puente_luna
 import telegram_luna as luna
+from comprobar_termux_luna import comprobar_puente_local
 
 from puente_luna import iniciar_puente, responder_openrouter_gratis
 from telegram_luna import Aplicacion, MemoriaChat, Propietario
@@ -307,6 +308,10 @@ class PuenteTests(unittest.TestCase):
                         caso.assertEqual(preguntar("Hola desde Android"), "Respuesta Android uno")
                         caso.assertEqual(preguntar("calcula 2 + 5"), "El resultado es 7.")
                     elif len(offsets) == 3:
+                        caso.assertEqual(comprobar_puente_local(clave, servidores[-1].server_port), {
+                            "estado": "autenticado", "propietario_vinculado": True,
+                            "chat_configurado": True, "solo_local": True,
+                        })
                         caso.assertEqual(preguntar("al resultado súmale 3"), "El resultado exacto es 10.")
                         caso.assertIn("modo local", preguntar("Android tras reinicio"))
                     elif len(offsets) == 4:

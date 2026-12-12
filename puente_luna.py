@@ -37,7 +37,7 @@ def responder_openrouter_gratis(clave, mensajes):
         conexion.close()
 
 
-def iniciar_puente(token, responder, listo, puerto=8765, chat_habilitado=lambda: True):
+def iniciar_puente(token, responder, listo, puerto=8765, chat_habilitado=lambda: True, *, solo_local=False):
     if not re.fullmatch(r"[A-Za-z0-9_-]{32,128}", token):
         raise ValueError("El token del puente debe tener entre 32 y 128 caracteres válidos")
     credencial = ("Bearer " + token).encode("ascii")
@@ -96,7 +96,10 @@ def iniciar_puente(token, responder, listo, puerto=8765, chat_habilitado=lambda:
                 self.enviar(404, {"error": "Ruta desconocida"})
                 return
             disponible = listo()
-            self.enviar(200 if disponible else 503, {"ready": disponible, "chat_enabled": disponible and chat_habilitado()})
+            salud = {"ready": disponible, "chat_enabled": disponible and chat_habilitado()}
+            if solo_local and salud["chat_enabled"]:
+                salud["local_only"] = True
+            self.enviar(200 if disponible else 503, salud)
 
         def do_POST(self):
             if not self.autorizado():

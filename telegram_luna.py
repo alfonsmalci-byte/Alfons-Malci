@@ -2132,6 +2132,7 @@ def ejecutar(check_only: bool = False, check_real: bool = False, check_telegram:
                 puente = iniciar_puente(
                     clave_puente, responder_android, lambda: aplicacion.propietario.chat_id is not None,
                     chat_habilitado=lambda: android_local or android_gratis,
+                    solo_local=android_local,
                 )
             except (OSError, ValueError) as error:
                 print(f"Puente Android desactivado: {type(error).__name__}", file=sys.stderr)

@@ -418,7 +418,12 @@ def comprobar_puente_local(token, puerto=8765):
         return {"estado": "respuesta_no_verificada"}
     if salud["ready"] != (estado == 200) or (not salud["ready"] and salud["chat_enabled"]):
         return {"estado": "respuesta_no_verificada"}
-    return {"estado": "autenticado", "propietario_vinculado": salud["ready"], "chat_configurado": salud["chat_enabled"]}
+    informe = {"estado": "autenticado", "propietario_vinculado": salud["ready"], "chat_configurado": salud["chat_enabled"]}
+    if "local_only" in salud:
+        if salud["local_only"] is not True or not salud["chat_enabled"]:
+            return {"estado": "respuesta_no_verificada"}
+        informe["solo_local"] = True
+    return informe
 
 
 if __name__ == "__main__":

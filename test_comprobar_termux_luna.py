@@ -408,6 +408,8 @@ class ArchivoTermuxTests(unittest.TestCase):
         for cuerpo in (
             b'{"ready":false,"ready":true,"chat_enabled":true}',
             b'{"ready":true,"chat_enabled":false,"chat_enabled":true}',
+            b'{"ready":true,"chat_enabled":false,"local_only":true}',
+            b'{"ready":true,"chat_enabled":true,"local_only":"true"}',
             '{"ready":true,"chat_enabled":true}'.encode("utf-16"),
         ):
             with self.subTest(cuerpo=cuerpo), patch("comprobar_termux_luna.HTTPConnection") as conectar:
