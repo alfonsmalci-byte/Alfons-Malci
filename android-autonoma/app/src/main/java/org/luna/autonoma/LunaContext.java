@@ -191,6 +191,24 @@ public final class LunaContext {
         return matches(user, reply, recent, true);
     }
 
+    // On-device retry only: keep the user's data while removing the repeated answer.
+    static List<String[]> withoutRepeatedReply(List<String[]> recent, String answer) {
+        if (recent == null) return Collections.emptyList();
+        String rejected = key(answer);
+        int start = Math.max(0, recent.size() - 8);
+        List<String[]> retained = new ArrayList<>(recent.size() - start);
+        for (int i = start; i < recent.size(); i++) {
+            String[] turn = recent.get(i);
+            if (turn != null && turn.length >= 2 && turn[1] != null
+                    && turn[1].length() <= MAX_REPLY_KEY_INPUT && rejected.equals(key(turn[1]))) {
+                retained.add(new String[] {turn[0], "(respuesta anterior omitida)"});
+            } else {
+                retained.add(turn);
+            }
+        }
+        return retained;
+    }
+
     private static boolean matches(String user, String reply, List<String[]> recent, boolean different) {
         if (recent == null || reply == null || reply.length() > MAX_REPLY_KEY_INPUT) return false;
         String replyKey = key(reply);

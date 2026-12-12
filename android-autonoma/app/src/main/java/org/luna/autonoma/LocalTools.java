@@ -38,6 +38,19 @@ final class LocalTools {
         "(?iu)^\\s*(?:hay tres paredes de|son) "+METERS+", *"+METERS+" +y +"+METERS
         +" +de ancho,? +con +"+METERS+" +de altura\\.?\\s*(?:no incluyas el techo\\.?)?\\s*$");
 
+
+    private static final String LENGTH_VALUE = "([0-9]{1,6}(?:[.,][0-9]{1,4})?)";
+    private static final Pattern WALL_CALLBACK = Pattern.compile(
+        "(?iu)^\\s*¿?cu[aá]ntos metros cuadrados (?:necesito|son|hay) en total\\s*[?!.]?\\s*$");
+    private static final Pattern WALL_START = Pattern.compile(
+        "(?iu)^\\s*(?:para tres paredes\\s*:|hay tres paredes de\\b|tres paredes de\\b)");
+    private static final Pattern WALL_COMPACT = Pattern.compile(
+        "(?iu)^\\s*para tres paredes\\s*:\\s*anchos\\s+"
+        + LENGTH_VALUE + "(?:\\s*,\\s+|\\s*[x×]\\s*)" + LENGTH_VALUE
+        + "(?:\\s+y\\s+|\\s*[x×]\\s*)" + LENGTH_VALUE
+        + "\\s*(?:metros|m)\\b\\s*;\\s*altura\\s+" + LENGTH_VALUE
+        + "\\s*(?:metros|m)\\b\\.?\\s*(?:no (?:cuentes|incluyas) el techo\\.?)?\\s*$");
+
     private LocalTools() {}
 
     static String routeWithHistory(String input,List<String[]> recent) {
@@ -45,6 +58,10 @@ final class LocalTools {
         if(direct!=null||input==null||input.length()>160)return direct;
         var area=WALL_AREA.matcher(input);
         if(area.matches())return wallArea(recent,area.group(1)!=null);
+        String previousText=lastUserText(recent);
+        if(WALL_CALLBACK.matcher(input).matches() && previousText!=null
+            && previousText.length()<=195 && WALL_START.matcher(previousText).find())
+            return wallArea(recent,false);
         var follow=DOUBLE.matcher(input);
         if(!follow.matches())return null;
         // Treat the stored reply as corroboration, not as the source for an exact calculation.
@@ -67,11 +84,13 @@ final class LocalTools {
     private static String wallArea(List<String[]> recent, boolean numericOnly) {
         String missing = "Para calcular la superficie necesito los anchos y la altura común, en metros. "
             + "Por ejemplo: Hay tres paredes de 4 m, 6 m y 9 m de ancho, con 2 m de altura.";
-        if(recent==null||recent.isEmpty())return missing;
-        String[] last=recent.get(recent.size()-1);
-        if(last==null||last.length!=2||last[0]==null||last[0].length()>195)return missing;
-        var dimensions=WALL_DIMENSIONS.matcher(last[0]);
-        if(!dimensions.matches())return missing;
+        String last=lastUserText(recent);
+        if(last==null||last.length()>195)return missing;
+        var dimensions=WALL_DIMENSIONS.matcher(last);
+        if(!dimensions.matches()){
+            dimensions=WALL_COMPACT.matcher(last);
+            if(!dimensions.matches())return missing;
+        }
         BigDecimal[] meters=new BigDecimal[4];
         for(int i=0;i<meters.length;i++){
             meters[i]=new BigDecimal(dimensions.group(i+1).replace(',','.'));
@@ -82,6 +101,12 @@ final class LocalTools {
         return "(" + pretty(meters[0],true) + " + " + pretty(meters[1],true)
             + " + " + pretty(meters[2],true) + ") × " + pretty(meters[3],true)
             + " = " + exact + " de superficie bruta, sin incluir el techo ni descontar huecos.";
+    }
+
+    private static String lastUserText(List<String[]> recent) {
+        if(recent==null||recent.isEmpty())return null;
+        String[] last=recent.get(recent.size()-1);
+        return last!=null&&last.length==2?last[0]:null;
     }
 
     private static String pretty(BigDecimal value,boolean numericOnly) {

@@ -36,6 +36,22 @@ public final class LocalToolsTest {
             "Son 4 cm, 6 m y 9 m de ancho, con 2 m de altura.")) {
             prefix("Para calcular", LocalTools.routeWithHistory(area,java.util.List.<String[]>of(new String[]{invalid,"38 m²"})));
         }
+        String callback="¿Cuántos metros cuadrados necesito en total?";
+        String compact="Para tres paredes: anchos 5, 6 y 9 m; altura 2,5 m. No cuentes el techo.";
+        var paraphrase=java.util.List.<String[]>of(new String[]{compact,"Entendido."});
+        prefix("(5 + 6 + 9) × 2,5 = 50 m²", LocalTools.routeWithHistory(callback,paraphrase));
+        var lastWidths=java.util.List.of(paraphrase.get(0),new String[]{
+            "Para tres paredes: anchos 5 × 7 × 9 metros; altura 2,5 m.", "Entendido."});
+        prefix("(5 + 7 + 9) × 2,5 = 52,5 m²", LocalTools.routeWithHistory(callback,lastWidths));
+        for (String unclear : java.util.List.of(
+            "Para tres paredes: 5 × 6 × 9; altura unos 2,5 metros.",
+            "Para tres paredes: anchos 5, 6 y 9 m; altura 2,5 m. Descuenta una ventana.",
+            "Para tres paredes: anchos 5, 6 y 9 cm; altura 2,5 m.")) {
+            prefix("Para calcular", LocalTools.routeWithHistory(callback,java.util.List.<String[]>of(
+                new String[]{unclear,"No sé."})));
+        }
+        check(null, LocalTools.routeWithHistory(callback,java.util.List.<String[]>of(
+            new String[]{"Estoy pintando una mesa.", "Entendido."})));
         check(null, LocalTools.routeWithHistory("Traduce: ¿Cuál es la superficie total de las paredes?",walls));
         check(null, LocalTools.routeWithHistory("¿Cuál es la superficie total del techo?",walls));
         prefix("Para calcular", LocalTools.routeWithHistory(area,null));

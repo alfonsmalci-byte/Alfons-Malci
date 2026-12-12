@@ -64,6 +64,19 @@ public final class LunaBrainTest {
         check(LunaBrain.answer("Otra pregunta",recent,input->calls.incrementAndGet()==1?
             "Esta es una respuesta anterior fuera de tema":"Una respuesta centrada en tu pregunta.",forbidden).route==LunaBrain.Route.LOCAL);
         check(calls.get()==2);
+        AtomicInteger recall=new AtomicInteger();
+        var earlier=Collections.singletonList(new String[]{"El tejado de muestra es azul.", "Esta es una respuesta anterior fuera de tema"});
+        var recalled=LunaBrain.answer("¿De qué color era?",earlier,prompt->{
+            check(prompt.contains("El tejado de muestra es azul."));
+            if(recall.incrementAndGet()==1)return earlier.get(0)[1];
+            check(!prompt.contains(earlier.get(0)[1]));
+            return "Era azul.";
+        },forbidden);
+        check(recall.get()==2 && recalled.text.equals("Era azul."));
+        check(earlier.get(0)[1].equals("Esta es una respuesta anterior fuera de tema"));
+        var walls=Collections.singletonList(new String[]{"Para tres paredes: anchos 5, 6 y 9 m; altura 2,5 m. No cuentes el techo.", "Entendido."});
+        var exact=LunaBrain.answer("¿Cuántos metros cuadrados necesito en total?",walls,forbidden,forbidden);
+        check(exact.route==LunaBrain.Route.TOOL && exact.text.contains("= 50 m²"));
         try{
             LunaBrain.answer("Otra pregunta",recent,input->"Esta es una respuesta anterior fuera de tema",null);
             throw new AssertionError("Repetition not detected");
