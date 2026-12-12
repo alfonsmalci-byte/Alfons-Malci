@@ -1,0 +1,7 @@
+# Translation fidelity shadow check
+
+Rehearsal only; not wired into the app. Does not translate, convert currencies, rewrite original text, certify meaning, or approve any action. Source directions must already be known. Use `python3 -m unittest -v` in this directory.
+
+Compare ordered, scoped quantity-unit pairs and the polarity of a few explicitly recognized instructions. Keep old lek wording distinct from bare colloquial lek and official ALL. See the [Bank of Albania's terminology explanation](https://www.bankofalbania.org/Press/Press_Releases/Governor_Sejko_Address_at_the_launching_of_awareness_campaign_Neither_old_nor_new_I_am_simply_Lek.html). Bare lek, a bare dollar sign, ambiguous grouping, and unparsed clauses go to review. Never multiply, divide, convert, or tidy them automatically. An optional later EUR comparison would be a different feature, with original quote retained and a separately labeled estimate from an identified dated reference rate only if the unit is established.
+
+`DETECTED_VALUES_PRESERVED` is a narrow invariant, not a translation-quality verdict. `MISMATCH`, `REVIEW` and `NOT_APPLICABLE` are distinct. A future adapter must preserve the original on review and not treat unrecognized phrases, changed deadlines, names, conditions, reordered clauses, or scope as trustworthy. Even where all numbers match, the parser cannot certify the rest of the sentence. Some correct translations are intentionally referred to review when formatting or grammar changes. No app, real prices, user data, paid APIs, or production tests.
