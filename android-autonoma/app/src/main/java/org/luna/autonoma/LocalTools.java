@@ -51,11 +51,28 @@ final class LocalTools {
         + "\\s*(?:metros|m)\\b\\s*;\\s*altura\\s+" + LENGTH_VALUE
         + "\\s*(?:metros|m)\\b\\.?\\s*(?:no (?:cuentes|incluyas) el techo\\.?)?\\s*$");
 
+    private static final String WORK_METERS = "(?:metros|m)\\b";
+    private static final String WORK_DIM = "([0-9]{1,3}(?:[.,][0-9]{1,3})?)";
+    private static final String WORK_SEPARATOR = "\\s*[,.;:]\\s*|\\s+";
+    private static final Pattern WORK_REQUEST = Pattern.compile(
+        "(?iu)^\\s*(?:(?:quiero\\s+)?pintar|tengo)\\s+(?:tres|3)\\s+paredes\\s+de\\s+[0-9]");
+    private static final Pattern WORK_WALLS = Pattern.compile(
+        "(?iu)^\\s*(?:(?:quiero\\s+)?pintar|tengo)\\s+(?:tres|3)\\s+paredes\\s+de\\s+"
+        + WORK_DIM + "\\s*,\\s+" + WORK_DIM + "\\s+y\\s+" + WORK_DIM + "\\s*" + WORK_METERS
+        + "\\s*,?\\s+con\\s+" + WORK_DIM + "\\s*" + WORK_METERS + "\\s+de\\s+(?:alto|altura)"
+        + "(?:" + WORK_SEPARATOR + ")(?:(sin descontar huecos)|descuenta\\s+una puerta de\\s+"
+        + WORK_DIM + "\\s*[x×]\\s*" + WORK_DIM + "\\s*" + WORK_METERS + "\\s+y\\s+una ventana de\\s+"
+        + WORK_DIM + "\\s*[x×]\\s*" + WORK_DIM + "\\s*" + WORK_METERS
+        + ")\\s*[.!]?\\s*(?:¿?cu[aá]nto\\s+hay\\s+que\\s+pintar\\?)?\\s*$");
+
     private LocalTools() {}
 
     static String routeWithHistory(String input,List<String[]> recent) {
         String direct=route(input);
-        if(direct!=null||input==null||input.length()>160)return direct;
+        if(direct!=null||input==null)return direct;
+        String work=workWalls(input);
+        if(work!=null)return work;
+        if(input.length()>160)return null;
         var area=WALL_AREA.matcher(input);
         if(area.matches())return wallArea(recent,area.group(1)!=null);
         String previousText=lastUserText(recent);
@@ -80,6 +97,33 @@ final class LocalTools {
         }
     }
 
+
+    private static String workWalls(String input) {
+        if(input==null||input.length()>280||!WORK_REQUEST.matcher(input).find())return null;
+        // A narrow calculator, not a way to interpret arbitrary measurements in prose.
+        var m=WORK_WALLS.matcher(input);
+        if(!m.matches())return "Para calcularlo con precisión, necesito las tres anchuras y la altura común en metros. Indica si quieres descontar una puerta y una ventana y sus medidas, o escribe «sin descontar huecos». No calculé la superficie.";
+        BigDecimal[] walls={workDimension(m,1),workDimension(m,2),workDimension(m,3)};
+        BigDecimal height=workDimension(m,4);
+        if(height.signum()==0||walls[0].signum()==0||walls[1].signum()==0||walls[2].signum()==0)
+            return "Las medidas de las paredes deben ser mayores que cero.";
+        BigDecimal gross=walls[0].add(walls[1]).add(walls[2]).multiply(height);
+        if(m.group(5)!=null)return "Superficie bruta: "+pretty(gross,true)+" m². No incluye techo ni descuenta huecos.";
+        BigDecimal doorW=workDimension(m,6),doorH=workDimension(m,7),winW=workDimension(m,8),winH=workDimension(m,9);
+        BigDecimal widest=walls[0].max(walls[1]).max(walls[2]);
+        BigDecimal net=gross.subtract(doorW.multiply(doorH)).subtract(winW.multiply(winH));
+        if(doorW.signum()==0||doorH.signum()==0||winW.signum()==0||winH.signum()==0
+                ||doorW.compareTo(widest)>0||winW.compareTo(widest)>0||doorH.compareTo(height)>0
+                ||winH.compareTo(height)>0||net.signum()<=0)
+            return "Los huecos no encajan con las dimensiones indicadas. Revisa las medidas; no calculé la superficie neta.";
+        return "Superficie para pintar: "+pretty(net,true)+" m² (paredes: "+pretty(gross,true)
+            +" m²; puerta: "+pretty(doorW.multiply(doorH),true)+" m²; ventana: "
+            +pretty(winW.multiply(winH),true)+" m²). No incluye techo, pintura ni precio.";
+    }
+
+    private static BigDecimal workDimension(java.util.regex.Matcher m,int group) {
+        return new BigDecimal(m.group(group).replace(',','.'));
+    }
 
     private static String wallArea(List<String[]> recent, boolean numericOnly) {
         String missing = "Para calcular la superficie necesito los anchos y la altura común, en metros. "
@@ -240,3 +284,4 @@ final class LocalTools {
         return result;
     }
 }
+

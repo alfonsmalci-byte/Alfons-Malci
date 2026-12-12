@@ -6,6 +6,7 @@ import java.time.ZoneId;
 
 public final class LocalToolsTest {
     public static void main(String[] args) {
+        workEstimate();
         Clock clock = Clock.fixed(Instant.parse("2026-12-10T23:15:00Z"), ZoneId.of("Europe/Tirane"));
         check("Hoy es viernes 11 de diciembre de 2026.", LocalTools.route("¿Qué día es hoy?", clock));
         check("Son las 00:15 (hora del móvil).", LocalTools.route("/hora", clock));
@@ -62,4 +63,25 @@ public final class LocalToolsTest {
     static void prefix(String expected, String actual) {
         if (actual == null || !actual.startsWith(expected)) throw new AssertionError(actual);
     }
+ static String run(String text){return LocalTools.routeWithHistory(text,java.util.List.of());}
+ static void checkWork(String prefix, String text) {
+   String actual=run(text);
+   if (actual==null||!actual.startsWith(prefix)) throw new AssertionError(actual+" :: "+text);
+ }
+ private static void workEstimate() {
+   String base="Quiero pintar tres paredes de 4, 6 y 9 metros, con 2 metros de alto.";
+   String openings=" Descuenta una puerta de 0,9 × 2 m y una ventana de 1,2 × 1 m.";
+   checkWork("Superficie para pintar: 35 m² (paredes: 38 m²; puerta: 1,8 m²; ventana: 1,2 m²)",base+openings);
+   checkWork("Superficie bruta: 38 m²",base+" Sin descontar huecos.");
+   checkWork("Superficie bruta: 39,5 m²","Tengo 3 paredes de 4,5, 6.25 y 9 m, con 2 m de altura; sin descontar huecos.");
+   checkWork("Los huecos no encajan",base+openings.replace("0,9 × 2","0,9 × 3"));
+   checkWork("Los huecos no encajan",base+openings.replace("0,9 × 2","0 × 2"));
+   checkWork("Las medidas de las paredes",base.replace("4, 6","0, 6")+openings);
+   checkWork("Para calcularlo con precisión",base);
+   checkWork("Para calcularlo con precisión",base+openings.replace("0,9 × 2 m","90 × 200 cm"));
+   checkWork("Para calcularlo con precisión",base+openings+" Incluye el techo.");
+   if(run("Traduce: "+base+openings)!=null||run("Tengo tres citas mañana")!=null||run("Tengo tres paredes de colores. ¿Qué estilo va bien?")!=null)throw new AssertionError("Unexpected route");
+   System.out.println("WALL_WORK_EXACT_AND_FAIL_CLOSED_PASS");
+ }
 }
+
