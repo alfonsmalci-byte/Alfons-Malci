@@ -198,6 +198,13 @@ class PuenteTests(unittest.TestCase):
                     self.assertEqual((status, data["code"]), (503, "chat_disabled"))
                     conexion.assert_not_called()
                     habilitado = True
+                    self.assertEqual(pedir("POST", "/chat", "calcula 18 / 12"),
+                                     (200, {"reply": "El resultado exacto es 3/2."}))
+                    conexion.assert_not_called()
+                    self.assertEqual(MemoriaChat(archivo).obtener(42)[-2:],
+                                     [{"role": "user", "content": "calcula 18 / 12"},
+                                      {"role": "assistant", "content": "El resultado exacto es 3/2."}])
+                    antes = archivo.read_bytes()
                     status, data = pedir("POST", "/chat", "Vuelos hoy")
                     self.assertEqual((status, data["code"]), (503, "reply_unavailable"))
                     self.assertEqual(archivo.read_bytes(), antes)

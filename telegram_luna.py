@@ -1788,6 +1788,10 @@ class Aplicacion:
         chat_id = self.propietario.chat_id
         if chat_id is None:
             raise LunaError("Propietario no vinculado")
+        respuesta_local = responder_local(texto)
+        if respuesta_local is not None:
+            self.memoria_chat.agregar(chat_id, texto, respuesta_local)
+            return respuesta_local
         prompt = construir_prompt() + (
             "\nResponde en el idioma del propietario. No afirmes que consultaste Internet."
         )
