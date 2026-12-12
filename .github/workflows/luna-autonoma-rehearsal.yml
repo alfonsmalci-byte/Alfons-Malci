@@ -166,7 +166,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          trap 'adb logcat -d -t 180 | grep -Ei "Luna|litert|crash|low.memory" | tail -80 || true' ERR
+          adb logcat -c
+          trap 'adb logcat -d -v brief | grep -Ei "LunaQA|litert|nativeloader|Fatal signal|avc: denied|low.memory" | tail -90 || true' ERR
           timeout 150 adb shell am instrument -w -e mode model org.luna.rehearsal/org.luna.rehearsal.RestoreRehearsal | tee "$RUNNER_TEMP/luna-model"
           grep -Fx 'INSTRUMENTATION_RESULT: luna_model_after_upgrade=PASS' "$RUNNER_TEMP/luna-model"
       - name: Stop isolated emulator
