@@ -43,6 +43,7 @@ class PuenteTests(unittest.TestCase):
             b'{"message":"antes\\ud800despues"}',
             '{"message":"hola"}'.encode("utf-16"),
             b'{"message":"\xff"}',
+            b'{"message":"primero","message":"segundo"}',
         ):
             with self.subTest(cuerpo=cuerpo):
                 conexion = http.client.HTTPConnection("127.0.0.1", servidor.server_port, timeout=2)

@@ -8,6 +8,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import BoundedSemaphore, Lock, Thread
 
 
+def _objeto_sin_duplicados(pares):
+    objeto = dict(pares)
+    if len(objeto) != len(pares):
+        raise ValueError("Clave JSON duplicada")
+    return objeto
+
+
 def responder_openrouter_gratis(clave, mensajes):
     """Una sola petición al router de precio cero; sin redirecciones ni fallback."""
     cuerpo = json.dumps({
@@ -119,7 +126,7 @@ def iniciar_puente(token, responder, listo, puerto=8765, chat_habilitado=lambda:
                 cuerpo = self.rfile.read(int(longitud))
                 if len(cuerpo) != int(longitud):
                     raise ValueError("Cuerpo incompleto")
-                datos = json.loads(cuerpo.decode("utf-8"))
+                datos = json.loads(cuerpo.decode("utf-8"), object_pairs_hook=_objeto_sin_duplicados)
                 texto = datos.get("message") if isinstance(datos, dict) else None
                 if isinstance(texto, str):
                     # Un escape JSON puede producir sustitutos Unicode aislados.
