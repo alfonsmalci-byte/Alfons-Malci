@@ -8,8 +8,6 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.graphics.Typeface;
-import android.graphics.Bitmap;
-import android.provider.MediaStore;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
@@ -42,6 +40,8 @@ import java.util.concurrent.Executors;
 public final class MainActivity extends Activity {
     private static final int BG=0xff111815, CARD=0xff212c27, USER=0xff26493a, WHITE=0xffedf5f0, DIM=0xffaac2b5, ACCENT=0xffa4efcf;
     private static final int MODEL=10, TXT=11, BACKUP=12, RESTORE=13, MIC=14, PDF=15, IMAGE=16, CAMERA=17;
+    private static final String CAMERA_PENDING="camera_pending_file";
+    private CameraOutput pendingCamera;
     private static final String MODEL_FILENAME="Qwen2_0.5B_Instruct.litertlm";
     private static final long QWEN_WEIGHT_BYTES=647377840L;
     private static final byte[] MODEL_HASH=hex("0f01cc004b8eb62b92ba6be85ed05a248ba0d2f78af94c4949b313eccfb4c157");
@@ -75,6 +75,7 @@ public final class MainActivity extends Activity {
 
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
+        if(saved!=null) pendingCamera=CameraOutput.restore(this,saved.getString(CAMERA_PENDING));
         store=new LocalStore(getApplicationContext());
         engine=new LocalEngine(getApplicationContext());
         downloads=new ModelDownloads(getApplicationContext());
@@ -560,11 +561,28 @@ public final class MainActivity extends Activity {
                         .setNegativeButton("Cancelar",null)
                         .setPositiveButton("Elegir PDF",(d,w)->pick(PDF,"application/pdf",false)).show();
                     if(which==2) pick(IMAGE,"image/*",false);
-                    if(which==3){
-                        try {startActivityForResult(new Intent(MediaStore.ACTION_IMAGE_CAPTURE),CAMERA);}
-                        catch(android.content.ActivityNotFoundException e){status.setText("No hay cámara disponible.");}
-                    }
+                    if(which==3) captureTextPhoto();
                 }).show();
+    }
+
+    private void captureTextPhoto() {
+        if(busy||pendingCamera!=null) return;
+        try {
+            pendingCamera=CameraOutput.create(this);
+            startActivityForResult(pendingCamera.intent(),CAMERA);
+        } catch(android.content.ActivityNotFoundException unavailable) {
+            discardCamera();
+            status.setText("No hay cámara disponible. Puedes elegir una foto guardada.");
+        } catch(IOException|RuntimeException unavailable) {
+            discardCamera();
+            status.setText("No pude preparar la cámara. Puedes elegir una foto guardada.");
+        }
+    }
+
+    private void discardCamera() {
+        CameraOutput output=pendingCamera;
+        pendingCamera=null;
+        if(output!=null) output.discard(this);
     }
 
     private void showMedia(LocalMedia.ReadResult result) {
@@ -585,12 +603,18 @@ public final class MainActivity extends Activity {
     @Override protected void onActivityResult(int request,int result,Intent data) {
         super.onActivityResult(request,result,data);
         if(request==CAMERA){
-            if(result==RESULT_OK&&data!=null&&!busy&&data.getExtras()!=null){
-                Bitmap photo=data.getExtras().getParcelable("data",Bitmap.class);
-                if(photo==null){status.setText("La cámara no devolvió una imagen.");return;}
-                status.setText("Leyendo texto de la foto en el móvil…");
-                runTask(()->{try{showMedia(LocalMedia.readBitmap(photo));}finally{photo.recycle();}});
-            }
+            CameraOutput output=pendingCamera;
+            pendingCamera=null;
+            if(output==null) return;
+            if(result!=RESULT_OK||busy){output.discard(this);return;}
+            output.revoke(this);
+            status.setText("Leyendo texto de la foto en el móvil…");
+            runTask(()->{
+                try {showMedia(LocalMedia.readImage(getApplicationContext(),output.uri));}
+                catch(IOException failure) {
+                    throw new LocalProblem(failure.getMessage()==null?"No se pudo leer la foto.":failure.getMessage());
+                } finally {output.discard(getApplicationContext());}
+            });
             return;
         }
         if(result!=RESULT_OK||data==null||data.getData()==null||busy){clearPassword();return;}
@@ -770,12 +794,14 @@ public final class MainActivity extends Activity {
         status.setText("No hay una voz española instalada sin Internet.");
     }
     @Override protected void onSaveInstanceState(Bundle out){
-        // No escribir borradores privados en el estado de actividad del sistema.
+        // Persist only an opaque cache handle, never draft text or image bytes.
+        if(pendingCamera!=null) out.putString(CAMERA_PENDING,pendingCamera.token());
         super.onSaveInstanceState(out);
     }
     @Override protected void onStart(){super.onStart();modelForeground=true;refreshDownload();}
     @Override protected void onStop(){modelForeground=false;modelUi.removeCallbacks(modelTick);dictation.stop();stopVoice();super.onStop();}
     @Override protected void onDestroy(){
+        if(isFinishing()) discardCamera();
         clearPassword();
         voiceUi.removeCallbacksAndMessages(null);
         if(tts!=null)tts.shutdown();
