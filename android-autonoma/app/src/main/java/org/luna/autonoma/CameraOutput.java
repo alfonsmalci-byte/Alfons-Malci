@@ -56,10 +56,11 @@ final class CameraOutput {
     String token() { return image.getName(); }
 
     Intent intent() {
-        return new Intent(MediaStore.ACTION_IMAGE_CAPTURE)
-            .putExtra(MediaStore.EXTRA_OUTPUT, uri)
-            .setClipData(ClipData.newRawUri("Luna", uri))
-            .addFlags(ACCESS);
+        Intent request = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
+        request.putExtra(MediaStore.EXTRA_OUTPUT, uri);
+        request.setClipData(ClipData.newRawUri("Luna", uri));
+        request.addFlags(ACCESS);
+        return request;
     }
 
     void revoke(Context ctx) {
