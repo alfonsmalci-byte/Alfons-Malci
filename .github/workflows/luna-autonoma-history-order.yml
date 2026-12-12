@@ -125,8 +125,10 @@ jobs:
             grep -Fx "INSTRUMENTATION_RESULT: luna_${mode}=PASS" "$RUNNER_TEMP/$mode"
           }
           run_case overlap_broken
-          adb uninstall "$P"
-          adb install "$RUNNER_TEMP/luna-test.apk"
+          adb shell pm clear "$P" | grep -Fx Success
+          run_case overlap_seed
+          adb shell am force-stop "$P"
+          adb install -r "$RUNNER_TEMP/luna-test.apk"
           run_case overlap_fixed
           adb shell am force-stop "$P"
           run_case overlap_reopened

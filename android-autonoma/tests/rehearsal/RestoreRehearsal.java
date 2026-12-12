@@ -273,9 +273,14 @@ public final class RestoreRehearsal extends Instrumentation {
                     "Recent context no longer ends with the live turn");
                 export.invoke(store, exported, TEST_PASSWORD);
             } else {
-                require(replies(recent, store).isEmpty(), "Synthetic destination not empty");
-                restore.invoke(store, new ByteArrayInputStream(makeBackup(shared)), TEST_PASSWORD);
-                add.invoke(store, "Medidas vigentes", live);
+                if ("overlap_seed".equals(phase) || "overlap_broken".equals(phase)) {
+                    require(replies(recent, store).isEmpty(), "Synthetic destination not empty");
+                    restore.invoke(store, new ByteArrayInputStream(makeBackup(shared)), TEST_PASSWORD);
+                    add.invoke(store, "Medidas vigentes", live);
+                }
+                require(replies(recent, store).equals(List.of(shared[2], live)),
+                    "Seeded live turns missing or changed");
+                if ("overlap_seed".equals(phase)) return;
                 byte[] backup = makeBackup(old, newer, shared);
                 for (int i = 0; i < 2; i++) {
                     restore.invoke(store, new ByteArrayInputStream(backup), TEST_PASSWORD);
