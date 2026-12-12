@@ -1789,6 +1789,8 @@ class Aplicacion:
         if chat_id is None:
             raise LunaError("Propietario no vinculado")
         respuesta_local = responder_local(texto)
+        if respuesta_local is None and compartir_historial:
+            respuesta_local = calcular_seguimiento(texto, lambda: self.memoria_chat.obtener(chat_id))
         if respuesta_local is not None:
             self.memoria_chat.agregar(chat_id, texto, respuesta_local)
             return respuesta_local

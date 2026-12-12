@@ -170,9 +170,11 @@ class PuenteTests(unittest.TestCase):
             antes = archivo.read_bytes()
             clave = "a" * 32
             habilitado = False
+            compartir_historial = False
             servidor = iniciar_puente(
                 clave, lambda texto: app.responder_android(
-                    texto, lambda mensajes: responder_openrouter_gratis("solo-prueba", mensajes)),
+                    texto, lambda mensajes: responder_openrouter_gratis("solo-prueba", mensajes),
+                    compartir_historial=compartir_historial),
                 lambda: True, puerto=0, chat_habilitado=lambda: habilitado)
 
             def pedir(metodo, ruta, texto=None):
@@ -224,6 +226,15 @@ class PuenteTests(unittest.TestCase):
                                      [{"role": "user", "content": "Hola hoy"},
                                       {"role": "assistant", "content": "Resultado de prueba"}])
                     self.assertEqual(conexion.call_count, 2)
+                    app.memoria_chat.agregar(42, "calcula 18 / 12", "El resultado exacto es 3/2.")
+                    app.memoria_chat.agregar(43, "calcula 9 + 3", "El resultado es 12.")
+                    compartir_historial = True
+                    conexion.reset_mock()
+                    self.assertEqual(pedir("POST", "/chat", "al resultado súmale 3"),
+                                     (200, {"reply": "El resultado exacto es 9/2."}))
+                    conexion.assert_not_called()
+                    self.assertEqual(MemoriaChat(archivo).obtener(42)[-1]["content"],
+                                     "El resultado exacto es 9/2.")
                     buscar.assert_not_called()
                     vuelos.assert_not_called()
             finally:
