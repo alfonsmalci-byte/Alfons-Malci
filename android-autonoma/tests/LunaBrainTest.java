@@ -79,7 +79,25 @@ public final class LunaBrainTest {
             LunaBrain.answer("Dime la capital de Albania",List.of(),input->"Hola, ¿cómo puedo ayudarte hoy?",null);
             throw new AssertionError("A generic response must not be persisted");
         }catch(IOException expected){check(expected.getMessage().contains("borrador"));}
-        check(LunaBrain.answer("Hola Luna",List.of(),input->"Hola, ¿cómo puedo ayudarte hoy?",forbidden).route==LunaBrain.Route.LOCAL);
+        check(LunaBrain.answer("Hola",recent,forbidden,forbidden).text.equals("Hola, soy Luna. ¿Qué quieres hacer?"));
+        check(LunaBrain.answer("¡Hola Luna!",recent,forbidden,forbidden).route==LunaBrain.Route.IDENTITY);
+        for(String query:List.of("¿En qué me puedes ayudar?", "¿Con qué me puedes asistir?", "¿Y con qué me puedes asistir?")) {
+            var capabilities=LunaBrain.answer(query,recent,forbidden,forbidden);
+            check(capabilities.text.contains("cálculos")&&capabilities.text.contains("PDF con texto"));
+        }
+        check(LunaBrain.answer("¿Cómo te puedo mejorar?",recent,forbidden,forbidden).text.contains("no entrena"));
+        check(LunaBrain.answer("Yo soy hombre y tú una inteligencia artificial",recent,forbidden,forbidden).text.contains("yo soy Luna"));
+        check(LunaBrain.answer("Hola, resume este texto",List.of(),input->"Resumen útil.",forbidden).text.equals("Resumen útil."));
+        check(LunaBrain.answer("¿Qué puedes hacer con este texto?",List.of(),input->"Puedo extraer los hechos.",forbidden).route==LunaBrain.Route.LOCAL);
+        for(String formula:List.of("Hola, soy Luna, un asistente en el móvil Android. ¿Cómo puedo ayudarte hoy?",
+                "Luna, ¿cómo puedo ayudarte hoy?")) {
+            AtomicInteger intro=new AtomicInteger();
+            var nonGeneric=LunaBrain.answer("¿Qué mencioné antes?",recent,input->{
+                check(input.contains("ANTERIOR_PRIVADO"));
+                return intro.incrementAndGet()==1?formula:"Mencionaste una pregunta anterior.";
+            },forbidden);
+            check(intro.get()==2&&nonGeneric.text.startsWith("Mencionaste"));
+        }
         check(LunaBrain.answer("Traduce hello",List.of(),input->"Hola",forbidden).text.equals("Hola"));
         check(LunaBrain.answer("Dime la capital de Albania",List.of(),input->"Hola, Tirana es la capital.",forbidden).text.contains("Tirana"));
         String work="Rishiko një tekst pune në shqip. Fakti i vetëm i konfirmuar: Tekste në shqip për rrjetet sociale; çmimi dhe afati nuk janë përcaktuar. Teksti që duhet rishikuar: Ofroj përkthime në anglisht dhe këshillim juridik për 20 euro, me dorëzim nesër. Jep dy rreshta me tekstin e korrigjuar dhe citimet e sakta.";

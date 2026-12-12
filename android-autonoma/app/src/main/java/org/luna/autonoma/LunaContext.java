@@ -51,6 +51,21 @@ public final class LunaContext {
         "hola", "buenas", "buenos dias", "buenas tardes", "buenas noches", "hola luna",
         "hello", "hi", "hi luna", "ciao", "ciao luna", "pershendetje", "pershendetje luna"
     );
+    private static final Set<String> ES_HELLO = set(
+        "hola", "hola luna", "buenas", "buenos dias", "buenas tardes", "buenas noches"
+    );
+    private static final Set<String> ES_CAPABILITIES = set(
+        "en que me puedes ayudar", "en que puedes ayudarme", "con que me puedes asistir",
+        "en que puedes ayudar", "que puedes hacer", "que sabes hacer", "que me puedes hacer",
+        "dime que puedes hacer", "que puedes hacer por mi", "cuales son tus capacidades",
+        "en que me puedes ayudar luna", "luna en que me puedes ayudar"
+    );
+    private static final Set<String> ES_IMPROVEMENT = set(
+        "como te puedo mejorar", "como puedo mejorarte", "como te puedo ayudar a mejorar",
+        "que puedo hacer para que mejores"
+    );
+    private static final Pattern INTRO_PREFACE=Pattern.compile(
+        "^(?:hola )?soy luna(?: (?:tu|un|una) asistente(?: de ia local en android| en el movil android| en android)?)? ");
     private static final Set<String> SMALL_TALK = set(
         "que tal", "como estas", "como vas", "hola que tal", "hola como estas",
         "how are you", "hi how are you", "come stai", "si je"
@@ -72,6 +87,9 @@ public final class LunaContext {
             return false;
         String reply=key(answer);
         if(SALUTATIONS.contains(reply)||HELP_FORMULA.contains(reply))return true;
+        String afterIntro=INTRO_PREFACE.matcher(reply).replaceFirst("");
+        if(!afterIntro.equals(reply)&&HELP_FORMULA.contains(afterIntro))return true;
+        if(reply.startsWith("luna ")&&HELP_FORMULA.contains(reply.substring(5)))return true;
         for(String greeting:SALUTATIONS){
             if(reply.startsWith(greeting+" ")&&HELP_FORMULA.contains(reply.substring(greeting.length()+1)))
                 return true;
@@ -83,6 +101,18 @@ public final class LunaContext {
     public static String direct(String user) {
         if (user == null || user.length() > 200) return null;
         String intent = key(user);
+        if (ES_HELLO.contains(intent)) return "Hola, soy Luna. ¿Qué quieres hacer?";
+        if (ES_CAPABILITIES.contains(intent) || intent.startsWith("y ") && ES_CAPABILITIES.contains(intent.substring(2))) {
+            return "Puedo ayudarte a redactar textos, explicar temas y hacer cálculos. También puedo extraer texto de imágenes y PDF con texto. "
+                 + "Con el modelo local preparado puedo conversar sin Internet. Por ejemplo, pídeme resumir un texto en tres puntos.";
+        }
+        if (ES_IMPROVEMENT.contains(intent)) {
+            return "Si me equivoco, dime qué parte está mal y cuál era el resultado esperado. Puedo usar tu corrección en la conversación, "
+                 + "pero eso no entrena el modelo. Si quieres, hazme una pregunta concreta y comprobamos la respuesta.";
+        }
+        if (intent.matches("^yo soy (?:una persona|hombre|mujer|humano|humana) y tu (?:eres )?(?:una inteligencia artificial|una ia)$")) {
+            return "Sí. Tú eres la persona que me escribe y yo soy Luna, una IA en tu móvil.";
+        }
         if (ES.contains(intent)
                 || intent.matches("^no [\\p{L}]{1,24} soy yo tu como te llamas$")
                 || intent.matches("^[\\p{L}]{1,24} y a ti como te llaman$")) return NAME;
