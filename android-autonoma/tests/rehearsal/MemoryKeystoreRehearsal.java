@@ -13,6 +13,7 @@ import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.security.KeyStore;
+import java.security.GeneralSecurityException;
 import java.util.Arrays;
 import java.util.UUID;
 import javax.crypto.AEADBadTagException;
@@ -21,9 +22,9 @@ import javax.crypto.SecretKey;
 
 /** Isolated rehearsal only: never opens application data or aliases. */
 public final class MemoryKeystoreRehearsal extends Instrumentation {
-    private static final String ALIAS = "org.luna.qa.memory.envelope.20261212";
-    private static final String WRONG = ALIAS + ".wrong";
+    private static final String WRONG = "org.luna.qa.memory.envelope.wrong";
     private static final UUID STORE = UUID.fromString("6643d5dc-71bd-4c8f-a352-e1650ef30daf");
+    private static final String ALIAS = "org.luna.autonoma.memory-store.v1." + STORE;
     private static final UUID ROW = UUID.fromString("60a95715-3672-49d4-8e17-d82dd6e17ad5");
     private static final byte[] CANARY = "LUNA_PRIVATE_QA_84e2a2 café përshëndetje".getBytes(StandardCharsets.UTF_8);
     private String mode;
@@ -46,6 +47,11 @@ public final class MemoryKeystoreRehearsal extends Instrumentation {
         KeyStore keys = KeyStore.getInstance("AndroidKeyStore");
         keys.load(null);
         ClassLoader target = getTargetContext().getClassLoader();
+        Class<?> deviceKey = target.loadClass("org.luna.autonoma.MemoryDeviceKey");
+        Method newKey = deviceKey.getDeclaredMethod("createForNewStore", UUID.class);
+        Method openKey = deviceKey.getDeclaredMethod("openExisting", UUID.class);
+        newKey.setAccessible(true);
+        openKey.setAccessible(true);
         Class<?> envelope = target.loadClass("org.luna.autonoma.MemoryEnvelope");
         Class<?> field = target.loadClass("org.luna.autonoma.MemoryEnvelope$Field");
         Object prompt = field.getEnumConstants()[0];
@@ -58,7 +64,10 @@ public final class MemoryKeystoreRehearsal extends Instrumentation {
         if ("seed".equals(mode)) {
             require(!dbFile.exists() && !keys.containsAlias(ALIAS) && !keys.containsAlias(WRONG), "fresh fixture required");
             require(dir.mkdir(), "create isolated directory");
-            SecretKey key = generate(ALIAS);
+            requireKeyRejection(openKey);
+            require(!keys.containsAlias(ALIAS), "opening before first write created a key");
+            SecretKey key = (SecretKey) newKey.invoke(null, STORE);
+            requireKeyRejection(newKey);
             require(key.getEncoded() == null, "key must not be exportable");
             byte[] ciphertext = (byte[]) seal.invoke(null, key, STORE, ROW, prompt, CANARY);
             try (SQLiteDatabase db = SQLiteDatabase.openOrCreateDatabase(dbFile, null)) {
@@ -85,7 +94,8 @@ public final class MemoryKeystoreRehearsal extends Instrumentation {
             require(!rows.moveToNext(), "one fixture row required");
         }
         if ("reopen".equals(mode)) {
-            SecretKey key = (SecretKey) keys.getKey(ALIAS, null);
+            requireKeyRejection(newKey);
+            SecretKey key = (SecretKey) openKey.invoke(null, STORE);
             require(key != null, "key did not persist");
             require(Arrays.equals(CANARY, (byte[]) read.invoke(null, key, STORE, ROW, prompt, ciphertext)),
                     "wrong decrypted bytes after restart");
@@ -99,7 +109,7 @@ public final class MemoryKeystoreRehearsal extends Instrumentation {
             keys.deleteEntry(WRONG);
             keys.deleteEntry(ALIAS); // QA-only alias. Do not remove the encrypted fixture.
         } else if ("missing".equals(mode)) {
-            require(loadForExistingStore(keys) == null, "missing key must not be regenerated");
+            requireKeyRejection(openKey);
             require(!keys.containsAlias(ALIAS), "key silently generated");
         } else {
             throw new AssertionError("unknown mode");
@@ -108,9 +118,13 @@ public final class MemoryKeystoreRehearsal extends Instrumentation {
         scan(dir);
     }
 
-    // Test harness policy only. Production LocalStore does not use this policy yet.
-    private static SecretKey loadForExistingStore(KeyStore keys) throws Exception {
-        return (SecretKey) keys.getKey(ALIAS, null);
+    private static void requireKeyRejection(Method method) throws Exception {
+        try {
+            method.invoke(null, STORE);
+            throw new AssertionError(method.getName() + " did not reject");
+        } catch (InvocationTargetException e) {
+            if (!(e.getCause() instanceof GeneralSecurityException)) throw e;
+        }
     }
 
     private static SecretKey generate(String alias) throws Exception {
