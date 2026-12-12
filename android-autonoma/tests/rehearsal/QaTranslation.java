@@ -60,12 +60,12 @@ public final class QaTranslation {
             {"REVERSE", "sq", "es", "Përshëndetje"},
             {"REVERSE_DETAIL", "sq", "es", "Dera e gjelbër është e mbyllur."}
         };
-        int sampledPss = Debug.getPss();
+        long sampledPss = Debug.getPss();
         for (String[] fixture : cases) {
             long start = System.nanoTime();
             String reply = translate(fixture[1], fixture[2], fixture[3]);
             if (reply.isBlank()) throw new AssertionError("Blank synthetic translation");
-            int pss = Debug.getPss();
+            long pss = Debug.getPss();
             sampledPss = Math.max(sampledPss, pss);
             android.util.Log.i("LunaQA", "LUNA_TRANSLATION_CASE=" + fixture[0] + " elapsed_ms="
                 + (System.nanoTime() - start) / 1_000_000 + " pss_kib=" + pss + " output=" + reply);
