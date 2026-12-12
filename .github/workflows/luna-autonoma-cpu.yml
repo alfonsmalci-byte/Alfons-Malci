@@ -80,14 +80,20 @@ jobs:
                 if(prompt.contains(details)!=withDetails) throw new AssertionError("El control no aísla las medidas");
                 String label=withDetails?"WITH_DETAILS":"WITHOUT_DETAILS";
                 try {
-                  var out=LunaBrain.answer(task,turns,local,noExternal);
-                  String normalized=out.text.strip().replace("*","");
-                  boolean pass=out.route==LunaBrain.Route.LOCAL && normalized.matches("(?iu)^38(?:[,.]0+)?\\s*(?:m²|m\\^2|m2|metros cuadrados)\\.?$");
+                  String normalized=local.respond(prompt).strip().replace("*","");
+                  boolean pass=normalized.matches("(?iu)^38(?:[,.]0+)?\\s*(?:m²|m\\^2|m2|metros cuadrados)\\.?$");
                   System.out.println("LUNA_MEASURE_"+label+": "+(pass?"CORRECT":"NOT_CORRECT")+" · "+normalized.replaceAll("\\R"," / "));
                 } catch (java.io.IOException unavailable) {
                   System.out.println("LUNA_MEASURE_"+label+": ENGINE_OR_ROUTE_UNAVAILABLE");
                 }
               }
+              var exact=LunaBrain.answer(task,Collections.singletonList(new String[]{details,"144 m²"}),noExternal,noExternal);
+              if(exact.route!=LunaBrain.Route.TOOL||!exact.text.equals("38 m²"))
+                throw new AssertionError("El cálculo exacto no resolvió las dimensiones");
+              var missing=LunaBrain.answer(task,Collections.emptyList(),noExternal,noExternal);
+              if(missing.route!=LunaBrain.Route.TOOL||!missing.text.startsWith("Para calcular"))
+                throw new AssertionError("No pidió las dimensiones que faltaban");
+              System.out.println("LUNA_MEASURE_TOOL: 38 m² · MISSING_DETAILS_ASKED");
             }
             private static void reviewAlbanian(LunaBrain.Answerer local, LunaBrain.Answerer noExternal) throws Exception {
               String source="Ofroj përkthime në anglisht dhe këshillim juridik për 20 euro, me dorëzim nesër.";

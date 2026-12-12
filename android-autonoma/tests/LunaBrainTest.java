@@ -137,6 +137,12 @@ public final class LunaBrainTest {
         check(LunaBrain.answer("Repite la frase cuatro veces",List.of(),input->shortRepeat,forbidden).text.equals(shortRepeat));
         String refrain="Volver a casa. Primero, cierra la puerta y mira hacia el puerto. Volver a casa. Luego, sigue las señales por la cuesta. Volver a casa. Al final, llama cuando hayas llegado a salvo.";
         check(LunaBrain.answer("Escribe un poema con estribillo",List.of(),input->refrain,forbidden).text.equals(refrain));
+        String area="¿Cuál es la superficie total de las paredes? Responde solo con el resultado en m².";
+        var dimensions=Collections.singletonList(new String[]{"Son 4 m, 6 m y 9 m de ancho, con 2 m de altura.","144 m²"});
+        var estimate=LunaBrain.answer(area,dimensions,forbidden,forbidden);
+        check(estimate.route==LunaBrain.Route.TOOL && estimate.text.equals("38 m²"));
+        var missing=LunaBrain.answer(area,List.of(),forbidden,forbidden);
+        check(missing.route==LunaBrain.Route.TOOL && missing.text.startsWith("Para calcular"));
         try{
             LunaBrain.answer("Otra pregunta",List.of(),null,null);
             throw new AssertionError("Missing models should fail");

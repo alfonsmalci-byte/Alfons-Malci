@@ -28,11 +28,23 @@ final class LocalTools {
     private static final Pattern ARITHMETIC_SIGN = Pattern.compile("[+×÷−*/\\-]");
     private static final Pattern NUMBER = Pattern.compile("-?[0-9]{1,25}(?:,[0-9]{1,24})?");
 
+
+    private static final String METERS = "([0-9]{1,6}(?:[.,][0-9]{1,4})?) *m\\b";
+    private static final String AREA_QUERY_TEXT =
+        "cu[aá]l es (?:(?:la|el) )?(?:superficie|[aá]rea) total de las paredes";
+    private static final Pattern WALL_AREA = Pattern.compile(
+        "(?iu)^\\s*¿?"+AREA_QUERY_TEXT+"\\s*[?!.]?(\\s+responde solo con el resultado en m(?:²|2)[.!]?)?\\s*$");
+    private static final Pattern WALL_DIMENSIONS = Pattern.compile(
+        "(?iu)^\\s*(?:hay tres paredes de|son) "+METERS+", *"+METERS+" +y +"+METERS
+        +" +de ancho,? +con +"+METERS+" +de altura\\.?\\s*(?:no incluyas el techo\\.?)?\\s*$");
+
     private LocalTools() {}
 
     static String routeWithHistory(String input,List<String[]> recent) {
         String direct=route(input);
         if(direct!=null||input==null||input.length()>160)return direct;
+        var area=WALL_AREA.matcher(input);
+        if(area.matches())return wallArea(recent,area.group(1)!=null);
         var follow=DOUBLE.matcher(input);
         if(!follow.matches())return null;
         // Treat the stored reply as corroboration, not as the source for an exact calculation.
@@ -49,6 +61,27 @@ final class LocalTools {
         } catch(ArithmeticException ex) {
             return "No se puede calcular: resultado fuera del límite.";
         }
+    }
+
+
+    private static String wallArea(List<String[]> recent, boolean numericOnly) {
+        String missing = "Para calcular la superficie necesito los anchos y la altura común, en metros. "
+            + "Por ejemplo: Hay tres paredes de 4 m, 6 m y 9 m de ancho, con 2 m de altura.";
+        if(recent==null||recent.isEmpty())return missing;
+        String[] last=recent.get(recent.size()-1);
+        if(last==null||last.length!=2||last[0]==null||last[0].length()>195)return missing;
+        var dimensions=WALL_DIMENSIONS.matcher(last[0]);
+        if(!dimensions.matches())return missing;
+        BigDecimal[] meters=new BigDecimal[4];
+        for(int i=0;i<meters.length;i++){
+            meters[i]=new BigDecimal(dimensions.group(i+1).replace(',','.'));
+            if(meters[i].signum()<=0)return missing;
+        }
+        String exact=pretty(meters[0].add(meters[1]).add(meters[2]).multiply(meters[3]),true)+" m²";
+        if(numericOnly)return exact;
+        return "(" + pretty(meters[0],true) + " + " + pretty(meters[1],true)
+            + " + " + pretty(meters[2],true) + ") × " + pretty(meters[3],true)
+            + " = " + exact + " de superficie bruta, sin incluir el techo ni descontar huecos.";
     }
 
     private static String pretty(BigDecimal value,boolean numericOnly) {

@@ -20,6 +20,25 @@ public final class LocalToolsTest {
         prefix("Usa números", LocalTools.route("/calcular java.lang.Runtime"));
         prefix("Usa números", LocalTools.route("/calcular " + "(".repeat(13) + "1" + ")".repeat(13)));
         prefix("El cálculo admite", LocalTools.route("/calcular " + "1".repeat(97)));
+
+        String area="¿Cuál es la superficie total de las paredes? Responde solo con el resultado en m².";
+        var walls=java.util.List.<String[]>of(new String[]{
+            "Hay tres paredes de 4 m, 6 m y 9 m de ancho, con 2 m de altura. No incluyas el techo.", "100 m²"});
+        check("38 m²", LocalTools.routeWithHistory(area,walls));
+        prefix("(4 + 6 + 9) × 2 = 38 m²",LocalTools.routeWithHistory("¿Cuál es el área total de las paredes?",walls));
+        check("19,8 m²", LocalTools.routeWithHistory(area,java.util.List.<String[]>of(new String[]{
+            "Son 2,5 m, 3 m y 4,4 m de ancho, con 2 m de altura.", "Entendido."})));
+        prefix("Para calcular", LocalTools.routeWithHistory(area,java.util.List.of(walls.get(0),new String[]{
+            "Hay dos paredes de medidas diferentes.", "38 m²"})));
+        for(String invalid : java.util.List.of(
+            "Son 4 m, 6 m y 9 m de ancho, con 2 m de altura. Descuenta la ventana.",
+            "Son 4 m, 0 m y 9 m de ancho, con 2 m de altura.",
+            "Son 4 cm, 6 m y 9 m de ancho, con 2 m de altura.")) {
+            prefix("Para calcular", LocalTools.routeWithHistory(area,java.util.List.<String[]>of(new String[]{invalid,"38 m²"})));
+        }
+        check(null, LocalTools.routeWithHistory("Traduce: ¿Cuál es la superficie total de las paredes?",walls));
+        check(null, LocalTools.routeWithHistory("¿Cuál es la superficie total del techo?",walls));
+        prefix("Para calcular", LocalTools.routeWithHistory(area,null));
     }
     static void check(String expected, String actual) {
         if (!java.util.Objects.equals(expected, actual)) throw new AssertionError(expected + " != " + actual);
