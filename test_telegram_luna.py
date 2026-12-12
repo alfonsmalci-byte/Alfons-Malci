@@ -673,6 +673,7 @@ class TelegramTests(unittest.TestCase):
                 ("calcula 8÷0", "La división por cero no está definida."),
                 ("calcula 3 - -4", "El resultado es 7."),
                 ("calcula +12 + 34", "El resultado es 46."),
+                ("¿Cuánto es 15 % de 25?", "El resultado exacto es 15/4."),
             ):
                 with self.subTest(pregunta=pregunta):
                     app.manejar({"chat": {"id": 1, "type": "private"}, "text": pregunta})
@@ -696,6 +697,9 @@ class TelegramTests(unittest.TestCase):
                 self.assertIn("No encuentro", app.telegram.enviados[-1][1])
                 app.manejar({"chat": {"id": 1, "type": "private"}, "text": "al resultado réstale 1"})
                 self.assertEqual(app.telegram.enviados[-1], (1, "El resultado exacto es 1/2."))
+                app.manejar({"chat": {"id": 1, "type": "private"}, "text": "calcula 15% de 25"})
+                app.manejar({"chat": {"id": 1, "type": "private"}, "text": "al resultado súmale 1"})
+                self.assertEqual(app.telegram.enviados[-1], (1, "El resultado exacto es 19/4."))
 
     def test_calculo_local_no_interpreta_fragmentos_ni_entrada_no_admitida(self):
         from cerebro_local_luna import responder_local
@@ -703,6 +707,7 @@ class TelegramTests(unittest.TestCase):
         for pregunta in (
             "Busca vuelos del 8/12", "8/12", "calcula 1000000000 + 2", "calcula 2+2+1",
             "calcula 2 ** 8", "calcula 3.14 * 2", "calcula 5/2; otra cosa", "calcula llama(2+2)",
+            "calcula 15 % de 25 y descuenta el IVA", "calcula 15 % 25",
         ):
             with self.subTest(pregunta=pregunta):
                 self.assertIsNone(responder_local(pregunta))

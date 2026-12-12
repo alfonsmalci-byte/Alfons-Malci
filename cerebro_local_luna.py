@@ -7,7 +7,7 @@ from operator import add, mul, sub
 
 EXPRESION = re.compile(
     r"\s*[¿?]?\s*(?:cu[aá]nto\s+es|calcula)\s+"
-    r"([+-]?[0-9]{1,9})\s*([+\-*×/÷])\s*([+-]?[0-9]{1,9})\s*[?]?\s*",
+    r"([+-]?[0-9]{1,9})\s*([+\-*×/÷]|%\s+de\s+)\s*([+-]?[0-9]{1,9})\s*[?]?\s*",
     re.IGNORECASE,
 )
 SEGUIMIENTO = re.compile(
@@ -20,6 +20,8 @@ OPERACIONES = {"+": add, "-": sub, "*": mul, "×": mul}
 def _resultado(expresion):
     izquierda, simbolo, derecha = expresion.groups()
     a, b = int(izquierda), int(derecha)
+    if simbolo.startswith("%"):
+        return Fraction(a * b, 100)
     if simbolo in OPERACIONES:
         return OPERACIONES[simbolo](a, b)
     return Fraction(a, b) if b else None
