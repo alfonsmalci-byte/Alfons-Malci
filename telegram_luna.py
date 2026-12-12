@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import base64
 import fcntl
+import hashlib
 import importlib.util
 import io
 import json
@@ -22,6 +23,7 @@ import subprocess
 import sys
 import threading
 import time
+import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -36,6 +38,7 @@ from luna import (
     PATRON_HORA,
     PATRON_PRECIO,
     analizar_intencion_busqueda,
+    _terminos_relevantes,
     brave_search,
     evaluar_resultados_para_consulta,
     search_web,
@@ -63,6 +66,8 @@ SEARCH_STATS_FILE = ROOT / "estado_busquedas.json"
 MAX_USER_CHARS = 6_000
 MAX_HISTORY_MESSAGES = 16
 MAX_HISTORY_CHARS = 24_000
+MAX_CHAT_MEMORY_BYTES = 8 * 1024 * 1024
+PROVIDER_RATE_LIMIT_COOLDOWN = 60
 TELEGRAM_TEXT_LIMIT = 3_900
 MAX_DOWNLOAD_BYTES = 12 * 1024 * 1024
 MAX_DOCUMENT_CHARS = 45_000
@@ -71,6 +76,10 @@ USER_AGENT = "Luna-Telegram/1.0"
 
 class LunaError(RuntimeError):
     """Error controlado que no contiene secretos."""
+
+
+class TelegramConflict(LunaError):
+    """Otro proceso está consultando el mismo bot."""
 
 
 class HttpJsonError(LunaError):
@@ -118,6 +127,10 @@ def _detalle_seguro(datos: bytes | str) -> str:
         texto = str(objeto.get("error", objeto))
     except (json.JSONDecodeError, AttributeError):
         pass
+    for nombre, secreto in os.environ.items():
+        if len(secreto) >= 8 and (nombre.endswith(("_API_KEY", "_TOKEN")) or nombre == "SERPAPI_KEY"):
+            texto = texto.replace(secreto, "***")
+    texto = re.sub(r"\b\d{5,}:[A-Za-z0-9_-]+", "***", texto)
     texto = re.sub(r"(?i)(bearer|token|api[_ -]?key)\s*[:=]?\s*[^\s,}]+", r"\1=***", texto)
     return " ".join(texto.split())[:500]
 
@@ -140,10 +153,10 @@ def pedir_json(
         with urllib.request.urlopen(peticion, timeout=timeout) as respuesta:
             contenido = respuesta.read().decode("utf-8", errors="replace")
     except urllib.error.HTTPError as error:
-        detalle = _detalle_seguro(error.read())
-        raise HttpJsonError(error.code, detalle or error.reason) from None
+        detalle = _detalle_seguro(error.read(4096))
+        raise HttpJsonError(error.code, detalle) from None
     except (urllib.error.URLError, TimeoutError, OSError) as error:
-        raise LunaError(f"Red: {type(error).__name__}: {error.reason if hasattr(error, 'reason') else error}") from None
+        raise LunaError(f"Red: {type(error).__name__}") from None
     try:
         salida = json.loads(contenido)
     except json.JSONDecodeError:
@@ -207,10 +220,9 @@ def pedir_json_multipart(
         with urllib.request.urlopen(peticion, timeout=timeout) as respuesta:
             bruto = respuesta.read().decode("utf-8", errors="replace")
     except urllib.error.HTTPError as error:
-        raise HttpJsonError(error.code, _detalle_seguro(error.read())) from None
+        raise HttpJsonError(error.code, _detalle_seguro(error.read(4096))) from None
     except (urllib.error.URLError, TimeoutError, OSError) as error:
-        detalle = error.reason if hasattr(error, "reason") else error
-        raise LunaError(f"Red al procesar archivo: {type(error).__name__}: {detalle}") from None
+        raise LunaError(f"Red al procesar archivo: {type(error).__name__}") from None
     try:
         salida = json.loads(bruto)
     except json.JSONDecodeError:
@@ -237,7 +249,8 @@ def extraer_texto_documento(
         or Path(nombre).name.lower() in {"dockerfile", "makefile", "cmakelists.txt"}
         or tipo.startswith("text/")
     ):
-        texto = contenido.decode("utf-8", errors="replace")
+        codificacion = "utf-16" if contenido.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig"
+        texto = contenido.decode(codificacion, errors="replace")
     elif nombre.endswith(".docx") or tipo.endswith(
         "vnd.openxmlformats-officedocument.wordprocessingml.document"
     ):
@@ -270,11 +283,23 @@ def extraer_texto_documento(
         try:
             lector = PdfReader(io.BytesIO(contenido), strict=False)
             paginas = []
-            for pagina in lector.pages[:60]:
-                paginas.append(pagina.extract_text() or "")
-                if sum(len(item) for item in paginas) >= MAX_DOCUMENT_CHARS:
+            if lector.is_encrypted:
+                raise LunaError("El PDF está cifrado. Envía una copia desbloqueada")
+            caracteres = 0
+            recortado = False
+            for numero, pagina in enumerate(lector.pages, 1):
+                if numero > 60 or caracteres >= MAX_DOCUMENT_CHARS:
+                    recortado = True
                     break
+                extraido = pagina.extract_text() or ""
+                if extraido.strip():
+                    paginas.append(f"[Página {numero}]\n{extraido}")
+                    caracteres += len(paginas[-1]) + 2
             texto = "\n\n".join(paginas)
+            if texto and recortado and len(texto) <= MAX_DOCUMENT_CHARS:
+                texto += "\n[PDF parcial: límite de páginas o caracteres]"
+        except LunaError:
+            raise
         except Exception as error:
             raise LunaError(f"No pude extraer texto del PDF: {type(error).__name__}") from None
     else:
@@ -531,7 +556,8 @@ class MotorIA:
         self.solicitante_multipart = solicitante_multipart
         orden_texto = entorno.get("LUNA_PROVIDERS", ",".join(ORDEN_POR_DEFECTO))
         solicitados = [item.strip().lower() for item in orden_texto.split(",") if item.strip()]
-        self.orden = [nombre for nombre in solicitados if nombre in PROVEEDORES]
+        self.orden = list(dict.fromkeys(nombre for nombre in solicitados if nombre in PROVEEDORES))
+        self._pausa_proveedor: dict[str, float] = {}
         self._modelos_cache: dict[str, tuple[float, list[str]]] = {}
         self.ultimo_proveedor = "ninguno"
         self.ultimo_modelo = "ninguno"
@@ -636,6 +662,9 @@ class MotorIA:
     ) -> tuple[str, str, str]:
         errores: list[str] = []
         for nombre in self.rendimiento.ordenar(self.orden):
+            if self._pausa_proveedor.get(nombre, 0) > time.monotonic():
+                errores.append(f"{nombre}: cuota temporalmente agotada")
+                continue
             if proveedores_permitidos is not None and nombre not in proveedores_permitidos:
                 continue
             proveedor = PROVEEDORES[nombre]
@@ -661,6 +690,8 @@ class MotorIA:
                         f"HTTP {error.status}",
                     )
                     errores.append(f"{nombre}/{modelo}: HTTP {error.status}")
+                    if error.status == 429:
+                        self._pausa_proveedor[nombre] = time.monotonic() + PROVIDER_RATE_LIMIT_COOLDOWN
                     if error.status in (401, 402, 403, 429):
                         break
                 except LunaError as error:
@@ -721,9 +752,7 @@ class MotorIA:
             raise LunaError("Para entender audio necesitas GROQ_API_KEY en .env")
         if len(audio) > MAX_DOWNLOAD_BYTES:
             raise LunaError("El audio supera el límite de 12 MB")
-        modelo = self.entorno.get(
-            "GROQ_TRANSCRIPTION_MODEL", "whisper-large-v3-turbo"
-        ).strip()
+        modelo = self.entorno.get("GROQ_TRANSCRIPTION_MODEL", "").strip() or "whisper-large-v3-turbo"
         respuesta = self.solicitante_multipart(
             "https://api.groq.com/openai/v1/audio/transcriptions",
             campos={"model": modelo, "response_format": "json"},
@@ -734,10 +763,11 @@ class MotorIA:
             cabeceras={"Authorization": f"Bearer {clave}"},
             timeout=90,
         )
-        texto = str(respuesta.get("text", "")).strip()
+        texto = respuesta.get("text")
+        texto = texto.strip() if isinstance(texto, str) else ""
         if not texto:
             raise LunaError("La transcripción llegó vacía")
-        return texto
+        return texto[:MAX_USER_CHARS]
 
     def comprobar_salud(self) -> dict[str, tuple[bool, str]]:
         """Comprueba autenticación y red sin generar texto ni gastar tokens."""
@@ -900,46 +930,94 @@ class MemoriaChat:
         self._cargar()
 
     def _cargar(self) -> None:
-        if not self.ruta.exists() or self.ruta.stat().st_size > 1_000_000:
-            return
         try:
+            if self.ruta.stat().st_size > MAX_CHAT_MEMORY_BYTES:
+                raise LunaError("La memoria de Telegram supera el límite de lectura")
             datos = json.loads(self.ruta.read_text(encoding="utf-8"))
-        except (OSError, UnicodeError, json.JSONDecodeError):
+        except FileNotFoundError:
             return
-        if isinstance(datos, dict):
-            self.datos = {
-                str(chat): [m for m in mensajes if isinstance(m, dict)]
-                for chat, mensajes in datos.items()
-                if isinstance(mensajes, list)
-            }
+        except (OSError, UnicodeError, json.JSONDecodeError):
+            raise LunaError("No se pudo leer la memoria de Telegram; se conservó el archivo") from None
+        if not isinstance(datos, dict) or any(
+            not isinstance(mensajes, list) for mensajes in datos.values()
+        ):
+            raise LunaError("Formato de memoria de Telegram inválido; se conservó el archivo")
+        self.datos = datos
 
-    def obtener(self, chat_id: int) -> list[dict[str, str]]:
-        return list(self.datos.get(str(chat_id), []))
+    def obtener(self, chat_id: int, consulta: str = "") -> list[dict[str, str]]:
+        mensajes = [
+            {"role": mensaje["role"], "content": mensaje["content"]}
+            for mensaje in self.datos.get(str(chat_id), [])
+            if isinstance(mensaje, dict)
+            and mensaje.get("role") in ("user", "assistant")
+            and isinstance(mensaje.get("content"), str)
+        ]
+        recientes = self._limitar(mensajes)
+        terminos = _terminos_relevantes(consulta)
+        if not recientes or not terminos:
+            return recientes
+
+        # Reserva hasta dos turnos antiguos y deja los últimos seis para continuidad.
+        recientes = self._limitar(recientes[-(MAX_HISTORY_MESSAGES - 4):])
+        antiguos = mensajes[: -len(recientes)] if recientes else mensajes
+        candidatos = []
+        for indice, (usuario, asistente) in enumerate(zip(antiguos, antiguos[1:])):
+            if (usuario["role"], asistente["role"]) != ("user", "assistant"):
+                continue
+            coincidencias = len(terminos & _terminos_relevantes(usuario["content"]))
+            if coincidencias:
+                candidatos.append((coincidencias, indice))
+        espacio = MAX_HISTORY_CHARS - sum(len(mensaje["content"]) for mensaje in recientes)
+        elegidos = []
+        for _, indice in sorted(candidatos, reverse=True):
+            turno = antiguos[indice:indice + 2]
+            tamano = sum(len(mensaje["content"]) for mensaje in turno)
+            if tamano <= espacio:
+                elegidos.append(indice)
+                espacio -= tamano
+                if len(elegidos) == 2:
+                    break
+        if not elegidos:
+            return self._limitar(mensajes)
+        return [mensaje for i in sorted(elegidos) for mensaje in antiguos[i:i + 2]] + recientes
+
+    @staticmethod
+    def _limitar(mensajes: list[dict[str, str]]) -> list[dict[str, str]]:
+        mensajes = mensajes[-MAX_HISTORY_MESSAGES:]
+        while mensajes and (
+            mensajes[0]["role"] != "user"
+            or sum(len(mensaje["content"]) for mensaje in mensajes) > MAX_HISTORY_CHARS
+        ):
+            mensajes.pop(0)
+        return mensajes
 
     def agregar(self, chat_id: int, usuario: str, asistente: str) -> None:
-        clave = str(chat_id)
-        mensajes = self.datos.setdefault(clave, [])
-        mensajes.extend(
-            [
-                {"role": "user", "content": usuario},
-                {"role": "assistant", "content": asistente},
-            ]
-        )
-        mensajes[:] = mensajes[-MAX_HISTORY_MESSAGES:]
-        while sum(len(str(m.get("content", ""))) for m in mensajes) > MAX_HISTORY_CHARS:
-            mensajes.pop(0)
-        self._guardar()
+        mensajes = self.datos.get(str(chat_id), []) + [
+            {"role": "user", "content": usuario[:MAX_USER_CHARS]},
+            {"role": "assistant", "content": asistente[:MAX_HISTORY_CHARS - MAX_USER_CHARS]},
+        ]
+        self._guardar({**self.datos, str(chat_id): mensajes})
 
     def borrar(self, chat_id: int) -> None:
-        self.datos.pop(str(chat_id), None)
-        self._guardar()
+        self._guardar({chat: mensajes for chat, mensajes in self.datos.items() if chat != str(chat_id)})
 
-    def _guardar(self) -> None:
-        temporal = self.ruta.with_name(".memoria_telegram.tmp")
-        temporal.write_text(json.dumps(self.datos, ensure_ascii=False, indent=2), encoding="utf-8")
-        os.chmod(temporal, 0o600)
-        os.replace(temporal, self.ruta)
-        os.chmod(self.ruta, 0o600)
+    def _guardar(self, datos: dict) -> None:
+        contenido = json.dumps(datos, ensure_ascii=False, indent=2)
+        if len(contenido.encode("utf-8")) > MAX_CHAT_MEMORY_BYTES:
+            raise LunaError("La memoria de Telegram está llena; se conservó el archivo anterior")
+        descriptor, nombre = tempfile.mkstemp(prefix=".memoria_telegram.", suffix=".tmp", dir=self.ruta.parent)
+        temporal = Path(nombre)
+        try:
+            with os.fdopen(descriptor, "w", encoding="utf-8") as salida:
+                salida.write(contenido)
+                salida.flush()
+                os.fsync(salida.fileno())
+            os.replace(temporal, self.ruta)
+        except OSError:
+            raise LunaError("No se pudo guardar la memoria de Telegram") from None
+        finally:
+            temporal.unlink(missing_ok=True)
+        self.datos = datos
 
 
 class Propietario:
@@ -950,13 +1028,16 @@ class Propietario:
             try:
                 self.chat_id = int(ruta.read_text(encoding="utf-8").strip())
             except (OSError, ValueError):
-                self.chat_id = None
+                raise LunaError("No se pudo leer el propietario existente de Telegram") from None
+            if self.chat_id <= 0:
+                raise LunaError("El propietario existente de Telegram es inválido")
 
     def autorizar(self, chat_id: int, tipo_chat: str) -> tuple[bool, bool]:
         """Devuelve (autorizado, recién_vinculado)."""
         if self.chat_id is None and tipo_chat == "private":
-            self.ruta.write_text(str(chat_id), encoding="utf-8")
-            os.chmod(self.ruta, 0o600)
+            descriptor = os.open(self.ruta, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            with os.fdopen(descriptor, "w", encoding="utf-8") as salida:
+                salida.write(str(chat_id))
             self.chat_id = chat_id
             return True, True
         return self.chat_id == chat_id, False
@@ -1034,6 +1115,7 @@ class TelegramBot:
             raise
         except (urllib.error.URLError, TimeoutError, OSError, ValueError) as error:
             detalle = error.reason if hasattr(error, "reason") else error
+            detalle = _detalle_seguro(str(detalle)).replace(self.token, "***")
             raise LunaError(f"No pude descargar el archivo: {detalle}") from None
         if len(contenido) > MAX_DOWNLOAD_BYTES:
             raise LunaError("El archivo supera el límite de 12 MB")
@@ -1124,7 +1206,7 @@ class Vigilante:
             return
         while not self._stop.is_set():
             try:
-                self.revisar(notificar=True)
+                self.revisar(notificar=False)
             except Exception as error:
                 print(
                     f"⚠️ Vigilancia controló un error: {type(error).__name__}",
@@ -1660,6 +1742,13 @@ class Aplicacion:
             resumen += "\n⚠️ Quedó algún problema pendiente; no se aplicó una reparación insegura."
         return resumen
 
+    def _recordar(self, chat_id: int, usuario: str, respuesta: str) -> str:
+        try:
+            self.memoria_chat.agregar(chat_id, usuario, respuesta)
+        except LunaError:
+            return respuesta + "\n\n⚠️ Esta respuesta no se guardó en el historial."
+        return respuesta
+
     def manejar(self, mensaje: dict) -> None:
         chat = mensaje.get("chat") or {}
         chat_id = chat.get("id")
@@ -1755,11 +1844,7 @@ class Aplicacion:
                     consulta_previa,
                     getattr(self.motor, "entorno", dict(os.environ)),
                 )
-                self.memoria_chat.agregar(
-                    chat_id,
-                    entrada.texto_memoria,
-                    respuesta_vuelo,
-                )
+                respuesta_vuelo = self._recordar(chat_id, entrada.texto_memoria, respuesta_vuelo)
                 self.telegram.enviar(chat_id, respuesta_vuelo)
                 print("✅ Consulta de vuelo procesada por el motor estructurado")
                 return
@@ -1784,11 +1869,7 @@ class Aplicacion:
                     consulta,
                     resultados_web,
                 )
-                self.memoria_chat.agregar(
-                    chat_id,
-                    entrada.texto_memoria,
-                    respuesta_sin_datos,
-                )
+                respuesta_sin_datos = self._recordar(chat_id, entrada.texto_memoria, respuesta_sin_datos)
                 self.telegram.enviar(chat_id, respuesta_sin_datos)
                 print("⚠️ Búsqueda ejecutada sin evidencia concreta; no se llamó al modelo")
                 return
@@ -1797,7 +1878,10 @@ class Aplicacion:
             if entrada.imagen is None and entrada.texto_modelo == entrada.texto_web:
                 pregunta = consulta
 
-        memoria_privada, advertencias = cargar_memoria_privada(ROOT / "memoria_privada.json")
+        compartir_memoria = getattr(self.motor, "entorno", {}).get("LUNA_SHARE_PRIVATE_MEMORY", "")
+        memoria_privada = None
+        if compartir_memoria.strip().lower() in {"1", "true", "yes", "si", "sí"}:
+            memoria_privada, _ = cargar_memoria_privada(ROOT / "memoria_privada.json")
         prompt = construir_prompt(memoria=memoria_privada, contexto_web=resultados_web)
         prompt += (
             "\n\nResponde en el idioma del usuario, primero con la conclusión y después con "
@@ -1814,7 +1898,7 @@ class Aplicacion:
         else:
             prompt += " No afirmes que consultaste Internet porque no hay evidencia web."
         mensajes = [{"role": "system", "content": prompt}]
-        mensajes.extend(self.memoria_chat.obtener(chat_id))
+        mensajes.extend(self.memoria_chat.obtener(chat_id, entrada.texto_memoria))
         mensajes.append({"role": "user", "content": pregunta})
 
         try:
@@ -1827,12 +1911,11 @@ class Aplicacion:
             else:
                 respuesta, proveedor, modelo = self.motor.responder(mensajes)
         except LunaError as error:
-            print(f"❌ {error}", file=sys.stderr)
-            self.telegram.enviar(
-                chat_id,
-                f"❌ No pude completar la respuesta: {error}",
-            )
-            return
+            if not resultados_web or entrada.imagen is not None:
+                self.telegram.enviar(chat_id, f"❌ No pude completar la respuesta: {error}")
+                return
+            respuesta = respuesta_resultados_directos(pregunta, resultados_web)
+            proveedor, modelo = "web", "resultados directos"
 
         if resultados_web:
             respuesta = limpiar_referencias_internas(respuesta)
@@ -1841,13 +1924,13 @@ class Aplicacion:
                 respuesta,
             ):
                 respuesta = respuesta_resultados_directos(pregunta, resultados_web)
-            else:
+            elif proveedor != "web":
                 respuesta = "🔎 Resultados web actuales encontrados.\n\n" + respuesta
             fuentes = fuentes_texto(resultados_web)
             if fuentes:
                 respuesta += "\n\nFuentes consultadas:\n" + fuentes
 
-        self.memoria_chat.agregar(chat_id, entrada.texto_memoria, respuesta)
+        respuesta = self._recordar(chat_id, entrada.texto_memoria, respuesta)
         self.telegram.enviar(chat_id, respuesta)
         print(f"✅ Respuesta enviada con {proveedor}/{modelo}")
 
@@ -1866,7 +1949,15 @@ def adquirir_bloqueo():
     return archivo
 
 
-def ejecutar(check_only: bool = False, check_real: bool = False) -> int:
+def huella_token(ruta: Path = ENV_FILE) -> str:
+    token = cargar_env(ruta).get("TELEGRAM_TOKEN", "").strip()
+    TelegramBot(token)
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def ejecutar(check_only: bool = False, check_real: bool = False, check_telegram: bool = False) -> int:
+    if not (check_only or check_real or check_telegram) and (ROOT / ".luna_en_oracle").exists():
+        raise TelegramConflict("Luna está asignada a Oracle; Termux permanece pausado")
     entorno = cargar_env()
     token = entorno.get("TELEGRAM_TOKEN", "").strip()
     telegram = TelegramBot(token)
@@ -1878,6 +1969,8 @@ def ejecutar(check_only: bool = False, check_real: bool = False) -> int:
     print("✅ Proveedores configurados: " + (", ".join(motor.configurados) or "ninguno"))
     if not motor.configurados:
         raise LunaError("No hay ninguna clave de IA configurada")
+    if check_telegram:
+        return 0
     if check_only or check_real:
         estados = comprobar_nueve_conexiones(
             entorno,
@@ -1923,8 +2016,8 @@ def ejecutar(check_only: bool = False, check_real: bool = False) -> int:
         return 0
 
     bloqueo = adquirir_bloqueo()
-    telegram.preparar_long_polling()
     aplicacion = Aplicacion(telegram, motor)
+    telegram.preparar_long_polling()
     try:
         intervalo = int(entorno.get("LUNA_HEALTH_INTERVAL", "600"))
     except ValueError:
@@ -1935,33 +2028,23 @@ def ejecutar(check_only: bool = False, check_real: bool = False) -> int:
     print("✅ Luna Telegram iniciada")
     print("📩 Esperando mensajes... Pulsa CTRL+C para cerrar.")
 
-    if aplicacion.propietario.chat_id is not None:
-        try:
-            telegram.enviar(
-                aplicacion.propietario.chat_id,
-                "♻️ Luna está ejecutándose como servicio. La vigilancia comprueba autenticación; una respuesta completa solo se confirma cuando la recibo.",
-            )
-        except LunaError:
-            pass
+    # Startup notification disabled.
 
     offset = cargar_offset()
+    espera_polling = True
     espera = 2
     fallo_telegram_desde: float | None = None
     try:
         while True:
             try:
                 actualizaciones = telegram.actualizaciones(offset)
+                if espera_polling:
+                    print("LUNA_POLLING_OK", flush=True)
+                    espera_polling = False
                 espera = 2
                 if fallo_telegram_desde is not None:
                     minutos = max(1, round((time.monotonic() - fallo_telegram_desde) / 60))
-                    if aplicacion.propietario.chat_id is not None:
-                        try:
-                            telegram.enviar(
-                                aplicacion.propietario.chat_id,
-                                f"✅ Telegram/Internet volvió después de unos {minutos} min.",
-                            )
-                        except LunaError:
-                            pass
+                    print(f"Telegram/Internet volvió después de unos {minutos} min.", flush=True)
                     fallo_telegram_desde = None
                 for actualizacion in actualizaciones:
                     update_id = actualizacion.get("update_id")
@@ -1984,7 +2067,7 @@ def ejecutar(check_only: bool = False, check_real: bool = False) -> int:
                         guardar_offset(offset)
             except HttpJsonError as error:
                 if error.status == 409:
-                    raise LunaError(
+                    raise TelegramConflict(
                         "Telegram detectó otra copia del bot en ejecución (HTTP 409)"
                     ) from None
                 if fallo_telegram_desde is None:
@@ -2018,9 +2101,17 @@ def main() -> int:
         action="store_true",
         help="genera una respuesta por IA y una búsqueda por API; consume cuota",
     )
+    parser.add_argument("--huella-token", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--check-telegram", action="store_true", help="autentica Telegram sin consultar otras APIs")
     opciones = parser.parse_args()
     try:
-        return ejecutar(check_only=opciones.check, check_real=opciones.check_real)
+        if opciones.huella_token:
+            print(huella_token())
+            return 0
+        return ejecutar(check_only=opciones.check, check_real=opciones.check_real, check_telegram=opciones.check_telegram)
+    except TelegramConflict as error:
+        print(f"❌ {error}", file=sys.stderr)
+        return 3
     except KeyboardInterrupt:
         print("\n👋 Luna Telegram detenida.")
         return 0

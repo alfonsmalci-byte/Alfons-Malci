@@ -312,6 +312,16 @@ def _hora_ordenable(valor: str) -> datetime:
         return datetime.max
 
 
+def _fecha_hora_local(valor: str) -> datetime | None:
+    # SerpAPI devuelve la hora local de cada aeropuerto: AAAA-MM-DD HH:MM.
+    if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}", valor):
+        return None
+    try:
+        return datetime.fromisoformat(valor)
+    except ValueError:
+        return None
+
+
 def _url_google_segura(datos: dict) -> str:
     url = str((datos.get("search_metadata") or {}).get("google_flights_url") or "").strip()
     parsed = urllib.parse.urlparse(url)
@@ -373,7 +383,13 @@ def buscar_vuelos_serpapi(
             precio = oferta.get("price")
             hora_salida = str(salida.get("time", "")).strip()
             hora_llegada = str(llegada.get("time", "")).strip()
-            if not isinstance(precio, (int, float)) or not hora_salida or not hora_llegada:
+            if not isinstance(precio, (int, float)):
+                continue
+            fecha_salida = _fecha_hora_local(hora_salida)
+            if fecha_salida is None or fecha_salida.date().isoformat() != analisis["fecha"]:
+                continue
+            # La llegada puede ser al día siguiente (o al anterior, por el huso).
+            if _fecha_hora_local(hora_llegada) is None:
                 continue
             aerolineas = []
             numeros = []
@@ -402,7 +418,7 @@ def buscar_vuelos_serpapi(
         opciones.sort(key=lambda item: (item["precio_eur"], _hora_ordenable(item["salida"])))
     if not opciones:
         raise ViajesError(
-            "El motor respondió, pero no devolvió una oferta con ruta, horario y precio verificables."
+            "El motor respondió, pero no devolvió una oferta con ruta, fecha, horario y precio verificables."
         )
     return {
         "consulta": analisis,

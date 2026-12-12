@@ -12,6 +12,7 @@ class NubeLunaTests(unittest.TestCase):
         self.assertFalse(estado["configurada"])
         self.assertFalse(estado["ssh"])
         self.assertIn("falta LUNA_CLOUD_HOST", estado["detalle"])
+        self.assertIn("no comprobado", formatear_estado_nube(estado))
 
     def test_rechaza_clave_inexistente_sin_intentar_ssh(self):
         llamado = []
