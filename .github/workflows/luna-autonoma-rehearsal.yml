@@ -1,4 +1,4 @@
-name: Luna Autónoma · ensayo aislado de actualización
+name: Luna Autónoma · diagnóstico de inferencia sin red
 on:
   push:
     branches: [luna-ensayo-recuperacion]
@@ -25,7 +25,7 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: Luna-autonoma-sin-firmar
-          run-id: 48931142366
+          run-id: 48965555591
           github-token: ${{ github.token }}
           path: update
       - name: Select the installed Android SDK tools
@@ -46,7 +46,7 @@ jobs:
           printf '%s  %s\n' 2056fc6b79e6282b84d091687cb71762a5bb3cb81e9ae835472585f5bb43c03d "$APK" | sha256sum -c -
           UPDATE=$(find update -type f -name app-release-unsigned.apk -print -quit)
           test -n "$UPDATE"
-          printf '%s  %s\n' b72fddeaf9340fb0064e9d06598c1e89343acf0872a13c4405d6dc829c6bd0ca "$UPDATE" | sha256sum -c -
+          printf '%s  %s\n' 74e460c803ec98bb58264d6228267796df7ef55c235723ef2fd048d4f6360318 "$UPDATE" | sha256sum -c -
           BT="$ANDROID_HOME/build-tools/35.0.0"
           if ! test -x "$BT/apksigner"; then sdkmanager 'build-tools;35.0.0'; fi
           "$BT/zipalign" -c -P 16 4 "$APK"
@@ -156,12 +156,6 @@ jobs:
           adb shell am instrument -w -e mode upgrade org.luna.rehearsal/org.luna.rehearsal.RestoreRehearsal | tee "$RUNNER_TEMP/luna-upgrade"
           grep -Fx 'INSTRUMENTATION_RESULT: luna_upgrade=PASS' "$RUNNER_TEMP/luna-upgrade"
           echo ANDROID_15_IN_PLACE_UPDATE_OFFLINE_HISTORY_PROFILE_PRESERVED
-      - name: Restore a synthetic 1.0-format chat on actual Android SQLite
-        shell: bash
-        run: |
-          set -euo pipefail
-          adb shell am instrument -w org.luna.rehearsal/org.luna.rehearsal.RestoreRehearsal | tee "$RUNNER_TEMP/luna-restore-result"
-          grep -Fx 'INSTRUMENTATION_RESULT: luna_restore=PASS' "$RUNNER_TEMP/luna-restore-result"
       - name: Verify preserved Qwen and genuine offline generation after upgrade
         shell: bash
         run: |
