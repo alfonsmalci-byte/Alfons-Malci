@@ -18,17 +18,21 @@ final class LunaStatus {
         return combined.codePointCount(0, combined.length()) <= 6000 ? combined : null;
     }
 
-    static String health(int status, Object ready, Object chatEnabled) {
+    static String health(int status, Object ready, Object chatEnabled, Object localOnly) {
         if (status != 200 && status != 503) return error(status, "");
         if (!(ready instanceof Boolean) || !(chatEnabled instanceof Boolean)
                 || Boolean.TRUE.equals(ready) != (status == 200)
-                || (status == 503 && Boolean.TRUE.equals(chatEnabled))) {
+                || (status == 503 && Boolean.TRUE.equals(chatEnabled))
+                || (localOnly != null && !(Boolean.TRUE.equals(localOnly) && Boolean.TRUE.equals(chatEnabled)))) {
             return "El puente no devolvió un estado de conexión válido (HTTP " + status + ").";
         }
         if (status == 503) {
             return "Puente conectado. Vincula primero al propietario en Telegram.";
         }
         if (Boolean.FALSE.equals(chatEnabled)) return "Puente conectado. La conversación gratuita está desactivada.";
+        if (Boolean.TRUE.equals(localOnly)) {
+            return "Puente conectado en modo local. Prueba un cálculo, la fecha o la hora.";
+        }
         return "Puente conectado. La ruta gratuita está configurada. Falta probar una respuesta.";
     }
 

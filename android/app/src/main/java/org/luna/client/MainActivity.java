@@ -176,7 +176,7 @@ public class MainActivity extends Activity {
                  }
              }
              if (health) {
-                 result = LunaStatus.health(code, data.opt("ready"), data.opt("chat_enabled"));
+                 result = LunaStatus.health(code, data.opt("ready"), data.opt("chat_enabled"), data.opt("local_only"));
              } else if (code == 200) {
                  reply = data.getString("reply").trim();
                  if (reply.isEmpty()) throw new IOException();
