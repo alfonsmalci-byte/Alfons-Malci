@@ -8,6 +8,8 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.TextView;
+import java.util.concurrent.atomic.AtomicReference;
 import android.os.Bundle;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -59,10 +61,10 @@ public final class RestoreRehearsal extends Instrumentation {
             } else {
                 exercise();
             }
-            report.putString("luna_restore", "PASS");
+            if (mode == null) report.putString("luna_restore", "PASS");
             finish(Activity.RESULT_OK, report);
         } catch (Throwable failure) {
-            report.putString("luna_restore", "FAIL");
+            report.putString(mode == null ? "luna_restore" : "luna_" + mode, "FAIL");
             report.putString("reason", failure.toString());
             finish(Activity.RESULT_CANCELED, report);
         }
@@ -153,23 +155,31 @@ public final class RestoreRehearsal extends Instrumentation {
         require(HexFormat.of().formatHex(sha.digest()).equals(
             "0f01cc004b8eb62b92ba6be85ed05a248ba0d2f78af94c4949b313eccfb4c157"),
             "Model changed during update");
+        android.util.Log.i("LunaQA","MODEL_SHA256_PRESERVED_AFTER_UPGRADE");
         Intent launch = new Intent().setClassName(ctx.getPackageName(), "org.luna.autonoma.MainActivity")
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         Activity app = startActivitySync(launch);
         String question = "¿De qué color es el cielo despejado durante el día? Responde en una frase.";
         try {
             send(app, question);
-            awaitModelAnswer(ctx, question, "azul");
+            awaitModelAnswer(app, ctx, question, "azul");
         } finally {
             runOnMainSync(app::finish);
             waitForIdleSync();
         }
     }
 
-    private void awaitModelAnswer(Context ctx, String question, String expected) throws Exception {
+    private void awaitModelAnswer(Activity app, Context ctx, String question, String expected) throws Exception {
         Class<?> storeClass = ctx.getClassLoader().loadClass("org.luna.autonoma.LocalStore");
         Method recent = storeClass.getMethod("recent", int.class);
         Method close = storeClass.getMethod("close");
+        var status = app.getClass().getDeclaredField("status");
+        status.setAccessible(true);
+        var button = app.getClass().getDeclaredField("send");
+        button.setAccessible(true);
+        TextView statusView = (TextView) status.get(app);
+        Button sendView = (Button) button.get(app);
+        AtomicReference<String> result = new AtomicReference<>();
         Pattern answerWord = Pattern.compile("\\b" + expected + "\\b");
         for (int i = 0; i < 180; i++) {
             Object store = storeClass.getConstructor(Context.class).newInstance(ctx);
@@ -185,9 +195,23 @@ public final class RestoreRehearsal extends Instrumentation {
             } finally {
                 close.invoke(store);
             }
+            runOnMainSync(() -> {
+                if (sendView.isEnabled()) result.set(statusView.getText().toString());
+            });
+            if (result.get() != null) {
+                // A completed send may have persisted between the query and the UI callback.
+                // Recheck on the next pass before classifying a stable error.
+                String statusText = result.get();
+                if (statusText.startsWith("No ") || statusText.startsWith("Para abrir")
+                        || statusText.startsWith("Este teléfono") || statusText.startsWith("Batería")
+                        || statusText.startsWith("El móvil") || statusText.startsWith("Prepara")) {
+                    throw new AssertionError("Persisted Qwen file passed; app status: " + statusText);
+                }
+            }
             Thread.sleep(500);
         }
-        throw new AssertionError("Offline Qwen did not persist a reply in 90 seconds");
+        runOnMainSync(() -> result.set(statusView.getText().toString()));
+        throw new AssertionError("Persisted Qwen file passed; no reply in 90 seconds. App status: " + result.get());
     }
 
     private void exercise() throws Exception {
