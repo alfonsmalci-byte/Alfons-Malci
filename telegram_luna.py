@@ -32,6 +32,7 @@ import unicodedata
 import zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from xml.etree import ElementTree
 
@@ -1796,6 +1797,8 @@ class Aplicacion:
         if respuesta_local is not None:
             self.memoria_chat.agregar(chat_id, texto, respuesta_local)
             return respuesta_local
+        if responder_texto is None:
+            return "El puente está en modo local. Puedo resolver cálculos exactos y decirte la fecha o la hora."
         prompt = construir_prompt() + (
             "\nResponde en el idioma del propietario. No afirmes que consultaste Internet."
         )
@@ -2087,17 +2090,18 @@ def ejecutar(check_only: bool = False, check_real: bool = False, check_telegram:
 
     clave_openrouter = entorno.get("OPENROUTER_API_KEY", "").strip()
     android_gratis = entorno.get("LUNA_ANDROID_OPENROUTER_FREE", "").strip() == "1" and bool(clave_openrouter)
+    android_local = entorno.get("LUNA_ANDROID_LOCAL_ONLY", "").strip() == "1"
     android_historial = entorno.get("LUNA_ANDROID_SHARE_HISTORY", "").strip() == "1"
 
     def responder_android(texto):
-        if not android_gratis or not turno.acquire(timeout=5):
+        if not (android_local or android_gratis) or not turno.acquire(timeout=5):
             raise LunaError("Conversación Android no habilitada u ocupada")
         try:
             from puente_luna import responder_openrouter_gratis
 
+            proveedor = None if android_local else partial(responder_openrouter_gratis, clave_openrouter)
             return aplicacion.responder_android(
-                texto, lambda mensajes: responder_openrouter_gratis(clave_openrouter, mensajes),
-                compartir_historial=android_historial,
+                texto, proveedor, compartir_historial=android_historial,
             )
         finally:
             turno.release()
@@ -2127,7 +2131,7 @@ def ejecutar(check_only: bool = False, check_real: bool = False, check_telegram:
             try:
                 puente = iniciar_puente(
                     clave_puente, responder_android, lambda: aplicacion.propietario.chat_id is not None,
-                    chat_habilitado=lambda: android_gratis,
+                    chat_habilitado=lambda: android_local or android_gratis,
                 )
             except (OSError, ValueError) as error:
                 print(f"Puente Android desactivado: {type(error).__name__}", file=sys.stderr)

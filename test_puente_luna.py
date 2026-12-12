@@ -287,8 +287,7 @@ class PuenteTests(unittest.TestCase):
             def responder_gratis(key, mensajes):
                 self.assertEqual(key, "fixture")
                 respuestas_ctx.append([m["content"] for m in mensajes])
-                return ("Respuesta Android uno" if len(respuestas_ctx) == 1
-                        else "Respuesta Android dos")
+                return "Respuesta Android uno"
 
             caso = self
 
@@ -306,8 +305,10 @@ class PuenteTests(unittest.TestCase):
                             "chat": {"id": 42, "type": "private"}, "text": "Hola desde Telegram"}}]
                     if len(offsets) == 2:
                         caso.assertEqual(preguntar("Hola desde Android"), "Respuesta Android uno")
+                        caso.assertEqual(preguntar("calcula 2 + 5"), "El resultado es 7.")
                     elif len(offsets) == 3:
-                        caso.assertEqual(preguntar("Android tras reinicio"), "Respuesta Android dos")
+                        caso.assertEqual(preguntar("al resultado súmale 3"), "El resultado exacto es 10.")
+                        caso.assertIn("modo local", preguntar("Android tras reinicio"))
                     elif len(offsets) == 4:
                         return [{"update_id": 11, "message": {
                             "chat": {"id": 42, "type": "private"}, "text": "Telegram sin puente"}}]
@@ -337,7 +338,10 @@ class PuenteTests(unittest.TestCase):
                 stack.enter_context(patch.multiple(luna, **cambios))
                 stack.enter_context(patch.object(puente_luna, "iniciar_puente", iniciar))
                 stack.enter_context(patch.object(puente_luna, "responder_openrouter_gratis", responder_gratis))
-                for _ in range(2):
+                for reinicio in (False, True):
+                    if reinicio:
+                        entorno.pop("OPENROUTER_API_KEY")
+                        entorno["LUNA_ANDROID_LOCAL_ONLY"] = "1"
                     with self.assertRaises(KeyboardInterrupt):
                         luna.ejecutar()
                     with adquirir():
@@ -356,9 +360,10 @@ class PuenteTests(unittest.TestCase):
             self.assertEqual(mensajes_enviados, [(42, "Respuesta Telegram")] * 2)
             self.assertEqual(Propietario(owner).chat_id, 42)
             self.assertIn("Respuesta Telegram", respuestas_ctx[0])
-            self.assertIn("Respuesta Android uno", respuestas_ctx[1])
+            self.assertEqual(len(respuestas_ctx), 1)
             self.assertEqual([m["content"] for m in MemoriaChat(memoria).obtener(42)], [
                 "Hola desde Telegram", "Respuesta Telegram", "Hola desde Android",
-                "Respuesta Android uno", "Android tras reinicio", "Respuesta Android dos",
+                "Respuesta Android uno", "calcula 2 + 5", "El resultado es 7.",
+                "al resultado súmale 3", "El resultado exacto es 10.",
                 "Telegram sin puente", "Respuesta Telegram",
             ])
