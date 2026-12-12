@@ -17,6 +17,7 @@ import java.io.File;
 import java.io.IOException;
 import java.util.Collections;
 import java.util.concurrent.CancellationException;
+import java.util.function.Consumer;
 
 /**
  * Local-only inference. One session at a time; model and session are unloaded after every
@@ -40,7 +41,13 @@ public final class LocalEngine implements AutoCloseable {
         this.context = context.getApplicationContext();
     }
 
+    enum Stage { OPENING, GENERATING, CLOSING }
+
     public String generate(File model, String prompt) throws IOException {
+        return generate(model, prompt, stage -> {});
+    }
+
+    String generate(File model, String prompt, Consumer<Stage> progress) throws IOException {
         if (Looper.myLooper() == Looper.getMainLooper()) {
             throw new IllegalStateException("El modelo debe ejecutarse fuera de la interfaz.");
         }
@@ -62,6 +69,7 @@ public final class LocalEngine implements AutoCloseable {
             checkCancelled();
             EngineConfig config = new EngineConfig(file.getPath(), new Backend.CPU(threads, null),
                     null, null, MAX_CONTEXT, null, ":nocache");
+            progress.accept(Stage.OPENING);
             try (Engine engine = new Engine(config)) {
                 engine.initialize();
                 checkCancelled();
@@ -73,11 +81,13 @@ public final class LocalEngine implements AutoCloseable {
                         active = conversation;
                     }
                     try {
+                        progress.accept(Stage.GENERATING);
                         Message answer = conversation.sendMessage(prompt, Collections.emptyMap(),
                                 null, null, null, MAX_OUTPUT);
                         checkCancelled();
                         String result = answer.toString().trim();
                         if (result.isEmpty()) throw new IOException("El modelo local no devolvió texto.");
+                        progress.accept(Stage.CLOSING);
                         return result;
                     } finally {
                         synchronized (state) {

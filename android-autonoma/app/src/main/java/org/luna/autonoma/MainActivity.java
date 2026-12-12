@@ -215,7 +215,15 @@ public final class MainActivity extends Activity {
             for(LocalStore.Turn t:store.recent(2)) recent.add(new String[]{t.prompt,t.reply});
             LunaBrain.Answerer local=model.isFile()?(input)->{
                 checkBudget(model);
-                return engine.generate(model,input);
+                return engine.generate(model,input,stage->runOnUiThread(()->{
+                    if(!isDestroyed()&&busy){
+                        status.setText(switch(stage){
+                            case OPENING -> "Preparando el modelo local…";
+                            case GENERATING -> "Generando con el modelo local…";
+                            case CLOSING -> "Liberando el modelo local…";
+                        });
+                    }
+                }));
             }:null;
             LunaBrain.Answerer external=allowExternal?(input)->{
                 String secret=vault.get("openrouter");
