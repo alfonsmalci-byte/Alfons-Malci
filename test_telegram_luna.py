@@ -550,6 +550,20 @@ class MemoriaYPropietarioTests(unittest.TestCase):
                         MemoriaChat(ruta)
                     self.assertEqual(ruta.read_bytes(), contenido)
 
+    def test_memoria_rechaza_un_turno_invalido_y_permite_el_siguiente(self):
+        with tempfile.TemporaryDirectory() as temporal:
+            ruta = Path(temporal) / "memoria_telegram.json"
+            memoria = MemoriaChat(ruta)
+            memoria.agregar(123, "Inicio", "Guardado")
+            antes = ruta.read_bytes()
+            with self.assertRaisesRegex(LunaError, "se conservó"):
+                memoria.agregar(123, "Turno inválido", "texto " + chr(0xD800))
+            self.assertEqual(ruta.read_bytes(), antes)
+            self.assertEqual(memoria.obtener(123), MemoriaChat(ruta).obtener(123))
+            memoria.agregar(123, "Turno válido", "🌙")
+            self.assertEqual([mensaje["content"] for mensaje in MemoriaChat(ruta).obtener(123)],
+                             ["Inicio", "Guardado", "Turno válido", "🌙"])
+
     def test_memoria_unicode_valida_se_puede_volver_a_guardar(self):
         with tempfile.TemporaryDirectory() as temporal:
             ruta = Path(temporal) / "memoria_telegram.json"

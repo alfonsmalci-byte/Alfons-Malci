@@ -1049,7 +1049,11 @@ class MemoriaChat:
 
     def _guardar(self, datos: dict) -> None:
         contenido = json.dumps(datos, ensure_ascii=False, indent=2)
-        if len(contenido.encode("utf-8")) > MAX_CHAT_MEMORY_BYTES:
+        try:
+            tamano = len(contenido.encode("utf-8"))
+        except UnicodeError:
+            raise LunaError("La nueva memoria de Telegram contiene texto inválido; se conservó el archivo anterior") from None
+        if tamano > MAX_CHAT_MEMORY_BYTES:
             raise LunaError("La memoria de Telegram está llena; se conservó el archivo anterior")
         try:
             _escribir_estado_privado(self.ruta, contenido, ".memoria_telegram.")
