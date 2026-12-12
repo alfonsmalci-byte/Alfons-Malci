@@ -25,6 +25,12 @@ jobs:
         with:
           gradle-version: '8.13'
           cache-read-only: true
+      - name: Check official Android and Maven metadata before resolving the build
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --silent --show-error --fail --retry 2 --retry-max-time 25 --max-time 10 --output /dev/null --write-out 'Google Maven AGP metadata: HTTP %{http_code}\n' 'https://dl.google.com/dl/android/maven2/com/android/tools/build/gradle/8.13.2/gradle-8.13.2.pom'
+          curl --silent --show-error --fail --retry 2 --retry-max-time 25 --max-time 10 --output /dev/null --write-out 'Maven Central ASM metadata: HTTP %{http_code}\n' 'https://repo.maven.apache.org/maven2/org/ow2/asm/asm/9.8/asm-9.8.pom'
       - name: Build temporary app with pinned translation SDK (not a release)
         shell: bash
         run: |
@@ -141,4 +147,4 @@ jobs:
           grep -Fx 'INSTRUMENTATION_RESULT: luna_translation_offline=PASS' "$RUNNER_TEMP/luna-translation-offline"
       - name: Stop isolated emulator
         if: always()
-        run: adb emu kill || true
+        run: 'test ! -x "$ANDROID_HOME/platform-tools/adb" || "$ANDROID_HOME/platform-tools/adb" emu kill || true'
