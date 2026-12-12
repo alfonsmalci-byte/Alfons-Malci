@@ -65,6 +65,29 @@ jobs:
                 throw new AssertionError("El modelo no recuperó el color del turno anterior: "+next.text);
               System.out.println("LUNA_CPU_FOLLOWUP: "+next.route+" · "+next.text);
               reviewAlbanian(local, noExternal);
+              reviewMeasurements(local, noExternal);
+            }
+
+            private static void reviewMeasurements(LunaBrain.Answerer local, LunaBrain.Answerer noExternal) throws Exception {
+              String intro="Este es un ejercicio ficticio para comparar cómo se conserva la información de un turno al siguiente. ";
+              String details="Hay tres paredes de 4 m, 6 m y 9 m de ancho, con 2 m de altura. No incluyas el techo.";
+              String task="¿Cuál es la superficie total de las paredes? Responde solo con el resultado en m².";
+              // Control: simulate the missing details, not a second model or Android device.
+              for(boolean withDetails : new boolean[]{false,true}) {
+                String prior=withDetails ? intro+details : intro.substring(0,95);
+                var turns=Collections.singletonList(new String[]{prior,"Entendido."});
+                var prompt=LunaContext.prompt(task,turns);
+                if(prompt.contains(details)!=withDetails) throw new AssertionError("El control no aísla las medidas");
+                String label=withDetails?"WITH_DETAILS":"WITHOUT_DETAILS";
+                try {
+                  var out=LunaBrain.answer(task,turns,local,noExternal);
+                  String normalized=out.text.strip().replace("*","");
+                  boolean pass=out.route==LunaBrain.Route.LOCAL && normalized.matches("(?iu)^38(?:[,.]0+)?\\s*(?:m²|m\\^2|m2|metros cuadrados)\\.?$");
+                  System.out.println("LUNA_MEASURE_"+label+": "+(pass?"CORRECT":"NOT_CORRECT")+" · "+normalized.replaceAll("\\R"," / "));
+                } catch (java.io.IOException unavailable) {
+                  System.out.println("LUNA_MEASURE_"+label+": ENGINE_OR_ROUTE_UNAVAILABLE");
+                }
+              }
             }
             private static void reviewAlbanian(LunaBrain.Answerer local, LunaBrain.Answerer noExternal) throws Exception {
               String source="Ofroj përkthime në anglisht dhe këshillim juridik për 20 euro, me dorëzim nesër.";
