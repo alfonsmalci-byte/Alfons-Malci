@@ -114,73 +114,21 @@ jobs:
           set -euo pipefail
           P=org.luna.autonoma
           adb shell input keyevent 82
-          adb shell settings put secure show_ime_with_hard_keyboard 0
           adb install "$RUNNER_TEMP/luna-test.apk"
-          adb shell pm path "$P"
+          adb install "$RUNNER_TEMP/luna-harness.apk"
           adb shell svc wifi disable
           adb shell svc data disable
-          adb shell am start -W -n "$P/.MainActivity"
-          cat >"$RUNNER_TEMP/luna-ui.py" <<'PY'
-          import re, subprocess as sp, sys, time, xml.etree.ElementTree as ET
-          def adb(*args):
-              return sp.check_output(['adb', *args], text=True, timeout=15)
-          def nodes():
-              adb('shell','uiautomator','dump','/sdcard/luna-qa.xml')
-              return list(ET.fromstring(adb('shell','cat','/sdcard/luna-qa.xml')).iter('node'))
-          action, target = sys.argv[1:]
-          for attempt in range(10):
-              try:
-                  ns = nodes()
-                  for n in ns:
-                      if target not in n.attrib.get('text','') and target not in n.attrib.get('class',''):
-                          continue
-                      if action == 'tap':
-                          x1,y1,x2,y2 = map(int,re.findall(r'\d+',n.attrib['bounds']))
-                          adb('shell','input','tap',str((x1+x2)//2),str((y1+y2)//2))
-                      print(f'Found expected UI element: {target}')
-                      sys.exit(0)
-              except (sp.SubprocessError, ET.ParseError):
-                  pass
-              time.sleep(2)
-          print('Expected UI element not visible:', target, file=sys.stderr)
-          try:
-              print([(n.attrib.get('class'), n.attrib.get('text')) for n in nodes()])
-          except (sp.SubprocessError, ET.ParseError):
-              pass
-          sys.exit(1)
-          PY
-          UI="$RUNNER_TEMP/luna-ui.py"
-          python "$UI" tap android.widget.EditText
-          adb shell input text /fecha
-          python "$UI" tap Enviar
-          python "$UI" wait 'Hoy es'
-          adb shell am force-stop "$P"
-          adb shell am start -W -n "$P/.MainActivity"
-          python "$UI" wait 'Hoy es'
-          python "$UI" tap android.widget.EditText
-          adb shell input text 'Me%sllamo%sElena'
-          python "$UI" tap Enviar
-          python "$UI" wait 'Tú eres Elena'
+          adb shell am instrument -w -e mode seed org.luna.rehearsal/org.luna.rehearsal.RestoreRehearsal | tee "$RUNNER_TEMP/luna-seed"
+          grep -Fx 'INSTRUMENTATION_RESULT: luna_seed=PASS' "$RUNNER_TEMP/luna-seed"
           adb shell am force-stop "$P"
           adb install -r "$RUNNER_TEMP/luna-update.apk"
-          adb shell dumpsys package "$P" > "$RUNNER_TEMP/luna-package"
-          grep -E 'versionCode=4([^0-9]|$)' "$RUNNER_TEMP/luna-package"
-          adb shell am start -W -n "$P/.MainActivity"
-          python "$UI" wait 'Hoy es'
-          python "$UI" tap android.widget.EditText
-          adb shell input text 'Como%sme%sllamo'
-          python "$UI" tap Enviar
-          python "$UI" wait 'Me dijiste que te llamas Elena'
-          python "$UI" tap android.widget.EditText
-          adb shell input text Hola
-          python "$UI" tap Enviar
-          python "$UI" wait 'Hola, soy Luna.'
-          echo 'ANDROID_15_IN_PLACE_UPDATE_OFFLINE_HISTORY_PROFILE_PRESERVED'
+          adb shell am instrument -w -e mode upgrade org.luna.rehearsal/org.luna.rehearsal.RestoreRehearsal | tee "$RUNNER_TEMP/luna-upgrade"
+          grep -Fx 'INSTRUMENTATION_RESULT: luna_upgrade=PASS' "$RUNNER_TEMP/luna-upgrade"
+          echo ANDROID_15_IN_PLACE_UPDATE_OFFLINE_HISTORY_PROFILE_PRESERVED
       - name: Restore a synthetic 1.0-format chat on actual Android SQLite
         shell: bash
         run: |
           set -euo pipefail
-          adb install "$RUNNER_TEMP/luna-harness.apk"
           adb shell am instrument -w org.luna.rehearsal/org.luna.rehearsal.RestoreRehearsal | tee "$RUNNER_TEMP/luna-restore-result"
           grep -Fx 'INSTRUMENTATION_RESULT: luna_restore=PASS' "$RUNNER_TEMP/luna-restore-result"
       - name: Stop isolated emulator
