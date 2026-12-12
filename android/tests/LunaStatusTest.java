@@ -21,6 +21,11 @@ public final class LunaStatusTest {
         contiene(LunaStatus.health(503, false, false), "Vincula primero");
         contiene(LunaStatus.health(200, true, false), "desactivada");
         contiene(LunaStatus.health(200, true, true), "Falta probar una respuesta");
+        contiene(LunaStatus.health(200, "true", true), "estado de conexión válido");
+        contiene(LunaStatus.health(200, true, null), "estado de conexión válido");
+        contiene(LunaStatus.health(503, false, true), "estado de conexión válido");
+        contiene(LunaStatus.health(503, true, false), "estado de conexión válido");
+        contiene(LunaStatus.health(401, null, null), "rechazó el token");
         contiene(LunaStatus.error(503, "chat_disabled"), "desactivada");
         contiene(LunaStatus.error(503, "reply_unavailable"), "ocupada");
         contiene(LunaStatus.error(302, ""), "HTTP 302");
