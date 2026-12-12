@@ -2,7 +2,10 @@ name: 'Luna Autónoma · traductor sin red'
 on:
   push:
     branches: [luna-ensayo-recuperacion]
-    paths: ['.github/workflows/luna-autonoma-translation-rehearsal.yml']
+    paths:
+      - '.github/workflows/luna-autonoma-translation-rehearsal.yml'
+      - 'android-autonoma/tests/rehearsal/QaTranslation.java'
+      - 'android-autonoma/tests/rehearsal/TranslationRehearsal.java'
 permissions:
   contents: read
   actions: read
@@ -132,7 +135,9 @@ jobs:
           sleep 4
           adb shell am force-stop org.luna.autonoma
           timeout 190 adb shell am instrument -w -e mode offline "$I" | tee "$RUNNER_TEMP/luna-translation-offline"
-          adb logcat -d -v brief -s LunaQA:I
+          adb logcat -d -v brief -s LunaQA:I | tee "$RUNNER_TEMP/luna-translation-cases"
+          test "$(grep -c 'LUNA_TRANSLATION_CASE=' "$RUNNER_TEMP/luna-translation-cases")" -eq 12
+          echo 'Offline execution only. Translation meaning must be reviewed separately.'
           grep -Fx 'INSTRUMENTATION_RESULT: luna_translation_offline=PASS' "$RUNNER_TEMP/luna-translation-offline"
       - name: Stop isolated emulator
         if: always()
