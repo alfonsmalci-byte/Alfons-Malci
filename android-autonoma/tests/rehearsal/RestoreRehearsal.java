@@ -55,6 +55,9 @@ public final class RestoreRehearsal extends Instrumentation {
             } else if ("upgrade".equals(mode)) {
                 uiTurns(false);
                 report.putString("luna_upgrade", "PASS");
+            } else if (mode != null && mode.startsWith("overlap_")) {
+                overlap(mode);
+                report.putString("luna_" + mode, "PASS");
             } else if ("model".equals(mode)) {
                 modelInApp();
                 report.putString("luna_model_after_upgrade", "PASS");
@@ -246,6 +249,75 @@ public final class RestoreRehearsal extends Instrumentation {
         }
     }
 
+    private void overlap(String phase) throws Exception {
+        Context ctx = getTargetContext();
+        Class<?> type = ctx.getClassLoader().loadClass("org.luna.autonoma.LocalStore");
+        Method recent = type.getMethod("recent", int.class);
+        Method restore = type.getMethod("restoreEncrypted", java.io.InputStream.class, char[].class);
+        Method close = type.getMethod("close");
+        Method add = type.getMethod("add", String.class, String.class);
+        Method export = type.getMethod("exportEncrypted", java.io.OutputStream.class, char[].class);
+        String oldId = "3570eed8-19b0-4b85-99f6-456a87b15571";
+        String[] old = {oldId, "Medidas antiguas", "Valores antiguos"};
+        String[] newer = {"d4fa5b63-4105-46fa-a9b9-b1966869876e", "Otro turno antiguo", "Segundo turno"};
+        String[] shared = {"7a908cec-0cd6-465e-9216-afb268d6e5d7", "Turno común", "Respuesta común"};
+        String live = "Medida vigente: 38 m²";
+        Object store = type.getConstructor(Context.class).newInstance(ctx);
+        ByteArrayOutputStream exported = new ByteArrayOutputStream();
+        List<String> expected = List.of(old[2], newer[2], shared[2], live);
+        try {
+            if ("overlap_reopened".equals(phase)) {
+                require(replies(recent, store).equals(expected), "Wrong history after Android process restart");
+                List<?> route = (List<?>) recent.invoke(store, 2);
+                require(route.size() == 2 && live.equals(route.get(1).getClass().getField("reply").get(route.get(1))),
+                    "Recent context no longer ends with the live turn");
+                export.invoke(store, exported, TEST_PASSWORD);
+            } else {
+                require(replies(recent, store).isEmpty(), "Synthetic destination not empty");
+                restore.invoke(store, new ByteArrayInputStream(makeBackup(shared)), TEST_PASSWORD);
+                add.invoke(store, "Medidas vigentes", live);
+                byte[] backup = makeBackup(old, newer, shared);
+                for (int i = 0; i < 2; i++) {
+                    restore.invoke(store, new ByteArrayInputStream(backup), TEST_PASSWORD);
+                }
+                List<String> after = replies(recent, store);
+                if ("overlap_broken".equals(phase)) {
+                    require(after.equals(List.of(shared[2], live, old[2], newer[2])),
+                        "Exact released APK did not reproduce the chronology symptom");
+                    return;
+                }
+                require(after.equals(expected), "Historical import displaced a live turn");
+                String[] newBeforeCollision = {UUID.randomUUID().toString(), "No conservar", "No conservar"};
+                String[] collision = {shared[0], shared[1], "Different content"};
+                try {
+                    restore.invoke(store, new ByteArrayInputStream(makeBackup(newBeforeCollision, collision)), TEST_PASSWORD);
+                    throw new AssertionError("Conflicting UUID accepted");
+                } catch (InvocationTargetException rejected) {
+                    require(rejected.getCause() instanceof java.io.IOException, "Unexpected conflict failure");
+                }
+                require(replies(recent, store).equals(expected), "Conflict did not roll back whole import");
+            }
+        } finally {
+            close.invoke(store);
+        }
+        if ("overlap_reopened".equals(phase)) {
+            require(ctx.deleteDatabase("luna-local.db"), "Cannot reset isolated test database");
+            Object empty = type.getConstructor(Context.class).newInstance(ctx);
+            try {
+                byte[] backup = exported.toByteArray();
+                restore.invoke(empty, new ByteArrayInputStream(backup), TEST_PASSWORD);
+                require(replies(recent, empty).equals(expected), "Empty-store restore changed export order");
+                restore.invoke(empty, new ByteArrayInputStream(backup), TEST_PASSWORD);
+                require(replies(recent, empty).equals(expected), "UUIDs not preserved by export and restore");
+                add.invoke(empty, "Nueva instrucción", "Nueva");
+                require(replies(recent, empty).equals(List.of(old[2], newer[2], shared[2], live, "Nueva")),
+                    "New live writes are not recent");
+            } finally {
+                close.invoke(empty);
+            }
+        }
+    }
+
     private static void expectRejected(Method restore, Object store, byte[] backup, char[] password)
             throws Exception {
         try {
@@ -266,14 +338,20 @@ public final class RestoreRehearsal extends Instrumentation {
     }
 
     private static byte[] makeBackup() throws Exception {
+        return makeBackup(new String[]{UUID.randomUUID().toString(), TEST_PROMPT, TEST_REPLY});
+    }
+
+    private static byte[] makeBackup(String[]... turns) throws Exception {
         ByteArrayOutputStream plain = new ByteArrayOutputStream();
         try (DataOutputStream out = new DataOutputStream(plain)) {
-            out.writeByte(1);
-            out.write(UUID.randomUUID().toString().getBytes(StandardCharsets.US_ASCII));
-            for (String value : new String[]{TEST_PROMPT, TEST_REPLY}) {
-                byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
-                out.writeInt(bytes.length);
-                out.write(bytes);
+            for (String[] turn : turns) {
+                out.writeByte(1);
+                out.write(turn[0].getBytes(StandardCharsets.US_ASCII));
+                for (int i = 1; i < 3; i++) {
+                    byte[] bytes = turn[i].getBytes(StandardCharsets.UTF_8);
+                    out.writeInt(bytes.length);
+                    out.write(bytes);
+                }
             }
             out.writeByte(0);
         }

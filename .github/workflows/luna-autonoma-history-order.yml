@@ -1,0 +1,135 @@
+name: Luna Autónoma · orden del respaldo Android
+on:
+  push:
+    branches: [luna-ensayo-recuperacion]
+    paths: ['.github/workflows/luna-autonoma-history-order.yml', 'android-autonoma/app/src/main/java/org/luna/autonoma/LocalStore.java', 'android-autonoma/tests/rehearsal/RestoreRehearsal.java']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  emulator:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Download exact update APK
+        uses: actions/download-artifact@v4
+        with:
+          name: Luna-autonoma-sin-firmar
+          run-id: 48931142366
+          github-token: ${{ github.token }}
+          path: update
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+          cache-read-only: true
+      - run: gradle -p android-autonoma :app:assembleRelease :app:lintRelease
+      - name: Select the installed Android SDK tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_BIN=$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager -print | sort -V | tail -1)
+          test -x "$SDK_BIN"
+          dirname "$SDK_BIN" >> "$GITHUB_PATH"
+          printf '%s\n' "$ANDROID_HOME/platform-tools" "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
+      - name: Verify the artifact and sign with a disposable test key
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          UPDATE=$(find update -type f -name app-release-unsigned.apk -print -quit)
+          test -n "$UPDATE"
+          printf '%s  %s\n' b72fddeaf9340fb0064e9d06598c1e89343acf0872a13c4405d6dc829c6bd0ca "$UPDATE" | sha256sum -c -
+          BT="$ANDROID_HOME/build-tools/35.0.0"
+          if ! test -x "$BT/apksigner"; then sdkmanager 'build-tools;35.0.0'; fi
+          APK=android-autonoma/app/build/outputs/apk/release/app-release-unsigned.apk
+          "$BT/zipalign" -c -P 16 4 "$APK"
+          "$BT/aapt" dump badging "$APK" > "$RUNNER_TEMP/luna-badging"
+          grep -F "package: name='org.luna.autonoma'" "$RUNNER_TEMP/luna-badging"
+          QA=$(mktemp -d)
+          trap 'rm -rf "$QA"' EXIT
+          export QA_PW=$(openssl rand -hex 20)
+          keytool -genkeypair -keystore "$QA/qatest.p12" -storetype PKCS12 -storepass:env QA_PW -alias luna-qa -keyalg RSA -keysize 3072 -validity 1 -dname 'CN=Luna QA only' > /dev/null 2>&1
+          "$BT/apksigner" sign --ks "$QA/qatest.p12" --ks-key-alias luna-qa --ks-pass env:QA_PW --out "$RUNNER_TEMP/luna-test.apk" "$APK"
+          "$BT/apksigner" verify --verbose "$RUNNER_TEMP/luna-test.apk"
+          "$BT/zipalign" -c -P 16 4 "$UPDATE"
+          "$BT/aapt" dump badging "$UPDATE" > "$RUNNER_TEMP/luna-update-badging"
+          grep -F "package: name='org.luna.autonoma' versionCode='4'" "$RUNNER_TEMP/luna-update-badging"
+          "$BT/apksigner" sign --ks "$QA/qatest.p12" --ks-key-alias luna-qa --ks-pass env:QA_PW --out "$RUNNER_TEMP/luna-update.apk" "$UPDATE"
+          "$BT/apksigner" verify --verbose "$RUNNER_TEMP/luna-update.apk"
+          PLATFORM="$ANDROID_HOME/platforms/android-35/android.jar"
+          if ! test -f "$PLATFORM"; then sdkmanager 'platforms;android-35'; fi
+          mkdir "$QA/classes" "$QA/dex"
+          javac --release 17 -encoding UTF-8 -cp "$PLATFORM" -d "$QA/classes" android-autonoma/tests/rehearsal/RestoreRehearsal.java
+          "$BT/d8" --min-api 35 --lib "$PLATFORM" --output "$QA/dex" "$QA/classes/org/luna/rehearsal/RestoreRehearsal.class"
+          cat >"$QA/AndroidManifest.xml" <<'XML'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.luna.rehearsal">
+            <uses-sdk android:minSdkVersion="35" android:targetSdkVersion="35"/>
+            <application android:label="Luna isolated test"/>
+            <instrumentation android:name="org.luna.rehearsal.RestoreRehearsal" android:targetPackage="org.luna.autonoma"/>
+          </manifest>
+          XML
+          "$BT/aapt2" link -I "$PLATFORM" --manifest "$QA/AndroidManifest.xml" -o "$QA/harness.apk"
+          zip -qj "$QA/harness.apk" "$QA/dex/classes.dex"
+          "$BT/zipalign" -f 4 "$QA/harness.apk" "$QA/harness-aligned.apk"
+          "$BT/apksigner" sign --ks "$QA/qatest.p12" --ks-key-alias luna-qa --ks-pass env:QA_PW --out "$RUNNER_TEMP/luna-harness.apk" "$QA/harness-aligned.apk"
+          "$BT/apksigner" verify "$RUNNER_TEMP/luna-harness.apk"
+      - name: Boot a clean Android 15 emulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          IMAGE='system-images;android-35;google_apis;x86_64'
+          sdkmanager "$IMAGE" 'platform-tools' emulator
+          export ANDROID_USER_HOME="$RUNNER_TEMP/luna-android-user"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          printf 'no\n' | avdmanager create avd --name luna-qa --package "$IMAGE" --path "$ANDROID_AVD_HOME/luna-qa.avd" --force
+          avdmanager list avd
+          test -f "$ANDROID_AVD_HOME/luna-qa.ini"
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx luna-qa
+          nohup "$ANDROID_HOME/emulator/emulator" -avd luna-qa -partition-size 4096 -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -memory 4096 > "$RUNNER_TEMP/emulator.log" 2>&1 < /dev/null &
+          timeout 240 adb wait-for-device || { tail -80 "$RUNNER_TEMP/emulator.log"; exit 1; }
+          for i in $(seq 1 90); do
+            if [[ $(adb shell getprop sys.boot_completed | tr -d '\r') == 1 ]]; then
+              adb shell getprop ro.build.version.sdk
+              adb shell getprop ro.product.cpu.abilist
+              exit 0
+            fi
+            sleep 3
+          done
+          tail -80 "$RUNNER_TEMP/emulator.log"
+          exit 1
+      - name: Reproduce on released APK and verify candidate with synthetic SQLite only
+        shell: bash
+        run: |
+          set -euo pipefail
+          P=org.luna.autonoma
+          I=org.luna.rehearsal/org.luna.rehearsal.RestoreRehearsal
+          adb shell input keyevent 82
+          adb shell svc wifi disable
+          adb shell svc data disable
+          adb install "$RUNNER_TEMP/luna-update.apk"
+          adb install "$RUNNER_TEMP/luna-harness.apk"
+          run_case() {
+            local mode="$1"
+            adb shell am instrument -w -e mode "$mode" "$I" | tee "$RUNNER_TEMP/$mode"
+            grep -Fx "INSTRUMENTATION_RESULT: luna_${mode}=PASS" "$RUNNER_TEMP/$mode"
+          }
+          run_case overlap_broken
+          adb uninstall "$P"
+          adb install "$RUNNER_TEMP/luna-test.apk"
+          run_case overlap_fixed
+          adb shell am force-stop "$P"
+          run_case overlap_reopened
+      - name: Stop isolated emulator
+        if: always()
+        run: adb emu kill || true
