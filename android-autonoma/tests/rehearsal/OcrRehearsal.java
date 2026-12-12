@@ -141,7 +141,7 @@ public final class OcrRehearsal extends Instrumentation {
 
             int flags = Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
             String temporaryClient = getContext().getPackageName();
-            int clientUid = ctx.getPackageManager().getApplicationInfo(temporaryClient, 0).uid;
+            int clientUid = getContext().getApplicationInfo().uid;
             require(clientUid != android.os.Process.myUid(), "The grant client is not isolated");
             String previous = "";
             for (int resultCode : new int[]{Activity.RESULT_OK, Activity.RESULT_CANCELED}) {
