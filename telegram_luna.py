@@ -2175,9 +2175,10 @@ def ejecutar(check_only: bool = False, check_real: bool = False, check_telegram:
                     fallo_telegram_desde = None
                 for actualizacion in actualizaciones:
                     update_id = actualizacion.get("update_id")
-                    siguiente_offset = offset
-                    if isinstance(update_id, int):
-                        siguiente_offset = update_id + 1
+                    if type(update_id) is not int or update_id < 0:
+                        continue
+                    if offset is not None and update_id < offset:
+                        continue
                     mensaje = actualizacion.get("message")
                     if isinstance(mensaje, dict):
                         try:
@@ -2190,9 +2191,9 @@ def ejecutar(check_only: bool = False, check_real: bool = False, check_telegram:
                                 f"⚠️ Error interno controlado: {type(error).__name__}",
                                 file=sys.stderr,
                             )
-                    if siguiente_offset is not None:
-                        guardar_offset(siguiente_offset)
-                        offset = siguiente_offset
+                    siguiente_offset = update_id + 1
+                    guardar_offset(siguiente_offset)
+                    offset = siguiente_offset
             except TelegramCursorError:
                 raise
             except HttpJsonError as error:

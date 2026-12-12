@@ -327,8 +327,13 @@ class PuenteTests(unittest.TestCase):
                 def actualizaciones(self, offset):
                     offsets.append(offset)
                     if len(offsets) == 1:
-                        return [{"update_id": 10, "message": {
-                            "chat": {"id": 42, "type": "private"}, "text": "Hola desde Telegram"}}]
+                        chat = {"id": 42, "type": "private"}
+                        return [
+                            {"update_id": 9, "message": {"chat": chat, "text": "Actualización ya procesada"}},
+                            {"update_id": 10, "message": {"chat": chat, "text": "Hola desde Telegram"}},
+                            {"update_id": 10, "message": {"chat": chat, "text": "Duplicado"}},
+                            {"update_id": True, "message": {"chat": chat, "text": "Identificador inválido"}},
+                        ]
                     if len(offsets) == 2:
                         caso.assertEqual(preguntar("Hola desde Android"), "Respuesta Android uno")
                         caso.assertEqual(preguntar("calcula 2 + 5"), "El resultado es 7.")
