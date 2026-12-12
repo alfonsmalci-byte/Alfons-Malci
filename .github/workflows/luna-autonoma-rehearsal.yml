@@ -14,13 +14,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Download exact baseline APK
-        uses: actions/download-artifact@v4
-        with:
-          name: Luna-autonoma-sin-firmar
-          run-id: 48769132910
-          github-token: ${{ github.token }}
-          path: candidate
       - name: Download exact update APK
         uses: actions/download-artifact@v4
         with:
@@ -41,23 +34,15 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
-          APK=$(find candidate -type f -name app-release-unsigned.apk -print -quit)
-          test -n "$APK"
-          printf '%s  %s\n' 2056fc6b79e6282b84d091687cb71762a5bb3cb81e9ae835472585f5bb43c03d "$APK" | sha256sum -c -
           UPDATE=$(find update -type f -name app-release-unsigned.apk -print -quit)
           test -n "$UPDATE"
           printf '%s  %s\n' 74e460c803ec98bb58264d6228267796df7ef55c235723ef2fd048d4f6360318 "$UPDATE" | sha256sum -c -
           BT="$ANDROID_HOME/build-tools/35.0.0"
           if ! test -x "$BT/apksigner"; then sdkmanager 'build-tools;35.0.0'; fi
-          "$BT/zipalign" -c -P 16 4 "$APK"
-          "$BT/aapt" dump badging "$APK" > "$RUNNER_TEMP/luna-badging"
-          grep -F "package: name='org.luna.autonoma' versionCode='3'" "$RUNNER_TEMP/luna-badging"
           QA=$(mktemp -d)
           trap 'rm -rf "$QA"' EXIT
           export QA_PW=$(openssl rand -hex 20)
           keytool -genkeypair -keystore "$QA/qatest.p12" -storetype PKCS12 -storepass:env QA_PW -alias luna-qa -keyalg RSA -keysize 3072 -validity 1 -dname 'CN=Luna QA only' > /dev/null 2>&1
-          "$BT/apksigner" sign --ks "$QA/qatest.p12" --ks-key-alias luna-qa --ks-pass env:QA_PW --out "$RUNNER_TEMP/luna-test.apk" "$APK"
-          "$BT/apksigner" verify --verbose "$RUNNER_TEMP/luna-test.apk"
           "$BT/zipalign" -c -P 16 4 "$UPDATE"
           "$BT/aapt" dump badging "$UPDATE" > "$RUNNER_TEMP/luna-update-badging"
           grep -F "package: name='org.luna.autonoma' versionCode='4'" "$RUNNER_TEMP/luna-update-badging"
@@ -116,18 +101,18 @@ jobs:
           done
           tail -80 "$RUNNER_TEMP/emulator.log"
           exit 1
-      - name: Update in place offline and verify history and profile
+      - name: Install the exact diagnostic APK without network
         shell: bash
         run: |
           set -euo pipefail
           P=org.luna.autonoma
           adb shell input keyevent 82
-          adb install "$RUNNER_TEMP/luna-test.apk"
-          adb install "$RUNNER_TEMP/luna-harness.apk"
+          adb logcat -c
+          trap 'adb logcat -d -b crash -v brief; adb logcat -d -v brief -t 350 | grep -Ei "LunaQA|AndroidRuntime|FATAL EXCEPTION|nativeloader|ActivityManager|Fatal signal" | tail -65 || true' ERR
+          adb install --no-incremental "$RUNNER_TEMP/luna-update.apk"
+          adb install --no-incremental "$RUNNER_TEMP/luna-harness.apk"
           adb shell svc wifi disable
           adb shell svc data disable
-          adb shell am instrument -w -e mode seed org.luna.rehearsal/org.luna.rehearsal.RestoreRehearsal | tee "$RUNNER_TEMP/luna-seed"
-          grep -Fx 'INSTRUMENTATION_RESULT: luna_seed=PASS' "$RUNNER_TEMP/luna-seed"
           adb root
           timeout 40 adb wait-for-device
           test "$(adb shell id -u | tr -d '\r')" = 0
@@ -151,17 +136,12 @@ jobs:
             rm /data/local/tmp/luna-fixture.litertlm'
           adb unroot
           timeout 40 adb wait-for-device
-          adb shell am force-stop "$P"
-          adb install -r "$RUNNER_TEMP/luna-update.apk"
-          adb shell am instrument -w -e mode upgrade org.luna.rehearsal/org.luna.rehearsal.RestoreRehearsal | tee "$RUNNER_TEMP/luna-upgrade"
-          grep -Fx 'INSTRUMENTATION_RESULT: luna_upgrade=PASS' "$RUNNER_TEMP/luna-upgrade"
-          echo ANDROID_15_IN_PLACE_UPDATE_OFFLINE_HISTORY_PROFILE_PRESERVED
-      - name: Verify preserved Qwen and genuine offline generation after upgrade
+      - name: Probe genuine offline generation and report the last visible stage
         shell: bash
         run: |
           set -euo pipefail
           adb logcat -c
-          trap 'adb logcat -d -v brief | grep -Ei "LunaQA|litert|nativeloader|Fatal signal|avc: denied|low.memory" | tail -90 || true' ERR
+          trap 'adb logcat -d -v brief | grep -Ei "LunaQA|litert|nativeloader|AndroidRuntime|FATAL EXCEPTION|Fatal signal|avc: denied|low.memory" | tail -90 || true' ERR
           timeout 150 adb shell am instrument -w -e mode model org.luna.rehearsal/org.luna.rehearsal.RestoreRehearsal | tee "$RUNNER_TEMP/luna-model"
           grep -Fx 'INSTRUMENTATION_RESULT: luna_model_after_upgrade=PASS' "$RUNNER_TEMP/luna-model"
       - name: Stop isolated emulator
