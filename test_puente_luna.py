@@ -235,6 +235,13 @@ class PuenteTests(unittest.TestCase):
                     conexion.assert_not_called()
                     self.assertEqual(MemoriaChat(archivo).obtener(42)[-1]["content"],
                                      "El resultado exacto es 9/2.")
+                    compartir_historial = False
+                    app.memoria_chat.agregar(42, "calcula 2 + 5", "El resultado es 7.")
+                    with patch.object(app.memoria_chat, "obtener", side_effect=AssertionError("historial privado")):
+                        estado, datos = pedir("POST", "/chat", "al resultado súmale 3")
+                    self.assertEqual(estado, 200)
+                    self.assertIn("Indícame el cálculo original", datos["reply"])
+                    conexion.assert_not_called()
                     buscar.assert_not_called()
                     vuelos.assert_not_called()
             finally:
