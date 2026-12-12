@@ -1,0 +1,139 @@
+name: 'Luna Autónoma · traductor sin red'
+on:
+  push:
+    branches: [luna-ensayo-recuperacion]
+    paths: ['.github/workflows/luna-autonoma-translation-rehearsal.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  emulator:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+          cache-read-only: true
+      - name: Build temporary app with pinned translation SDK (not a release)
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PYCODE'
+          from pathlib import Path
+          g = Path('android-autonoma/app/build.gradle')
+          text = g.read_text()
+          assert text.count('dependencies {') == 1
+          g.write_text(text.replace('dependencies {', "dependencies {\n  implementation 'com.google.mlkit:translate:17.0.3'", 1))
+          m = Path('android-autonoma/app/src/main/AndroidManifest.xml')
+          manifest = m.read_text()
+          if 'android.permission.ACCESS_NETWORK_STATE' not in manifest:
+              m.write_text(manifest.replace('<uses-permission android:name="android.permission.INTERNET"/>',
+                '<uses-permission android:name="android.permission.INTERNET"/><uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>', 1))
+          PYCODE
+          cp android-autonoma/tests/rehearsal/QaTranslation.java android-autonoma/app/src/main/java/org/luna/autonoma/
+          gradle -p android-autonoma :app:assembleRelease :app:lintRelease
+      - name: Select the installed Android SDK tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_BIN=$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager -print | sort -V | tail -1)
+          test -x "$SDK_BIN"
+          dirname "$SDK_BIN" >> "$GITHUB_PATH"
+          printf '%s\n' "$ANDROID_HOME/platform-tools" "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
+      - name: Sign only the isolated APK with a disposable test key
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          UPDATE=android-autonoma/app/build/outputs/apk/release/app-release-unsigned.apk
+          test -s "$UPDATE"
+          sha256sum "$UPDATE"
+          BT="$ANDROID_HOME/build-tools/35.0.0"
+          if ! test -x "$BT/apksigner"; then sdkmanager 'build-tools;35.0.0'; fi
+          QA=$(mktemp -d)
+          trap 'rm -rf "$QA"' EXIT
+          export QA_PW=$(openssl rand -hex 20)
+          keytool -genkeypair -keystore "$QA/qatest.p12" -storetype PKCS12 -storepass:env QA_PW -alias luna-qa -keyalg RSA -keysize 3072 -validity 1 -dname 'CN=Luna QA only' > /dev/null 2>&1
+          "$BT/zipalign" -c -P 16 4 "$UPDATE"
+          "$BT/aapt" dump badging "$UPDATE" > "$RUNNER_TEMP/luna-update-badging"
+          grep -F "package: name='org.luna.autonoma' versionCode='3'" "$RUNNER_TEMP/luna-update-badging"
+          "$BT/apksigner" sign --ks "$QA/qatest.p12" --ks-key-alias luna-qa --ks-pass env:QA_PW --out "$RUNNER_TEMP/luna-update.apk" "$UPDATE"
+          "$BT/apksigner" verify --verbose "$RUNNER_TEMP/luna-update.apk"
+          PLATFORM="$ANDROID_HOME/platforms/android-35/android.jar"
+          if ! test -f "$PLATFORM"; then sdkmanager 'platforms;android-35'; fi
+          mkdir "$QA/classes" "$QA/dex"
+          javac --release 17 -encoding UTF-8 -cp "$PLATFORM" -d "$QA/classes" android-autonoma/tests/rehearsal/TranslationRehearsal.java
+          "$BT/d8" --min-api 35 --lib "$PLATFORM" --output "$QA/dex" "$QA/classes/org/luna/rehearsal/TranslationRehearsal.class"
+          cat >"$QA/AndroidManifest.xml" <<'XML'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.luna.rehearsal">
+            <uses-sdk android:minSdkVersion="35" android:targetSdkVersion="35"/>
+            <application android:label="Luna isolated test"/>
+            <instrumentation android:name="org.luna.rehearsal.TranslationRehearsal" android:targetPackage="org.luna.autonoma"/>
+          </manifest>
+          XML
+          "$BT/aapt2" link -I "$PLATFORM" --manifest "$QA/AndroidManifest.xml" -o "$QA/harness.apk"
+          zip -qj "$QA/harness.apk" "$QA/dex/classes.dex"
+          "$BT/zipalign" -f 4 "$QA/harness.apk" "$QA/harness-aligned.apk"
+          "$BT/apksigner" sign --ks "$QA/qatest.p12" --ks-key-alias luna-qa --ks-pass env:QA_PW --out "$RUNNER_TEMP/luna-harness.apk" "$QA/harness-aligned.apk"
+          "$BT/apksigner" verify "$RUNNER_TEMP/luna-harness.apk"
+      - name: Boot a clean Android 15 emulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          IMAGE='system-images;android-35;google_apis;x86_64'
+          sdkmanager "$IMAGE" 'platform-tools' emulator
+          export ANDROID_USER_HOME="$RUNNER_TEMP/luna-android-user"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          printf 'no\n' | avdmanager create avd --name luna-qa --package "$IMAGE" --path "$ANDROID_AVD_HOME/luna-qa.avd" --force
+          avdmanager list avd
+          test -f "$ANDROID_AVD_HOME/luna-qa.ini"
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx luna-qa
+          nohup "$ANDROID_HOME/emulator/emulator" -avd luna-qa -partition-size 4096 -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -memory 4096 > "$RUNNER_TEMP/emulator.log" 2>&1 < /dev/null &
+          timeout 240 adb wait-for-device || { tail -80 "$RUNNER_TEMP/emulator.log"; exit 1; }
+          for i in $(seq 1 90); do
+            if [[ $(adb shell getprop sys.boot_completed | tr -d '\r') == 1 ]]; then
+              adb shell getprop ro.build.version.sdk
+              adb shell getprop ro.product.cpu.abilist
+              exit 0
+            fi
+            sleep 3
+          done
+          tail -80 "$RUNNER_TEMP/emulator.log"
+          exit 1
+      - name: Explicitly prepare only Spanish and Albanian packs, then translate disconnected
+        shell: bash
+        run: |
+          set -euo pipefail
+          I=org.luna.rehearsal/org.luna.rehearsal.TranslationRehearsal
+          adb logcat -c
+          trap 'adb logcat -d -b crash -v brief; adb logcat -d -v brief -s LunaQA:I AndroidRuntime:E MlKit:E' ERR
+          adb shell input keyevent 82
+          adb install --no-incremental "$RUNNER_TEMP/luna-update.apk"
+          adb install --no-incremental "$RUNNER_TEMP/luna-harness.apk"
+          adb shell svc wifi enable
+          adb shell svc data disable
+          timeout 225 adb shell am instrument -w -e mode prepare "$I" | tee "$RUNNER_TEMP/luna-translation-prepare"
+          grep -Fx 'INSTRUMENTATION_RESULT: luna_translation_prepare=PASS' "$RUNNER_TEMP/luna-translation-prepare"
+          adb shell cmd connectivity airplane-mode enable
+          adb shell svc wifi disable
+          adb shell svc data disable
+          sleep 4
+          adb shell am force-stop org.luna.autonoma
+          timeout 190 adb shell am instrument -w -e mode offline "$I" | tee "$RUNNER_TEMP/luna-translation-offline"
+          adb logcat -d -v brief -s LunaQA:I
+          grep -Fx 'INSTRUMENTATION_RESULT: luna_translation_offline=PASS' "$RUNNER_TEMP/luna-translation-offline"
+      - name: Stop isolated emulator
+        if: always()
+        run: adb emu kill || true
