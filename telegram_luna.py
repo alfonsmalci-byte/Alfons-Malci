@@ -1799,8 +1799,7 @@ class Aplicacion:
                 texto, lambda: self.memoria_chat.obtener(chat_id) if compartir_historial else [],
             )
         if respuesta_local is not None:
-            self.memoria_chat.agregar(chat_id, texto, respuesta_local)
-            return respuesta_local
+            return self._recordar(chat_id, texto, respuesta_local)
         if responder_texto is None:
             return "El puente está en modo local. Puedo resolver cálculos exactos y decirte la fecha o la hora."
         prompt = construir_prompt() + (
@@ -1813,8 +1812,7 @@ class Aplicacion:
         respuesta = responder_texto(mensajes)
         if not isinstance(respuesta, str) or not respuesta.strip():
             raise LunaError("Respuesta vacía")
-        self.memoria_chat.agregar(chat_id, texto, respuesta)
-        return respuesta
+        return self._recordar(chat_id, texto, respuesta)
 
 
     def manejar(self, mensaje: dict, enviar=None) -> None:
