@@ -95,7 +95,7 @@ final class LunaBrain {
         // An external route means policy permits a request this turn, not that the provider answered.
         String local=localFileVisible
             ?"Hay un modelo local en el móvil; todavía no he probado que pueda cargarlo para este turno."
-            :"No hay un modelo local preparado; no puedo generar respuestas sin Internet.";
+            :"No hay un modelo local preparado para conversación general sin Internet.";
         String external=externalPermittedForTurn
             ?"El respaldo externo está habilitado para este mensaje; no he comprobado conexión ni cuota."
             :"El respaldo externo no está habilitado para este mensaje.";
