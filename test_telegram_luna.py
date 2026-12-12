@@ -104,11 +104,34 @@ class ConfiguracionTests(unittest.TestCase):
             bot.get_me.return_value = {"username": "fixture_bot"}
             self.assertEqual(telegram_luna.ejecutar(check_telegram=True), 0)
             bot.get_me.assert_called_once_with()
+            bot.verificar_sin_webhook.assert_called_once_with()
             bot.preparar_long_polling.assert_not_called()
             bot.actualizaciones.assert_not_called()
             crear_motor.assert_not_called()
             adquirir_bloqueo.assert_not_called()
             self.assertIn("@fixture_bot", salida.getvalue())
+
+    def test_comprobacion_webhook_no_cambia_estado_ni_muestra_url(self):
+        for resultado, error in (
+            ({"url": ""}, None),
+            ({"url": "https://example.org/privado"}, "webhook activo"),
+            ({}, "estado de webhook verificable"),
+        ):
+            with self.subTest(resultado=resultado):
+                metodos = []
+
+                def solicitar(url, **_kwargs):
+                    metodos.append(url.rsplit("/", 1)[-1])
+                    return {"ok": True, "result": resultado}
+
+                bot = TelegramBot("123:fixture", solicitante=solicitar)
+                if error is None:
+                    bot.verificar_sin_webhook()
+                else:
+                    with self.assertRaisesRegex(LunaError, error) as fallo:
+                        bot.verificar_sin_webhook()
+                    self.assertNotIn("example.org", str(fallo.exception))
+                self.assertEqual(metodos, ["getWebhookInfo"])
 
     def test_carga_env_con_comillas_y_export(self):
         with tempfile.TemporaryDirectory() as temporal:

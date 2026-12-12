@@ -1131,6 +1131,13 @@ class TelegramBot:
     def get_me(self) -> dict:
         return self.llamar("getMe").get("result", {})
 
+    def verificar_sin_webhook(self) -> None:
+        resultado = self.llamar("getWebhookInfo").get("result")
+        if not isinstance(resultado, dict) or not isinstance(resultado.get("url"), str):
+            raise LunaError("Telegram no devolvió un estado de webhook verificable")
+        if resultado["url"]:
+            raise LunaError("Telegram tiene un webhook activo. El traspaso por sondeo requiere revisarlo.")
+
     def preparar_long_polling(self) -> None:
         self.llamar("deleteWebhook", {"drop_pending_updates": False})
 
@@ -2041,6 +2048,8 @@ def ejecutar(check_only: bool = False, check_real: bool = False, check_telegram:
     usuario = info.get("username", "bot")
     print(f"✅ Telegram autenticado: @{usuario}")
     if check_telegram:
+        telegram.verificar_sin_webhook()
+        print("✅ Telegram sin webhook activo")
         return 0
     motor = MotorIA(entorno)
     clave_puente = entorno.get("LUNA_ANDROID_TOKEN", "").strip()
