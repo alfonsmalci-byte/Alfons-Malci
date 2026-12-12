@@ -29,7 +29,21 @@ jobs:
         with:
           gradle-version: '8.13'
           cache-read-only: true
-      - run: gradle -p android-autonoma :app:assembleRelease :app:lintRelease
+      - name: Build a disposable APK newer than the exact release
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PYCODE'
+          from pathlib import Path
+          gradle = Path('android-autonoma/app/build.gradle')
+          text = gradle.read_text()
+          for old, new in (('versionCode 3', 'versionCode 5'), ("versionName '1.2.0'", "versionName '0.0.0-rehearsal'")):
+              if text.count(old) != 1:
+                  raise SystemExit(f'Expected exactly one {old} in isolated build')
+              text = text.replace(old, new)
+          gradle.write_text(text)
+          PYCODE
+          gradle -p android-autonoma :app:assembleRelease :app:lintRelease
       - name: Select the installed Android SDK tools
         shell: bash
         run: |
@@ -51,7 +65,7 @@ jobs:
           APK=android-autonoma/app/build/outputs/apk/release/app-release-unsigned.apk
           "$BT/zipalign" -c -P 16 4 "$APK"
           "$BT/aapt" dump badging "$APK" > "$RUNNER_TEMP/luna-badging"
-          grep -F "package: name='org.luna.autonoma'" "$RUNNER_TEMP/luna-badging"
+          grep -F "package: name='org.luna.autonoma' versionCode='5'" "$RUNNER_TEMP/luna-badging"
           QA=$(mktemp -d)
           trap 'rm -rf "$QA"' EXIT
           export QA_PW=$(openssl rand -hex 20)
@@ -63,6 +77,18 @@ jobs:
           grep -F "package: name='org.luna.autonoma' versionCode='4'" "$RUNNER_TEMP/luna-update-badging"
           "$BT/apksigner" sign --ks "$QA/qatest.p12" --ks-key-alias luna-qa --ks-pass env:QA_PW --out "$RUNNER_TEMP/luna-update.apk" "$UPDATE"
           "$BT/apksigner" verify --verbose "$RUNNER_TEMP/luna-update.apk"
+          signer() {
+            local report
+            report=$("$BT/apksigner" verify --print-certs "$1")
+            local digest
+            digest=$(printf '%s\n' "$report" | sed -nE 's/^Signer #1 certificate SHA-256 digest: ([[:xdigit:]]{64})$/\1/p')
+            [[ "$digest" =~ ^[[:xdigit:]]{64}$ ]] || return 1
+            printf '%s\n' "$digest"
+          }
+          OLD_SIGNER=$(signer "$RUNNER_TEMP/luna-update.apk")
+          NEW_SIGNER=$(signer "$RUNNER_TEMP/luna-test.apk")
+          test "$OLD_SIGNER" = "$NEW_SIGNER"
+          echo ANDROID_TEST_PACKAGE_VERSION_AND_SIGNER_VERIFIED
           PLATFORM="$ANDROID_HOME/platforms/android-35/android.jar"
           if ! test -f "$PLATFORM"; then sdkmanager 'platforms;android-35'; fi
           mkdir "$QA/classes" "$QA/dex"
