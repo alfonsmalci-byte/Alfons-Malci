@@ -156,10 +156,18 @@ public final class LunaContext {
 
     /** Turns are {user, assistant}, in chronological order. */
     public static String prompt(String user, List<String[]> recent) {
+        return prompt(user, recent, null);
+    }
+
+    /** This variant is only for local inference. Never pass the profile to a remote route. */
+    static String prompt(String user, List<String[]> recent, String localName) {
+        String name = localName == null ? null : introducedName("Me llamo " + localName);
+        String profile = name == null ? "" :
+                "\nPerfil local confirmado: el usuario se llama «" + name + "». No le vuelvas a preguntar su nombre.\n";
         String current = clean(user, MAX_USER, true);
         String open = "\nSolicitud actual del usuario:\n";
         // Compute space using code points, not UTF-16 offsets.
-        int remaining = MAX_PROMPT - count(RULES) - count(open) - count(current);
+        int remaining = MAX_PROMPT - count(RULES) - count(profile) - count(open) - count(current);
         String historyTitle = "\nHistorial citado:\n";
         List<String> history = new ArrayList<>(MAX_HISTORY_TURNS);
         if (recent != null && remaining > count(historyTitle)) {
@@ -183,7 +191,7 @@ public final class LunaContext {
             }
         }
         Collections.reverse(history);
-        return RULES + (history.isEmpty() ? "" : historyTitle + String.join("", history)) + open + current;
+        return RULES + profile + (history.isEmpty() ? "" : historyTitle + String.join("", history)) + open + current;
     }
 
     /** True when a nonempty answer exactly matches a normalized recent answer. */

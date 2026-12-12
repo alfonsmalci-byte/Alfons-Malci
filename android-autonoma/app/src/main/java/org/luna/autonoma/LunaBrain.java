@@ -44,6 +44,11 @@ final class LunaBrain {
     private LunaBrain(){}
 
     static Result answer(String user,List<String[]> recent,Answerer local,Answerer freeExternal)throws Exception{
+        return answer(user,recent,local,freeExternal,null);
+    }
+
+    static Result answer(String user,List<String[]> recent,Answerer local,Answerer freeExternal,
+                         String localName)throws Exception{
         if(LunaContext.asksCapabilities(user))
             return new Result(capabilityReport(local!=null,freeExternal!=null),Route.TOOL);
         String identity=LunaContext.direct(user);
@@ -56,7 +61,7 @@ final class LunaBrain {
         IOException localFailure=null;
         if(local!=null){
             try{
-                String response=clean(local.respond(LunaContext.prompt(user,recent)));
+                String response=clean(local.respond(LunaContext.prompt(user,recent,localName)));
                 if(unresponsive(user,response,recent)){
                    // One corrective attempt at most; no history written until a substantive answer arrives.
                    boolean loop=loopsInside(response);
@@ -67,9 +72,9 @@ final class LunaBrain {
                        :"Da una respuesta concreta a esta pregunta, sin saludos ni plantillas: ")+user;
                    List<String[]> correctionHistory=repeated(user,response,recent)
                        ?LunaContext.withoutRepeatedReply(recent,response)
-                       :(loop||copy||LunaContext.isGenericSalutation(user,response))?recent:Collections.emptyList();
+                       :recent;
                    if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();
-                   response=clean(local.respond(LunaContext.prompt(request,correctionHistory)));
+                   response=clean(local.respond(LunaContext.prompt(request,correctionHistory,localName)));
                    if(copiesRequest(user,response)||copy&&copiesRequest(request,response))throw new PersistentCopy();
                    if(unresponsive(user,response,recent))
                        throw new IOException("El modelo no respondió a tu pregunta. Conservé tu borrador.");
