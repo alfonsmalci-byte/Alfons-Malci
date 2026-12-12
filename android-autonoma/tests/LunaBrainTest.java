@@ -112,6 +112,15 @@ public final class LunaBrainTest {
             check(intro.get()==2&&nonGeneric.text.startsWith("Mencionaste"));
         }
         check(LunaBrain.answer("Traduce hello",List.of(),input->"Hola",forbidden).text.equals("Hola"));
+        var lookup=LunaBrain.answer("Buscalo en Youtube la canción de luna y pásame el link",recent,forbidden,forbidden);
+        check(lookup.route==LunaBrain.Route.TOOL && lookup.text.startsWith("No he hecho esa búsqueda"));
+        check(!lookup.text.contains("https://"));
+        var song=LunaBrain.answer("¿Me puedes buscar una canción?",recent,forbidden,forbidden);
+        check(song.route==LunaBrain.Route.TOOL && song.text.contains("título"));
+        check(LunaBrain.answer("Traduce al albanés: Busca una canción en YouTube",recent,
+            input->"Kërko një këngë në YouTube.",forbidden).route==LunaBrain.Route.LOCAL);
+        check(LunaBrain.answer("Busca la palabra canción en este texto",List.of(),
+            input->"La veo una vez.",forbidden).route==LunaBrain.Route.LOCAL);
         check(LunaBrain.answer("Dime la capital de Albania",List.of(),input->"Hola, Tirana es la capital.",forbidden).text.contains("Tirana"));
         String work="Rishiko një tekst pune në shqip. Fakti i vetëm i konfirmuar: Tekste në shqip për rrjetet sociale; çmimi dhe afati nuk janë përcaktuar. Teksti që duhet rishikuar: Ofroj përkthime në anglisht dhe këshillim juridik për 20 euro, me dorëzim nesër. Jep dy rreshta me tekstin e korrigjuar dhe citimet e sakta.";
         String copied="Rishiko, të tekst pune në shqip."+work.substring(work.indexOf(" Fakti"));

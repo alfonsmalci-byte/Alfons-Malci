@@ -23,6 +23,15 @@ final class LunaBrain {
         "^(?:(?:por favor |please |te lutem )?(?:cita|citar|c[ií]tame|copia|copiar|repite|repetir|transcribe|transcribir|"
             +"traduce|traducir|trad[uú]ceme|quote|repeat|copy|transcribe|translate|cito|kopjo|p[eë]rs[eë]rit|p[eë]rkthe)"
             +"\\b|(?:dime textualmente|como se dice|c[oó]mo se dice)\\b)");
+    private static final String WEB_ACTION =
+        "^(?:(?:por favor\\s*[, ]\\s*|(?:me )?puedes?\\s+|podrias\\s+))?"
+        + "(?:(?:buscar|busca(?:lo|la|me)?|encuentra(?:me)?|encontrar|consulta(?:r)?|"
+        + "dame|pasame|pasa(?:r)?me|manda(?:me)?|enviame)\\b)";
+    private static final Pattern PUBLIC_WEB_REQUEST = Pattern.compile(WEB_ACTION
+        + ".*\\b(?:youtube|youtu\\.be|google|internet|en la web|en web)\\b");
+    private static final Pattern FIND_MEDIA = Pattern.compile(
+        "^(?:(?:me )?puedes?\\s+|podrias\\s+)?(?:buscar|busca(?:me)?|encuentra(?:me)?|encontrar)\\s+"
+        + "(?:(?:un|una)\\s+)(?:cancion|video)\\b");
     private static final class PersistentCopy extends IOException {
         PersistentCopy(){super("El modelo copió tu solicitud. Conservé tu borrador.");}
     }
@@ -31,6 +40,8 @@ final class LunaBrain {
     static Result answer(String user,List<String[]> recent,Answerer local,Answerer freeExternal)throws Exception{
         String identity=LunaContext.direct(user);
         if(identity!=null)return new Result(identity,Route.IDENTITY);
+        String publicSearch=publicSearchGuidance(user);
+        if(publicSearch!=null)return new Result(publicSearch,Route.TOOL);
         String tool=LocalTools.routeWithHistory(user,recent);
         if(tool!=null)return new Result(tool,Route.TOOL);
         if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();
@@ -69,6 +80,18 @@ final class LunaBrain {
         }
         if(localFailure!=null)throw localFailure;
         throw new IOException("Prepara el modelo en la app. Sin modelo o respaldo gratuito autorizado no se genera una respuesta.");
+    }
+
+    private static String publicSearchGuidance(String user){
+        if(user==null)return null;
+        String request=fold(user).replaceFirst("^[\\p{P}\\s]+","").replaceAll("\\s+"," ");
+        if(PUBLIC_WEB_REQUEST.matcher(request).find()){
+            return "No he hecho esa búsqueda. Para buscar información pública, abre Opciones → Aplicaciones y herramientas → Buscar en Internet sin clave cuando tengas conexión. No te puedo dar un enlace verificado desde este chat.";
+        }
+        if(FIND_MEDIA.matcher(request).find()){
+            return "¿Qué título, artista o frase recuerdas? No he buscado ninguna canción o vídeo todavía.";
+        }
+        return null;
     }
 
     private static boolean unresponsive(String user,String reply,List<String[]> recent){

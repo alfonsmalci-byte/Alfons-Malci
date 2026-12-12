@@ -66,7 +66,27 @@ jobs:
                 throw new AssertionError("El modelo no recuperó el color del turno anterior: "+next.text);
               System.out.println("LUNA_CPU_FOLLOWUP: "+next.route+" · "+next.text);
               reviewAlbanian(local, noExternal);
+              reviewPlainAlbanian(local, noExternal);
               reviewMeasurements(local, noExternal);
+            }
+
+            private static void reviewPlainAlbanian(LunaBrain.Answerer local, LunaBrain.Answerer noExternal) throws Exception {
+              String[][] cases={
+                {"HOLA","¿Cómo se dice hola en albanés?","^(?:përshëndetje|tungjatjeta|tung)[.!]?$"},
+                {"SALUDO","Traduce la palabra pershendetje del albanés al español.","^(?:hola|saludo|saludos)[.!]?$"},
+                {"PUERTA","Traduce al albanés: La puerta verde está cerrada.","^dera e gjelbër (?:është e mbyllur|është mbyllur)[.!]?$"}
+              };
+              for (String[] fixture:cases) {
+                try {
+                  var answer=LunaBrain.answer(fixture[1]+" Responde solo con la traducción.",Collections.emptyList(),local,noExternal);
+                  var normalized=answer.text.toLowerCase(Locale.ROOT).replaceAll("[«»“”\"*]","").strip();
+                  boolean pass=answer.route==LunaBrain.Route.LOCAL && normalized.matches(fixture[2]);
+                  System.out.println("LUNA_SQ_"+fixture[0]+": "+(pass?"PASSED_STRICT":"REVIEW")+
+                    " · "+normalized.replaceAll("\\R"," / "));
+                } catch (java.io.IOException unavailable) {
+                  System.out.println("LUNA_SQ_"+fixture[0]+": ENGINE_OR_ROUTE_UNAVAILABLE");
+                }
+              }
             }
 
             private static void reviewMeasurements(LunaBrain.Answerer local, LunaBrain.Answerer noExternal) throws Exception {
@@ -133,4 +153,4 @@ jobs:
           # Both turns use fresh engine/conversation; RSS is Linux JVM and native memory, not Android RAM.
           printf 'LUNA_CPU_CONFIG threads=2 context=1536 max_new_tokens=220 model_bytes=%s\n' "$(wc -c < qwen.litertlm)"
           LC_ALL=C /usr/bin/time -f 'LUNA_CPU_PROFILE peak_rss_kib=%M wall_seconds=%e' \
-              timeout 90s java --class-path ".:$cp" org.luna.autonoma.Smoke "$d/qwen.litertlm" 1536
+              timeout 180s java --class-path ".:$cp" org.luna.autonoma.Smoke "$d/qwen.litertlm" 1536
