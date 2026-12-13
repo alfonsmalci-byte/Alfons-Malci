@@ -97,32 +97,23 @@ def main():
     files()
 
     extracted = f"{ROOT}/{MEMBER}"
-    install_path = ROOT
-    need((ZIP,), packages=(PKG,), long=True)
+    need((ZIP,), packages=(PKG,))
+    need((MEMBER,), packages=(PKG,), long=True)
     click(("More options",), packages=(PKG,), attempts=1)
-    if click(("Extract", "Extract to…", "Extract to...", "Extract files"), packages=(PKG,)):
-        # When a destination picker is shown, pick the displayed QA directory.
-        click(("Extract", "Select", "Extract here"), packages=(PKG,), attempts=2)
-        for directory in (ROOT, f"{ROOT}/Luna-App", "/sdcard/Download"):
-            candidate = f"{directory}/{MEMBER}"
-            if adb("shell", "sha256sum", candidate, check=False).startswith(expected+" "):
-                extracted, install_path = candidate, directory
-                break
-    if not adb("shell", "sha256sum", extracted, check=False).startswith(expected+" "):
-        print("luna_files_zip_extraction=NOT_VERIFIED; checking native installer with separately staged exact member", flush=True)
-        local = source.parent / MEMBER
-        local.write_bytes(data)
-        adb("push", str(local), extracted)
+    need(("Extract to…", "Extract to...", "Extract files", "Extract"), packages=(PKG,))
+    if not click(("LunaEntregaQA",), packages=(PKG,), attempts=2):
+        need(("Show roots", "Open navigation drawer"), packages=(PKG,))
+        need(("Downloads",), packages=(PKG,))
+        need(("LunaEntregaQA",), packages=(PKG,))
+    need(("Extract", "Extract here", "Copy"), packages=(PKG,))
+    for _ in range(12):
+        if adb("shell", "sha256sum", extracted, check=False).startswith(expected+" "):
+            print("luna_files_zip_extraction=PASS", flush=True)
+            break
+        time.sleep(1)
     else:
-        print("luna_files_zip_extraction=PASS", flush=True)
-    if not adb("shell", "sha256sum", extracted).startswith(expected+" "):
-        raise RuntimeError("APK staged/extracted on Android does not match verified ZIP member.")
-    if install_path == "/sdcard/Download":
-        # Move only the verified synthetic member to the test folder before tap.
-        adb("shell", "mv", extracted, f"{ROOT}/{MEMBER}")
+        raise RuntimeError("The Android-extracted member is missing or does not match the ZIP.")
     files()
-    if install_path == f"{ROOT}/Luna-App":
-        need(("Luna-App",), packages=(PKG,))
     need((MEMBER,), packages=(PKG,))
     need(("Update",), packages=("com.android.packageinstaller", "com.google.android.packageinstaller",
                                 "com.android.permissioncontroller", "com.google.android.permissioncontroller"), attempts=8)
