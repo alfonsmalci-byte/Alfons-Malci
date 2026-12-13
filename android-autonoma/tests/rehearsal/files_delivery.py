@@ -105,7 +105,7 @@ def main():
         need(("Show roots", "Open navigation drawer"), packages=(PKG,))
         need(("Downloads",), packages=(PKG,))
         need(("LunaEntregaQA",), packages=(PKG,))
-    need(("Extract", "Extract here", "Copy"), packages=(PKG,))
+    need(("EXTRACT", "Extract", "Extract here"), packages=(PKG,))
     for _ in range(12):
         if adb("shell", "sha256sum", extracted, check=False).startswith(expected+" "):
             print("luna_files_zip_extraction=PASS", flush=True)
