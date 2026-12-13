@@ -37,7 +37,7 @@ public final class ProfileInferenceRehearsal extends Instrumentation {
                     .getString("display_name",null)),"Profile did not save");
                 submit(app,ctx,"/fecha",15);
                 submit(app,ctx,"/calcular 3+7",15);
-            } else if ("reason".equals(mode)) {
+            } else if ("name".equals(mode)) {
                 require(NAME.equals(ctx.getSharedPreferences("luna_profile_v1",Context.MODE_PRIVATE)
                     .getString("display_name",null)),"Profile not present after restart");
                 require(recentContainsIntroduction(ctx)==false,"Name leaked into recent turns");
@@ -45,6 +45,7 @@ public final class ProfileInferenceRehearsal extends Instrumentation {
                 report.putString("prompt_name",name);
                 report.putString("score_name",Boolean.toString(name.toLowerCase(Locale.ROOT).contains(NAME.toLowerCase(Locale.ROOT))
                     && !name.contains("?")));
+            } else if ("reason".equals(mode)) {
                 String logic=submit(app,ctx,CONTROL,100);
                 report.putString("prompt_reason",logic);
                 report.putString("score_reason",Boolean.toString(logic.toLowerCase(Locale.ROOT).contains("llave")));

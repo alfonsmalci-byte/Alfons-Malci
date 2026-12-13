@@ -17,12 +17,12 @@ jobs:
       - name: Wait for the pinned candidate build
         env:
           GH_TOKEN: ${{ github.token }}
-        run: timeout 360 gh run watch 49040163400 --repo "$GITHUB_REPOSITORY" --exit-status --interval 10
+        run: timeout 360 gh run watch 49046085117 --repo "$GITHUB_REPOSITORY" --exit-status --interval 10
       - name: Download exact update APK
         uses: actions/download-artifact@v4
         with:
           name: Luna-autonoma-sin-firmar
-          run-id: 49040163400
+          run-id: 49046085117
           github-token: ${{ github.token }}
           path: update
       - name: Select the installed Android SDK tools
@@ -161,7 +161,7 @@ jobs:
               rm /data/local/tmp/luna-fixture.litertlm'
             adb unroot
             timeout 40 adb wait-for-device
-            for mode in seed reason recall; do
+            for mode in seed name reason recall; do
               adb shell am force-stop org.luna.autonoma
               file="$RUNNER_TEMP/luna-$variant-$mode.txt"
               timeout 230 adb shell am instrument -w -e mode "$mode" "$I" | tee "$file" || failed=1
@@ -169,9 +169,9 @@ jobs:
               if [[ "$mode" == seed && "$failed" == 1 ]]; then exit 1; fi
             done
           done
-          cat "$RUNNER_TEMP"/luna-update-{reason,recall}.txt >> "$GITHUB_STEP_SUMMARY"
+          cat "$RUNNER_TEMP"/luna-update-{name,reason,recall}.txt >> "$GITHUB_STEP_SUMMARY"
           test "$failed" = 0
-          grep -Fx "INSTRUMENTATION_RESULT: score_name=true" "$RUNNER_TEMP/luna-update-reason.txt"
+          grep -Fx "INSTRUMENTATION_RESULT: score_name=true" "$RUNNER_TEMP/luna-update-name.txt"
           grep -Fx "INSTRUMENTATION_RESULT: score_reason=true" "$RUNNER_TEMP/luna-update-reason.txt"
           grep -Fx "INSTRUMENTATION_RESULT: score_recall=true" "$RUNNER_TEMP/luna-update-recall.txt"
       - name: Stop isolated emulator
