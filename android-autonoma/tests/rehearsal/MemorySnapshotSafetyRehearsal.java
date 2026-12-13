@@ -268,13 +268,13 @@ public final class MemorySnapshotSafetyRehearsal extends Instrumentation {
                     waitForText("Referencia que se conserva: NIEBLA59",false);
                     setField("Etiqueta del dato",label);
                     byte[] initial=Files.readAllBytes(record.toPath());
-                    click("Olvidar dato");
+                    clickLabeledButton("Olvidar dato");
                     waitForText("Olvidar este dato",false);
                     clickDialogButton("button2","Cancelar");
                     check(Arrays.equals(initial,Files.readAllBytes(record.toPath())),"cancel changed private register");
                     clickDialogButton("button3","Consultar");
                     waitForText(label+": "+corrected,false);
-                    click("Olvidar dato");
+                    clickLabeledButton("Olvidar dato");
                     waitForText("Olvidar este dato",false);
                     clickDialogButton("button1","Confirmar");
                     waitForText("Dato quitado del registro privado.",false);
@@ -341,6 +341,34 @@ public final class MemorySnapshotSafetyRehearsal extends Instrumentation {
                     "preference did not change ordinary local model input");
             } else throw new AssertionError("unknown work mode");
         } else throw new AssertionError("unknown mode");
+    }
+
+    private void clickLabeledButton(String expected) throws Exception {
+        long until=SystemClock.elapsedRealtime()+10_000;
+        int scrolled=0;
+        do {
+            AccessibilityNodeInfo root=getUiAutomation().getRootInActiveWindow();
+            AccessibilityNodeInfo node=buttonIn(root,expected);
+            if(node!=null && node.isVisibleToUser() && node.isEnabled() && node.isClickable()){
+                android.util.Log.i("LunaSnapshotQA","button="+node.getText()+" scroll_actions="+scrolled);
+                check(node.performAction(AccessibilityNodeInfo.ACTION_CLICK),"unable to click named button");
+                return;
+            }
+            AccessibilityNodeInfo pane=scrollable(root);
+            if(pane!=null && pane.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD))scrolled++;
+            Thread.sleep(150);
+        }while(SystemClock.elapsedRealtime()<until);
+        throw new AssertionError("button unavailable after scroll attempts: "+expected+" scroll_actions="+scrolled);
+    }
+    private static AccessibilityNodeInfo buttonIn(AccessibilityNodeInfo node,String expected){
+        if(node==null)return null;
+        if("android.widget.Button".equals(String.valueOf(node.getClassName()))
+                && node.getText()!=null && expected.equalsIgnoreCase(node.getText().toString())) return node;
+        for(int i=0;i<node.getChildCount();i++){
+            var hit=buttonIn(node.getChild(i),expected);
+            if(hit!=null)return hit;
+        }
+        return null;
     }
 
     private void setField(String hint,String value) throws Exception {
