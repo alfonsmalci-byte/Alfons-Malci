@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Exercise the real Android 15 installer replacing LUNA Installer without uninstalling."""
 import argparse
+import hashlib
+import json
 import pathlib
 import re
 import sqlite3
@@ -127,13 +129,38 @@ def seed_ui(app_activity):
 
 
 def expect_ui_history(app_activity):
-    launch(app_activity)
+    # Reopen to clear the last global rejection banner; then count only history
+    # bodies that contain the reason, not the top-level feedback message.
+    launch(app_activity, restart=True)
     click(("Historial",), {APP})
-    def same_rows():
+    seen = set()
+    sizes = re.findall(r"(\d+)x(\d+)", adb("shell", "wm", "size"))
+    if not sizes:
+        raise RuntimeError("Cannot determine disposable emulator display size")
+    w, h = map(int, sizes[-1])
+    for step in range(3):
         words = [label(n).strip() for n in snapshot() if n.get("package") == APP]
-        return words.count("Paquete rechazado") == 2 and all(
-            sum(why in title for title in words) == 1 for why in REASONS)
-    expect(same_rows, "Lost, duplicated or changed one of the two synthetic real UI history rows", 22)
+        detail_nodes = [x for x in words if not x.startswith("Paquete rechazado:")]
+        for why in REASONS:
+            count = sum(why in value for value in detail_nodes)
+            if count > 1:
+                raise RuntimeError("Duplicate synthetic history detail: " + why)
+            if count == 1:
+                seen.add(why)
+        if seen == set(REASONS):
+            return
+        if step < 2:
+            adb("shell", "input", "swipe", str(w//2), str(h*78//100), str(w//2), str(h*51//100), "350")
+    raise RuntimeError("Could not expose both synthetic history cards; bounded UI: " + repr(words[:32]))
+
+
+def report_history_digest(phase, rows):
+    if rows is None:
+        print(f"luna_installer_sqlite_{phase}=NOT_ACCESSIBLE", flush=True)
+        return
+    canonical = json.dumps(rows, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    print(f"luna_installer_sqlite_{phase}=two_synthetic_rows:{len(rows)} "
+          f"logical_sha256:{hashlib.sha256(canonical).hexdigest()}", flush=True)
 
 
 def sqlite_rows(relative, query):
@@ -235,9 +262,10 @@ def main():
     adb("shell", "mkdir", "-p", ROOT)
     before = activity()
     seed_ui(before)
-    expect_ui_history(before)
     initial_rows = sqlite_history()
+    report_history_digest("before_update", initial_rows)
     initial_schedule = work_schedule()
+    expect_ui_history(before)
     if initial_rows is not None and len(initial_rows) != 2:
         raise RuntimeError("Synthetic SQLite should have exactly two real UI history records")
     if initial_schedule is not None and initial_schedule != [(86_400_000,)]:
@@ -253,6 +281,10 @@ def main():
     if signing_cert(a.sdk) != a.base_cert:
         raise RuntimeError("Installed certificate changed; this was not the same-app update")
     print("luna_installer_native_update_same_package_and_cert_1_to_2=PASS", flush=True)
+    rows_after_package_replacement = sqlite_history()
+    report_history_digest("after_package_replacement", rows_after_package_replacement)
+    if initial_rows is not None and rows_after_package_replacement != initial_rows:
+        raise RuntimeError("Synthetic private SQLite rows did not survive native package replacement")
     done = find(("Done",), SYSTEM_INSTALL, timeout=4)
     if done is not None:
         tap(done)
@@ -269,6 +301,7 @@ def main():
     print("luna_installer_kept_exact_two_history_rows_after_restart_ui=PASS", flush=True)
 
     rows = sqlite_history()
+    report_history_digest("after_activity_restart", rows)
     if initial_rows is not None and rows != initial_rows:
         raise RuntimeError("Previously read private SQLite rows changed or are missing")
     if initial_rows is not None:
