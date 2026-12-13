@@ -238,9 +238,9 @@ public final class MemorySnapshotSafetyRehearsal extends Instrumentation {
                     clickDialogButton("button1","Consultar");
                     waitForText("No hay un dato guardado con esa etiqueta.",false);
                     setField("Etiqueta o pregunta privada","¿Qué tienes guardado como «?");
+                    check(find("No hay un dato guardado con esa etiqueta.",false)==null,"previous result visible after field edit");
                     clickDialogButton("button1","Consultar");
-                    var invalidField=waitForAttribute("Etiqueta o pregunta privada",true);
-                    if(invalidField.getError()==null)waitForText("Usa solo una etiqueta",false);
+                    waitForText("Usa solo una etiqueta para consultar un dato.",false);
                     clickDialogButton("button2","Cerrar");
                     waitForText(ordinary,true);
                     click("Consultar dato privado");
