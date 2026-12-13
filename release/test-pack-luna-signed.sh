@@ -24,7 +24,9 @@ base=(--reviewed "$reviewed" --reviewed-sha256 "$sha" --signed "$qa/signed.apk" 
       --installed-signer-sha256 "$cert" --installed-version-code "$((version_code-1))" --build-tools "$b")
 run(){ python3 "$p" "$@" ; }
 mkdir "$qa"/{accepted,repeated,rejected}
-run "${base[@]}" --zip "$qa/accepted/Luna-App.zip"
+report=$(run "${base[@]}" --zip "$qa/accepted/Luna-App.zip")
+zip_sha=$(sha256sum "$qa/accepted/Luna-App.zip" | cut -d " " -f 1)
+grep -Fx "SHA-256 del ZIP: $zip_sha." <<< "$report"
 run "${base[@]}" --zip "$qa/repeated/Luna-App.zip"
 cmp "$qa/accepted/Luna-App.zip" "$qa/repeated/Luna-App.zip"
 name=$(unzip -Z1 "$qa/accepted/Luna-App.zip")
@@ -43,7 +45,9 @@ reject --installed-signer-sha256 "$zero"
 reject --installed-version-code "$version_code"
 reject --reviewed-sha256 "$zero"
 reject --signed "$reviewed"
-if run "${base[@]}" --zip "$qa/accepted/Luna-App.zip"; then exit 1; fi
+if report=$(run "${base[@]}" --zip "$qa/accepted/Luna-App.zip")
+zip_sha=$(sha256sum "$qa/accepted/Luna-App.zip" | cut -d " " -f 1)
+grep -Fx "SHA-256 del ZIP: $zip_sha." <<< "$report"; then exit 1; fi
 cmp "$qa/accepted/Luna-App.zip" "$qa/repeated/Luna-App.zip"
 cp "$reviewed" "$qa/altered.apk"
 python3 - "$qa/altered.apk" <<'PY'

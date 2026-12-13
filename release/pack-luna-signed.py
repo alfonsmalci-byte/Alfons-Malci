@@ -111,8 +111,10 @@ def pack(reviewed,expected_sha,signed,baseline_cert,baseline_code,out,tools):
         with zipfile.ZipFile(candidate) as z:
             if z.namelist()!=[name] or z.testzip() is not None or z.read(name)!=signed_data:
                 raise ValueError("El ZIP no contiene exactamente un APK firmado verificado.")
+        with candidate.open("rb") as stream:
+            zip_sha=hashlib.file_digest(stream,"sha256").hexdigest()
         os.link(candidate,out)
-    return code,version,hashlib.sha256(signed_data).hexdigest()
+    return code,version,hashlib.sha256(signed_data).hexdigest(),zip_sha
 
 
 def main():
@@ -127,12 +129,13 @@ def main():
     args=parser.parse_args()
     try:
         # Locate executables by explicit directory (no PATH fallback).
-        code,version,apk_sha=pack(args.reviewed,args.reviewed_sha256.lower(),args.signed,
+        code,version,apk_sha,zip_sha=pack(args.reviewed,args.reviewed_sha256.lower(),args.signed,
             args.installed_signer_sha256.lower(),args.installed_version_code,args.zip,
             args.build_tools.resolve(strict=True))
     except (OSError,ValueError,RuntimeError,zipfile.BadZipFile,subprocess.SubprocessError) as err:
         parser.exit(1,f"No se creó el ZIP: {err}\n")
     print(f"Luna {version} ({code}): ZIP verificado, un APK firmado. SHA-256 del APK: {apk_sha}.")
+    print(f"SHA-256 del ZIP: {zip_sha}.")
 
 
 if __name__=="__main__":
