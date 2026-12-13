@@ -117,7 +117,7 @@ def reject(name, activity, *, reason=None):
     before = version()
     open_zip(name, activity)
     msg = label(need(("Paquete rechazado:",), {APP}, timeout=36, prefix=True))
-    if reason is not None and reason.casefold() not in msg.casefold():
+    if reason is not None and not any(x.casefold() in msg.casefold() for x in reason):
         raise RuntimeError(f"Unexpected rejection reason: {msg}")
     if version() != before:
         raise RuntimeError("Rejected ZIP unexpectedly changed the installed package")
@@ -167,6 +167,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--fixtures", type=pathlib.Path, required=True)
     parser.add_argument("--sdk", type=pathlib.Path, required=True)
+    parser.add_argument("--smoke-release", action="store_true")
     args = parser.parse_args()
     if (adb("shell", "getprop", "ro.kernel.qemu").strip() != "1"
             or adb("shell", "getprop", "ro.build.version.sdk").strip() != "35"):
@@ -180,6 +181,16 @@ def main():
     adb("shell", "input", "keyevent", "82")
     for scale in ("window_animation_scale", "transition_animation_scale", "animator_duration_scale"):
         adb("shell", "settings", "put", "global", scale, "0")
+    if args.smoke_release:
+        adb("push", str(args.fixtures / CASES[0]), "/sdcard/Download/" + CASES[0])
+        launch(activity)
+        for tab in ("Instalaciones", "Actualizaciones", "Notificaciones", "Historial", "Configuración", "Inicio"):
+            click((tab,), {APP})
+        reject(CASES[0], activity)
+        if version() is not None:
+            raise RuntimeError("Release-mode build accepted the disposable QA fixture")
+        print("luna_release_opens_tabs_and_refuses_debug_trust=PASS", flush=True)
+        return
     # Equivalent to an already-approved installment source setting on a clean disposable emulator.
     # This never presses OK on the system install/update UI and is not used on any phone.
     adb("shell", "cmd", "appops", "set", APP, "REQUEST_INSTALL_PACKAGES", "allow")
@@ -187,8 +198,15 @@ def main():
     for name in CASES:
         adb("push", str(args.fixtures / name), "/sdcard/Download/" + name)
 
-    for name in CASES[2:]:
-        reject(name, activity)
+    expected_failures = {
+        CASES[2]: ("Firma del manifiesto no válida.",),
+        CASES[3]: ("El identificador, versión o certificado del APK no coincide.",),
+        CASES[4]: ("Android no reconoce el APK o su firma.",
+                   "El identificador, versión o certificado del APK no coincide."),
+        CASES[5]: ("La huella SHA-256 del APK no coincide.",),
+    }
+    for name, reasons in expected_failures.items():
+        reject(name, activity, reason=reasons)
 
     open_zip(CASES[0], activity)
     prompt = platform_confirmation()
@@ -236,7 +254,7 @@ def main():
     print("luna_completion_notification=PASS", flush=True)
 
     for name in (CASES[1], CASES[0]):
-        reject(name, activity, reason="Ya está instalada esa versión o una posterior")
+        reject(name, activity, reason=("Ya está instalada esa versión o una posterior",))
     if version() != 2 or installed_signer(args.sdk) != pinned:
         raise RuntimeError("Ineligible candidate changed installed package/version/cert")
 

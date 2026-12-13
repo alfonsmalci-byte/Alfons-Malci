@@ -81,7 +81,7 @@ def bundle(work, name, package_apk, code, version, manifest_key, *, tamper=None)
         manifest += b"\n"
     if tamper == "apk":
         # APK digest fails even if the altered bytes are parseable.
-        raw += b"intentionally altered after signing"
+        raw = raw[:-1] + bytes((raw[-1] ^ 1,))
     with zipfile.ZipFile(work / name, "x", compression=zipfile.ZIP_DEFLATED) as z:
         z.writestr("luna-manifest.json", manifest)
         z.writestr("luna-manifest.sig", sig)
