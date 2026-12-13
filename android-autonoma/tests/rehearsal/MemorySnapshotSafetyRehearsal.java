@@ -3,6 +3,9 @@ package org.luna.rehearsal;
 import android.app.Activity;
 import android.app.Instrumentation;
 import android.content.Context;
+import android.content.Intent;
+import android.os.SystemClock;
+import android.view.accessibility.AccessibilityNodeInfo;
 import android.database.sqlite.SQLiteDatabaseCorruptException;
 import android.database.sqlite.SQLiteOpenHelper;
 import android.os.Bundle;
@@ -52,9 +55,11 @@ public final class MemorySnapshotSafetyRehearsal extends Instrumentation {
             check(source.getParentFile().isDirectory()||source.getParentFile().mkdirs(),"no database parent");
             writeDamagedFamily(source);
             TreeSet<String> before=aliases();
-            rejected(prepare,ctx);
+            Throwable why=rejected(prepare,ctx);
             assertDamagedFamily(source);
             check(!snapshot.exists() && aliases().equals(before),"source error created a new snapshot or key");
+            check("La base de datos se conservó para su recuperación".equals(why.getMessage()),
+                "source open did not exercise the preserve handler");
             for(String suffix:SUFFIX)
                 Files.move(member(source,suffix).toPath(),new File(hold,"damaged-source"+suffix).toPath());
         } else if("verifiedWithDamagedSource".equals(mode)) {
@@ -66,7 +71,15 @@ public final class MemorySnapshotSafetyRehearsal extends Instrumentation {
                 type.getMethod("add",String.class,String.class).invoke(live,"QA source second","QA response two");
             } finally { live.close(); }
             byte[] pristine=Files.readAllBytes(source.toPath());
-            check((long)prepare.invoke(null,ctx)==2,"initial copy");
+            Activity app=launch(ctx);
+            try {
+                openSheet();
+                click("Cancelar");
+                check(!snapshot.exists(),"cancel created a copy");
+                openSheet();
+                click("Preparar");
+                waitForText("Copia cifrada local comprobada: 2 turnos.",false);
+            } finally { runOnMainSync(app::finish); }
             check(Arrays.equals(pristine,Files.readAllBytes(source.toPath())),"snapshot changed source bytes");
             check(snapshot.isFile(),"snapshot missing");
             Files.move(source.toPath(),new File(hold,"original-synthetic.db").toPath());
@@ -99,22 +112,68 @@ public final class MemorySnapshotSafetyRehearsal extends Instrumentation {
             }
             writeDamagedFamily(snapshot);
             TreeSet<String> before=aliases();
-            rejected(prepare,ctx);
+            Throwable why=rejected(prepare,ctx);
             assertDamagedFamily(snapshot);
             assertDamagedFamily(source);
             check(aliases().equals(before)&&Arrays.equals(sample,(byte[])open.invoke(null,
                 openKey.invoke(null,store),store,row,prompt,tag)),"destination error rotated or removed its key");
+            String branch="La base de datos se conservó para su recuperación".equals(why.getMessage())
+                ? "preserve_handler" : "sqlite_readonly_error";
+            android.util.Log.i("LunaSnapshotQA","destination="+branch);
+            // Put just the healthy synthetic original back before testing error UI.
+            for(String suffix:SUFFIX)
+                Files.move(member(source,suffix).toPath(),new File(hold,"second-damaged-source"+suffix).toPath());
+            Files.move(new File(hold,"original-synthetic.db").toPath(),source.toPath());
+            Activity app=launch(ctx);
+            try {
+                openSheet();
+                click("Preparar");
+                waitForText("No se pudo preparar la copia cifrada.",false);
+                check(find("Copia cifrada local comprobada:",false)==null,"damaged destination showed success");
+                assertDamagedFamily(snapshot);
+            } finally { runOnMainSync(app::finish); }
         } else throw new AssertionError("unknown mode");
     }
 
-    private static void rejected(Method prepare,Context ctx) throws Exception {
+    private Activity launch(Context ctx) {
+        return startActivitySync(new Intent().setClassName(ctx.getPackageName(),"org.luna.autonoma.MainActivity")
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+    }
+    private void openSheet() throws Exception {
+        click("Opciones");
+        click("Preparar copia cifrada local");
+        waitForText("La copia quedará solo en este móvil.",false);
+    }
+    private void click(String text) throws Exception {
+        AccessibilityNodeInfo node=waitForText(text,true);
+        while(node!=null&&!node.isClickable()) node=node.getParent();
+        check(node!=null&&node.performAction(AccessibilityNodeInfo.ACTION_CLICK),"control was not clickable: "+text);
+    }
+    private AccessibilityNodeInfo waitForText(String text,boolean exact) throws Exception {
+        long until=SystemClock.elapsedRealtime()+10_000;
+        do {
+            AccessibilityNodeInfo node=find(text,exact);
+            if(node!=null)return node;
+            Thread.sleep(150);
+        } while(SystemClock.elapsedRealtime()<until);
+        throw new AssertionError("visible text not found: "+text);
+    }
+    private AccessibilityNodeInfo find(String text,boolean exact) {
+        AccessibilityNodeInfo root=getUiAutomation().getRootInActiveWindow();
+        if(root==null)return null;
+        for(AccessibilityNodeInfo node:root.findAccessibilityNodeInfosByText(text)){
+            CharSequence actual=node.getText();
+            if(actual!=null&&(exact?text.contentEquals(actual):actual.toString().startsWith(text)))return node;
+        }
+        return null;
+    }
+    private static Throwable rejected(Method prepare,Context ctx) throws Exception {
         try {
             prepare.invoke(null,ctx);
             throw new AssertionError("damaged database reported success");
         } catch(InvocationTargetException e) {
             if(!(e.getCause() instanceof SQLiteDatabaseCorruptException)) throw e;
-            check("La base de datos se conservó para su recuperación".equals(e.getCause().getMessage()),
-                "preserve handler was not exercised");
+            return e.getCause();
         }
     }
     private static TreeSet<String> aliases() throws Exception {
