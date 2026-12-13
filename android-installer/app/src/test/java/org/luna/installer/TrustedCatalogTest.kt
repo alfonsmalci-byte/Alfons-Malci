@@ -84,4 +84,19 @@ class TrustedCatalogTest {
         }
     }
 
+    @Test fun v3PermitsControlWithoutChangingOlderFeeds() {
+        val control = row("control").put("title", "LUNA Control").put("packageName", CONTROL_PACKAGE)
+            .put("asset", "LUNA-Control.apk").put("versionCode", 1)
+        val files = row("files").put("title", "LUNA Files").put("packageName", FILES_PACKAGE)
+            .put("asset", "LUNA-Files.apk").put("versionCode", 1)
+        val v3 = body(row(), row("luna"), files, control).put("schema", 3).toString().toByteArray()
+        assertEquals(listOf(INSTALLER_PACKAGE, LUNA_PACKAGE, FILES_PACKAGE, CONTROL_PACKAGE),
+            parse(v3, schema = 3).map { it.release.pkg })
+        assertThrows(ReleaseRejected::class.java) { parse(v3, schema = 2) }
+        val invalidV2 = body(row(), control).put("schema", 2).toString().toByteArray()
+        assertThrows(ReleaseRejected::class.java) { parse(invalidV2, schema = 2) }
+        val wrongAsset = body(control.put("asset", "LUNA-Files.apk")).put("schema", 3).toString().toByteArray()
+        assertThrows(ReleaseRejected::class.java) { parse(wrongAsset, schema = 3) }
+    }
+
 }

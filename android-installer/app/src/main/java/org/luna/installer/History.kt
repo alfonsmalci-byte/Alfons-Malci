@@ -53,6 +53,16 @@ internal class History(context: Context) {
         if (changed) bump()
         return changed
     }
+    // Do not load details, sources, tokens or paths for a cross-app snapshot.
+    fun controlEvents(): List<ControlEvent> = db.readableDatabase.rawQuery(
+        "SELECT _id, ts, pkg, state FROM events ORDER BY _id DESC LIMIT 200", emptyArray<String>()
+    ).use { cursor ->
+        buildList {
+            while (cursor.moveToNext()) add(ControlHistoryRedaction.event(
+                cursor.getLong(0), cursor.getLong(1), cursor.getString(2), cursor.getString(3)
+            ))
+        }
+    }
     fun all(): List<Entry> = read("SELECT * FROM events ORDER BY _id DESC", emptyArray())
     fun find(session: Int, token: String): Entry? = read(
         "SELECT * FROM events WHERE sid=? AND token=? ORDER BY _id DESC LIMIT 1", arrayOf(session.toString(), token)).firstOrNull()

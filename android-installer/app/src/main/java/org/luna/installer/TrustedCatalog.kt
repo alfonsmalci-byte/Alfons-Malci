@@ -20,6 +20,8 @@ import javax.net.ssl.HttpsURLConnection
 
 internal const val FILES_PACKAGE = "org.luna.files"
 internal const val FILES_CERT = "caf2d3cdab23d77375f801dbd74cb72c30cab9f405a0ade42b4cc70562c52651"
+internal const val CONTROL_PACKAGE = "org.luna.control"
+internal const val CONTROL_CERT = "f39616e153527a65d445184ee28c129d8801147721b66cd054a32bb4558b9060"
 internal const val INSTALLER_PACKAGE = "org.luna.installer"
 internal const val INSTALLER_CERT = "b4583044dc7372b2adfa504ac1ce87b6c03dfa0741628cbeb93a2ae369baf9e0"
 
@@ -47,20 +49,21 @@ internal object TrustedCatalog {
     private val policies = mapOf(
         "installer" to Policy(INSTALLER_PACKAGE, INSTALLER_CERT, "LUNA-Installer.apk"),
         "luna" to Policy(LUNA_PACKAGE, LUNA_CERT, APK_NAME),
-        "files" to Policy(FILES_PACKAGE, FILES_CERT, "LUNA-Files.apk")
+        "files" to Policy(FILES_PACKAGE, FILES_CERT, "LUNA-Files.apk"),
+        "control" to Policy(CONTROL_PACKAGE, CONTROL_CERT, "LUNA-Control.apk")
     )
 
     fun fetch(): List<CatalogEntry> {
         val key = BuildConfig.MANIFEST_SPKI
         if (key.isBlank()) reject("No se ha configurado la clave pública del catálogo.")
-        return try {
-            fetchFeed(2, key)
-        } catch (_: CatalogIndexMissing) {
-            // An unpublished v2 may bootstrap from the legacy signed feed. Any
-            // other v2 error must remain visible instead of hiding corruption.
-            try { fetchFeed(1, key) }
-            catch (_: CatalogIndexMissing) { reject("No hay un catálogo oficial publicado.") }
+        for (schema in 3 downTo 1) {
+            // A missing newer index is the only allowed fallback. If an index
+            // exists, an invalid signature, missing signature or parse error
+            // is surfaced instead of downgrading to a different publication.
+            try { return fetchFeed(schema, key) }
+            catch (_: CatalogIndexMissing) { continue }
         }
+        reject("No hay un catálogo oficial publicado.")
     }
 
     private fun fetchFeed(schema: Int, key: String): List<CatalogEntry> {
@@ -192,7 +195,7 @@ internal object TrustedCatalog {
                 .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(payload)).toString()
             JSONObject(input)
         } catch (_: Exception) { reject("Formato del catálogo no válido.") }
-        if (expectedSchema !in 1..2 || root.keys().asSequence().toSet() != fields ||
+        if (expectedSchema !in 1..3 || root.keys().asSequence().toSet() != fields ||
             root.number("schema") != expectedSchema.toLong())
             reject("Esquema de catálogo no reconocido.")
         val issued = root.number("issuedAt")
@@ -201,14 +204,15 @@ internal object TrustedCatalog {
             expires <= now || expires <= issued || expires > issued + MAX_WINDOW)
             reject("El catálogo está caducado o tiene una fecha no válida.")
         val rows = root.optJSONArray("entries") ?: reject("Falta la lista de aplicaciones.")
-        if (rows.length() > (if (expectedSchema == 1) 2 else policies.size)) reject("El catálogo contiene aplicaciones no autorizadas.")
+        if (rows.length() > expectedSchema + 1) reject("El catálogo contiene aplicaciones no autorizadas.")
         val seen = mutableSetOf<String>()
         return List(rows.length()) { i ->
             val row = rows.optJSONObject(i) ?: reject("Entrada de catálogo no válida.")
             if (row.keys().asSequence().toSet() != rowFields) reject("Campos de entrada no reconocidos.")
             val id = row.string("id")
-            if (expectedSchema == 1 && id !in setOf("installer", "luna"))
-                reject("La aplicación no pertenece al catálogo v1.")
+            if ((expectedSchema == 1 && id !in setOf("installer", "luna")) ||
+                (expectedSchema == 2 && id !in setOf("installer", "luna", "files")))
+                reject("La aplicación no pertenece a esta versión del catálogo.")
             val title = row.string("title")
             val pkg = row.string("packageName")
             val code = row.number("versionCode")
