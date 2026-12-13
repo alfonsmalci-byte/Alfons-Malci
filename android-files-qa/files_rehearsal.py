@@ -5,6 +5,7 @@ import base64
 import hashlib
 import pathlib
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -32,15 +33,17 @@ DATA = {
 }
 
 
-def adb_bytes(*args):
-    out = subprocess.run(("adb", *args), capture_output=True, timeout=30)
-    return out.stdout if out.returncode == 0 else None
-
-
 def physical_digest(path):
-    body = adb_bytes("exec-out", "cat", path)
-    return None if body is None else hashlib.sha256(body).hexdigest()
-
+    if not path.startswith(PARENT + "/"):
+        raise RuntimeError("Integrity check must stay inside our synthetic fixture tree")
+    target = shlex.quote(path)
+    response = adb("shell", f"if [ -f {target} ]; then sha256sum {target}; else echo __LUNA_QA_ABSENT__; fi").strip()
+    if response == "__LUNA_QA_ABSENT__":
+        return None
+    match = re.fullmatch(r"([a-f0-9]{64})\s+.+", response)
+    if not match:
+        raise RuntimeError("Emulator did not report a real synthetic file digest")
+    return match[1]
 
 def expected(path):
     return hashlib.sha256(DATA[path]).hexdigest()
@@ -208,6 +211,7 @@ def assert_fixture_unchanged(*paths):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--scope-only", action="store_true")
+    parser.add_argument("--trash-only", action="store_true")
     parser.add_argument("--inspect-apk", type=pathlib.Path)
     parser.add_argument("--inspect-signer")
     args = parser.parse_args()
@@ -314,6 +318,9 @@ def cases(activity, args):
     own_text("Carpeta autorizada: Scope")
     not_visible("Outside", "private-qa-sentinel.txt")
     print("luna_files_real_saf_tree_explicit_scope=PASS", flush=True)
+    if args.trash_only:
+        trash_flow(activity)
+        return
 
     open_file(activity, "payload.txt")
     visible_click("Copiar")
@@ -384,6 +391,10 @@ def cases(activity, args):
     assert_fixture_unchanged(ROOT + "/one/payload.txt", OUTSIDE + "/private-qa-sentinel.txt")
     print("luna_files_backup_restores_identical_bytes_without_removing_original=PASS", flush=True)
 
+    trash_flow(activity)
+
+
+def trash_flow(activity):
     open_file(activity, "delete-probe.txt")
     visible_click("Enviar a papelera")
     own_text("¿Quitar original?")
@@ -400,6 +411,7 @@ def cases(activity, args):
     visible_click("Quitar original")
     own_text("Original retirado.", prefix=True)
     wait_digest(ROOT + "/one/restore-probe.txt", None)
+    print("luna_files_trash_confirmed_original_absent_in_synthetic_scope=PASS", flush=True)
     launch(activity, restart=True)
     visible_click("Papelera y copias")
     restore_named("restore-probe.txt", "copies")
@@ -407,7 +419,6 @@ def cases(activity, args):
     wait_digest(ROOT + "/copies/restore-probe.txt", expected(ROOT + "/one/restore-probe.txt"))
     assert_fixture_unchanged(OUTSIDE + "/private-qa-sentinel.txt", ROOT + "/one/delete-probe.txt")
     print("luna_files_verified_trash_restores_identical_bytes_after_restart=PASS", flush=True)
-
 
 if __name__ == "__main__":
     main()
