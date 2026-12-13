@@ -32,7 +32,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+          SDK_BIN=$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager -print | sort -V | tail -1)
+          test -x "$SDK_BIN"
+          "$SDK_BIN" 'platforms;android-35' 'build-tools;35.0.0'
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           gradle --no-daemon -PlunaManifestSpki="$CATALOG_PUBLIC_SPKI" :app:testDebugUnitTest :app:lintRelease :app:assembleRelease
           APK=app/build/outputs/apk/release/app-release-unsigned.apk
