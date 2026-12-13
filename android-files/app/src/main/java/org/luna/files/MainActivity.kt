@@ -242,8 +242,10 @@ class MainActivity : ComponentActivity() {
     }
     private fun share(doc: Doc) {
         if (doc.virtual || doc.folder) { status = "El proveedor no ofrece un archivo completo que se pueda compartir."; return }
-        val intent = Intent(Intent.ACTION_SEND).setType(doc.mime).putExtra(Intent.EXTRA_STREAM, doc.uri)
-            .setClipData(ClipData.newRawUri(doc.name, doc.uri)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        val intent = Intent(Intent.ACTION_SEND).setType(doc.mime).putExtra(Intent.EXTRA_STREAM, doc.uri).apply {
+            clipData = ClipData.newRawUri(doc.name, doc.uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
         runCatching { startActivity(Intent.createChooser(intent, "Compartir archivo")) }
             .onFailure { status = "Android no encontró una aplicación para compartir este archivo." }
     }
@@ -284,6 +286,7 @@ class MainActivity : ComponentActivity() {
                 }
                 when (page) {
                     AppPage.EXPLORER -> {
+                        selected?.let { row -> item { Details(row) } }
                         item {
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Button(onClick = { picker() }, enabled = !busy) { Text("Elegir carpeta") }
@@ -314,7 +317,6 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                         }
-                        selected?.let { row -> item { Details(row) } }
                         val active = stack.lastOrNull()
                         val found = matches?.docs ?: if (active == null) emptyList() else listed.docs.map { Match(it, active.name, active) }
                         val rows = found.filter { it.doc.folder || filter == Category.ALL || it.doc.kind == filter }
