@@ -166,7 +166,22 @@ def reject(name, activity, *, reason=None):
 
 
 def platform_confirmation():
-    click(("Instalar con Android",), {APP}, timeout=32)
+    # The scrollable candidate card extends below the emulator viewport.
+    # Wait for the verified card before moving its content, as a user would.
+    need(("Versión verificada.",), {APP}, timeout=40, prefix=True)
+    button = find(("Instalar con Android",), {APP}, timeout=4)
+    if button is None:
+        sizes = re.findall(r"(\d+)x(\d+)", adb("shell", "wm", "size"))
+        if not sizes:
+            raise RuntimeError("Cannot determine disposable emulator display size")
+        w, h = map(int, sizes[-1])
+        for _ in range(3):
+            adb("shell", "input", "swipe", str(w//2), str(h*83//100),
+                str(w//2), str(h*49//100), "450")
+            button = find(("Instalar con Android",), {APP}, timeout=4)
+            if button is not None:
+                break
+    tap(button if button is not None else need(("Instalar con Android",), {APP}, timeout=4))
     prompt = find(("Install", "Update"), SYSTEM_INSTALL, timeout=12)
     if prompt is None:
         click(("Abrir confirmación",), {APP})
