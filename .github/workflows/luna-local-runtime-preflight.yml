@@ -26,6 +26,15 @@ jobs:
           curl -q --proto '=https' --proto-redir '=https' -fsSL --max-time 120 --max-filesize 50000000 \
             'https://github.com/google-ai-edge/LiteRT-LM/releases/download/v0.20.2/litert_lm_main.android_x86_64' -o luna-runtime
           printf '%s  %s\n' d225f005bd34ae16f8dad88ba4b911aa922d70a1201dd2d9a6a2b06ac86f4837 luna-runtime | sha256sum -c -
+          LIB=libGemmaModelConstraintProvider.so
+          curl -q --proto '=https' --proto-redir '=https' -fsSL --max-time 75 --max-filesize 17285384 \
+            "https://media.githubusercontent.com/media/google-ai-edge/LiteRT-LM/v0.20.2/prebuilt/android_x86_64/$LIB" -o "$LIB"
+          test "$(stat -c %s "$LIB")" = 17285384
+          printf '%s  %s\n' bf6ba9677729631005c921abdd75bb95396b3549814a1b5c3bdf74b5f6ae3a7d "$LIB" | sha256sum -c -
+          for elf in luna-runtime "$LIB"; do
+            readelf -h "$elf" | grep -E 'Machine:.*X86-64'
+            readelf -d "$elf" | grep -F '(NEEDED)' || true
+          done
           H='https://huggingface.co/litert-community/Qwen3.5-0.8B'
           REV=544ffe2ccf654a5e28f60d21f33db5c81899e961
           MODEL=Qwen3.5-0.8B_mixed48_h1024.litertlm
@@ -33,7 +42,7 @@ jobs:
           grep -Fx 'version https://git-lfs.github.com/spec/v1' luna-lfs
           grep -Fx 'size 486539264' luna-lfs
           SHA=$(sed -nE 's/^oid sha256:([a-f0-9]{64})$/\1/p' luna-lfs)
-          [[ "$SHA" =~ ^[a-f0-9]{64}$ ]]
+          [[ "$SHA" == 61c65dbcaa86461184df1b60a82941c5d3e65fb535411d1b2192ccf222e98b35 ]]
           curl -q --proto '=https' --proto-redir '=https' -fsSL --max-time 160 --max-filesize 486539264 "$H/resolve/$REV/$MODEL" -o luna-probe.litertlm
           printf '%s  %s\n' "$SHA" luna-probe.litertlm | tee luna-model-checksum | sha256sum -c -
           test "$(stat -c %s luna-probe.litertlm)" = 486539264
@@ -95,15 +104,28 @@ jobs:
           adb shell svc wifi disable
           adb shell svc data disable
           adb shell getprop ro.build.version.sdk | tr -d '\r' | grep -Fx 35
-          adb push "$RUNNER_TEMP/luna-runtime" /data/local/tmp/luna-runtime
+          adb shell mkdir /data/local/tmp/luna-native-qa
+          adb push "$RUNNER_TEMP/luna-runtime" /data/local/tmp/luna-native-qa/luna-runtime
+          adb push "$RUNNER_TEMP/libGemmaModelConstraintProvider.so" /data/local/tmp/luna-native-qa/libGemmaModelConstraintProvider.so
+          adb shell chmod 700 /data/local/tmp/luna-native-qa/luna-runtime
+          help_status=0
+          timeout 25 adb shell -T 'LD_LIBRARY_PATH=/data/local/tmp/luna-native-qa /data/local/tmp/luna-native-qa/luna-runtime --helpfull' \
+            > "$RUNNER_TEMP/luna-help" 2>&1 || help_status=$?
+          if [[ "$help_status" != 0 && "$help_status" != 1 ]]; then
+            tail -15 "$RUNNER_TEMP/luna-help"
+            exit 1
+          fi
+          grep -q 'input_prompt_file' "$RUNNER_TEMP/luna-help"
+          grep -q 'max_output_tokens' "$RUNNER_TEMP/luna-help"
+          echo 'luna_native_loader=PASS'
           adb push "$RUNNER_TEMP/luna-probe.litertlm" /data/local/tmp/luna-probe.litertlm
-          adb shell chmod 700 /data/local/tmp/luna-runtime
           printf '%s' 'Un pedido incluye una cinta verde y dos cintas rojas. Las cintas rojas se entregaron. ¿De qué color es la cinta que falta entregar? Responde con una sola palabra.' > "$RUNNER_TEMP/luna-prompt"
           adb push "$RUNNER_TEMP/luna-prompt" /data/local/tmp/luna-prompt
           SECONDS=0
-          timeout 145 adb shell -T '/data/local/tmp/luna-runtime --backend=cpu --num_cpu_threads=2 --max_output_tokens=96 --model_path=/data/local/tmp/luna-probe.litertlm --input_prompt_file=/data/local/tmp/luna-prompt' \
+          timeout 145 adb shell -T 'LD_LIBRARY_PATH=/data/local/tmp/luna-native-qa /data/local/tmp/luna-native-qa/luna-runtime --backend=cpu --num_cpu_threads=2 --max_output_tokens=96 --model_path=/data/local/tmp/luna-probe.litertlm --input_prompt_file=/data/local/tmp/luna-prompt' \
             > "$RUNNER_TEMP/luna-runtime-out" 2> "$RUNNER_TEMP/luna-runtime-err" || {
               printf 'luna_native_elapsed_s=%s\n' "$SECONDS"
+              if grep -q '^input_prompt: ' "$RUNNER_TEMP/luna-runtime-out"; then echo 'luna_native_dispatched=true'; else echo 'luna_native_dispatched=false'; fi
               tail -15 "$RUNNER_TEMP/luna-runtime-err"
               exit 1
             }
