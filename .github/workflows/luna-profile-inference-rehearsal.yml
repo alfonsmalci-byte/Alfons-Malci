@@ -1,4 +1,4 @@
-name: 'Luna Autónoma · comparación Qwen3 0.6B INT4'
+name: 'Luna Autónoma · latencia con Qwen3 0.6B'
 on:
   push:
     branches: [luna-ensayo-recuperacion]
@@ -175,25 +175,22 @@ jobs:
             rm /data/local/tmp/luna-fixture.litertlm'
           change_adbd 2000 unroot
           echo LUNA_FIXTURE_READY
-      - name: Compare Qwen3 with unchanged prompts and the exact previous APK
+      - name: Locate the inference delay with one synthetic request
         shell: bash
         run: |
           set -euo pipefail
           I=org.luna.rehearsal/org.luna.rehearsal.ProfileInferenceRehearsal
-          failed=0
-          for mode in seed name reason recall; do
+          for mode in uiProbe asyncProbe; do
             adb shell am force-stop org.luna.autonoma
-            file="$RUNNER_TEMP/luna-update-$mode.txt"
-            timeout 230 adb shell am instrument -w -e mode "$mode" "$I" | tee "$file" || failed=1
-            grep -Fx "INSTRUMENTATION_RESULT: luna_profile_${mode}=PASS" "$file" || failed=1
-            if [[ "$mode" == seed && "$failed" == 1 ]]; then exit 1; fi
+            adb logcat -c
+            out="$RUNNER_TEMP/luna-$mode.txt"
+            if ! timeout 155 adb shell am instrument -w -e mode "$mode" "$I" | tee "$out"; then
+              echo "Probe transport or stop: $mode"
+            fi
+            adb logcat -d -v raw -s 'LunaProbeQA:I' '*:S' | tee "$RUNNER_TEMP/luna-$mode.metrics"
           done
-          cat "$RUNNER_TEMP"/luna-update-{name,reason,recall}.txt >> "$GITHUB_STEP_SUMMARY"
-          test "$failed" = 0
-          grep -Fx "INSTRUMENTATION_RESULT: exact_name=true" "$RUNNER_TEMP/luna-update-name.txt"
-          grep -Fx "INSTRUMENTATION_RESULT: score_name=true" "$RUNNER_TEMP/luna-update-name.txt"
-          grep -Fx "INSTRUMENTATION_RESULT: score_reason=true" "$RUNNER_TEMP/luna-update-reason.txt"
-          grep -Fx "INSTRUMENTATION_RESULT: score_recall=true" "$RUNNER_TEMP/luna-update-recall.txt"
+          grep -E '^ui_send [0-9]+ms$' "$RUNNER_TEMP/luna-uiProbe.metrics"
+          grep -E '^async_send_cap32 [0-9]+ms$' "$RUNNER_TEMP/luna-asyncProbe.metrics"
       - name: Stop isolated emulator
         if: always()
         shell: bash

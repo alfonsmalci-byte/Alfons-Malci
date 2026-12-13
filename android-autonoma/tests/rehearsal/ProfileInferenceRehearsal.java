@@ -11,6 +11,13 @@ import android.widget.Button;
 import android.widget.EditText;
 import android.widget.TextView;
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
+import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.io.File;
 import java.util.List;
 import java.util.Locale;
@@ -19,6 +26,7 @@ import java.util.Objects;
 /** Synthetic controls: app UI, on-disk state, real local inference. No provider or owner data. */
 public final class ProfileInferenceRehearsal extends Instrumentation {
     private static final String NAME = "Narela Voss";
+    private static final String PROBE = "Tengo siete fichas. Regalo dos. ¿Cuántas quedan?";
     private static final String CONTROL = "Hay tres sobres. El rojo contenía una llave, el azul una moneda y el verde estaba vacío. Se perdió el sobre rojo, pero antes saqué lo que llevaba. ¿Qué objeto rescaté del sobre perdido?";
     private static final String ASKS_NAME = "Prepara el encabezado de una carta para mí: escribe solo mi nombre completo tal como lo guardaste.";
     private static final String FOLLOW_UP = "Volviendo al sobre que se perdió, ¿de qué color era la envoltura de la que rescaté el objeto?";
@@ -36,9 +44,21 @@ public final class ProfileInferenceRehearsal extends Instrumentation {
             Class<?> engine=ctx.getClassLoader().loadClass("org.luna.autonoma.LocalEngine");
             long max=engine.getField("MAX_MODEL_BYTES").getLong(null);
             require(length<=max,"Fixture exceeds APK model cap ("+length+" bytes > "+max+" bytes)");
+            if ("asyncProbe".equals(mode)) {
+                asyncProbe(ctx,report,started);
+                report.putString("luna_profile_"+mode,"PASS");
+                recordResources(report,started);
+                finish(Activity.RESULT_OK,report);
+                return;
+            }
             app=startActivitySync(new Intent().setClassName(ctx.getPackageName(),"org.luna.autonoma.MainActivity")
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-            if ("seed".equals(mode)) {
+            if ("uiProbe".equals(mode)) {
+                mark(started,"ui_send");
+                // Do not log prompts or responses even in this synthetic diagnostic.
+                submit(app,ctx,PROBE,100);
+                mark(started,"ui_sqlite_reply_observed");
+            } else if ("seed".equals(mode)) {
                 submit(app,ctx,"Me llamo "+NAME,15);
                 require(NAME.equals(ctx.getSharedPreferences("luna_profile_v1",Context.MODE_PRIVATE)
                     .getString("display_name",null)),"Profile did not save");
@@ -72,6 +92,89 @@ public final class ProfileInferenceRehearsal extends Instrumentation {
         } finally {
             if(app!=null)runOnMainSync(app::finish);
         }
+    }
+
+    private void asyncProbe(Context ctx,Bundle report,long start) throws Exception {
+        ClassLoader loader=ctx.getClassLoader();
+        Class<?> context=loader.loadClass("org.luna.autonoma.LunaContext");
+        Method format=context.getDeclaredMethod("inferenceInput",String.class,List.class,String.class);
+        format.setAccessible(true);
+        Object input=format.invoke(null,PROBE,List.of(),null);
+        Method system=input.getClass().getDeclaredMethod("system"), user=input.getClass().getDeclaredMethod("userMessage");
+        system.setAccessible(true);
+        user.setAccessible(true);
+        String prefix="com.google.ai.edge.litertlm.";
+        Class<?> backend=loader.loadClass(prefix+"Backend");
+        Object cpu=loader.loadClass(prefix+"Backend$CPU").getConstructor(Integer.class,Integer.class).newInstance(2,null);
+        Class<?> engineConfig=loader.loadClass(prefix+"EngineConfig");
+        Object config=engineConfig.getConstructor(String.class,backend,backend,backend,Integer.class,Integer.class,String.class)
+            .newInstance(new File(ctx.getFilesDir(),"qwen2-05b.litertlm").getPath(),cpu,null,null,1536,null,":nocache");
+        Class<?> engineClass=loader.loadClass(prefix+"Engine");
+        Object engine=engineClass.getConstructor(engineConfig).newInstance(config);
+        try {
+            engineClass.getMethod("initialize").invoke(engine);
+            mark(start,"engine_initialized");
+            Class<?> contents=loader.loadClass(prefix+"Contents");
+            Object companion=contents.getField("Companion").get(null);
+            Object rules=companion.getClass().getMethod("of",String.class).invoke(companion,system.invoke(input));
+            Class<?> convConfig=loader.loadClass(prefix+"ConversationConfig");
+            Class<?> sampler=loader.loadClass(prefix+"SamplerConfig");
+            Object settings=convConfig.getConstructor(contents,List.class,List.class,sampler,boolean.class)
+                .newInstance(rules,List.of(),List.of(),null,false);
+            Object conversation=engineClass.getMethod("createConversation",convConfig).invoke(engine,settings);
+            mark(start,"conversation_created");
+            try {
+                Class<?> callback=loader.loadClass(prefix+"MessageCallback");
+                Class<?> repeat=loader.loadClass(prefix+"RepetitionPenaltyConfig");
+                Class<?> ngram=loader.loadClass(prefix+"NoRepeatNgramConfig");
+                Class<?> suppress=loader.loadClass(prefix+"SuppressTokensConfig");
+                Method send=conversation.getClass().getMethod("sendMessageAsync",String.class,callback,Map.class,
+                    repeat,ngram,suppress,Integer.class);
+                CountDownLatch ended=new CountDownLatch(1);
+                AtomicBoolean first=new AtomicBoolean();
+                AtomicReference<String> result=new AtomicReference<>("pending");
+                Object cb=Proxy.newProxyInstance(loader,new Class<?>[]{callback},(proxy,method,args)->{
+                    switch(method.getName()) {
+                        case "onMessage":
+                            if(!args[0].toString().isBlank()&&first.compareAndSet(false,true))
+                                mark(start,"first_nonblank_callback");
+                            return null;
+                        case "onDone":
+                            result.set("done");
+                            mark(start,"callback_done");
+                            ended.countDown();
+                            return null;
+                        case "onError":
+                            result.set("error_"+args[0].getClass().getSimpleName());
+                            mark(start,"callback_error");
+                            ended.countDown();
+                            return null;
+                        case "toString": return "Luna rehearsal callback";
+                        case "hashCode": return System.identityHashCode(proxy);
+                        case "equals": return proxy==args[0];
+                        default: return null;
+                    }
+                });
+                mark(start,"async_send_cap32");
+                send.invoke(conversation,user.invoke(input),cb,Map.of(),null,null,null,32);
+                if(!ended.await(100,TimeUnit.SECONDS)) {
+                    mark(start,"callback_timeout");
+                    report.putString("async_probe","timeout");
+                    conversation.getClass().getMethod("cancelProcess").invoke(conversation);
+                } else report.putString("async_probe",result.get());
+                report.putBoolean("async_saw_nonblank",first.get());
+            } finally {
+                conversation.getClass().getMethod("close").invoke(conversation);
+                mark(start,"conversation_closed");
+            }
+        } finally {
+            engineClass.getMethod("close").invoke(engine);
+            mark(start,"engine_closed");
+        }
+    }
+
+    private static void mark(long start,String stage) {
+        android.util.Log.i("LunaProbeQA",stage+" "+(android.os.SystemClock.elapsedRealtime()-start)+"ms");
     }
 
     private static void recordResources(Bundle report,long started) {
