@@ -64,22 +64,9 @@ public final class MemorySnapshotSafetyRehearsal extends Instrumentation {
                 Files.move(member(source,suffix).toPath(),new File(hold,"damaged-source"+suffix).toPath());
         } else if("verifiedWithDamagedSource".equals(mode)) {
             check(!source.exists()&&hold.isDirectory()&&!snapshot.exists(),"expected preserved earlier fixture");
-            Class<?> type=target.loadClass("org.luna.autonoma.LocalStore");
-            SQLiteOpenHelper live=(SQLiteOpenHelper)type.getConstructor(Context.class).newInstance(ctx);
-            try {
-                type.getMethod("add",String.class,String.class).invoke(live,"QA source first","QA response");
-                type.getMethod("add",String.class,String.class).invoke(live,"QA source second","QA response two");
-            } finally { live.close(); }
+            seedSource(ctx);
             byte[] pristine=Files.readAllBytes(source.toPath());
-            Activity app=launch(ctx);
-            try {
-                openSheet();
-                click("Cancelar");
-                check(!snapshot.exists(),"cancel created a copy");
-                openSheet();
-                click("Preparar");
-                waitForText("Copia cifrada local comprobada: 2 turnos.",false);
-            } finally { runOnMainSync(app::finish); }
+            check((long)prepare.invoke(null,ctx)==2,"initial copy missing turns");
             check(Arrays.equals(pristine,Files.readAllBytes(source.toPath())),"snapshot changed source bytes");
             check(snapshot.isFile(),"snapshot missing");
             Files.move(source.toPath(),new File(hold,"original-synthetic.db").toPath());
@@ -120,22 +107,54 @@ public final class MemorySnapshotSafetyRehearsal extends Instrumentation {
             String branch="La base de datos se conservó para su recuperación".equals(why.getMessage())
                 ? "preserve_handler" : "sqlite_readonly_error";
             android.util.Log.i("LunaSnapshotQA","destination="+branch);
-            // Put just the healthy synthetic original back before testing error UI.
+        } else if("uiDamaged".equals(mode)) {
+            assertDamagedFamily(snapshot);
+            assertDamagedFamily(source);
+            // Restore the healthy synthetic original before checking the error UI.
             for(String suffix:SUFFIX)
                 Files.move(member(source,suffix).toPath(),new File(hold,"second-damaged-source"+suffix).toPath());
             Files.move(new File(hold,"original-synthetic.db").toPath(),source.toPath());
             Activity app=launch(ctx);
             try {
                 openSheet();
-                click("Preparar");
+                clickDialogButton("button1","Preparar");
                 waitForText("No se pudo preparar la copia cifrada.",false);
                 check(find("Copia cifrada local comprobada:",false)==null,"damaged destination showed success");
                 assertDamagedFamily(snapshot);
             } finally { runOnMainSync(app::finish); }
+        } else if("uiFresh".equals(mode)) {
+            check(!source.exists()&&!snapshot.exists(),"fresh emulator app data required");
+            seedSource(ctx);
+            byte[] pristine=Files.readAllBytes(source.toPath());
+            TreeSet<String> keys=aliases();
+            Activity app=launch(ctx);
+            try {
+                openSheet();
+                clickDialogButton("button2","Cancelar");
+                waitForText("Opciones",true);
+                check(!snapshot.exists()&&aliases().equals(keys),"cancel created a copy or key");
+                openSheet();
+                clickDialogButton("button1","Preparar");
+                waitForText("Copia cifrada local comprobada: 2 turnos.",false);
+                check(snapshot.isFile(),"UI success without a copy");
+                check(Arrays.equals(pristine,Files.readAllBytes(source.toPath())),"UI changed source bytes");
+            } finally { runOnMainSync(app::finish); }
         } else throw new AssertionError("unknown mode");
     }
 
+    private void seedSource(Context ctx) throws Exception {
+        Class<?> type=ctx.getClassLoader().loadClass("org.luna.autonoma.LocalStore");
+        SQLiteOpenHelper live=(SQLiteOpenHelper)type.getConstructor(Context.class).newInstance(ctx);
+        try {
+            type.getMethod("add",String.class,String.class).invoke(live,"QA source first","QA response");
+            type.getMethod("add",String.class,String.class).invoke(live,"QA source second","QA response two");
+        } finally { live.close(); }
+    }
+
     private Activity launch(Context ctx) {
+        android.accessibilityservice.AccessibilityServiceInfo info=getUiAutomation().getServiceInfo();
+        info.flags |= android.accessibilityservice.AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS;
+        getUiAutomation().setServiceInfo(info);
         return startActivitySync(new Intent().setClassName(ctx.getPackageName(),"org.luna.autonoma.MainActivity")
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
     }
@@ -143,6 +162,23 @@ public final class MemorySnapshotSafetyRehearsal extends Instrumentation {
         click("Opciones");
         click("Preparar copia cifrada local");
         waitForText("La copia quedará solo en este móvil.",false);
+    }
+    private void clickDialogButton(String id,String expectedLabel) throws Exception {
+        long until=SystemClock.elapsedRealtime()+10_000;
+        do {
+            AccessibilityNodeInfo root=getUiAutomation().getRootInActiveWindow();
+            if(root!=null) {
+                for(AccessibilityNodeInfo node:root.findAccessibilityNodeInfosByViewId("android:id/"+id)) {
+                    CharSequence label=node.getText();
+                    check(label!=null&&expectedLabel.equalsIgnoreCase(label.toString()),"unexpected dialog control label: "+label);
+                    check(node.isClickable()&&node.performAction(AccessibilityNodeInfo.ACTION_CLICK),
+                        "dialog control not clickable: "+id);
+                    return;
+                }
+            }
+            Thread.sleep(150);
+        } while(SystemClock.elapsedRealtime()<until);
+        throw new AssertionError("dialog control not found: "+id);
     }
     private void click(String text) throws Exception {
         AccessibilityNodeInfo node=waitForText(text,true);
