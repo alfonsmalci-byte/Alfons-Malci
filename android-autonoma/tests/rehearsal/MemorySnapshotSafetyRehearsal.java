@@ -257,6 +257,36 @@ public final class MemorySnapshotSafetyRehearsal extends Instrumentation {
                     clickDialogButton("button3","Consultar");
                     waitForText("No hay un dato guardado con esa etiqueta.",false);
                     check(Arrays.equals(bytes,Files.readAllBytes(record.toPath())),"reading changed stored record");
+                }else if("factsForget".equals(mode)){
+                    setField("Etiqueta del dato","Referencia que se conserva");
+                    setField("Dato que quieres guardar","NIEBLA59");
+                    clickDialogButton("button1","Guardar");
+                    waitForText("Guardar dato nuevo",false);
+                    clickDialogButton("button1","Confirmar");
+                    waitForText("Dato cifrado guardado en este móvil.",false);
+                    clickDialogButton("button3","Consultar");
+                    waitForText("Referencia que se conserva: NIEBLA59",false);
+                    setField("Etiqueta del dato",label);
+                    byte[] initial=Files.readAllBytes(record.toPath());
+                    click("Olvidar dato");
+                    waitForText("Olvidar este dato",false);
+                    clickDialogButton("button2","Cancelar");
+                    check(Arrays.equals(initial,Files.readAllBytes(record.toPath())),"cancel changed private register");
+                    clickDialogButton("button3","Consultar");
+                    waitForText(label+": "+corrected,false);
+                    click("Olvidar dato");
+                    waitForText("Olvidar este dato",false);
+                    clickDialogButton("button1","Confirmar");
+                    waitForText("Dato quitado del registro privado.",false);
+                    byte[] after=Files.readAllBytes(record.toPath());
+                    check(!Arrays.equals(initial,after)&&Arrays.equals(Arrays.copyOf(initial,16),Arrays.copyOf(after,16)),
+                        "fact removal changed store identity or made no change");
+                }else if("factsForgetReopen".equals(mode)){
+                    clickDialogButton("button3","Consultar");
+                    waitForText("No hay un dato guardado con esa etiqueta.",false);
+                    setField("Etiqueta del dato","Referencia que se conserva");
+                    clickDialogButton("button3","Consultar");
+                    waitForText("Referencia que se conserva: NIEBLA59",false);
                 }else if("factsDamaged".equals(mode)){
                     byte[] corrupt=Files.readAllBytes(record.toPath());
                     corrupt[corrupt.length-1]^=1;
