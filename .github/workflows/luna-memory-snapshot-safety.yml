@@ -175,6 +175,7 @@ jobs:
         run: |
           set -euo pipefail
           I=org.luna.rehearsal/org.luna.rehearsal.MemorySnapshotSafetyRehearsal
+          trap 'adb logcat -d -b crash -v brief; adb logcat -d -v brief -s AndroidRuntime ActivityManager | tail -100' ERR
           for mode in workSet workCorrect workReopen; do
             adb shell am force-stop org.luna.autonoma
             timeout 65 adb shell am instrument -w -e mode "$mode" "$I" | tee "$RUNNER_TEMP/luna-memory-${mode}"

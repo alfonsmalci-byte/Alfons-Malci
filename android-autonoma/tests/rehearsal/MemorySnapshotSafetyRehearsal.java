@@ -37,7 +37,7 @@ public final class MemorySnapshotSafetyRehearsal extends Instrumentation {
             runMode();
             report.putString("luna_memory_"+mode,"PASS");
             finish(Activity.RESULT_OK,report);
-        } catch(Exception | AssertionError e) {
+        } catch(Exception | AssertionError | LinkageError e) {
             report.putString("failure",android.util.Log.getStackTraceString(e));
             finish(Activity.RESULT_CANCELED,report);
         }
@@ -206,7 +206,7 @@ public final class MemorySnapshotSafetyRehearsal extends Instrumentation {
             } else if("workReopen".equals(mode)) {
                 check(((Enum<?>)read.invoke(null,ctx)).name().equals("TABLE"),"correction lost after force stop");
                 File xml=new File(ctx.getApplicationInfo().dataDir,"shared_prefs/luna_work_preference_v1.xml");
-                String raw=Files.readString(xml.toPath());
+                String raw=new String(Files.readAllBytes(xml.toPath()),StandardCharsets.UTF_8);
                 check(!raw.contains(">TABLE<")&&!raw.contains(">BULLETS<"),"preference stored as plaintext");
                 Class<?> format=target.loadClass("org.luna.autonoma.WorkFormat");
                 Class<?> router=target.loadClass("org.luna.autonoma.LunaContext");
