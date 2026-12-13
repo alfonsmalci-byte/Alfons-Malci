@@ -1,4 +1,4 @@
-name: 'Luna Autónoma · candidata con Qwen real'
+name: 'Luna Autónoma · comparación Qwen3 1.7B Q4'
 on:
   push:
     branches: [luna-ensayo-recuperacion]
@@ -69,14 +69,14 @@ jobs:
           "$BT/zipalign" -f 4 "$QA/harness.apk" "$QA/harness-aligned.apk"
           "$BT/apksigner" sign --ks "$QA/qatest.p12" --ks-key-alias luna-qa --ks-pass env:QA_PW --out "$RUNNER_TEMP/luna-harness.apk" "$QA/harness-aligned.apk"
           "$BT/apksigner" verify "$RUNNER_TEMP/luna-harness.apk"
-      - name: Download and verify the exact public Qwen fixture on host
+      - name: Download and verify the pinned Qwen3 1.7B Q4 fixture on host
         shell: bash
         run: |
           set -euo pipefail
-          curl -q --proto '=https' -fsSL --connect-timeout 8 --max-time 120 --max-filesize 647377840 \
-            'https://huggingface.co/litert-community/Qwen2-0.5B-Instruct/resolve/6412f2b6afabca3cc299dcac80740dc856ef298d/Qwen2_0.5B_Instruct.litertlm' \
+          curl -q --proto '=https' -fsSL --connect-timeout 8 --max-time 180 --max-filesize 977184032 \
+            'https://huggingface.co/litert-community/Qwen3-1.7B/resolve/73fbc3fe8271c162a603ee66f6e7ed25b6211195/Qwen3-1.7B_dynamic_wi4b32_afp32.litertlm' \
             -o "$RUNNER_TEMP/qwen.litertlm"
-          printf '%s  %s\n' 0f01cc004b8eb62b92ba6be85ed05a248ba0d2f78af94c4949b313eccfb4c157 "$RUNNER_TEMP/qwen.litertlm" | sha256sum -c -
+          printf '%s  %s\n' 2eeffef7b51bc3e1225ea69fe7aa5f417397934b56a5b6c20cc068d6fd2c918b "$RUNNER_TEMP/qwen.litertlm" | sha256sum -c -
       - name: Boot a clean Android 15 emulator
         shell: bash
         run: |
@@ -126,7 +126,7 @@ jobs:
           done
           tail -80 "$RUNNER_TEMP/emulator.log"
           exit 1
-      - name: Run the candidate against the same pinned model and prompts as baseline
+      - name: Compare Qwen3 with unchanged prompts and the exact previous APK
         shell: bash
         run: |
           set -euo pipefail
@@ -171,6 +171,7 @@ jobs:
           done
           cat "$RUNNER_TEMP"/luna-update-{name,reason,recall}.txt >> "$GITHUB_STEP_SUMMARY"
           test "$failed" = 0
+          grep -Fx "INSTRUMENTATION_RESULT: exact_name=true" "$RUNNER_TEMP/luna-update-name.txt"
           grep -Fx "INSTRUMENTATION_RESULT: score_name=true" "$RUNNER_TEMP/luna-update-name.txt"
           grep -Fx "INSTRUMENTATION_RESULT: score_reason=true" "$RUNNER_TEMP/luna-update-reason.txt"
           grep -Fx "INSTRUMENTATION_RESULT: score_recall=true" "$RUNNER_TEMP/luna-update-recall.txt"

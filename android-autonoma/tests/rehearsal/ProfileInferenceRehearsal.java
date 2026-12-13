@@ -26,9 +26,10 @@ public final class ProfileInferenceRehearsal extends Instrumentation {
     @Override public void onStart() {
         Bundle report=new Bundle();
         Activity app=null;
+        long started=android.os.SystemClock.elapsedRealtime();
         try {
             Context ctx=getTargetContext();
-            require(new File(ctx.getFilesDir(),"qwen2-05b.litertlm").length()==647377840L,"Expected pinned model");
+            require(new File(ctx.getFilesDir(),"qwen2-05b.litertlm").length()==977184032L,"Expected pinned model");
             app=startActivitySync(new Intent().setClassName(ctx.getPackageName(),"org.luna.autonoma.MainActivity")
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             if ("seed".equals(mode)) {
@@ -43,6 +44,7 @@ public final class ProfileInferenceRehearsal extends Instrumentation {
                 require(recentContainsIntroduction(ctx)==false,"Name leaked into recent turns");
                 String name=submit(app,ctx,ASKS_NAME,100);
                 report.putString("prompt_name",name);
+                report.putString("exact_name",Boolean.toString(NAME.equals(name.strip())));
                 report.putString("score_name",Boolean.toString(name.toLowerCase(Locale.ROOT).contains(NAME.toLowerCase(Locale.ROOT))
                     && !name.contains("?")));
             } else if ("reason".equals(mode)) {
@@ -55,12 +57,28 @@ public final class ProfileInferenceRehearsal extends Instrumentation {
                 report.putString("score_recall",Boolean.toString(follow.toLowerCase(Locale.ROOT).matches("(?s).*\\broj[oa]\\b.*")));
             } else throw new AssertionError("Unknown mode");
             report.putString("luna_profile_"+mode,"PASS");
+            recordResources(report,started);
             finish(Activity.RESULT_OK,report);
         } catch (Exception | AssertionError e) {
             report.putString("failure",e.toString());
+            recordResources(report,started);
             finish(Activity.RESULT_CANCELED,report);
         } finally {
             if(app!=null)runOnMainSync(app::finish);
+        }
+    }
+
+    private static void recordResources(Bundle report,long started) {
+        report.putLong("phase_ms",android.os.SystemClock.elapsedRealtime()-started);
+        try (java.io.BufferedReader reader=new java.io.BufferedReader(new java.io.FileReader("/proc/self/status"))) {
+            for(String line;(line=reader.readLine())!=null;){
+                if(line.startsWith("VmHWM:")) {
+                    report.putString("peak_process_rss",line.substring(6).trim());
+                    break;
+                }
+            }
+        } catch (java.io.IOException ignored) {
+            report.putString("peak_process_rss","unavailable");
         }
     }
 
