@@ -289,7 +289,7 @@ public final class MainActivity extends Activity {
 
     private static long asMiB(long bytes) { return (bytes+1048575L)/1048576L; }
     private void options() {
-        CharSequence[] actions={"Modelos", "Aplicaciones y herramientas", "Diagnóstico", "Exportar copia cifrada", "Restaurar copia cifrada", "Probar voz sin conexión", "Preparar copia cifrada local", "Formato de listas de materiales"};
+        CharSequence[] actions={"Modelos", "Aplicaciones y herramientas", "Diagnóstico", "Exportar copia cifrada", "Restaurar copia cifrada", "Probar voz sin conexión", "Preparar copia cifrada local", "Formato de listas de materiales", "Calcular material pendiente"};
         new AlertDialog.Builder(this).setTitle("Luna").setItems(actions,(dlg,which)->{
             if(which==0) showModelSetup();
             if(which==1) connectionsMenu();
@@ -308,7 +308,21 @@ public final class MainActivity extends Activity {
             if(which==5) playVoice("Prueba de voz: siete.",true);
             if(which==6) confirmPrivateSnapshot();
             if(which==7) editWorkFormat();
+            if(which==8) openInventoryBalance();
         }).show();
+    }
+
+    private void openInventoryBalance(){
+        if(busy)return;
+        runTask(()->{
+            WorkFormat chosen;
+            try {chosen=WorkPreference.read(getApplicationContext());}
+            catch(IOException|java.security.GeneralSecurityException unreadable){chosen=WorkFormat.NONE;}
+            final WorkFormat format=chosen;
+            runOnUiThread(()->{
+                if(!isDestroyed()) InventoryBalanceDialog.show(this,format);
+            });
+        });
     }
 
     private void editWorkFormat(){
