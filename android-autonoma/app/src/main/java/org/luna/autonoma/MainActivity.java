@@ -206,6 +206,17 @@ public final class MainActivity extends Activity {
         String text=prompt.getText().toString().strip();
         if(text.isEmpty()) return;
         dictation.stop();
+        String privateLabel;
+        try{privateLabel=ConfirmedFacts.requestedLabel(text);}
+        catch(IllegalArgumentException invalid){status.setText(invalid.getMessage());return;}
+        if(privateLabel!=null){
+            if(draftHasAttachment){
+                status.setText("Consulta el dato privado sin adjuntos. Conservé el borrador.");
+                return;
+            }
+            showConfirmedFact(privateLabel,text);
+            return;
+        }
         status.setText("Procesando en el móvil…");
         final boolean containsAttachment=draftHasAttachment;
         final boolean allowExternal=FREE_ACCOUNT_POLICY_VERIFIED&&!containsAttachment&&pref().getBoolean(FREE_OPT_IN,false)
@@ -261,6 +272,26 @@ public final class MainActivity extends Activity {
             loadHistory(route+" · guardado en este móvil");
         });
     }
+    /** Never enters the chat store or an inference/provider request. */
+    private void showConfirmedFact(String label,String draft){
+        runTask(()->{
+            String found;
+            try{found=ConfirmedFactStore.find(getApplicationContext(),label);}
+            catch(Exception unreadable){throw new LocalProblem(
+                "No se pudo leer el registro privado. Conservé el borrador.");}
+            runOnUiThread(()->{
+                if(isDestroyed())return;
+                if(prompt.getText().toString().strip().equals(draft))prompt.setText("");
+                status.setText("Consulta privada local · no guardada en el chat");
+                var answer=new AlertDialog.Builder(this).setTitle("Dato privado confirmado")
+                    .setMessage(found==null?"No hay un dato guardado con esa etiqueta.":label+": "+found)
+                    .setPositiveButton("Cerrar",null).create();
+                answer.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+                answer.show();
+            });
+        });
+    }
+
     private static String tail(String s,int limit) {
         int count=s.codePointCount(0,s.length());
         return count<=limit?s:s.substring(s.offsetByCodePoints(0,count-limit));
@@ -336,7 +367,7 @@ public final class MainActivity extends Activity {
         forget.setText("Olvidar dato");
         form.addView(forget);
         var result=new android.widget.TextView(this);
-        result.setText("Solo se guardan datos que confirmes. No introduzcas contraseñas ni claves.");
+        result.setText("Solo se guardan datos que confirmes. No introduzcas contraseñas ni claves. En la conversación: ¿Qué tienes guardado como «etiqueta»?");
         result.setAccessibilityLiveRegion(android.view.View.ACCESSIBILITY_LIVE_REGION_POLITE);
         result.setTextIsSelectable(true);
         form.addView(result);

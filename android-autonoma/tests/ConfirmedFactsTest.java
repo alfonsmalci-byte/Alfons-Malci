@@ -13,6 +13,17 @@ public final class ConfirmedFactsTest {
     public static void main(String[] args)throws Exception{
         if(!"série".equals(ConfirmedFacts.key("  SE\u0301RIE ")))throw new AssertionError();
         if(ConfirmedFacts.key("si").equals(ConfirmedFacts.key("sí")))throw new AssertionError();
+        if(!"Referencia de envío".equals(ConfirmedFacts.requestedLabel("¿Qué tienes guardado como «Referencia de envío»?")))
+            throw new AssertionError("ordinary private lookup missed");
+        if(!"referencia".equals(ConfirmedFacts.requestedLabel("QUE DATO GUARDASTE CON LA ETIQUETA \"referencia\"?")))
+            throw new AssertionError("explicit unaccented query missed");
+        if(ConfirmedFacts.requestedLabel("Explica qué tienes guardado como ejemplo")!=null
+                || ConfirmedFacts.requestedLabel("Repite: ¿Qué tienes guardado como referencia?")!=null
+                || ConfirmedFacts.requestedLabel("¿Qué tienes guardado comotest?")!=null
+                || ConfirmedFacts.requestedLabel("¿Cuál es mi referencia?")!=null)throw new AssertionError("other requests intercepted");
+        reject(()->ConfirmedFacts.requestedLabel("¿Qué tienes guardado como?"));
+        reject(()->ConfirmedFacts.requestedLabel("¿Qué tienes guardado como «referencia?"));
+        reject(()->ConfirmedFacts.requestedLabel("¿Qué tienes guardado como referencia? y cuál es el saldo?"));
         var raw=ConfirmedFacts.encode(Map.of("referencia","FARO82","país","Shqipëri"));
         if(!"FARO82".equals(ConfirmedFacts.decode(raw).get("referencia")))throw new AssertionError();
         if(!"Shqipëri".equals(ConfirmedFacts.decode(raw).get("país")))throw new AssertionError();

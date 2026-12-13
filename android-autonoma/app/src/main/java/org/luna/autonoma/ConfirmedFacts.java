@@ -9,6 +9,7 @@ import java.text.Normalizer;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 /** Bounded, exact-match facts supplied explicitly by the owner. No inference or external route. */
 final class ConfirmedFacts {
@@ -16,7 +17,29 @@ final class ConfirmedFacts {
     static final int LABEL=48;
     static final int VALUE=280;
     private static final String VERSION="luna-facts-1";
+    private static final Pattern ASK=Pattern.compile(
+        "^¿? *qu[eé] (?:tienes guardado como|dato (?:tienes guardado|guardaste) (?:con la etiqueta|como))(?=$|[\\s?«\"])",
+        Pattern.CASE_INSENSITIVE|Pattern.UNICODE_CASE);
     private ConfirmedFacts() {}
+
+    /**
+     * Explicit question about a private label, not a classifier for other requests.
+     * Return null for ordinary queries; invalid explicit lookups stop before any model.
+     */
+    static String requestedLabel(String input) {
+        if(input==null)return null;
+        String line=input.strip();
+        var match=ASK.matcher(line);
+        if(!match.find())return null;
+        if(line.length()>180)throw new IllegalArgumentException("Usa solo una etiqueta para consultar un dato.");
+        String rest=line.substring(match.end()).strip();
+        if(rest.endsWith("?"))rest=rest.substring(0,rest.length()-1).strip();
+        if(rest.length()>=2&&(rest.startsWith("«")&&rest.endsWith("»")||rest.startsWith("\"")&&rest.endsWith("\"")))
+            rest=rest.substring(1,rest.length()-1).strip();
+        if(rest.codePoints().anyMatch(c->c=='?'||c=='¿'||c=='«'||c=='»'||c=='"'))
+            throw new IllegalArgumentException("Usa solo una etiqueta para consultar un dato.");
+        return label(rest);
+    }
 
     static String label(String s){return valid(s,LABEL,"Escribe una etiqueta de hasta 48 caracteres.");}
     static String value(String s){return valid(s,VALUE,"Escribe un dato de hasta 280 caracteres.");}
