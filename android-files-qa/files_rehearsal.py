@@ -66,13 +66,36 @@ def app_activity():
     return info
 
 
+def app_find(labels, *, timeout=4, prefix=False):
+    end = time.monotonic() + timeout
+    expected_labels = tuple(x.casefold() for x in labels)
+    while time.monotonic() < end:
+        for node in snapshot():
+            if node.get("package") != APP or node.get("enabled") == "false":
+                continue
+            value = label(node).strip().casefold()
+            head = value.splitlines()[0] if value else ""
+            if ((prefix and value.startswith(expected_labels)) or
+                    (not prefix and (value in expected_labels or head in expected_labels))):
+                return node
+        time.sleep(0.25)
+    return None
+
+
 def own_text(*labels, timeout=15, prefix=False):
-    return need(labels, OWNED, timeout=timeout, prefix=prefix)
+    result = app_find(labels, timeout=min(timeout, 4), prefix=prefix)
+    if result is not None:
+        return result
+    for direction in ("down", "down", "up", "up", "up"):
+        scroll_main_once(direction)
+        result = app_find(labels, timeout=4, prefix=prefix)
+        if result is not None:
+            return result
+    raise RuntimeError(f"Missing visible Files control {labels!r}; synthetic UI: {synthetic_trace()}")
 
 
 def app_click(*labels, timeout=18):
-    click(labels, OWNED, timeout=timeout)
-
+    tap(own_text(*labels, timeout=timeout))
 
 def not_visible(*labels, timeout=2):
     if find(labels, OWNED, timeout=timeout) is not None:
@@ -143,20 +166,17 @@ def input_ascii(value):
     adb("shell", "input", "text", value)
 
 
-def scroll_main_once():
+def scroll_main_once(direction="down"):
     sizes = re.findall(r"(\d+)x(\d+)", adb("shell", "wm", "size"))
     if not sizes:
         raise RuntimeError("Cannot determine disposable emulator display size")
     w, h = map(int, sizes[-1])
-    adb("shell", "input", "swipe", str(w//2), str(h*75//100), str(w//2), str(h*47//100), "350")
+    y1, y2 = (76, 35) if direction == "down" else (35, 76)
+    adb("shell", "input", "swipe", str(w//2), str(h*y1//100), str(w//2), str(h*y2//100), "400")
 
 
 def visible_click(*labels):
-    n = find(labels, OWNED, timeout=4)
-    if n is None:
-        scroll_main_once()
-        n = own_text(*labels)
-    tap(n)
+    tap(own_text(*labels))
 
 
 def assert_fixture_unchanged(*paths):
@@ -177,6 +197,9 @@ def main():
     adb("shell", "input", "keyevent", "82")
     for scale in ("window_animation_scale", "transition_animation_scale", "animator_duration_scale"):
         adb("shell", "settings", "put", "global", scale, "0")
+    # The stock emulator header consumed the viewport at default density. Use
+    # a roomier synthetic display to test actual controls, never a user's phone.
+    adb("shell", "wm", "density", "300")
     folders_and_fixtures()
     if args.inspect_apk:
         if not re.fullmatch(r"[a-f0-9]{64}", args.inspect_signer or ""):
@@ -271,11 +294,19 @@ def restore_named(name, destination):
 def cases(activity, args):
     app_click("Elegir carpeta")
     scope_picker()
-    own_text("one")
-    own_text("two")
+    own_text("Carpeta autorizada: Scope")
     not_visible("Outside", "private-qa-sentinel.txt")
     print("luna_files_real_saf_tree_explicit_scope=PASS", flush=True)
 
+    open_file(activity, "payload.txt")
+    visible_click("Copiar")
+    choose_dest("copies")
+    own_text("Copia verificada: payload.txt")
+    wait_digest(ROOT + "/copies/payload.txt", expected(ROOT + "/one/payload.txt"))
+    assert_fixture_unchanged(ROOT + "/one/payload.txt", OUTSIDE + "/private-qa-sentinel.txt")
+    print("luna_files_copy_keeps_original_and_exact_bytes=PASS", flush=True)
+
+    reset(activity)
     search_one_folder()
     reset(activity)
     app_click("one")
@@ -291,7 +322,7 @@ def cases(activity, args):
 
     reset(activity)
     visible_click("Buscar duplicados")
-    own_text("1 grupos", prefix=True)
+    own_text("2 grupos", prefix=True)
     own_text("alpha.txt ·", prefix=True)
     own_text("beta.txt ·", prefix=True)
     if find(("common.txt ·",), OWNED, prefix=True, timeout=3) is not None:
@@ -315,14 +346,6 @@ def cases(activity, args):
             scroll_main_once()
             by_contains(args.inspect_signer)
         print("luna_files_apk_inspection_matches_real_android_package_and_sdk_certificate=PASS", flush=True)
-
-    open_file(activity, "payload.txt")
-    visible_click("Copiar")
-    choose_dest("copies")
-    own_text("Copia verificada: payload.txt")
-    wait_digest(ROOT + "/copies/payload.txt", expected(ROOT + "/one/payload.txt"))
-    assert_fixture_unchanged(ROOT + "/one/payload.txt", OUTSIDE + "/private-qa-sentinel.txt")
-    print("luna_files_copy_keeps_original_and_exact_bytes=PASS", flush=True)
 
     open_file(activity, "common.txt")
     visible_click("Copiar")
