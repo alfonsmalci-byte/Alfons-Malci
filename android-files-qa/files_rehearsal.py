@@ -109,6 +109,20 @@ def not_visible(*labels, timeout=2):
 
 
 def scope_picker(destination=None):
+    # The system remembers our previous destination. Move back just one known
+    # synthetic level if a sibling destination is needed; do not assume a root drawer.
+    if destination:
+        active_child = next((name for name in ("one", "two", "copies")
+                             if find(("Files in " + name,), DOCS, timeout=2) is not None), None)
+        if active_child and active_child != destination:
+            crumb = find(("Scope",), DOCS, timeout=4)
+            if crumb is not None:
+                tap(crumb)
+            if find(("Files in Scope",), DOCS, timeout=4) is None:
+                still_in_child = find(("Files in " + active_child,), DOCS, timeout=3)
+                if still_in_child is not None:
+                    adb("shell", "input", "keyevent", "4")
+            need(("Files in Scope",), DOCS, timeout=12)
     inside = find(("Files in Scope",), DOCS, timeout=3)
     at_dest = destination and find(("Files in " + destination,), DOCS, timeout=3)
     if at_dest:
