@@ -119,7 +119,7 @@ jobs:
           done
           tail -80 "$RUNNER_TEMP/emulator.log"
           exit 1
-      - name: Stage and reopen encrypted LocalStore copy; verify rollback and source
+      - name: Stop app during SQLite write and verify recovery on next launch
         shell: bash
         run: |
           set -euo pipefail
@@ -132,11 +132,37 @@ jobs:
           adb shell svc wifi disable
           adb shell svc data disable
           I=org.luna.rehearsal/org.luna.rehearsal.MemoryShadowRehearsal
-          for mode in shadowSeed shadowStage shadowReopen; do
+          run_fixture() {
+            local mode="$1" out="$RUNNER_TEMP/luna-memory-$1"
             adb shell am force-stop org.luna.autonoma
-            timeout 65 adb shell am instrument -w -e mode "$mode" "$I" | tee "$RUNNER_TEMP/luna-memory-${mode}"
-            grep -Fx "INSTRUMENTATION_RESULT: luna_memory_${mode}=PASS" "$RUNNER_TEMP/luna-memory-${mode}"
+            timeout 65 adb shell am instrument -w -e mode "$mode" "$I" | tee "$out"
+            grep -Fx "INSTRUMENTATION_RESULT: luna_memory_${mode}=PASS" "$out"
+          }
+          test "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+          run_fixture shadowSeed
+          timeout 75 adb shell am instrument -w -e mode shadowHold "$I" >"$RUNNER_TEMP/luna-memory-shadowHold" 2>&1 &
+          hold=$!
+          pid=""
+          for i in $(seq 1 32); do
+            snapshot=$(adb logcat -d -v raw -s 'LunaShadowQA:I' '*:S')
+            pid=$(sed -nE 's/^READY_AT_UNCOMMITTED_ROW ([0-9]+)$/\1/p' <<<"$snapshot")
+            if [[ "$pid" =~ ^[0-9]+$ ]]; then break; fi
+            if ! kill -0 "$hold" 2>/dev/null; then break; fi
+            sleep 1
           done
+          if [[ ! "$pid" =~ ^[0-9]+$ ]]; then
+            cat "$RUNNER_TEMP/luna-memory-shadowHold"
+            echo 'Uncommitted transaction was not reached' >&2
+            exit 1
+          fi
+          test "$(adb shell pidof org.luna.autonoma | tr -d '\r')" = "$pid"
+          adb shell am force-stop org.luna.autonoma
+          test -z "$(adb shell pidof org.luna.autonoma | tr -d '\r')"
+          wait "$hold" || true
+          if grep -F 'luna_memory_shadowHold=PASS' "$RUNNER_TEMP/luna-memory-shadowHold"; then exit 1; fi
+          echo LUNA_SHADOW_STOPPED_DURING_TRANSACTION
+          run_fixture shadowStage
+          run_fixture shadowReopen
       - name: Stop isolated emulator
         if: always()
         shell: bash

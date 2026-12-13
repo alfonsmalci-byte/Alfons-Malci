@@ -79,13 +79,33 @@ public final class MemoryShadowRehearsal extends Instrumentation {
 
         check(legacy.isFile()&&fingerprint.isFile(),"seed did not persist");
         check(Arrays.equals(digest(legacy),Files.readAllBytes(fingerprint.toPath())),"legacy file changed");
-        if("shadowStage".equals(mode)) {
+        if("shadowHold".equals(mode)) {
             check(!staged.exists()&&!occupied.exists(),"unexpected prior destination");
             SecretKey key=(SecretKey)method(device,"createForNewStore",UUID.class).invoke(null,STORE);
+            try(SQLiteDatabase source=SQLiteDatabase.openDatabase(legacy.getPath(),null,SQLiteDatabase.OPEN_READONLY);
+                SQLiteDatabase copy=SQLiteDatabase.openOrCreateDatabase(staged,null)) {
+                check(copy.enableWriteAheadLogging(),"WAL unavailable in kill rehearsal");
+                AtomicInteger checkpoints=new AtomicInteger();
+                stage.invoke(null,source,copy,STORE,key,(BooleanSupplier)()->{
+                    if(checkpoints.incrementAndGet()==3) {
+                        // One row has been inserted and verified, but the transaction is not committed.
+                        android.util.Log.i("LunaShadowQA","READY_AT_UNCOMMITTED_ROW "+android.os.Process.myPid());
+                        android.os.SystemClock.sleep(45_000);
+                        throw new AssertionError("emulator controller did not stop the process");
+                    }
+                    return false;
+                });
+                throw new AssertionError("uncommitted interruption did not happen");
+            }
+        } else if("shadowStage".equals(mode)) {
+            check(staged.isFile()&&!occupied.exists(),"missing interrupted destination or unexpected prior fixture");
+            SecretKey key=(SecretKey)method(device,"openExisting",UUID.class).invoke(null,STORE);
             check(key.getEncoded()==null,"expected non-exportable fixture key");
             try(SQLiteDatabase source=SQLiteDatabase.openDatabase(legacy.getPath(),null,SQLiteDatabase.OPEN_READONLY);
                 SQLiteDatabase crowded=SQLiteDatabase.openOrCreateDatabase(occupied,null);
                 SQLiteDatabase copy=SQLiteDatabase.openOrCreateDatabase(staged,null)) {
+                check(scalar(copy,"SELECT count(*) FROM sqlite_master WHERE name='shadow_turns'")==0,
+                    "abrupt process stop persisted an incomplete destination");
                 crowded.execSQL("CREATE TABLE sqlitex_history (n INTEGER)");
                 crowded.execSQL("INSERT INTO sqlitex_history VALUES (73)");
                 reject(stage,source,crowded,key,()->false,IOException.class);
