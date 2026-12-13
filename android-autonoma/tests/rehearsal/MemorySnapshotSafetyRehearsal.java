@@ -182,6 +182,34 @@ public final class MemorySnapshotSafetyRehearsal extends Instrumentation {
             }
             check(Arrays.equals(pristineSnapshot,Files.readAllBytes(snapshot.toPath()))
                 && Arrays.equals(pristineSource,Files.readAllBytes(source.toPath())),"tests changed the originals");
+        } else if("inventoryUi".equals(mode)) {
+            check(!new File(ctx.getFilesDir(),"qwen2-05b.litertlm").exists(),"no model may be staged for this test");
+            byte[] pristine=Files.readAllBytes(source.toPath());
+            Activity app=launch(ctx);
+            try {
+                click("Opciones");
+                click("Calcular material pendiente");
+                setField("Material","Cinta de ensayo");
+                setField("Cantidad pedida","9");
+                setField("Cantidad entregada","7");
+                selectUnit("Unidad pedida","rollos");
+                selectUnit("Unidad entregada","rollos");
+                clickDialogButton("button1","Calcular");
+                waitForText("Material | Cantidad pendiente | Unidad\nCinta de ensayo | 2 | rollos",false);
+                setField("Cantidad pedida","8");
+                check(find("Material | Cantidad pendiente | Unidad",false)==null,"stale result survived an edit");
+                clickDialogButton("button1","Calcular");
+                waitForText("Material | Cantidad pendiente | Unidad\nCinta de ensayo | 1 | rollos",false);
+                selectUnit("Unidad entregada","unidades");
+                clickDialogButton("button1","Calcular");
+                waitForText("Las dos unidades deben coincidir.",false);
+                selectUnit("Unidad entregada","rollos");
+                setField("Cantidad entregada","9");
+                clickDialogButton("button1","Calcular");
+                waitForText("Diferencia en Cinta de ensayo: se entregó de más (1 rollos).",false);
+                clickDialogButton("button2","Cerrar");
+                check(Arrays.equals(pristine,Files.readAllBytes(source.toPath())),"tool modified chat storage");
+            } finally { runOnMainSync(app::finish); }
         } else if(mode.startsWith("work")) {
             Method read=method(target.loadClass("org.luna.autonoma.WorkPreference"),"read",Context.class);
             var prefs=ctx.getSharedPreferences("luna_work_preference_v1",Context.MODE_PRIVATE);
@@ -220,6 +248,57 @@ public final class MemorySnapshotSafetyRehearsal extends Instrumentation {
                     "preference did not change ordinary local model input");
             } else throw new AssertionError("unknown work mode");
         } else throw new AssertionError("unknown mode");
+    }
+
+    private void setField(String hint,String value) throws Exception {
+        AccessibilityNodeInfo field=waitForAttribute(hint,true);
+        Bundle args=new Bundle();
+        args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,value);
+        check(field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT,args),"could not edit: "+hint);
+        waitForIdleSync();
+    }
+
+    private void selectUnit(String label,String unit) throws Exception {
+        AccessibilityNodeInfo spinner=waitForAttribute(label,false);
+        check(spinner.performAction(AccessibilityNodeInfo.ACTION_CLICK),"could not open units: "+label);
+        click(unit);
+        waitForIdleSync();
+    }
+
+    private AccessibilityNodeInfo waitForAttribute(String value,boolean hint) throws Exception {
+        long until=SystemClock.elapsedRealtime()+5_000;
+        do {
+            AccessibilityNodeInfo root=getUiAutomation().getRootInActiveWindow();
+            AccessibilityNodeInfo found=attribute(root,value,hint);
+            if(found!=null&&found.isVisibleToUser())return found;
+            if(root!=null){
+                AccessibilityNodeInfo scroll=scrollable(root);
+                if(scroll!=null)scroll.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD);
+            }
+            Thread.sleep(150);
+        } while(SystemClock.elapsedRealtime()<until);
+        throw new AssertionError("inventory control not found: "+value);
+    }
+
+    private static AccessibilityNodeInfo scrollable(AccessibilityNodeInfo node){
+        if(node==null)return null;
+        if(node.isScrollable())return node;
+        for(int i=0;i<node.getChildCount();i++){
+            AccessibilityNodeInfo hit=scrollable(node.getChild(i));
+            if(hit!=null)return hit;
+        }
+        return null;
+    }
+
+    private static AccessibilityNodeInfo attribute(AccessibilityNodeInfo node,String value,boolean hint){
+        if(node==null)return null;
+        CharSequence actual=hint?node.getHintText():node.getContentDescription();
+        if(actual!=null&&value.contentEquals(actual))return node;
+        for(int i=0;i<node.getChildCount();i++){
+            AccessibilityNodeInfo hit=attribute(node.getChild(i),value,hint);
+            if(hit!=null)return hit;
+        }
+        return null;
     }
 
     private void seedSource(Context ctx) throws Exception {
