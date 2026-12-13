@@ -21,31 +21,70 @@ final class MemorySnapshotPreview {
 
     static synchronized long prepare(Context app) throws IOException, GeneralSecurityException {
         File legacy = app.getDatabasePath("luna-local.db");
-        if (!legacy.isFile()) throw new IOException("No hay historial local");
         File dir = new File(app.getNoBackupFilesDir(), "memory-snapshot-v1");
-        if (!dir.isDirectory() && !dir.mkdir()) throw new IOException("No se pudo abrir la carpeta privada");
         File copy = new File(dir, "snapshot.db");
         SharedPreferences state = app.getSharedPreferences("memory_snapshot_preview_v1", Context.MODE_PRIVATE);
         String rawId = state.getString(STORE_ID, null);
-        UUID id;
-        if (rawId == null) {
-            String[] entries = dir.list();
-            if (entries == null || entries.length != 0) throw new IOException("Ya existe una copia sin identificador");
-            id = UUID.randomUUID();
-            if (!state.edit().putString(STORE_ID, id.toString()).commit())
-                throw new IOException("No se guardó el identificador de la copia");
+        UUID id = rawId == null ? null : checkedId(rawId);
+        boolean committed = state.getBoolean("snapshot_committed", false);
+
+        if (copy.exists()) {
+            if (id == null) throw new IOException("Ya existe una copia sin identificador");
+            // A completed copy must be verifiable without even opening the live history.
+            SecretKey key = MemoryDeviceKey.openExisting(id);
+            try (SQLiteDatabase existing = SQLitePreservation.openReadOnly(copy)) {
+                if (hasSnapshot(existing)) {
+                    long count = verifyFields(existing, id, key);
+                    if (!committed) commitMarker(state);
+                    return count;
+                }
+            }
+            if (committed) throw new IOException("La copia terminada ya no contiene su tabla");
         } else {
-            id = UUID.fromString(rawId);
-            if (!id.toString().equals(rawId)) throw new IOException("Identificador de copia no válido");
+            if (committed) throw new IOException("No está disponible la copia terminada");
+            if (dir.exists()) {
+                String[] entries = dir.list();
+                if (entries == null || entries.length != 0)
+                    throw new IOException("La carpeta contiene archivos de una copia anterior");
+            }
         }
-        // Never generate a replacement key for an existing file, even if it is unreadable.
-        SecretKey key = copy.exists() ? MemoryDeviceKey.openExisting(id)
-            : MemoryDeviceKey.forPendingEmptyStore(id);
-        try (SQLiteDatabase a = SQLiteDatabase.openDatabase(legacy.getPath(), null, SQLiteDatabase.OPEN_READONLY);
-             SQLiteDatabase b = SQLiteDatabase.openOrCreateDatabase(copy, null)) {
-            if (hasSnapshot(b)) return verifyFields(b, id, key);
-            return MemoryShadowCopy.stage(a, b, id, key, () -> Thread.currentThread().isInterrupted());
+
+        // Open and touch the source schema before allocating a key or a destination.
+        if (!legacy.isFile()) throw new IOException("No hay historial local");
+        try (SQLiteDatabase source = SQLitePreservation.openReadOnly(legacy)) {
+            if (source.getVersion() != 1) throw new IOException("Versión de historial no reconocida");
+            try (Cursor schema = source.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='turns'", null)) {
+                if (!schema.moveToFirst()) throw new IOException("El historial no contiene su tabla");
+            }
+            if (!dir.isDirectory() && !dir.mkdir()) throw new IOException("No se pudo abrir la carpeta privada");
+            if (id == null) {
+                id = UUID.randomUUID();
+                if (!state.edit().putString(STORE_ID, id.toString()).commit())
+                    throw new IOException("No se guardó el identificador de la copia");
+            }
+            // Never regenerate the key of a file that already exists.
+            SecretKey key = copy.exists() ? MemoryDeviceKey.openExisting(id)
+                : MemoryDeviceKey.forPendingEmptyStore(id);
+            try (SQLiteDatabase dest = SQLitePreservation.openForWriters(copy)) {
+                long count = MemoryShadowCopy.stage(source, dest, id, key,
+                    () -> Thread.currentThread().isInterrupted());
+                commitMarker(state);
+                return count;
+            }
         }
+    }
+
+    private static UUID checkedId(String raw) throws IOException {
+        try {
+            UUID id = UUID.fromString(raw);
+            if (!id.toString().equals(raw)) throw new IllegalArgumentException();
+            return id;
+        } catch (IllegalArgumentException ex) { throw new IOException("Identificador de copia no válido"); }
+    }
+
+    private static void commitMarker(SharedPreferences state) throws IOException {
+        if (!state.edit().putBoolean("snapshot_committed", true).commit())
+            throw new IOException("No se guardó el estado de la copia");
     }
 
     private static boolean hasSnapshot(SQLiteDatabase db) {

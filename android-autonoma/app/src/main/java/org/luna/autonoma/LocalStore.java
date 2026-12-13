@@ -53,7 +53,7 @@ public final class LocalStore extends SQLiteOpenHelper {
     }
 
     public LocalStore(Context context) {
-        super(context.getApplicationContext(), "luna-local.db", null, 1);
+        super(context.getApplicationContext(), "luna-local.db", null, 1, SQLitePreservation.FAIL);
     }
 
     @Override public void onCreate(SQLiteDatabase db) {
