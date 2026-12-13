@@ -30,7 +30,7 @@ internal data class CatalogEntry(
 /** Signed catalog data never determines its own trust roots, package allowlist or download host. */
 internal object TrustedCatalog {
     private const val REPO = "https://github.com/alfonsmalci-byte/Alfons-Malci/releases/"
-    private const val PATH = "/alfonsmalci-byte/Alfons-Malci/releases/"
+    private const val CATALOG_TAG = "luna-catalog-v1"
     private const val INDEX = "luna-catalog-v1.json"
     private const val SIGNATURE = "luna-catalog-v1.sig"
     private const val MAX_CATALOG = 32 * 1024
@@ -50,10 +50,10 @@ internal object TrustedCatalog {
     fun fetch(): List<CatalogEntry> {
         val key = BuildConfig.MANIFEST_SPKI
         if (key.isBlank()) reject("No se ha configurado la clave pública del catálogo.")
-        val payload = get(URI(REPO + "latest/download/" + INDEX), INDEX, true) {
+        val payload = get(URI(REPO + "download/" + CATALOG_TAG + "/" + INDEX), INDEX) {
             readSmall(it, MAX_CATALOG)
         }
-        val sig = get(URI(REPO + "latest/download/" + SIGNATURE), SIGNATURE, true) {
+        val sig = get(URI(REPO + "download/" + CATALOG_TAG + "/" + SIGNATURE), SIGNATURE) {
             readSmall(it, MAX_SIGNATURE.toInt())
         }
         return parse(payload, sig, key, ReleaseFiles.now())
@@ -85,7 +85,7 @@ internal object TrustedCatalog {
         val file = File.createTempFile("luna-stage-", ".apk", ctx.cacheDir)
         try {
             val url = URI(REPO + "download/" + entry.tag + "/" + policy.asset)
-            get(url, policy.asset, false) { input ->
+            get(url, policy.asset) { input ->
                 val digest = MessageDigest.getInstance("SHA-256")
                 var copied = 0L
                 val buffer = ByteArray(64 * 1024)
@@ -195,18 +195,13 @@ internal object TrustedCatalog {
     }
 
     /** Only the fixed repository and the two GitHub object hosts may appear in redirects. */
-    private fun <T> get(initial: URI, asset: String, catalogAsset: Boolean, consume: (InputStream) -> T): T {
+    private fun <T> get(initial: URI, asset: String, consume: (InputStream) -> T): T {
         var url = initial
         var leftGithub = false
         repeat(5) {
             val host = url.host ?: reject("Origen de descarga no válido.")
-            val rawPath = url.rawPath.orEmpty()
-            val pathMatch = rawPath.startsWith(PATH + "download/") &&
-                rawPath.endsWith("/" + asset) && TAG.matches(rawPath.removePrefix(PATH + "download/").substringBefore('/')) &&
-                rawPath.removePrefix(PATH + "download/").count { it == '/' } == 1
             val allowed = when {
-                host == "github.com" -> !leftGithub && url.rawQuery == null &&
-                    (url == initial || (catalogAsset && pathMatch))
+                host == "github.com" -> !leftGithub && url == initial
                 host in assetHosts -> true
                 else -> false
             }
