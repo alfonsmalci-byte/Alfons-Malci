@@ -210,6 +210,69 @@ public final class MemorySnapshotSafetyRehearsal extends Instrumentation {
                 clickDialogButton("button2","Cerrar");
                 check(Arrays.equals(pristine,Files.readAllBytes(source.toPath())),"tool modified chat storage");
             } finally { runOnMainSync(app::finish); }
+        } else if(mode.startsWith("facts")) {
+            check(!new File(ctx.getFilesDir(),"qwen2-05b.litertlm").exists(),"no model may be staged");
+            byte[] pristine=Files.readAllBytes(source.toPath());
+            File record=new File(ctx.getNoBackupFilesDir(),"luna-confirmed-facts.v1");
+            String label="Referencia de ensayo", first="JUNCO41", corrected="FARO82";
+            Activity app=launch(ctx);
+            try {
+                click("Opciones");
+                click("Datos privados confirmados");
+                setField("Etiqueta del dato",label);
+                if("factsWrite".equals(mode)){
+                    check(!record.exists(),"fresh record required");
+                    clickDialogButton("button3","Consultar");
+                    waitForText("No hay un dato guardado con esa etiqueta.",false);
+                    setField("Dato que quieres guardar",first);
+                    clickDialogButton("button1","Guardar");
+                    waitForText("Guardar dato nuevo",false);
+                    clickDialogButton("button1","Confirmar");
+                    waitForText("Dato cifrado guardado en este móvil.",false);
+                    byte[] initial=Files.readAllBytes(record.toPath());
+                    setField("Dato que quieres guardar",corrected);
+                    clickDialogButton("button1","Guardar");
+                    waitForText("Corregir dato guardado",false);
+                    clickDialogButton("button2","Cancelar");
+                    check(Arrays.equals(initial,Files.readAllBytes(record.toPath())),"cancel touched register");
+                    clickDialogButton("button1","Guardar");
+                    waitForText("Corregir dato guardado",false);
+                    clickDialogButton("button1","Confirmar");
+                    waitForText("Dato cifrado guardado en este móvil.",false);
+                    byte[] changed=Files.readAllBytes(record.toPath());
+                    long deadline=SystemClock.elapsedRealtime()+5000;
+                    while(Arrays.equals(initial,changed)&&SystemClock.elapsedRealtime()<deadline){
+                        Thread.sleep(100);
+                        changed=Files.readAllBytes(record.toPath());
+                    }
+                    check(!Arrays.equals(initial,changed)&&Arrays.equals(Arrays.copyOf(initial,16),Arrays.copyOf(changed,16)),
+                        "correction failed or replaced store identity");
+                }else if("factsReopen".equals(mode)){
+                    byte[] bytes=Files.readAllBytes(record.toPath());
+                    String disk=new String(bytes,StandardCharsets.ISO_8859_1);
+                    check(!disk.contains(first)&&!disk.contains(corrected)&&!disk.contains("Referencia"),"plaintext detected");
+                    clickDialogButton("button3","Consultar");
+                    waitForText(label+": "+corrected,false);
+                    setField("Etiqueta del dato","Referencia inexistente");
+                    clickDialogButton("button3","Consultar");
+                    waitForText("No hay un dato guardado con esa etiqueta.",false);
+                    check(Arrays.equals(bytes,Files.readAllBytes(record.toPath())),"reading changed stored record");
+                }else if("factsDamaged".equals(mode)){
+                    byte[] corrupt=Files.readAllBytes(record.toPath());
+                    corrupt[corrupt.length-1]^=1;
+                    Files.write(record.toPath(),corrupt);
+                    TreeSet<String> keys=aliases();
+                    clickDialogButton("button3","Consultar");
+                    waitForText("No se pudo leer el registro privado. No se modificó.",false);
+                    setField("Dato que quieres guardar","INVALID99");
+                    clickDialogButton("button1","Guardar");
+                    waitForText("No se pudo leer el registro privado. No se modificó.",false);
+                    check(find("Confirmar",false)==null,"damaged register allowed overwrite confirmation");
+                    check(keys.equals(aliases())&&Arrays.equals(corrupt,Files.readAllBytes(record.toPath())),
+                        "failure altered record or keys");
+                }else throw new AssertionError("unknown facts mode");
+                check(Arrays.equals(pristine,Files.readAllBytes(source.toPath())),"facts modified chat database");
+            }finally{runOnMainSync(app::finish);}
         } else if(mode.startsWith("work")) {
             Method read=method(target.loadClass("org.luna.autonoma.WorkPreference"),"read",Context.class);
             var prefs=ctx.getSharedPreferences("luna_work_preference_v1",Context.MODE_PRIVATE);

@@ -18,12 +18,12 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: timeout 360 gh run watch 49111842712 --repo "$GITHUB_REPOSITORY" --exit-status --interval 10
+        run: timeout 360 gh run watch 49122024803 --repo "$GITHUB_REPOSITORY" --exit-status --interval 10
       - name: Download the APK with ordered snapshot authentication
         uses: actions/download-artifact@v4
         with:
           name: Luna-autonoma-sin-firmar
-          run-id: 49111842712
+          run-id: 49122024803
           github-token: ${{ github.token }}
           path: update
       - name: Select the installed Android SDK tools
@@ -189,6 +189,16 @@ jobs:
           I=org.luna.rehearsal/org.luna.rehearsal.MemorySnapshotSafetyRehearsal
           timeout 75 adb shell am instrument -w -e mode inventoryUi "$I" | tee "$RUNNER_TEMP/luna-inventory"
           grep -Fx "INSTRUMENTATION_RESULT: luna_memory_inventoryUi=PASS" "$RUNNER_TEMP/luna-inventory"
+      - name: Confirm, correct, reopen and protect the private register without a model
+        shell: bash
+        run: |
+          set -euo pipefail
+          I=org.luna.rehearsal/org.luna.rehearsal.MemorySnapshotSafetyRehearsal
+          for mode in factsWrite factsReopen factsDamaged; do
+            adb shell am force-stop org.luna.autonoma
+            timeout 80 adb shell am instrument -w -e mode "$mode" "$I" | tee "$RUNNER_TEMP/luna-$mode"
+            grep -Fx "INSTRUMENTATION_RESULT: luna_memory_${mode}=PASS" "$RUNNER_TEMP/luna-$mode"
+          done
       - name: Stop isolated emulator
         if: always()
         shell: bash
