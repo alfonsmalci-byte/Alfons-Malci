@@ -1,0 +1,279 @@
+package org.luna.installer
+
+import android.content.Context
+import android.content.pm.PackageManager
+import android.net.Uri
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.InputStream
+import java.net.URI
+import java.nio.ByteBuffer
+import java.nio.charset.CodingErrorAction
+import java.security.KeyFactory
+import java.security.MessageDigest
+import java.security.Signature
+import java.security.interfaces.RSAPublicKey
+import java.security.spec.X509EncodedKeySpec
+import java.util.Base64
+import javax.net.ssl.HttpsURLConnection
+
+internal const val INSTALLER_PACKAGE = "org.luna.installer"
+internal const val INSTALLER_CERT = "b4583044dc7372b2adfa504ac1ce87b6c03dfa0741628cbeb93a2ae369baf9e0"
+
+internal data class CatalogEntry(
+    val id: String,
+    val title: String,
+    val release: Release,
+    val tag: String,
+    val asset: String
+)
+
+/** Signed catalog data never determines its own trust roots, package allowlist or download host. */
+internal object TrustedCatalog {
+    private const val REPO = "https://github.com/alfonsmalci-byte/Alfons-Malci/releases/"
+    private const val CATALOG_TAG = "luna-catalog-v1"
+    private const val INDEX = "luna-catalog-v1.json"
+    private const val SIGNATURE = "luna-catalog-v1.sig"
+    private const val MAX_CATALOG = 32 * 1024
+    private const val MAX_WINDOW = 31L * 86_400L
+    private val TAG = Regex("[A-Za-z0-9][A-Za-z0-9._-]{0,79}")
+    private val assetHosts = setOf("objects.githubusercontent.com", "release-assets.githubusercontent.com")
+    private val fields = setOf("schema", "issuedAt", "expiresAt", "entries")
+    private val rowFields = setOf(
+        "id", "title", "packageName", "versionCode", "versionName", "apkSha256", "apkSize", "tag", "asset"
+    )
+    private data class Policy(val pkg: String, val cert: String, val asset: String)
+    private val policies = mapOf(
+        "installer" to Policy(INSTALLER_PACKAGE, INSTALLER_CERT, "LUNA-Installer.apk"),
+        "luna" to Policy(LUNA_PACKAGE, LUNA_CERT, APK_NAME)
+    )
+
+    fun fetch(): List<CatalogEntry> {
+        val key = BuildConfig.MANIFEST_SPKI
+        if (key.isBlank()) reject("No se ha configurado la clave pública del catálogo.")
+        val payload = get(URI(REPO + "download/" + CATALOG_TAG + "/" + INDEX), INDEX) {
+            readSmall(it, MAX_CATALOG)
+        }
+        val sig = get(URI(REPO + "download/" + CATALOG_TAG + "/" + SIGNATURE), SIGNATURE) {
+            readSmall(it, MAX_SIGNATURE.toInt())
+        }
+        return parse(payload, sig, key, ReleaseFiles.now())
+    }
+
+    /** PackageManager certificate pin must hold even for an already-installed APK. */
+    fun available(ctx: Context, entry: CatalogEntry): Boolean {
+        val policy = policyFor(entry)
+        val current = ReleaseFiles.installed(ctx, policy.pkg)
+        if (current == null && policy.pkg == INSTALLER_PACKAGE)
+            reject("No se pudo verificar el certificado de LUNA Installer instalado.")
+        if (current != null && ReleaseFiles.cert(current) != policy.cert)
+            reject("El certificado instalado no coincide. No se modificará la aplicación.")
+        if (current != null && current.longVersionCode >= entry.release.code) return false
+        if (entry.release.code < History(ctx).highestSuccessful(policy.pkg)) return false
+        return true
+    }
+
+    /** Blocking I/O. The UI starts this only after a user action; the OS handles its own consent. */
+    fun prepare(
+        ctx: Context,
+        entry: CatalogEntry,
+        progress: (Long, Long) -> Unit = { _, _ -> }
+    ): ReleaseFiles.Staged {
+        val policy = policyFor(entry)
+        if (!available(ctx, entry)) reject("Ya está instalada esa versión o una posterior.")
+        val release = entry.release
+        val trust = Trust(policy.pkg, BuildConfig.MANIFEST_SPKI, policy.cert)
+        val file = File.createTempFile("luna-stage-", ".apk", ctx.cacheDir)
+        try {
+            val url = URI(REPO + "download/" + entry.tag + "/" + policy.asset)
+            get(url, policy.asset) { input ->
+                val digest = MessageDigest.getInstance("SHA-256")
+                var copied = 0L
+                val buffer = ByteArray(64 * 1024)
+                progress(0, release.size)
+                file.outputStream().use { out ->
+                    while (true) {
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        if (count == 0) continue
+                        copied += count
+                        if (copied > release.size) reject("El APK supera el tamaño autenticado.")
+                        digest.update(buffer, 0, count)
+                        out.write(buffer, 0, count)
+                        progress(copied, release.size)
+                    }
+                }
+                val digestHex = digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
+                if (copied != release.size || digestHex != release.hash)
+                    reject("El tamaño o la huella SHA-256 del APK no coincide.")
+            }
+            ReleaseFiles.verify(ctx, file, release, trust)
+            return ReleaseFiles.Staged(file, release, trust, "Catálogo oficial")
+        } catch (e: Exception) {
+            file.delete()
+            throw e
+        }
+    }
+
+
+    /** Explicit offline fallback; its sole authorizer is the already-known APK signer. */
+    @Suppress("DEPRECATION")
+    fun importInstallerApk(ctx: Context, uri: Uri): ReleaseFiles.Staged {
+        if (uri.scheme != "content") reject("Selecciona el APK en Archivos de Android.")
+        val current = ReleaseFiles.installed(ctx, INSTALLER_PACKAGE)
+            ?: reject("No se pudo comprobar el instalador existente.")
+        if (ReleaseFiles.cert(current) != INSTALLER_CERT)
+            reject("El certificado del instalador existente no coincide.")
+        val file = File.createTempFile("luna-stage-", ".apk", ctx.cacheDir)
+        try {
+            val input = ctx.contentResolver.openInputStream(uri) ?: reject("No se pudo leer el archivo seleccionado.")
+            val digest = MessageDigest.getInstance("SHA-256")
+            var copied = 0L
+            input.use { stream ->
+                file.outputStream().use { out ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        val count = stream.read(buffer)
+                        if (count < 0) break
+                        if (count == 0) continue
+                        copied += count
+                        if (copied > MAX_APK) reject("El APK supera el límite de tamaño permitido.")
+                        digest.update(buffer, 0, count)
+                        out.write(buffer, 0, count)
+                    }
+                }
+            }
+            val info = ctx.packageManager.getPackageArchiveInfo(
+                file.absolutePath, PackageManager.GET_SIGNING_CERTIFICATES
+            ) ?: reject("Android no reconoce el APK o su firma.")
+            val version = info.versionName.orEmpty()
+            if (!VERSION.matches(version) || info.longVersionCode !in 1..Int.MAX_VALUE.toLong())
+                reject("El APK no tiene una versión válida.")
+            val release = Release(INSTALLER_PACKAGE, info.longVersionCode, version,
+                digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) }, copied, Long.MAX_VALUE)
+            val trust = Trust(INSTALLER_PACKAGE, BuildConfig.MANIFEST_SPKI, INSTALLER_CERT)
+            ReleaseFiles.verify(ctx, file, release, trust)
+            return ReleaseFiles.Staged(file, release, trust, "APK local de Installer · sin manifiesto")
+        } catch (e: Exception) {
+            file.delete()
+            throw e
+        }
+    }
+
+    internal fun parse(payload: ByteArray, sig: ByteArray, publicSpki: String, now: Long): List<CatalogEntry> {
+        if (payload.size !in 1..MAX_CATALOG || sig.size.toLong() !in 1..MAX_SIGNATURE)
+            reject("Catálogo o firma fuera de límite.")
+        val authentic = runCatching {
+            val key = KeyFactory.getInstance("RSA").generatePublic(
+                X509EncodedKeySpec(Base64.getDecoder().decode(publicSpki))
+            ) as RSAPublicKey
+            require(key.modulus.bitLength() in 2048..8192)
+            Signature.getInstance("SHA256withRSA").apply { initVerify(key); update(payload) }.verify(sig)
+        }.getOrDefault(false)
+        if (!authentic) reject("La firma del catálogo no es válida.")
+        val root = try {
+            val input = Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(payload)).toString()
+            JSONObject(input)
+        } catch (_: Exception) { reject("Formato del catálogo no válido.") }
+        if (root.keys().asSequence().toSet() != fields || root.number("schema") != 1L)
+            reject("Esquema de catálogo no reconocido.")
+        val issued = root.number("issuedAt")
+        val expires = root.number("expiresAt")
+        if (issued !in (now - MAX_WINDOW)..(now + 300) ||
+            expires <= now || expires <= issued || expires > issued + MAX_WINDOW)
+            reject("El catálogo está caducado o tiene una fecha no válida.")
+        val rows = root.optJSONArray("entries") ?: reject("Falta la lista de aplicaciones.")
+        if (rows.length() > policies.size) reject("El catálogo contiene aplicaciones no autorizadas.")
+        val seen = mutableSetOf<String>()
+        return List(rows.length()) { i ->
+            val row = rows.optJSONObject(i) ?: reject("Entrada de catálogo no válida.")
+            if (row.keys().asSequence().toSet() != rowFields) reject("Campos de entrada no reconocidos.")
+            val id = row.string("id")
+            val title = row.string("title")
+            val pkg = row.string("packageName")
+            val code = row.number("versionCode")
+            val version = row.string("versionName")
+            val hash = row.string("apkSha256")
+            val size = row.number("apkSize")
+            val tag = row.string("tag")
+            val asset = row.string("asset")
+            if (!seen.add(id) || title.length !in 1..60 || title != title.trim() ||
+                title.any { it.isISOControl() || CharCategory.FORMAT == it.category || it == '\u2028' || it == '\u2029' })
+                reject("Nombre o identificador duplicado en el catálogo.")
+            val item = CatalogEntry(id, title, Release(pkg, code, version, hash, size, expires), tag, asset)
+            policyFor(item, now)
+            item
+        }
+    }
+
+    private fun policyFor(entry: CatalogEntry, now: Long = ReleaseFiles.now()): Policy {
+        val p = policies[entry.id] ?: reject("La aplicación del catálogo no está autorizada.")
+        val r = entry.release
+        if (r.pkg != p.pkg || entry.asset != p.asset || !TAG.matches(entry.tag) ||
+            r.code !in 1..Int.MAX_VALUE.toLong() || !VERSION.matches(r.version) ||
+            !HEX.matches(r.hash) || r.size !in 1..MAX_APK || r.expires <= now)
+            reject("La entrada del catálogo no coincide con la política de seguridad.")
+        return p
+    }
+
+    private fun JSONObject.number(k: String) = when (val value = opt(k)) {
+        is Int -> value.toLong()
+        is Long -> value
+        else -> reject("El campo numérico del catálogo no es válido.")
+    }
+
+    private fun JSONObject.string(k: String): String =
+        opt(k) as? String ?: reject("El campo de texto del catálogo no es válido.")
+
+    private fun readSmall(input: InputStream, limit: Int): ByteArray {
+        val out = ByteArrayOutputStream()
+        val buffer = ByteArray(4096)
+        var copied = 0
+        while (true) {
+            val count = input.read(buffer)
+            if (count < 0) break
+            copied += count
+            if (copied > limit) reject("La respuesta del catálogo supera el límite permitido.")
+            out.write(buffer, 0, count)
+        }
+        return out.toByteArray()
+    }
+
+    /** Only the fixed repository and the two GitHub object hosts may appear in redirects. */
+    private fun <T> get(initial: URI, asset: String, consume: (InputStream) -> T): T {
+        var url = initial
+        var leftGithub = false
+        repeat(5) {
+            val host = url.host ?: reject("Origen de descarga no válido.")
+            val allowed = when {
+                host == "github.com" -> !leftGithub && url == initial
+                host in assetHosts -> true
+                else -> false
+            }
+            if (!allowed || url.scheme != "https" || url.rawUserInfo != null || url.rawFragment != null ||
+                url.port != -1 || url.normalize() != url) reject("Redirección a un origen no autorizado.")
+            if (host in assetHosts) leftGithub = true
+            val conn = url.toURL().openConnection() as HttpsURLConnection
+            try {
+                conn.instanceFollowRedirects = false
+                conn.connectTimeout = 12_000
+                conn.readTimeout = 20_000
+                conn.useCaches = false
+                conn.setRequestProperty("Accept-Encoding", "identity")
+                when (val code = conn.responseCode) {
+                    301, 302, 303, 307, 308 -> {
+                        val location = conn.getHeaderField("Location") ?: reject("Redirección incompleta.")
+                        url = try { url.resolve(location) } catch (_: Exception) { reject("Redirección no válida.") }
+                    }
+                    200 -> return conn.inputStream.use(consume)
+                    404 -> if (asset == INDEX) reject("No hay un catálogo oficial publicado.")
+                        else reject("Falta un archivo de la publicación oficial.")
+                    else -> reject("El servidor respondió con HTTP " + code + ".")
+                }
+            } finally { conn.disconnect() }
+        }
+        reject("Demasiadas redirecciones en la publicación.")
+    }
+}

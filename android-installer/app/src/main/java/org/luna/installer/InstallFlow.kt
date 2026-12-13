@@ -16,7 +16,8 @@ internal object InstallFlow {
     private const val TOKEN = "install_token"
     private const val VALIDITY = 30 * 60_000L
 
-    fun commit(ctx: Context, stage: ReleaseFiles.Staged): Int {
+    @Synchronized
+    fun commit(ctx: Context, stage: ReleaseFiles.Staged, onCopy: (Long, Long) -> Unit = { _, _ -> }): Int {
         if (!ctx.packageManager.canRequestPackageInstalls()) reject("Autoriza esta fuente en los ajustes de Android.")
         val history = History(ctx)
         if (history.active().isNotEmpty()) reject("Hay una instalación pendiente.")
@@ -40,7 +41,22 @@ internal object InstallFlow {
             val callback = PendingIntent.getBroadcast(ctx, id, intent, PendingIntent.FLAG_MUTABLE)
             installer.openSession(id).use { s ->
                 s.openWrite("base.apk", 0, stage.release.size).use { out ->
-                    stage.apk.inputStream().use { it.copyTo(out, 32 * 1024) }
+                    val size = stage.release.size
+                    var copied = 0L
+                    val buffer = ByteArray(64 * 1024)
+                    onCopy(0L, size)
+                    stage.apk.inputStream().use { input ->
+                        while (true) {
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            if (count == 0) continue
+                            copied += count
+                            if (copied > size) reject("El archivo temporal cambió.")
+                            out.write(buffer, 0, count)
+                            onCopy(copied, size)
+                        }
+                    }
+                    if (copied != size) reject("El archivo temporal cambió.")
                     s.fsync(out)
                 }
                 s.commit(callback.intentSender)
@@ -155,7 +171,10 @@ internal object InstallFlow {
 
 class InstallResultReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        try { InstallFlow.handle(context, intent) }
+        try {
+            if (intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) InstallFlow.reconcile(context)
+            else InstallFlow.handle(context, intent)
+        }
         catch (_: android.database.sqlite.SQLiteException) {
             Notices.send(context, Int.MAX_VALUE - 49, "Historial no disponible", "No se pudo registrar la sesión. No se borró el historial.")
         }

@@ -62,9 +62,16 @@ internal class History(context: Context) {
         "SELECT MAX(code) FROM events WHERE pkg=? AND state IN ('Instalado','Actualizado')", arrayOf(pkg)).use {
         if (it.moveToFirst()) it.getLong(0) else 0L
     }
-    fun notified(code: Long): Boolean = db.readableDatabase.rawQuery(
-        "SELECT 1 FROM events WHERE src='Canal oficial' AND state='Actualización disponible' AND code=? LIMIT 1",
-        arrayOf(code.toString())).use { it.moveToFirst() }
+    fun notified(pkg: String, code: Long): Boolean = db.readableDatabase.rawQuery(
+        "SELECT 1 FROM events WHERE src='Canal oficial' AND state='Actualización disponible' AND pkg=? AND code=? LIMIT 1",
+        arrayOf(pkg, code.toString())).use { it.moveToFirst() }
+    fun interruptDownloads() {
+        val fields = ContentValues().apply {
+            put("state", "Descarga interrumpida")
+            put("msg", "La aplicación se cerró durante la descarga. Vuelve a elegir el paquete.")
+        }
+        if (db.writableDatabase.update("events", fields, "src='Catálogo oficial' AND state='Descargando'", null) > 0) bump()
+    }
     private fun read(sql: String, args: Array<String>): List<Entry> = db.readableDatabase.rawQuery(sql, args).use { c ->
         buildList {
             while (c.moveToNext()) add(Entry(c.getLong(0), c.getLong(1), c.getString(2), c.getLong(3),

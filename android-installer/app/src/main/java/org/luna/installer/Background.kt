@@ -61,18 +61,21 @@ class CatalogWorker(context: Context, params: WorkerParameters) : CoroutineWorke
         if (!UpdateSchedule.enabled(ctx)) return@withContext Result.success()
         val h = History(ctx)
         try {
-            val available = ReleaseFiles.remoteManifest()
-            val old = ReleaseFiles.installed(ctx, available.pkg)
-            if (old != null && ReleaseFiles.cert(old) != LUNA_CERT) {
-                h.add(source = "Canal oficial", status = "Firma incompatible",
-                    details = "La versión instalada no usa el certificado autorizado. No se modificó.")
-                return@withContext Result.success()
-            }
-            if (available.code > (old?.longVersionCode ?: 0L) && !h.notified(available.code) &&
-                available.code >= h.highestSuccessful(available.pkg) && UpdateSchedule.enabled(ctx)) {
-                h.add(available.pkg, available.code, available.version, "Canal oficial", "Actualización disponible",
-                    "Manifiesto autenticado. No se descargó ni instaló el APK.")
-                Notices.send(ctx, Int.MAX_VALUE - 50, "Versión de Luna disponible", "Versión " + available.version)
+            for (entry in TrustedCatalog.fetch()) {
+                if (!UpdateSchedule.enabled(ctx)) break
+                val release = entry.release
+                if (ReleaseFiles.installed(ctx, release.pkg) == null) continue
+                val available = try { TrustedCatalog.available(ctx, entry) } catch (e: ReleaseRejected) {
+                    h.add(release.pkg, release.code, release.version, "Canal oficial", "Publicación no disponible",
+                        e.message.orEmpty())
+                    false
+                }
+                if (available && !h.notified(release.pkg, release.code)) {
+                    h.add(release.pkg, release.code, release.version, "Canal oficial", "Actualización disponible",
+                        "Catálogo autenticado. No se descargó ni instaló el APK.")
+                    Notices.send(ctx, if (release.pkg == INSTALLER_PACKAGE) Int.MAX_VALUE - 51 else Int.MAX_VALUE - 50,
+                        "Actualización disponible", entry.title + " · " + release.version)
+                }
             }
             Result.success()
         } catch (e: ReleaseRejected) {

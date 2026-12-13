@@ -15,8 +15,8 @@ android {
         applicationId = "org.luna.installer"
         minSdk = 30
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.1.0"
         buildConfigField("String", "MANIFEST_SPKI", safeProperty("lunaManifestSpki", "[A-Za-z0-9+/=]{200,3000}"))
         buildConfigField("String", "QA_SPKI", "\"\"")
         buildConfigField("String", "QA_CERT", "\"\"")
