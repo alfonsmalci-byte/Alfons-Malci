@@ -11,7 +11,7 @@ import tempfile
 import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "android-installer-qa"))
-from ui_rehearsal import DOCS, adb, click, find, label, launch, need, snapshot, tap
+from ui_rehearsal import DOCS, adb, click, find, label, need, snapshot, tap
 
 APP = "org.luna.files"
 PARENT = "/sdcard/Documents/LunaFilesQA"
@@ -55,6 +55,12 @@ def folders_and_fixtures():
             adb("push", str(file), path)
             if physical_digest(path) != expected(path):
                 raise RuntimeError("Synthetic fixture bytes changed during staging")
+
+
+def launch(activity, *, restart=False):
+    if restart:
+        adb("shell", "am", "force-stop", APP)
+    adb("shell", "am", "start", "-W", "-n", activity)
 
 
 def app_activity():
