@@ -288,7 +288,7 @@ public final class MainActivity extends Activity {
 
     private static long asMiB(long bytes) { return (bytes+1048575L)/1048576L; }
     private void options() {
-        CharSequence[] actions={"Modelos", "Aplicaciones y herramientas", "Diagnóstico", "Exportar copia cifrada", "Restaurar copia cifrada", "Probar voz sin conexión"};
+        CharSequence[] actions={"Modelos", "Aplicaciones y herramientas", "Diagnóstico", "Exportar copia cifrada", "Restaurar copia cifrada", "Probar voz sin conexión", "Preparar copia cifrada local"};
         new AlertDialog.Builder(this).setTitle("Luna").setItems(actions,(dlg,which)->{
             if(which==0) showModelSetup();
             if(which==1) connectionsMenu();
@@ -305,7 +305,29 @@ public final class MainActivity extends Activity {
             if(which==3) askPassword(BACKUP);
             if(which==4) askPassword(RESTORE);
             if(which==5) playVoice("Prueba de voz: siete.",true);
+            if(which==6) confirmPrivateSnapshot();
         }).show();
+    }
+
+    private void confirmPrivateSnapshot(){
+        if(busy)return;
+        new AlertDialog.Builder(this).setTitle("Preparar copia cifrada local")
+            .setMessage("La copia quedará solo en este móvil. Luna seguirá usando el historial actual. "
+                +"Esto no sustituye la copia portátil que puedes exportar con contraseña.")
+            .setNegativeButton("Cancelar",null).setPositiveButton("Preparar",(d,w)->{
+                if(busy)return;
+                status.setText("Preparando la copia cifrada local…");
+                runTask(()->{
+                    final long count;
+                    try { count=MemorySnapshotPreview.prepare(getApplicationContext()); }
+                    catch(Exception failure) { throw new LocalProblem(
+                        "No se pudo preparar la copia cifrada. Luna sigue usando el historial actual."); }
+                    runOnUiThread(()->{
+                        if(!isDestroyed())status.setText("Copia cifrada local comprobada: "+count
+                            +" turnos. Si ya existía, no se ha sobrescrito. El historial sigue activo.");
+                    });
+                });
+            }).show();
     }
 
     private android.content.SharedPreferences pref(){

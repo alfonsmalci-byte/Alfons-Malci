@@ -40,6 +40,12 @@ final class MemoryDeviceKey {
         return generator.generateKey();
     }
 
+    // Only the snapshot coordinator calls this for a reserved UUID before a SQLite file exists.
+    static synchronized SecretKey forPendingEmptyStore(UUID store)
+            throws IOException, GeneralSecurityException {
+        return load().containsAlias(alias(store)) ? openExisting(store) : createForNewStore(store);
+    }
+
     static synchronized SecretKey openExisting(UUID store)
             throws IOException, GeneralSecurityException {
         Key key = load().getKey(alias(store), null);
