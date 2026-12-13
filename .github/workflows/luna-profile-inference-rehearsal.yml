@@ -126,48 +126,67 @@ jobs:
           done
           tail -80 "$RUNNER_TEMP/emulator.log"
           exit 1
-      - name: Compare Qwen3 with unchanged prompts and the exact previous APK
+      - name: Install disposable QA apps and stage the verified model
         shell: bash
         run: |
           set -euo pipefail
+          test "$(timeout 10 adb shell getprop ro.kernel.qemu | tr -d '\r')" = 1
           adb shell input keyevent 82
           adb shell cmd connectivity airplane-mode enable
           adb shell svc wifi disable
           adb shell svc data disable
-          I=org.luna.rehearsal/org.luna.rehearsal.ProfileInferenceRehearsal
           adb install --no-incremental "$RUNNER_TEMP/luna-harness.apk"
-          failed=0
-          for variant in update; do
-            adb install --no-incremental "$RUNNER_TEMP/luna-$variant.apk"
-            adb root
-            timeout 40 adb wait-for-device
-            adb push "$RUNNER_TEMP/qwen.litertlm" /data/local/tmp/luna-fixture.litertlm
-            adb shell 'set -e
-              p=/data/user/0/org.luna.autonoma
-              test -d "$p"
-              uid=$(stat -c %u "$p")
-              gid=$(stat -c %g "$p")
-              mkdir -p "$p/files"
-              chown "$uid:$gid" "$p/files"
-              chmod 700 "$p/files"
-              model="$p/files/qwen2-05b.litertlm"
-              test ! -e "$model"
-              cp /data/local/tmp/luna-fixture.litertlm "$model"
-              chown "$uid:$gid" "$model"
-              chmod 600 "$model"
-              label=$(ls -Zd "$p/files" | cut -d " " -f 1)
-              test -n "$label"
-              chcon "$label" "$model"
-              rm /data/local/tmp/luna-fixture.litertlm'
-            adb unroot
-            timeout 40 adb wait-for-device
-            for mode in seed name reason recall; do
-              adb shell am force-stop org.luna.autonoma
-              file="$RUNNER_TEMP/luna-$variant-$mode.txt"
-              timeout 230 adb shell am instrument -w -e mode "$mode" "$I" | tee "$file" || failed=1
-              grep -Fx "INSTRUMENTATION_RESULT: luna_profile_${mode}=PASS" "$file" || failed=1
-              if [[ "$mode" == seed && "$failed" == 1 ]]; then exit 1; fi
+          adb install --no-incremental "$RUNNER_TEMP/luna-update.apk"
+          # ADB can lose its transport when adbd is restarting. Check identity, not just its exit status.
+          change_adbd() {
+            local wanted="$1" verb="$2" uid
+            for attempt in 1 2 3; do
+              timeout 15 adb wait-for-device || continue
+              uid=$(timeout 8 adb shell id -u | tr -d '\r') || continue
+              if [[ "$uid" == "$wanted" ]]; then return 0; fi
+              timeout 8 adb "$verb" || true
+              sleep 2
+              timeout 15 adb wait-for-device || continue
+              uid=$(timeout 8 adb shell id -u | tr -d '\r') || continue
+              if [[ "$uid" == "$wanted" ]]; then return 0; fi
             done
+            echo "QA setup: adbd did not reach UID $wanted after $verb" >&2
+            return 1
+          }
+          change_adbd 0 root
+          adb push "$RUNNER_TEMP/qwen.litertlm" /data/local/tmp/luna-fixture.litertlm
+          adb shell 'set -e
+            p=/data/user/0/org.luna.autonoma
+            test -d "$p"
+            uid=$(stat -c %u "$p")
+            gid=$(stat -c %g "$p")
+            mkdir -p "$p/files"
+            chown "$uid:$gid" "$p/files"
+            chmod 700 "$p/files"
+            model="$p/files/qwen2-05b.litertlm"
+            test ! -e "$model"
+            cp /data/local/tmp/luna-fixture.litertlm "$model"
+            chown "$uid:$gid" "$model"
+            chmod 600 "$model"
+            label=$(ls -Zd "$p/files" | cut -d " " -f 1)
+            test -n "$label"
+            chcon "$label" "$model"
+            test "$(stat -c %s "$model")" = 497516544
+            rm /data/local/tmp/luna-fixture.litertlm'
+          change_adbd 2000 unroot
+          echo LUNA_FIXTURE_READY
+      - name: Compare Qwen3 with unchanged prompts and the exact previous APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          I=org.luna.rehearsal/org.luna.rehearsal.ProfileInferenceRehearsal
+          failed=0
+          for mode in seed name reason recall; do
+            adb shell am force-stop org.luna.autonoma
+            file="$RUNNER_TEMP/luna-update-$mode.txt"
+            timeout 230 adb shell am instrument -w -e mode "$mode" "$I" | tee "$file" || failed=1
+            grep -Fx "INSTRUMENTATION_RESULT: luna_profile_${mode}=PASS" "$file" || failed=1
+            if [[ "$mode" == seed && "$failed" == 1 ]]; then exit 1; fi
           done
           cat "$RUNNER_TEMP"/luna-update-{name,reason,recall}.txt >> "$GITHUB_STEP_SUMMARY"
           test "$failed" = 0
