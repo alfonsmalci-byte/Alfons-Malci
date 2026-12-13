@@ -45,9 +45,7 @@ reject --installed-signer-sha256 "$zero"
 reject --installed-version-code "$version_code"
 reject --reviewed-sha256 "$zero"
 reject --signed "$reviewed"
-if report=$(run "${base[@]}" --zip "$qa/accepted/Luna-App.zip")
-zip_sha=$(sha256sum "$qa/accepted/Luna-App.zip" | cut -d " " -f 1)
-grep -Fx "SHA-256 del ZIP: $zip_sha." <<< "$report"; then exit 1; fi
+if run "${base[@]}" --zip "$qa/accepted/Luna-App.zip"; then exit 1; fi
 cmp "$qa/accepted/Luna-App.zip" "$qa/repeated/Luna-App.zip"
 cp "$reviewed" "$qa/altered.apk"
 python3 - "$qa/altered.apk" <<'PY'

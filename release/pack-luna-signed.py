@@ -111,8 +111,7 @@ def pack(reviewed,expected_sha,signed,baseline_cert,baseline_code,out,tools):
         with zipfile.ZipFile(candidate) as z:
             if z.namelist()!=[name] or z.testzip() is not None or z.read(name)!=signed_data:
                 raise ValueError("El ZIP no contiene exactamente un APK firmado verificado.")
-        with candidate.open("rb") as stream:
-            zip_sha=hashlib.file_digest(stream,"sha256").hexdigest()
+        zip_sha=hashlib.sha256(candidate.read_bytes()).hexdigest()
         os.link(candidate,out)
     return code,version,hashlib.sha256(signed_data).hexdigest(),zip_sha
 
