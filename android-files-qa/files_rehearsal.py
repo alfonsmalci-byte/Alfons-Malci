@@ -84,13 +84,17 @@ def scope_picker(destination=None):
     if inside is None and destination and find((destination,), DOCS, timeout=3) is not None:
         click((destination,), DOCS)
         click(("Use this folder",), DOCS)
-        click(("Allow",), DOCS)
+        approval = find(("Allow",), DOCS, timeout=5)
+        if approval is not None:
+            tap(approval)
         return
     if inside is not None:
         if destination:
             click((destination,), DOCS)
         click(("Use this folder",), DOCS)
-        click(("Allow",), DOCS)
+        approval = find(("Allow",), DOCS, timeout=5)
+        if approval is not None:
+            tap(approval)
         return
     if not find(("LunaFilesQA",), DOCS, timeout=3):
         click(("Show roots", "Open navigation drawer"), DOCS)
@@ -109,7 +113,12 @@ def scope_picker(destination=None):
     if destination:
         click((destination,), DOCS)
     click(("Use this folder",), DOCS)
-    click(("Allow",), DOCS)
+    if destination:
+        approval = find(("Allow",), DOCS, timeout=5)
+        if approval is not None:
+            tap(approval)
+    else:
+        click(("Allow",), DOCS)
 
 
 def by_contains(fragment, *, timeout=10):
@@ -157,6 +166,8 @@ def assert_fixture_unchanged(*paths):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--scope-only", action="store_true")
+    parser.add_argument("--inspect-apk", type=pathlib.Path)
+    parser.add_argument("--inspect-signer")
     args = parser.parse_args()
     if (adb("shell", "getprop", "ro.kernel.qemu").strip() != "1"
             or adb("shell", "getprop", "ro.build.version.sdk").strip() != "35"):
@@ -165,6 +176,10 @@ def main():
     for scale in ("window_animation_scale", "transition_animation_scale", "animator_duration_scale"):
         adb("shell", "settings", "put", "global", scale, "0")
     folders_and_fixtures()
+    if args.inspect_apk:
+        if not re.fullmatch(r"[a-f0-9]{64}", args.inspect_signer or ""):
+            raise RuntimeError("Need independently verified synthetic APK signer to run inspection")
+        adb("push", str(args.inspect_apk), ROOT + "/one/QA-signed.apk")
     activity = app_activity()
     launch(activity)
     try:
@@ -207,6 +222,8 @@ def search_one_folder():
     tap(edit)
     input_ascii("payload")
     adb("shell", "input", "keyevent", "4")
+    visible_click("Buscar")
+    own_text("1 nombres encontrados", prefix=True)
     own_text("payload.txt")
     not_visible("common.txt", "private-qa-sentinel.txt")
 
@@ -227,6 +244,28 @@ def wait_digest(path, desired, timeout=15):
     raise RuntimeError("Expected file bytes were not observed: " + path.rsplit("/", 1)[-1])
 
 
+def restore_named(name, destination):
+    file = find((name,), OWNED, timeout=6)
+    if file is None:
+        scroll_main_once()
+        file = own_text(name)
+    def rect(n):
+        return list(map(int, re.findall(r"\d+", n.get("bounds", ""))))
+    name_rect = rect(file)
+    for _ in range(2):
+        buttons = [n for n in snapshot() if n.get("package")==APP and
+                   label(n)=="Restaurar copia" and n.get("enabled")!="false"]
+        positions = [(rect(n),n) for n in buttons if len(rect(n))==4]
+        below = [(b[1], n) for b,n in positions if b[1] >= name_rect[1]]
+        if below:
+            tap(min(below, key=lambda a:a[0])[1])
+            choose_dest(destination)
+            return
+        scroll_main_once()
+        name_rect = rect(own_text(name))
+    raise RuntimeError("No accessible restoration control for " + name)
+
+
 def cases(activity, args):
     app_click("Elegir carpeta")
     scope_picker()
@@ -239,18 +278,46 @@ def cases(activity, args):
     reset(activity)
     app_click("one")
     visible_click("Imágenes")
-    own_text("visual.png")
+    visible = find(("visual.png",), OWNED, timeout=6)
+    if visible is None:
+        scroll_main_once()
+        own_text("visual.png")
     not_visible("payload.txt")
     print("luna_files_browse_search_filter_and_persist_saf_after_force_stop=PASS", flush=True)
     if args.scope_only:
         return
 
+    reset(activity)
+    visible_click("Buscar duplicados")
+    own_text("1 grupos", prefix=True)
+    own_text("alpha.txt ·", prefix=True)
+    own_text("beta.txt ·", prefix=True)
+    if find(("common.txt ·",), OWNED, prefix=True, timeout=3) is not None:
+        raise RuntimeError("Equal names with different bytes were incorrectly labeled duplicates")
+    assert_fixture_unchanged(ROOT + "/one/alpha.txt", ROOT + "/two/beta.txt",
+                             ROOT + "/one/common.txt", ROOT + "/two/common.txt")
+    print("luna_files_duplicate_group_matches_hash_not_filename_without_mutating_sources=PASS", flush=True)
+
+    if args.inspect_apk:
+        reset(activity)
+        app_click("one")
+        visible_click("QA-signed.apk")
+        visible_click("Inspeccionar")
+        name_node = find(("Paquete: org.luna.files",), OWNED, timeout=7)
+        if name_node is None:
+            scroll_main_once()
+            own_text("Paquete: org.luna.files")
+        try:
+            by_contains(args.inspect_signer, timeout=5)
+        except RuntimeError:
+            scroll_main_once()
+            by_contains(args.inspect_signer)
+        print("luna_files_apk_inspection_matches_real_android_package_and_sdk_certificate=PASS", flush=True)
+
     open_file(activity, "payload.txt")
     visible_click("Copiar")
     choose_dest("copies")
-    confirm = find(("Copiar aquí",), OWNED, timeout=3)
-    if confirm is not None:
-        tap(confirm)
+    own_text("Copia verificada: payload.txt")
     wait_digest(ROOT + "/copies/payload.txt", expected(ROOT + "/one/payload.txt"))
     assert_fixture_unchanged(ROOT + "/one/payload.txt", OUTSIDE + "/private-qa-sentinel.txt")
     print("luna_files_copy_keeps_original_and_exact_bytes=PASS", flush=True)
@@ -258,43 +325,43 @@ def cases(activity, args):
     open_file(activity, "common.txt")
     visible_click("Copiar")
     choose_dest("two")
-    confirm = find(("Copiar aquí",), OWNED, timeout=3)
-    if confirm is not None:
-        tap(confirm)
-    time.sleep(2)
+    own_text("Ya existe un elemento con ese nombre. No se sobrescribió.")
     assert_fixture_unchanged(ROOT + "/one/common.txt", ROOT + "/two/common.txt")
     not_visible("Sobrescribir", "Reemplazar")
     print("luna_files_copy_collision_does_not_overwrite=PASS", flush=True)
 
-    reset(activity)
-    visible_click("Buscar duplicados")
-    own_text("alpha.txt")
-    own_text("beta.txt")
-    not_visible("common.txt")
-    print("luna_files_duplicate_group_matches_hash_not_filename=PASS", flush=True)
+    open_file(activity, "payload.txt")
+    visible_click("Guardar copia")
+    own_text("Copia interna comprobada.")
+    assert_fixture_unchanged(ROOT + "/one/payload.txt")
+    launch(activity, restart=True)
+    visible_click("Papelera y copias")
+    restore_named("payload.txt", "two")
+    own_text("Copia restaurada y verificada: payload.txt")
+    wait_digest(ROOT + "/two/payload.txt", expected(ROOT + "/one/payload.txt"))
+    assert_fixture_unchanged(ROOT + "/one/payload.txt", OUTSIDE + "/private-qa-sentinel.txt")
+    print("luna_files_backup_restores_identical_bytes_without_removing_original=PASS", flush=True)
 
     open_file(activity, "delete-probe.txt")
     visible_click("Enviar a papelera")
-    own_text("Quitar original")
+    own_text("¿Quitar original?")
     assert_fixture_unchanged(ROOT + "/one/delete-probe.txt")
-    visible_click("Cancelar")
+    visible_click("Conservar original")
+    own_text("Se conservó el original y la copia.")
     assert_fixture_unchanged(ROOT + "/one/delete-probe.txt")
     print("luna_files_trash_keeps_original_until_explicit_consent=PASS", flush=True)
 
     open_file(activity, "restore-probe.txt")
     visible_click("Enviar a papelera")
-    own_text("Quitar original")
+    own_text("¿Quitar original?")
     assert_fixture_unchanged(ROOT + "/one/restore-probe.txt")
     visible_click("Quitar original")
+    own_text("Original retirado.", prefix=True)
     wait_digest(ROOT + "/one/restore-probe.txt", None)
     launch(activity, restart=True)
     visible_click("Papelera y copias")
-    visible_click("restore-probe.txt")
-    visible_click("Restaurar copia")
-    choose_dest("copies")
-    confirm = find(("Restaurar aquí",), OWNED, timeout=3)
-    if confirm is not None:
-        tap(confirm)
+    restore_named("restore-probe.txt", "copies")
+    own_text("Copia restaurada y verificada: restore-probe.txt")
     wait_digest(ROOT + "/copies/restore-probe.txt", expected(ROOT + "/one/restore-probe.txt"))
     assert_fixture_unchanged(OUTSIDE + "/private-qa-sentinel.txt", ROOT + "/one/delete-probe.txt")
     print("luna_files_verified_trash_restores_identical_bytes_after_restart=PASS", flush=True)

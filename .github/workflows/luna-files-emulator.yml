@@ -68,6 +68,7 @@ jobs:
             --ks-pass env:LUNA_FILES_QA_PASS --v1-signing-enabled false --v4-signing-enabled false \
             --out "$COPY" "$APK"
           PIN=$("$BT/apksigner" verify --print-certs --min-sdk-version 35 --max-sdk-version 35 "$COPY" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
+          printf '%s\n' "$PIN" > "$RUNNER_TEMP/luna-files-emulator-signer.txt"
           PYTHONPATH=android-installer-qa python3 - "$COPY" "$APK" "$FILES_SHA" "$PIN" "$BT" <<'PY'
           import json, pathlib, sys, types
           import verify_installer_apk as verifier
@@ -140,7 +141,9 @@ jobs:
           adb shell svc wifi disable
           adb shell svc data disable
           adb install --no-incremental "$RUNNER_TEMP/Luna-Files-QA.apk"
-          python3 android-files-qa/files_rehearsal.py
+          python3 android-files-qa/files_rehearsal.py \
+            --inspect-apk "$RUNNER_TEMP/Luna-Files-QA.apk" \
+            --inspect-signer "$(cat "$RUNNER_TEMP/luna-files-emulator-signer.txt")"
       - name: Stop isolated emulator
         if: always()
         shell: bash
