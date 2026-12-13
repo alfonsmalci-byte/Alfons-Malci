@@ -1,6 +1,8 @@
 package org.luna.installer
 
 import android.content.Context
+import android.content.pm.PackageManager
+import android.net.Uri
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -108,6 +110,51 @@ internal object TrustedCatalog {
             }
             ReleaseFiles.verify(ctx, file, release, trust)
             return ReleaseFiles.Staged(file, release, trust, "Catálogo oficial")
+        } catch (e: Exception) {
+            file.delete()
+            throw e
+        }
+    }
+
+
+    /** Explicit offline fallback; its sole authorizer is the already-known APK signer. */
+    @Suppress("DEPRECATION")
+    fun importInstallerApk(ctx: Context, uri: Uri): ReleaseFiles.Staged {
+        if (uri.scheme != "content") reject("Selecciona el APK en Archivos de Android.")
+        val current = ReleaseFiles.installed(ctx, INSTALLER_PACKAGE)
+            ?: reject("No se pudo comprobar el instalador existente.")
+        if (ReleaseFiles.cert(current) != INSTALLER_CERT)
+            reject("El certificado del instalador existente no coincide.")
+        val file = File.createTempFile("luna-stage-", ".apk", ctx.cacheDir)
+        try {
+            val input = ctx.contentResolver.openInputStream(uri) ?: reject("No se pudo leer el archivo seleccionado.")
+            val digest = MessageDigest.getInstance("SHA-256")
+            var copied = 0L
+            input.use { stream ->
+                file.outputStream().use { out ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        val count = stream.read(buffer)
+                        if (count < 0) break
+                        if (count == 0) continue
+                        copied += count
+                        if (copied > MAX_APK) reject("El APK supera el límite de tamaño permitido.")
+                        digest.update(buffer, 0, count)
+                        out.write(buffer, 0, count)
+                    }
+                }
+            }
+            val info = ctx.packageManager.getPackageArchiveInfo(
+                file.absolutePath, PackageManager.GET_SIGNING_CERTIFICATES
+            ) ?: reject("Android no reconoce el APK o su firma.")
+            val version = info.versionName.orEmpty()
+            if (!VERSION.matches(version) || info.longVersionCode !in 1..Int.MAX_VALUE.toLong())
+                reject("El APK no tiene una versión válida.")
+            val release = Release(INSTALLER_PACKAGE, info.longVersionCode, version,
+                digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) }, copied, Long.MAX_VALUE)
+            val trust = Trust(INSTALLER_PACKAGE, BuildConfig.MANIFEST_SPKI, INSTALLER_CERT)
+            ReleaseFiles.verify(ctx, file, release, trust)
+            return ReleaseFiles.Staged(file, release, trust, "APK local de Installer · sin manifiesto")
         } catch (e: Exception) {
             file.delete()
             throw e
