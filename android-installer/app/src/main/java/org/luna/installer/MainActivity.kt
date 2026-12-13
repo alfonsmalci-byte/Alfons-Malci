@@ -413,7 +413,7 @@ class MainActivity : ComponentActivity() {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(offer.entry.title, style = MaterialTheme.typography.titleLarge)
                 Text("Versión " + offer.entry.release.version + " · " +
-                    android.text.format.Formatter.formatFileSize(this, offer.entry.release.size))
+                    android.text.format.Formatter.formatFileSize(this@MainActivity, offer.entry.release.size))
                 if (offer.available) Button(onClick = { select(offer.entry) }, enabled = allowed) {
                     Text("Descargar e instalar")
                 } else Text(offer.blocked ?: "Ya tienes esa versión o una posterior.")
