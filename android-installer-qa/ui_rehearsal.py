@@ -101,9 +101,7 @@ def launch(activity, *, restart=False):
 
 def open_zip(name, activity):
     launch(activity)
-    home = find(("Inicio",), {APP}, timeout=5)
-    if home is not None:
-        tap(home)
+    click(("Instalaciones",), {APP})
     click(("Abrir paquete verificado",), {APP})
     candidate = find((name,), DOCS, timeout=4)
     if candidate is None:
@@ -174,7 +172,8 @@ def main():
         raise RuntimeError("Only runs on the isolated API 35 emulator")
     if version() is not None:
         raise RuntimeError("Disposable fixture unexpectedly preinstalled")
-    resolve = adb("shell", "cmd", "package", "resolve-activity", "--brief", APP)
+    resolve = adb("shell", "cmd", "package", "resolve-activity", "--brief", "-a",
+                  "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER", "-p", APP)
     activity = resolve.strip().splitlines()[-1]
     if not activity.startswith(APP + "/"):
         raise RuntimeError("Unrecognized APK or non-launchable activity")
@@ -214,7 +213,7 @@ def main():
         raise RuntimeError("Expected first-install confirmation and no installed target")
     click(("Cancel",), SYSTEM_INSTALL)
     expect_version(None)
-    history(activity, "Cancelado")
+    history(activity, "Cancelado · 1.0")
 
     open_zip(CASES[0], activity)
     prompt = platform_confirmation()
@@ -228,7 +227,7 @@ def main():
     done = find(("Done",), SYSTEM_INSTALL, timeout=4)
     if done is not None:
         tap(done)
-    history(activity, "Instalado")
+    history(activity, "Instalado · 1.0")
     print("luna_install_via_packageinstaller_user_consent=PASS", flush=True)
 
     open_zip(CASES[1], activity)
@@ -243,15 +242,14 @@ def main():
     done = find(("Done",), SYSTEM_INSTALL, timeout=4)
     if done is not None:
         tap(done)
-    history(activity, "Actualizado", "Instalado")
-    print("luna_update_via_packageinstaller_user_consent=PASS", flush=True)
-
     notices = adb("shell", "dumpsys", "notification", "--noredact")
     if not re.search(r"NotificationRecord[^\n]*pkg=org\.luna\.installer(?: |\))", notices):
         raise RuntimeError("No active Android notification attributed to the installer")
     if "Instalación finalizada" not in notices:
         raise RuntimeError("Expected completion notification text not visible in OS diagnostics")
     print("luna_completion_notification=PASS", flush=True)
+    history(activity, "Actualizado · 1.0.1", "Instalado · 1.0")
+    print("luna_update_via_packageinstaller_user_consent=PASS", flush=True)
 
     for name in (CASES[1], CASES[0]):
         reject(name, activity, reason=("Ya está instalada esa versión o una posterior",))
