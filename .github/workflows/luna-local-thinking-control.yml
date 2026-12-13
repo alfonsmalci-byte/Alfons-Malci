@@ -1,0 +1,99 @@
+name: 'Luna Autónoma · control de pensamiento local · QA'
+on:
+  push:
+    branches: [luna-ensayo-recuperacion]
+    paths: ['.github/workflows/luna-local-thinking-control.yml']
+permissions:
+  contents: read
+jobs:
+  cpu:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Fetch and verify public fixtures
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          python3 -m venv luna-venv
+          printf '%s\n' 'litert-lm-api==0.20.1 --hash=sha256:223592766f7ad3495bcdafa3a02fe339b0af6541d2d1bf9ff22dbded63eeea60' > luna-requirements.txt
+          PIP_CONFIG_FILE=/dev/null luna-venv/bin/python -m pip --isolated install \
+            --disable-pip-version-check --only-binary=:all: --no-deps --require-hashes \
+            --index-url https://pypi.org/simple -r luna-requirements.txt
+          H='https://huggingface.co/litert-community/Qwen3.5-0.8B'
+          REV=544ffe2ccf654a5e28f60d21f33db5c81899e961
+          MODEL=Qwen3.5-0.8B_mixed48_h1024.litertlm
+          curl -q --proto '=https' --proto-redir '=https' -fsSL --max-time 180 --max-filesize 486539264 "$H/resolve/$REV/$MODEL" -o luna-probe.litertlm
+          test "$(stat -c %s luna-probe.litertlm)" = 486539264
+          printf '%s  %s\n' 61c65dbcaa86461184df1b60a82941c5d3e65fb535411d1b2192ccf222e98b35 luna-probe.litertlm | sha256sum -c -
+      - name: Compare controlled thinking modes and test one fresh work request without egress
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          cat > luna-think.py <<'PY'
+          import json, re, sys, time
+          from litert_lm import Backend, Engine, ThinkingConfig
+
+          smoke = ("Un pedido incluye una cinta verde y dos cintas rojas. Las cintas rojas se entregaron. "
+                   "¿De qué color es la cinta que falta entregar? Responde con una sola palabra.")
+          work = ("Pedido de prueba: hay 6 rollos de cuerda y 5 cajas de cartón. "
+                  "Ya llegaron todos los rollos y 2 cajas. "
+                  "Identifica qué falta y devuelve únicamente JSON con las claves "
+                  "material, cantidad y unidad, sin añadir precio.")
+          start = time.monotonic()
+          def mark(name, value):
+              print(f"{name}={value}", flush=True)
+
+          def run(engine, label, enabled, prompt):
+              begin = time.monotonic()
+              with engine.create_conversation(
+                  automatic_tool_calling=False,
+                  thinking_config=ThinkingConfig(enable_thinking=enabled, thinking_token_budget=-1 if enabled else 0),
+              ) as conv:
+                  mark(label + "_started", True)
+                  chunks = []
+                  first = None
+                  for message in conv.send_message_async(prompt, max_output_tokens=96):
+                      for part in message.get("content", []):
+                          if part.get("type") == "text":
+                              segment = part.get("text", "")
+                              if segment.strip() and first is None:
+                                  first = time.monotonic() - begin
+                              chunks.append(segment)
+              mark(label + "_first_visible_s", "none" if first is None else round(first, 2))
+              mark(label + "_total_s", round(time.monotonic() - begin, 2))
+              return "".join(chunks).strip()
+
+          with Engine(sys.argv[1], backend=Backend.CPU(), max_num_tokens=1536, cache_dir=":nocache") as engine:
+              mark("luna_sdk_init_s", round(time.monotonic() - start, 2))
+              on = run(engine, "thinking_on", True, smoke)
+              off = run(engine, "thinking_off", False, smoke)
+              expected = lambda response: re.fullmatch(r"verde[.!]?", response, re.I) is not None
+              mark("thinking_on_correct", expected(on))
+              mark("thinking_off_correct", expected(off))
+              answer = run(engine, "work_thinking_off", False, work)
+              try:
+                  extracted = json.loads(answer)
+              except (ValueError, TypeError):
+                  extracted = None
+              ok = False
+              if isinstance(extracted, dict) and set(extracted) == {"material", "cantidad", "unidad"}:
+                  material = str(extracted["material"]).strip().casefold()
+                  unit = str(extracted["unidad"]).strip().casefold()
+                  ok = (material in {"cartón", "carton", "cajas de cartón", "cajas de carton", "caja de cartón"}
+                        and type(extracted["cantidad"]) is int and extracted["cantidad"] == 3 and unit in {"caja", "cajas"})
+              mark("work_exact", ok)
+              if not (expected(off) and ok):
+                  sys.exit("Local Linux SDK semantic gate failed")
+          PY
+          sudo ip netns add luna-thinking-qa
+          trap 'sudo ip netns delete luna-thinking-qa' EXIT
+          sudo ip -n luna-thinking-qa link set lo up
+          test "$(sudo ip -n luna-thinking-qa -o link show | wc -l)" = 1
+          if sudo ip -n luna-thinking-qa route get 192.0.2.1; then exit 1; fi
+          if sudo ip -n luna-thinking-qa -6 route get 2001:db8::1; then exit 1; fi
+          echo 'luna_linux_no_egress=PASS'
+          timeout 300 sudo nsenter --net=/run/netns/luna-thinking-qa --setgid "$(id -g)" --setuid "$(id -u)" -- \
+            /usr/bin/env OPENBLAS_NUM_THREADS=2 OMP_NUM_THREADS=2 "$RUNNER_TEMP/luna-venv/bin/python" \
+            "$RUNNER_TEMP/luna-think.py" "$RUNNER_TEMP/luna-probe.litertlm"
