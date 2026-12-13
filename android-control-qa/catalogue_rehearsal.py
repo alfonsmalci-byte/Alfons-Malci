@@ -95,6 +95,7 @@ def main():
     parser.add_argument("--installer-fingerprint", required=True)
     parser.add_argument("--control-fingerprint", required=True)
     parser.add_argument("--sdk", type=pathlib.Path, required=True)
+    parser.add_argument("--wrong-client-apk", type=pathlib.Path, required=True)
     a = parser.parse_args()
     if (adb("shell", "getprop", "ro.kernel.qemu").strip() != "1"
             or adb("shell", "getprop", "ro.build.version.sdk").strip() != "35"):
@@ -186,7 +187,7 @@ def main():
     adb("shell", "am", "start", "-W", "-n", control_activity)
     click(("Leer historial de Installer",), {CONTROL})
     click(("Actividad",), {CONTROL})
-    need(("Installer",), {CONTROL}, prefix=True, timeout=22)
+    click(("Installer",), {CONTROL})
     need(("Instalación completada",), {CONTROL}, prefix=True, timeout=22)
     need(("LUNA Control · Android confirmó el paquete instalado.",), {CONTROL}, prefix=True, timeout=22)
     adb("shell", "am", "force-stop", CONTROL)
@@ -195,6 +196,21 @@ def main():
     need(("Instalación completada",), {CONTROL}, prefix=True, timeout=22)
     need(("LUNA Control · Android confirmó el paquete instalado.",), {CONTROL}, prefix=True, timeout=22)
     print("luna_control_reads_authentic_installer_outcome_and_keeps_after_restart=PASS", flush=True)
+
+    # Replace only the synthetic Control client after the positive proof; never touch Installer.
+    adb("uninstall", CONTROL)
+    adb("install", "--no-incremental", str(a.wrong_client_apk))
+    if control_version() != 1 or control_signer(a.sdk) == a.control_fingerprint:
+        raise RuntimeError("The negative client must have the same package and a different actual signer")
+    adb("shell", "am", "start", "-W", "-n", control_activity)
+    click(("Leer historial de Installer",), {CONTROL})
+    need(("Installer no autorizó el certificado de Control.",), {CONTROL}, prefix=True, timeout=30)
+    click(("Actividad",), {CONTROL})
+    if find(("Instalación completada",), {CONTROL}, prefix=True, timeout=4):
+        raise RuntimeError("Same package, different certificate obtained protected history")
+    if installed_version() != 4 or signing_cert(a.sdk) != a.installer_fingerprint:
+        raise RuntimeError("Installer identity unexpectedly changed during negative client test")
+    print("luna_control_provider_rejects_same_package_with_wrong_signer=PASS", flush=True)
 
 
 if __name__ == "__main__":
