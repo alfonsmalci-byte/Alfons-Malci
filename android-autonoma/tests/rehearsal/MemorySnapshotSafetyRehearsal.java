@@ -212,11 +212,35 @@ public final class MemorySnapshotSafetyRehearsal extends Instrumentation {
             } finally { runOnMainSync(app::finish); }
         } else if(mode.startsWith("facts")) {
             check(!new File(ctx.getFilesDir(),"qwen2-05b.litertlm").exists(),"no model may be staged");
+            if("factsWrite".equals(mode)){
+                Class<?> type=target.loadClass("org.luna.autonoma.LocalStore");
+                SQLiteOpenHelper live=(SQLiteOpenHelper)type.getConstructor(Context.class).newInstance(ctx);
+                try{type.getMethod("add",String.class,String.class).invoke(live,
+                    "La referencia de ensayo era JUNCO41.","He anotado la referencia anterior JUNCO41.");}
+                finally{live.close();}
+            }
             byte[] pristine=Files.readAllBytes(source.toPath());
             File record=new File(ctx.getNoBackupFilesDir(),"luna-confirmed-facts.v1");
             String label="Referencia de ensayo", first="JUNCO41", corrected="FARO82";
             Activity app=launch(ctx);
             try {
+                if("factsQuestion".equals(mode)||"factsQuestionForgotten".equals(mode)){
+                    waitForText("He anotado la referencia anterior JUNCO41.",false);
+                    setField("Escribe a Luna","¿Qué tienes guardado como «Referencia de ensayo»?");
+                    click("Enviar");
+                    waitForText("Dato privado confirmado",false);
+                    waitForText("factsQuestion".equals(mode)?label+": "+corrected:
+                        "No hay un dato guardado con esa etiqueta.",false);
+                    check(find(label+": "+first,false)==null,"older chat overrode the private record");
+                    clickDialogButton("button1","Cerrar");
+                    waitForText("Consulta privada local · no guardada en el chat",false);
+                    setField("Escribe a Luna","¿Qué dato guardaste como «Referencia inexistente»?");
+                    click("Enviar");
+                    waitForText("No hay un dato guardado con esa etiqueta.",false);
+                    clickDialogButton("button1","Cerrar");
+                    check(Arrays.equals(pristine,Files.readAllBytes(source.toPath())),"question or answer leaked to chat storage");
+                    return;
+                }
                 click("Opciones");
                 click("Datos privados confirmados");
                 setField("Etiqueta del dato",label);
