@@ -9,6 +9,8 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.TextView;
+import java.lang.reflect.Field;
 import java.io.File;
 import java.util.List;
 import java.util.Locale;
@@ -29,7 +31,11 @@ public final class ProfileInferenceRehearsal extends Instrumentation {
         long started=android.os.SystemClock.elapsedRealtime();
         try {
             Context ctx=getTargetContext();
-            require(new File(ctx.getFilesDir(),"qwen2-05b.litertlm").length()==977184032L,"Expected pinned model");
+            long length=new File(ctx.getFilesDir(),"qwen2-05b.litertlm").length();
+            require(length==497516544L,"Unexpected fixture size: "+length);
+            Class<?> engine=ctx.getClassLoader().loadClass("org.luna.autonoma.LocalEngine");
+            long max=engine.getField("MAX_MODEL_BYTES").getLong(null);
+            require(length<=max,"Fixture exceeds APK model cap ("+length+" bytes > "+max+" bytes)");
             app=startActivitySync(new Intent().setClassName(ctx.getPackageName(),"org.luna.autonoma.MainActivity")
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             if ("seed".equals(mode)) {
@@ -90,6 +96,11 @@ public final class ProfileInferenceRehearsal extends Instrumentation {
     }
 
     private String submit(Activity app,Context ctx,String prompt,int seconds) throws Exception {
+        Field statusField=app.getClass().getDeclaredField("status");
+        statusField.setAccessible(true);
+        TextView status=(TextView)statusField.get(app);
+        String[] snapshot=new String[1];
+        boolean[] ready=new boolean[1];
         send(app,prompt);
         long deadline=android.os.SystemClock.elapsedRealtime()+seconds*1000L;
         while(android.os.SystemClock.elapsedRealtime()<deadline){
@@ -99,9 +110,22 @@ public final class ProfileInferenceRehearsal extends Instrumentation {
                     return (String) turn.getClass().getField("reply").get(turn);
                 }
             }
+            runOnMainSync(() -> {
+                snapshot[0]=status.getText().toString();
+                View button=control(app.getWindow().getDecorView(),true);
+                ready[0]=button!=null&&button.isEnabled();
+            });
+            if (ready[0]) {
+                // A write can finish between the earlier DB scan and this UI snapshot.
+                for (Object turn:recent(ctx,8)) {
+                    if (Objects.equals(prompt,turn.getClass().getField("prompt").get(turn)))
+                        return (String) turn.getClass().getField("reply").get(turn);
+                }
+                throw new AssertionError("Send completed without storing a reply; status: "+snapshot[0]);
+            }
             Thread.sleep(500);
         }
-        throw new AssertionError("No stored reply in "+seconds+" seconds for the synthetic request: "+prompt);
+        throw new AssertionError("No stored reply in "+seconds+" seconds; last status: "+snapshot[0]);
     }
 
     private List<?> recent(Context ctx,int n) throws Exception {
