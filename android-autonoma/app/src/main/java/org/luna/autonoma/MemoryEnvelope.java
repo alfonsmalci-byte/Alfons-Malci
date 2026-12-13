@@ -9,9 +9,9 @@ import javax.crypto.Cipher;
 import javax.crypto.SecretKey;
 import javax.crypto.spec.GCMParameterSpec;
 
-/** Candidate authenticated envelope for one memory field. Not connected to SQLite yet. */
+/** Authenticated envelope with separate purposes for fields and the snapshot manifest. */
 final class MemoryEnvelope {
-    enum Field { PROMPT, REPLY }
+    enum Field { PROMPT, REPLY, SNAPSHOT_MANIFEST }
     static final int MAX_BYTES = 24 * 1024;
     private static final byte VERSION = 1;
     private static final int IV_BYTES = 12;
@@ -62,6 +62,7 @@ final class MemoryEnvelope {
         byte purpose = switch (field) {
             case PROMPT -> 0x01;
             case REPLY -> 0x02;
+            case SNAPSHOT_MANIFEST -> 0x03;
         };
         return ByteBuffer.allocate(PURPOSE.length + 34).put(PURPOSE).put(VERSION)
             .putLong(store.getMostSignificantBits()).putLong(store.getLeastSignificantBits())

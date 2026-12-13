@@ -7,7 +7,6 @@ import android.database.sqlite.SQLiteDatabase;
 import java.io.File;
 import java.io.IOException;
 import java.security.GeneralSecurityException;
-import java.util.Arrays;
 import java.util.UUID;
 import javax.crypto.SecretKey;
 
@@ -34,7 +33,7 @@ final class MemorySnapshotPreview {
             SecretKey key = MemoryDeviceKey.openExisting(id);
             try (SQLiteDatabase existing = SQLitePreservation.openReadOnly(copy)) {
                 if (hasSnapshot(existing)) {
-                    long count = verifyFields(existing, id, key);
+                    long count = MemorySnapshotIntegrity.verify(existing, id, key);
                     if (!committed) commitMarker(state);
                     return count;
                 }
@@ -94,28 +93,4 @@ final class MemorySnapshotPreview {
         }
     }
 
-    /** Verify authenticated fields when revisiting an existing snapshot; never refresh or overwrite it. */
-    private static long verifyFields(SQLiteDatabase db, UUID store, SecretKey key)
-            throws GeneralSecurityException, IOException {
-        long count = 0;
-        try (Cursor r = db.rawQuery("SELECT uid,prompt,reply FROM " + MemoryShadowCopy.TABLE + " ORDER BY id", null)) {
-            while (r.moveToNext()) {
-                String raw = r.getString(0);
-                UUID uid = UUID.fromString(raw);
-                if (!uid.toString().equals(raw) || r.getType(1) != Cursor.FIELD_TYPE_BLOB
-                        || r.getType(2) != Cursor.FIELD_TYPE_BLOB)
-                    throw new IOException("Formato de copia no válido");
-                byte[] p = null, reply = null;
-                try {
-                    p = MemoryEnvelope.open(key, store, uid, MemoryEnvelope.Field.PROMPT, r.getBlob(1));
-                    reply = MemoryEnvelope.open(key, store, uid, MemoryEnvelope.Field.REPLY, r.getBlob(2));
-                } finally {
-                    if (p != null) Arrays.fill(p, (byte) 0);
-                    if (reply != null) Arrays.fill(reply, (byte) 0);
-                }
-                count++;
-            }
-        }
-        return count;
-    }
 }

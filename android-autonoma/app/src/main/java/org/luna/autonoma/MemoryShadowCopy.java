@@ -74,6 +74,8 @@ final class MemoryShadowCopy {
                 }
             }
             requireNotCancelled(cancelled);
+            MemorySnapshotIntegrity.seal(destination, store, key, count, cancelled);
+            requireNotCancelled(cancelled);
             destination.setTransactionSuccessful();
             return count;
         } finally {
