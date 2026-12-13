@@ -159,10 +159,13 @@ def main():
     if done is not None:
         tap(done)
     from installer_upgrade import notification_granted
-    expect(lambda: "Instalación finalizada" in adb("shell", "dumpsys", "notification", "--noredact")
-           and bool(re.search(r"NotificationRecord[^\n]*pkg=org\.luna\.installer(?: |\))",
-                              adb("shell", "dumpsys", "notification", "--noredact")) and notification_granted(),
-           "Android notification manager lacks real Installer completion notice", 30)
+    def completion_notice():
+        report = adb("shell", "dumpsys", "notification", "--noredact")
+        return ("Instalación finalizada" in report and
+                bool(re.search(r"NotificationRecord[^\n]*pkg=org\.luna\.installer(?: |\))", report))
+                and notification_granted())
+
+    expect(completion_notice, "Android notification manager lacks real Installer completion notice", 30)
     print("luna_control_catalog_android_completion_notification=PASS", flush=True)
 
     launch(app, restart=True)
