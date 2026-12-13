@@ -280,6 +280,11 @@ public final class MainActivity extends Activity {
         result.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         result.setTextIsSelectable(true);
         form.addView(result);
+        input.addTextChangedListener(new android.text.TextWatcher(){
+            @Override public void beforeTextChanged(CharSequence value,int start,int count,int after){}
+            @Override public void onTextChanged(CharSequence value,int start,int before,int count){result.setText("");}
+            @Override public void afterTextChanged(android.text.Editable value){}
+        });
         var pane=new ScrollView(this);
         pane.addView(form);
         var dialog=new AlertDialog.Builder(this).setTitle("Consultar dato privado").setView(pane)
@@ -292,13 +297,11 @@ public final class MainActivity extends Activity {
                 String label;
                 try{label=ConfirmedFacts.privateLabel(input.getText().toString());}
                 catch(IllegalArgumentException invalid){
-                    result.setText("");
-                    input.setError(invalid.getMessage());
+                    result.setText(invalid.getMessage());
                     return;
                 }
-                if(busy)return;
                 lookup.setEnabled(false); input.setEnabled(false); result.setText("");
-                runTask(()->{
+                WORK.execute(()->{
                     String message;
                     try{
                         String found=ConfirmedFactStore.find(getApplicationContext(),label);
