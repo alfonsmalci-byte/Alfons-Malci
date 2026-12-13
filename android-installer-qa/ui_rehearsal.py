@@ -10,7 +10,8 @@ import xml.etree.ElementTree as ET
 
 APP = "org.luna.installer"
 TARGET = APP + ".fixture"
-UI = "/sdcard/luna-installer-qa.xml"
+UI = "/data/local/tmp/luna-installer-qa.xml"
+SHARED = "/sdcard/Download/LunaControlQA"
 DOCS = {"com.google.android.documentsui", "com.android.documentsui"}
 SYSTEM_INSTALL = {"com.android.packageinstaller", "com.google.android.packageinstaller",
                   "com.android.permissioncontroller", "com.google.android.permissioncontroller",
@@ -105,8 +106,19 @@ def open_zip(name, activity):
     click(("Abrir paquete verificado",), {APP})
     candidate = find((name,), DOCS, timeout=4)
     if candidate is None:
-        click(("Show roots", "Open navigation drawer"), DOCS)
-        click(("Downloads",), DOCS)
+        if not find(("LunaControlQA",), DOCS, timeout=3):
+            click(("Show roots", "Open navigation drawer"), DOCS)
+            product = adb("shell", "getprop", "ro.product.model").strip()
+            root = find((product, "Internal storage", "This device"), DOCS, timeout=5)
+            if root is None:
+                adb("shell", "input", "keyevent", "4")
+                click(("More options",), DOCS)
+                click(("Show internal storage",), DOCS)
+                click(("Show roots", "Open navigation drawer"), DOCS)
+                root = need((product, "Internal storage", "This device"), DOCS)
+            tap(root)
+            click(("Download", "Downloads"), DOCS)
+        click(("LunaControlQA",), DOCS)
         candidate = need((name,), DOCS)
     tap(candidate)
 
@@ -134,10 +146,13 @@ def platform_confirmation():
 
 
 def history(activity, *outcomes):
-    launch(activity, restart=True)
-    click(("Historial",), {APP}, timeout=20)
-    for result in outcomes:
-        need((result,), {APP})
+    for restart in (False, True):
+        # Wait for the OS callback once before killing the app. A force-stop may
+        # discard pending result broadcasts on Android, which is not an ordinary relaunch.
+        launch(activity, restart=restart)
+        click(("Historial",), {APP}, timeout=20)
+        for result in outcomes:
+            need((result,), {APP})
     visible = [label(n).strip().casefold() for n in snapshot() if n.get("package") == APP]
     if any(visible.count(result.casefold()) != 1 for result in outcomes):
         raise RuntimeError("Expected exactly one visible persisted row for each outcome: " + repr(outcomes))
@@ -180,8 +195,9 @@ def main():
     adb("shell", "input", "keyevent", "82")
     for scale in ("window_animation_scale", "transition_animation_scale", "animator_duration_scale"):
         adb("shell", "settings", "put", "global", scale, "0")
+    adb("shell", "mkdir", "-p", SHARED)
     if args.smoke_release:
-        adb("push", str(args.fixtures / CASES[0]), "/sdcard/Download/" + CASES[0])
+        adb("push", str(args.fixtures / CASES[0]), f"{SHARED}/{CASES[0]}")
         launch(activity)
         for tab in ("Instalaciones", "Actualizaciones", "Notificaciones", "Historial", "Configuración", "Inicio"):
             click((tab,), {APP})
@@ -195,7 +211,7 @@ def main():
     adb("shell", "cmd", "appops", "set", APP, "REQUEST_INSTALL_PACKAGES", "allow")
     adb("shell", "pm", "grant", APP, "android.permission.POST_NOTIFICATIONS")
     for name in CASES:
-        adb("push", str(args.fixtures / name), "/sdcard/Download/" + name)
+        adb("push", str(args.fixtures / name), f"{SHARED}/{name}")
 
     expected_failures = {
         CASES[2]: ("Firma del manifiesto no válida.",),
@@ -242,11 +258,15 @@ def main():
     done = find(("Done",), SYSTEM_INSTALL, timeout=4)
     if done is not None:
         tap(done)
-    notices = adb("shell", "dumpsys", "notification", "--noredact")
-    if not re.search(r"NotificationRecord[^\n]*pkg=org\.luna\.installer(?: |\))", notices):
-        raise RuntimeError("No active Android notification attributed to the installer")
-    if "Instalación finalizada" not in notices:
-        raise RuntimeError("Expected completion notification text not visible in OS diagnostics")
+    end = time.monotonic() + 20
+    while time.monotonic() < end:
+        notices = adb("shell", "dumpsys", "notification", "--noredact")
+        if (re.search(r"NotificationRecord[^\n]*pkg=org\.luna\.installer(?: |\))", notices)
+                and "Instalación finalizada" in notices):
+            break
+        time.sleep(0.5)
+    else:
+        raise RuntimeError("Expected active completion notification attributed to LUNA Installer")
     print("luna_completion_notification=PASS", flush=True)
     history(activity, "Actualizado · 1.0.1", "Instalado · 1.0")
     print("luna_update_via_packageinstaller_user_consent=PASS", flush=True)
