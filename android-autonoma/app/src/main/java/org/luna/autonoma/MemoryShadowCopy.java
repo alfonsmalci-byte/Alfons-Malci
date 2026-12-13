@@ -40,7 +40,7 @@ final class MemoryShadowCopy {
         try {
             // Refuse to stage over any existing user table; do not make room by deleting one.
             try (Cursor tables = destination.rawQuery("SELECT name FROM sqlite_master WHERE "
-                    + "type IN ('table','view','trigger','index') AND name NOT LIKE 'sqlite_%' "
+                    + "type IN ('table','view','trigger','index') AND name NOT GLOB 'sqlite_*' "
                     + "AND name <> 'android_metadata'", null)) {
                 if (tables.moveToFirst()) throw new IOException("El destino no está vacío");
             }
