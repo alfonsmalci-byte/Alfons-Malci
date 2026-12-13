@@ -2,6 +2,7 @@ package org.luna.installer
 
 import android.Manifest
 import android.content.Intent
+import android.database.sqlite.SQLiteException
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -51,7 +52,10 @@ import java.text.DateFormat
 import java.util.Date
 
 class MainActivity : ComponentActivity() {
-    internal companion object { var visible: WeakReference<MainActivity>? = null }
+    internal companion object {
+        var visible: WeakReference<MainActivity>? = null
+        private const val STORAGE_ERROR = "Historial local no disponible. El archivo no se borró. No se iniciará otra instalación."
+    }
     private var busy by mutableStateOf(false)
     private var message by mutableStateOf("")
     private var stage by mutableStateOf<ReleaseFiles.Staged?>(null)
@@ -89,7 +93,7 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         visible = WeakReference(this)
         setup()
-        InstallFlow.reconcile(this)
+        try { InstallFlow.reconcile(this) } catch (_: SQLiteException) { message = STORAGE_ERROR }
     }
     override fun onPause() {
         if (visible?.get() === this) visible = null
@@ -110,8 +114,11 @@ class MainActivity : ComponentActivity() {
         triedSession = entry.session
         return true
     }
-    private fun short(e: Exception): String = (e as? ReleaseRejected)?.message
-        ?: "No se pudo leer o comprobar el archivo. Vuelve a seleccionarlo."
+    private fun short(e: Exception): String = when (e) {
+        is ReleaseRejected -> e.message.orEmpty()
+        is SQLiteException -> STORAGE_ERROR
+        else -> "No se pudo leer o comprobar el archivo. Vuelve a seleccionarlo."
+    }
     private fun stage(source: String, load: () -> ReleaseFiles.Staged) {
         if (busy) return
         stage?.delete()
@@ -125,8 +132,9 @@ class MainActivity : ComponentActivity() {
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
                 val why = short(e)
-                History(this@MainActivity).add(source = source, status = "Paquete rechazado", details = why)
-                message = "Paquete rechazado: " + why
+                val saved = runCatching { History(this@MainActivity).add(source = source,
+                    status = "Paquete rechazado", details = why) }.isSuccess
+                message = if (saved) "Paquete rechazado: " + why else STORAGE_ERROR
             } finally { busy = false }
         }
     }
@@ -177,7 +185,8 @@ class MainActivity : ComponentActivity() {
     @Composable private fun Screen() {
         var section by rememberSaveable { mutableStateOf("Inicio") }
         val tick by History.changed.collectAsState()
-        val h = remember(tick) { History(this).all() }
+        val loaded = remember(tick) { runCatching { History(this).all() } }
+        val h = loaded.getOrDefault(emptyList())
         val active = h.firstOrNull { it.status == "Confirmación pendiente" }
         Scaffold { pad ->
             Column(Modifier.fillMaxSize().padding(pad).padding(horizontal = 16.dp),
@@ -197,9 +206,9 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
-                if (message.isNotBlank()) {
+                if (loaded.isFailure || message.isNotBlank()) {
                     Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = MaterialTheme.shapes.medium) {
-                        Text(message, Modifier.fillMaxWidth().padding(10.dp), style = MaterialTheme.typography.bodyMedium)
+                        Text(if (loaded.isFailure) STORAGE_ERROR else message, Modifier.fillMaxWidth().padding(10.dp), style = MaterialTheme.typography.bodyMedium)
                     }
                 }
                 if (active != null) {
@@ -211,7 +220,7 @@ class MainActivity : ComponentActivity() {
                     LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         item {
                             Text("Historial de instalaciones y consultas", style = MaterialTheme.typography.titleLarge)
-                            if (h.isEmpty()) Text("Todavía no hay resultados guardados.")
+                            if (loaded.isSuccess && h.isEmpty()) Text("Todavía no hay resultados guardados.")
                         }
                         items(h, key = { it.id }) { row -> EntryCard(row) }
                     }
@@ -232,10 +241,10 @@ class MainActivity : ComponentActivity() {
                             }
                             "Instalaciones" -> {
                                 Panel("Instalaciones", "Selecciona un ZIP oficial autenticado o un APK local firmado con el certificado conocido de Luna.")
-                                Button(onClick = { openBundle.launch(arrayOf("*/*")) }, enabled = !busy) {
+                                Button(onClick = { openBundle.launch(arrayOf("*/*")) }, enabled = !busy && loaded.isSuccess) {
                                     Text("Abrir paquete verificado")
                                 }
-                                OutlinedButton(onClick = { openApk.launch(arrayOf("*/*")) }, enabled = !busy) {
+                                OutlinedButton(onClick = { openApk.launch(arrayOf("*/*")) }, enabled = !busy && loaded.isSuccess) {
                                     Text("Abrir APK de Luna")
                                 }
                                 Candidate()

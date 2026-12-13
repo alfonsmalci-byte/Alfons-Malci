@@ -25,7 +25,7 @@ internal object InstallFlow {
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
             setAppPackageName(pkg)
             setSize(stage.release.size)
-            setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_REQUIRED)
+            if (Build.VERSION.SDK_INT >= 31) setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_REQUIRED)
         }
         val installer = ctx.packageManager.packageInstaller
         val id = installer.createSession(params)
@@ -150,7 +150,12 @@ internal object InstallFlow {
 }
 
 class InstallResultReceiver : BroadcastReceiver() {
-    override fun onReceive(context: Context, intent: Intent) = InstallFlow.handle(context, intent)
+    override fun onReceive(context: Context, intent: Intent) {
+        try { InstallFlow.handle(context, intent) }
+        catch (_: android.database.sqlite.SQLiteException) {
+            Notices.send(context, Int.MAX_VALUE - 49, "Historial no disponible", "No se pudo registrar la sesión. No se borró el historial.")
+        }
+    }
 }
 
 class ConfirmActivity : android.app.Activity() {

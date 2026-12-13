@@ -2,7 +2,9 @@ package org.luna.installer
 
 import android.content.ContentValues
 import android.content.Context
+import android.database.DatabaseErrorHandler
 import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteException
 import android.database.sqlite.SQLiteOpenHelper
 import kotlinx.coroutines.flow.MutableStateFlow
 
@@ -19,7 +21,8 @@ internal class History(context: Context) {
         private fun bump() { changed.value = changed.value + 1 }
     }
     private val db = db(context)
-    private class Db(context: Context) : SQLiteOpenHelper(context, "installer_history.sqlite", null, 1) {
+    private class Db(context: Context) : SQLiteOpenHelper(context, "installer_history.sqlite", null, 1,
+        DatabaseErrorHandler { throw SQLiteException("Historia local dañada. Se conservó el archivo.") }) {
         override fun onCreate(db: SQLiteDatabase) {
             db.execSQL("CREATE TABLE events(_id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, pkg TEXT NOT NULL, code INTEGER NOT NULL, ver TEXT NOT NULL, src TEXT NOT NULL, state TEXT NOT NULL, msg TEXT NOT NULL, sid INTEGER NOT NULL, token TEXT NOT NULL, cert TEXT NOT NULL, upd INTEGER NOT NULL)")
             db.execSQL("CREATE INDEX event_session ON events(sid, token)")
