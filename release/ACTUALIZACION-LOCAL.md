@@ -1,5 +1,20 @@
 # Preparar una actualización Luna Autónoma (no publicar automáticamente)
 
+## ZIP de distribución directa, solo con un APK ya firmado
+
+El archivo de entrega para Android es **Luna-App.zip**, con un único APK firmado. El paquete de firma local descrito más abajo no cumple este formato y no debe enviarse como si fuese instalable.
+```bash
+python3 release/pack-luna-signed.py --reviewed APK_SIN_FIRMAR_REVISADO \
+  --reviewed-sha256 HUELLA_DE_LA_COMPILACION --signed APK_FIRMADO \
+  --installed-signer-sha256 CERTIFICADO_COMPROBADO_EN_LA_APP_INSTALADA \
+  --installed-version-code VERSION_CODE_INSTALADO --build-tools RUTA_BUILD_TOOLS_35 \
+  --zip Luna-App.zip
+```
+
+La puerta de entrega no lee claves ni firma. Comprueba con Android Build Tools el paquete, la versión superior, API 35, ARM64, la alineación de 16 KiB y un solo certificado válido coincidente con el de la app instalada. Las entradas del APK deben ser exactamente las de la compilación revisada, salvo el propio bloque de firma exterior a las entradas. Configurar la firma para API 35 sin agregar archivos de firma JAR/v1. Abre otra vez el ZIP y compara los bytes; no sobrescribe un destino existente. Si el certificado o el código instalado no están confirmados, no empaquetar para el propietario. Probar en seco con `bash release/test-pack-luna-signed.sh APK_SIN_FIRMAR_REVISADO RUTA_BUILD_TOOLS_35`. Esta comprobación de archivos no sustituye un ensayo de instalación, migración ni funcionamiento en Redmi.
+
+## Material interno de firma local (no distribuir como Luna-App.zip)
+
 Solo para `org.luna.autonoma`. No usar para el cliente Termux ni para otra aplicación.
 Conservar el ID de paquete, incrementar `versionCode` y comprobar el SHA-256 del APK construido
 en el job Android de la revisión aprobada. No subir aquí el APK firmado, el respaldo cifrado,
