@@ -89,12 +89,7 @@ internal object InstallFlow {
                 }
             }
             PackageInstaller.STATUS_SUCCESS -> {
-                pending(ctx, entry)?.cancel()
-                if (present(ctx, entry)) {
-                    val state = if (entry.update) "Actualizado" else "Instalado"
-                    history.update(entry.id, state, "Versión y firma comprobadas después de instalar.")
-                    Notices.send(ctx, id, "Instalación finalizada", state + " · " + entry.version)
-                } else {
+                if (!finalizeSuccess(ctx, history, entry)) {
                     history.update(entry.id, "Error de instalación", "Android informó éxito, pero la versión o firma final no coincide.")
                     Notices.send(ctx, id, "No se verificó la instalación", "Consulta el historial.")
                 }
@@ -132,11 +127,8 @@ internal object InstallFlow {
         val history = History(ctx)
         val installer = ctx.packageManager.packageInstaller
         for (entry in history.active()) {
-            if (present(ctx, entry)) {
-                pending(ctx, entry)?.cancel()
-                history.update(entry.id, if (entry.update) "Actualizado" else "Instalado",
-                    "Versión y firma comprobadas al recuperar la sesión.")
-            } else if (System.currentTimeMillis() - entry.time > VALIDITY || installer.getSessionInfo(entry.session) == null) {
+            if (finalizeSuccess(ctx, history, entry)) continue
+            if (System.currentTimeMillis() - entry.time > VALIDITY || installer.getSessionInfo(entry.session) == null) {
                 val timedOut = System.currentTimeMillis() - entry.time > VALIDITY
                 if (timedOut) runCatching { installer.abandonSession(entry.session) }
                 pending(ctx, entry)?.cancel()
@@ -144,6 +136,18 @@ internal object InstallFlow {
             }
         }
     }
+    /** Both Android's callback and foreground recovery can observe the same result. */
+    private fun finalizeSuccess(ctx: Context, history: History, entry: Entry): Boolean {
+        if (!present(ctx, entry)) return false
+        val state = if (entry.update) "Actualizado" else "Instalado"
+        if (history.finalizeActive(entry.id, state, "Versión y firma comprobadas después de instalar.")) {
+            pending(ctx, entry)?.cancel()
+            Notices.send(ctx, entry.session, "Instalación finalizada", state + " · " + entry.version)
+        }
+        // A second observer must not re-notify for the same completed session.
+        return true
+    }
+
     private fun present(ctx: Context, entry: Entry): Boolean = ReleaseFiles.installed(ctx, entry.pkg)?.let {
         it.longVersionCode == entry.code && ReleaseFiles.cert(it) == entry.signer
     } == true

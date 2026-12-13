@@ -46,6 +46,13 @@ internal class History(context: Context) {
         db.writableDatabase.update("events", values, "_id=?", arrayOf(id.toString()))
         bump()
     }
+    fun finalizeActive(id: Long, status: String, details: String): Boolean {
+        val values = ContentValues().apply { put("state", status); put("msg", details.take(240)) }
+        val changed = db.writableDatabase.update("events", values,
+            "_id=? AND state IN ('Instalando','Confirmación pendiente')", arrayOf(id.toString())) == 1
+        if (changed) bump()
+        return changed
+    }
     fun all(): List<Entry> = read("SELECT * FROM events ORDER BY _id DESC", emptyArray())
     fun find(session: Int, token: String): Entry? = read(
         "SELECT * FROM events WHERE sid=? AND token=? ORDER BY _id DESC LIMIT 1", arrayOf(session.toString(), token)).firstOrNull()
