@@ -4,7 +4,7 @@ package org.luna.autonoma;
 enum WorkFormat {
     NONE("Sin preferencia",""),
     BULLETS("Lista breve","usa una lista breve con viñetas"),
-    TABLE("Tabla: material, cantidad, unidad","usa una tabla con las columnas material, cantidad y unidad");
+    TABLE("Tabla: material, cantidad, unidad","usa una tabla con las columnas material, cantidad y unidad separadas por |, un material por fila; no añadas texto fuera de la tabla");
 
     final String label;
     private final String instruction;
