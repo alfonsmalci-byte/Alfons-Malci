@@ -1,0 +1,51 @@
+name: LUNA Installer · build de entrega sin firmar
+on:
+  push:
+    branches: [luna-installer-fase1]
+    paths:
+      - 'android-installer/**'
+      - '.github/workflows/luna-installer-release-build.yml'
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    defaults:
+      run:
+        working-directory: android-installer
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+          cache-read-only: true
+      - name: Compile and verify source revision
+        env:
+          CATALOG_PUBLIC_SPKI: 'MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAvJU54B05TkzSRaQxXlKvMC+FRvDryIsRu4ubAccRn45MF3CN8VcXD9fDci3mpxQ1B18oVMgbK4+cl9MZQNsJk14L2PK7Pp0ciCjL8Nz1dU8e9hO5HgOvirQOcXvpJR3Ih/BaQ6soLtnGNvC0b7GcxyPw+6VDn2cWIhNndi6LkJ75+Wl9TwGmVxPAQSEYx8JetqPW8lFDhVEa2CVkmeK+IYIHQ8vV2DO9RUktDV5gww1iK3wc+V/zxVwsqXGN0FV54sb3JPQB59x85ldhm9sEW5lMjuKyLLcS0IOmSVy9BfQYntXyptWgEogwIHr/8wDISgExwDR2i9OerELyJYB6O1EjCOZu6SGst67MV1RcBFQ9BbAF0Xt8GQT62wx0OsrnwCY3olsle1CYYxGoWrLYAU74XiohDiAXoNcz9Tc632H1NSPRpHrgUX0OPUR1rB2xAD9TWRCeI02BBrDhcoF7JMd0G2QwsufOygC50dnJgEzQgbQmgELsxValt2NV28q9AgMBAAE='
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          gradle --no-daemon -PlunaManifestSpki="$CATALOG_PUBLIC_SPKI" :app:testDebugUnitTest :app:lintRelease :app:assembleRelease
+          APK=app/build/outputs/apk/release/app-release-unsigned.apk
+          test -f "$APK"
+          mkdir -p "$RUNNER_TEMP/luna-installer-release"
+          cp "$APK" "$RUNNER_TEMP/luna-installer-release/"
+          cd "$RUNNER_TEMP/luna-installer-release"
+          sha256sum app-release-unsigned.apk | tee APK.sha256
+          printf '%s\n' "$GITHUB_SHA" > source-commit.txt
+      - name: Retain unsigned reviewed output for private signing
+        uses: actions/upload-artifact@v4
+        with:
+          name: luna-installer-release-unsigned
+          path: ${{ runner.temp }}/luna-installer-release/*
+          if-no-files-found: error
+          retention-days: 3
