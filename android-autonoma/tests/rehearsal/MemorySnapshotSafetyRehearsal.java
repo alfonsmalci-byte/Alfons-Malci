@@ -182,6 +182,43 @@ public final class MemorySnapshotSafetyRehearsal extends Instrumentation {
             }
             check(Arrays.equals(pristineSnapshot,Files.readAllBytes(snapshot.toPath()))
                 && Arrays.equals(pristineSource,Files.readAllBytes(source.toPath())),"tests changed the originals");
+        } else if(mode.startsWith("work")) {
+            Method read=method(target.loadClass("org.luna.autonoma.WorkPreference"),"read",Context.class);
+            var prefs=ctx.getSharedPreferences("luna_work_preference_v1",Context.MODE_PRIVATE);
+            if("workSet".equals(mode)||"workCorrect".equals(mode)){
+                boolean first="workSet".equals(mode);
+                check(((Enum<?>)read.invoke(null,ctx)).name().equals(first?"NONE":"BULLETS"),"unexpected initial preference");
+                String oldId=prefs.getString("store_id",null);
+                String oldCipher=prefs.getString("format_sealed",null);
+                Activity app=launch(ctx);
+                try {
+                    click("Opciones");
+                    click("Formato de listas de materiales");
+                    check(((Enum<?>)read.invoke(null,ctx)).name().equals(first?"NONE":"BULLETS"),"opening changed preference");
+                    click(first?"Lista breve":"Tabla: material, cantidad, unidad");
+                    clickDialogButton("button1","Guardar");
+                    waitForText("Preferencia cifrada guardada en este móvil.",false);
+                } finally { runOnMainSync(app::finish); }
+                check(((Enum<?>)read.invoke(null,ctx)).name().equals(first?"BULLETS":"TABLE"),"wrong stored preference");
+                String id=prefs.getString("store_id",null), cipher=prefs.getString("format_sealed",null);
+                check(id!=null&&cipher!=null&&!cipher.equals(oldCipher),"no new ciphertext");
+                check(first||id.equals(oldId),"correction changed key identity");
+            } else if("workReopen".equals(mode)) {
+                check(((Enum<?>)read.invoke(null,ctx)).name().equals("TABLE"),"correction lost after force stop");
+                File xml=new File(ctx.getApplicationInfo().dataDir,"shared_prefs/luna_work_preference_v1.xml");
+                String raw=Files.readString(xml.toPath());
+                check(!raw.contains(">TABLE<")&&!raw.contains(">BULLETS<"),"preference stored as plaintext");
+                Class<?> format=target.loadClass("org.luna.autonoma.WorkFormat");
+                Class<?> router=target.loadClass("org.luna.autonoma.LunaContext");
+                Method input=method(router,"inferenceInput",String.class,java.util.List.class,String.class,format);
+                String job="Prepara una lista de materiales: 4 metros de cuerda y 3 cajas.";
+                Object saved=input.invoke(null,job,java.util.List.of(),null,read.invoke(null,ctx));
+                Object control=input.invoke(null,job,java.util.List.of(),null,null);
+                Method system=method(saved.getClass(),"system");
+                String hint="tabla con las columnas material, cantidad y unidad";
+                check(((String)system.invoke(saved)).contains(hint)&&!((String)system.invoke(control)).contains(hint),
+                    "preference did not change ordinary local model input");
+            } else throw new AssertionError("unknown work mode");
         } else throw new AssertionError("unknown mode");
     }
 
