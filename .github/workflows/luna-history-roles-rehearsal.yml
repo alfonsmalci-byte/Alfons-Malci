@@ -2,7 +2,7 @@ name: 'Luna Autónoma · roles del historial local · QA'
 on:
   push:
     branches: [luna-ensayo-recuperacion]
-    paths: ['.github/workflows/luna-history-roles-rehearsal.yml', 'android-autonoma/tests/rehearsal/HistoryRolesRehearsal.java']
+    paths: ['.github/workflows/luna-history-roles-rehearsal.yml', 'android-autonoma/tests/rehearsal/HistoryRolesRehearsal.java', 'android-autonoma/tests/rehearsal/HistoryCorrectionScore.java']
 permissions:
   contents: read
   actions: read
@@ -55,8 +55,9 @@ jobs:
           PLATFORM="$ANDROID_HOME/platforms/android-35/android.jar"
           if ! test -f "$PLATFORM"; then sdkmanager 'platforms;android-35'; fi
           mkdir "$QA/classes" "$QA/dex"
-          javac --release 17 -encoding UTF-8 -cp "$PLATFORM" -d "$QA/classes" android-autonoma/tests/rehearsal/HistoryRolesRehearsal.java
+          javac --release 17 -encoding UTF-8 -cp "$PLATFORM" -d "$QA/classes" android-autonoma/tests/rehearsal/HistoryRolesRehearsal.java android-autonoma/tests/rehearsal/HistoryCorrectionScore.java
 
+          java -cp "$QA/classes" org.luna.rehearsal.HistoryCorrectionScore
           "$BT/d8" --min-api 35 --lib "$PLATFORM" --output "$QA/dex" "$QA/classes/org/luna/rehearsal/"*.class
           cat >"$QA/AndroidManifest.xml" <<'XML'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.luna.rehearsal">
@@ -193,8 +194,8 @@ jobs:
           for mode in flattened typed noHistory; do
             grep -Fx "INSTRUMENTATION_RESULT: luna_history_${mode}=PASS" "$RUNNER_TEMP/luna-$mode.txt"
           done
-          grep -Fx 'INSTRUMENTATION_RESULT: exact_status=true' "$RUNNER_TEMP/luna-typed.txt"
-          grep -Fx 'INSTRUMENTATION_RESULT: exact_status=true' "$RUNNER_TEMP/luna-noHistory.txt"
+          grep -Fx 'INSTRUMENTATION_RESULT: semantic_success=true' "$RUNNER_TEMP/luna-typed.txt"
+          grep -Fx 'INSTRUMENTATION_RESULT: semantic_success=true' "$RUNNER_TEMP/luna-noHistory.txt"
       - name: Stop isolated emulator
         if: always()
         shell: bash
