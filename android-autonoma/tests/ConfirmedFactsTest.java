@@ -24,6 +24,10 @@ public final class ConfirmedFactsTest {
         reject(()->ConfirmedFacts.requestedLabel("¿Qué tienes guardado como?"));
         reject(()->ConfirmedFacts.requestedLabel("¿Qué tienes guardado como «referencia?"));
         reject(()->ConfirmedFacts.requestedLabel("¿Qué tienes guardado como referencia? y cuál es el saldo?"));
+        if(!"Referencia de envío".equals(ConfirmedFacts.privateLabel("  Referencia de envío  ")))throw new AssertionError();
+        if(!"¿Cuál es mi referencia?".equals(ConfirmedFacts.privateLabel("¿Cuál es mi referencia?")))throw new AssertionError();
+        reject(()->ConfirmedFacts.privateLabel("   "));
+        reject(()->ConfirmedFacts.privateLabel("¿Qué tienes guardado como «?"));
         var raw=ConfirmedFacts.encode(Map.of("referencia","FARO82","país","Shqipëri"));
         if(!"FARO82".equals(ConfirmedFacts.decode(raw).get("referencia")))throw new AssertionError();
         if(!"Shqipëri".equals(ConfirmedFacts.decode(raw).get("país")))throw new AssertionError();

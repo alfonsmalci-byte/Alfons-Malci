@@ -106,6 +106,7 @@ public final class MainActivity extends Activity {
         conversation=column();
         scroll.addView(conversation);
         root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+        root.addView(button("Consultar dato privado",this::openPrivateQuery));
         prompt=new EditText(this);
         prompt.setHint("Escribe a Luna");
         prompt.setTextColor(WHITE);
@@ -206,17 +207,6 @@ public final class MainActivity extends Activity {
         String text=prompt.getText().toString().strip();
         if(text.isEmpty()) return;
         dictation.stop();
-        String privateLabel;
-        try{privateLabel=ConfirmedFacts.requestedLabel(text);}
-        catch(IllegalArgumentException invalid){status.setText(invalid.getMessage());return;}
-        if(privateLabel!=null){
-            if(draftHasAttachment){
-                status.setText("Consulta el dato privado sin adjuntos. Conservé el borrador.");
-                return;
-            }
-            showConfirmedFact(privateLabel,text);
-            return;
-        }
         status.setText("Procesando en el móvil…");
         final boolean containsAttachment=draftHasAttachment;
         final boolean allowExternal=FREE_ACCOUNT_POLICY_VERIFIED&&!containsAttachment&&pref().getBoolean(FREE_OPT_IN,false)
@@ -272,24 +262,65 @@ public final class MainActivity extends Activity {
             loadHistory(route+" · guardado en este móvil");
         });
     }
-    /** Never enters the chat store or an inference/provider request. */
-    private void showConfirmedFact(String label,String draft){
-        runTask(()->{
-            String found;
-            try{found=ConfirmedFactStore.find(getApplicationContext(),label);}
-            catch(Exception unreadable){throw new LocalProblem(
-                "No se pudo leer el registro privado. Conservé el borrador.");}
-            runOnUiThread(()->{
-                if(isDestroyed())return;
-                if(prompt.getText().toString().strip().equals(draft))prompt.setText("");
-                status.setText("Consulta privada local · no guardada en el chat");
-                var answer=new AlertDialog.Builder(this).setTitle("Dato privado confirmado")
-                    .setMessage(found==null?"No hay un dato guardado con esa etiqueta.":label+": "+found)
-                    .setPositiveButton("Cerrar",null).create();
-                answer.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
-                answer.show();
+    /** Dedicated dialog: inputs never reach submit(), chat drafts, history, model or provider. */
+    private void openPrivateQuery(){
+        if(busy||isDestroyed())return;
+        dictation.stop();
+        var form=column();
+        form.setPadding(px(20),0,px(20),px(16));
+        var guide=new TextView(this);
+        guide.setText("Consulta local. Usa una etiqueta o pregunta: ¿Qué tienes guardado como «etiqueta»?");
+        form.addView(guide);
+        var input=new EditText(this);
+        input.setHint("Etiqueta o pregunta privada");
+        privateInput(input);
+        input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(180)});
+        form.addView(input);
+        var result=new TextView(this);
+        result.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        result.setTextIsSelectable(true);
+        form.addView(result);
+        var pane=new ScrollView(this);
+        pane.addView(form);
+        var dialog=new AlertDialog.Builder(this).setTitle("Consultar dato privado").setView(pane)
+            .setNegativeButton("Cerrar",null).setPositiveButton("Consultar",null).create();
+        dialog.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+        dialog.setOnDismissListener(ignored->{input.setText("");result.setText("");});
+        dialog.setOnShowListener(ignored->{
+            var lookup=dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+            lookup.setOnClickListener(v->{
+                String label;
+                try{label=ConfirmedFacts.privateLabel(input.getText().toString());}
+                catch(IllegalArgumentException invalid){
+                    result.setText("");
+                    input.setError(invalid.getMessage());
+                    return;
+                }
+                if(busy)return;
+                lookup.setEnabled(false); input.setEnabled(false); result.setText("");
+                runTask(()->{
+                    String message;
+                    try{
+                        String found=ConfirmedFactStore.find(getApplicationContext(),label);
+                        message=found==null?"No hay un dato guardado con esa etiqueta.":label+": "+found;
+                    }catch(Exception unreadable){message="No se pudo leer el registro privado. No se modificó.";}
+                    String shown=message;
+                    runOnUiThread(()->{
+                        if(isDestroyed()||!dialog.isShowing())return;
+                        lookup.setEnabled(true);input.setEnabled(true);result.setText(shown);
+                    });
+                });
             });
         });
+        dialog.show();
+    }
+
+    private static void privateInput(EditText field){
+        field.setSingleLine(true);
+        field.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        field.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+        field.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        field.setSaveEnabled(false);
     }
 
     private File modelFile(){return downloads.modelFile();}
@@ -351,10 +382,7 @@ public final class MainActivity extends Activity {
         label.setHint("Etiqueta del dato");
         data.setHint("Dato que quieres guardar");
         for(var field:new android.widget.EditText[]{label,data}){
-            field.setSingleLine(true);
-            field.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-            field.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
-            field.setImportantForAutofill(android.view.View.IMPORTANT_FOR_AUTOFILL_NO);
+            privateInput(field);
             form.addView(field);
         }
         label.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(ConfirmedFacts.LABEL)});
@@ -363,7 +391,7 @@ public final class MainActivity extends Activity {
         forget.setText("Olvidar dato");
         form.addView(forget);
         var result=new android.widget.TextView(this);
-        result.setText("Solo se guardan datos que confirmes. No introduzcas contraseñas ni claves. En la conversación: ¿Qué tienes guardado como «etiqueta»?");
+        result.setText("Solo se guardan datos que confirmes. No introduzcas contraseñas ni claves. Para una pregunta, usa Consultar dato privado.");
         result.setAccessibilityLiveRegion(android.view.View.ACCESSIBILITY_LIVE_REGION_POLITE);
         result.setTextIsSelectable(true);
         form.addView(result);

@@ -24,7 +24,7 @@ final class ConfirmedFacts {
 
     /**
      * Explicit question about a private label, not a classifier for other requests.
-     * Return null for ordinary queries; invalid explicit lookups stop before any model.
+     * Return null when the user has not used either supported question form.
      */
     static String requestedLabel(String input) {
         if(input==null)return null;
@@ -39,6 +39,13 @@ final class ConfirmedFacts {
         if(rest.codePoints().anyMatch(c->c=='?'||c=='¿'||c=='«'||c=='»'||c=='"'))
             throw new IllegalArgumentException("Usa solo una etiqueta para consultar un dato.");
         return label(rest);
+    }
+
+    /** Invoked exclusively after opening the private input dialog. */
+    static String privateLabel(String input) {
+        String found=requestedLabel(input);
+        if(found!=null)return found;
+        return label(input);
     }
 
     static String label(String s){return valid(s,LABEL,"Escribe una etiqueta de hasta 48 caracteres.");}
