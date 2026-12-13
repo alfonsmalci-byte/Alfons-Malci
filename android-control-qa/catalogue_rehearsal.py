@@ -184,11 +184,13 @@ def main():
     click(("Leer historial de Installer",), {CONTROL})
     click(("Actividad",), {CONTROL})
     need(("Installer",), {CONTROL}, prefix=True, timeout=22)
-    need(("Instalado · 1.0.0",), {CONTROL}, prefix=True, timeout=22)
+    need(("Instalación completada",), {CONTROL}, prefix=True, timeout=22)
+    need(("LUNA Control · Android confirmó el paquete instalado.",), {CONTROL}, prefix=True, timeout=22)
     adb("shell", "am", "force-stop", CONTROL)
     adb("shell", "am", "start", "-W", "-n", control_activity)
     click(("Actividad",), {CONTROL})
-    need(("Instalado · 1.0.0",), {CONTROL}, prefix=True, timeout=22)
+    need(("Instalación completada",), {CONTROL}, prefix=True, timeout=22)
+    need(("LUNA Control · Android confirmó el paquete instalado.",), {CONTROL}, prefix=True, timeout=22)
     print("luna_control_reads_authentic_installer_outcome_and_keeps_after_restart=PASS", flush=True)
 
 
