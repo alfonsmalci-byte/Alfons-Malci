@@ -214,7 +214,7 @@ public final class MainActivity extends Activity {
             File model=modelFile();
             List<String[]> recent=new ArrayList<>();
             for(LocalStore.Turn t:store.recent(2)) recent.add(new String[]{t.prompt,t.reply});
-            LunaBrain.Answerer local=model.isFile()?(input)->{
+            LunaBrain.LocalAnswerer local=model.isFile()?(input)->{
                 checkBudget(model);
                 return engine.generate(model,input,stage->runOnUiThread(()->{
                     if(!isDestroyed()&&busy){
@@ -243,7 +243,7 @@ public final class MainActivity extends Activity {
             String simple=LunaContext.profileReply(text,known,introduced);
             LunaBrain.Result answer;
             try{answer=simple!=null?new LunaBrain.Result(simple,LunaBrain.Route.IDENTITY):
-                    LunaBrain.answer(text,recent,local,external,known);}
+                    LunaBrain.answerWithLocalConversation(text,recent,local,external,known);}
             catch(IOException issue){throw new LocalProblem(issue.getMessage()==null?"No se pudo responder. Conservé el borrador.":issue.getMessage());}
             store.add(text,answer.text);
             runOnUiThread(()->{

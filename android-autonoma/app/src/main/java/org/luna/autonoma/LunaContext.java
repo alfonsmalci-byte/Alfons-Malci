@@ -161,6 +161,14 @@ public final class LunaContext {
 
     /** This variant is only for local inference. Never pass the profile to a remote route. */
     static String prompt(String user, List<String[]> recent, String localName) {
+        InferenceInput input = inferenceInput(user,recent,localName);
+        return input.system() + input.userMessage();
+    }
+
+    /** Keep trusted app instructions separate from the user's current and quoted data. */
+    record InferenceInput(String system, String userMessage) {}
+
+    static InferenceInput inferenceInput(String user, List<String[]> recent, String localName) {
         String name = localName == null ? null : introducedName("Me llamo " + localName);
         String profile = name == null ? "" :
                 "\nPerfil local confirmado: el usuario se llama «" + name + "». No le vuelvas a preguntar su nombre.\n";
@@ -191,7 +199,8 @@ public final class LunaContext {
             }
         }
         Collections.reverse(history);
-        return RULES + profile + (history.isEmpty() ? "" : historyTitle + String.join("", history)) + open + current;
+        return new InferenceInput(RULES + profile,
+                (history.isEmpty() ? "" : historyTitle + String.join("", history)) + open + current);
     }
 
     /** True when a nonempty answer exactly matches a normalized recent answer. */

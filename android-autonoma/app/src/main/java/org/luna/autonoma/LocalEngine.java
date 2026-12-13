@@ -7,6 +7,7 @@ import android.os.Looper;
 import android.os.PowerManager;
 
 import com.google.ai.edge.litertlm.Backend;
+import com.google.ai.edge.litertlm.Contents;
 import com.google.ai.edge.litertlm.Conversation;
 import com.google.ai.edge.litertlm.ConversationConfig;
 import com.google.ai.edge.litertlm.Engine;
@@ -48,6 +49,12 @@ public final class LocalEngine implements AutoCloseable {
     }
 
     String generate(File model, String prompt, Consumer<Stage> progress) throws IOException {
+        return generate(model,new LunaContext.InferenceInput("",prompt),progress);
+    }
+
+    String generate(File model, LunaContext.InferenceInput input, Consumer<Stage> progress) throws IOException {
+        String prompt=input.userMessage();
+        String system=input.system();
         if (Looper.myLooper() == Looper.getMainLooper()) {
             throw new IllegalStateException("El modelo debe ejecutarse fuera de la interfaz.");
         }
@@ -62,7 +69,7 @@ public final class LocalEngine implements AutoCloseable {
             if (prompt == null || prompt.trim().isEmpty()) {
                 throw new IOException("Escribe un mensaje primero.");
             }
-            if (prompt.codePointCount(0, prompt.length()) > MAX_PROMPT_CHARS) {
+            if ((long) prompt.codePointCount(0, prompt.length()) + system.codePointCount(0, system.length()) > MAX_PROMPT_CHARS) {
                 throw new IOException("El mensaje y el contexto son demasiado largos para este modo local.");
             }
             int threads = availableThreads(file.length());
@@ -73,7 +80,7 @@ public final class LocalEngine implements AutoCloseable {
             try (Engine engine = new Engine(config)) {
                 engine.initialize();
                 checkCancelled();
-                ConversationConfig conversationConfig = new ConversationConfig(null,
+                ConversationConfig conversationConfig = new ConversationConfig(system.isBlank()?null:Contents.Companion.of(system),
                         Collections.emptyList(), Collections.emptyList(), null, false);
                 try (Conversation conversation = engine.createConversation(conversationConfig)) {
                     synchronized (state) {
