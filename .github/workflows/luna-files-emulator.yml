@@ -1,0 +1,152 @@
+name: 'LUNA Files · Android 15 SAF y archivos sintéticos'
+on:
+  push:
+    branches: [luna-files-qa]
+    paths:
+      - 'android-files-qa/files.pin'
+      - 'android-files-qa/files_rehearsal.py'
+      - '.github/workflows/luna-files-emulator.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  files:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Require pinned audited Files payload
+        id: pin
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! test -f android-files-qa/files.pin; then
+            echo "Waiting for pinned Files CI APK; no Android run requested yet." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          read -r run sha rest < android-files-qa/files.pin
+          [[ $run =~ ^[0-9]+$ && $sha =~ ^[0-9a-f]{64}$ && -z $rest ]]
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-java@v4
+        if: steps.pin.outputs.run != ''
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/download-artifact@v4
+        if: steps.pin.outputs.run != ''
+        with:
+          name: luna-files-release-unsigned
+          run-id: ${{ steps.pin.outputs.run }}
+          github-token: ${{ github.token }}
+          path: exact-reviewed
+      - name: Verify exact Files APK; sign disposable test copy only
+        if: steps.pin.outputs.run != ''
+        env:
+          FILES_SHA: ${{ steps.pin.outputs.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_BIN=$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager -print | sort -V | tail -1)
+          test -x "$SDK_BIN"
+          dirname "$SDK_BIN" >> "$GITHUB_PATH"
+          printf '%s\n' "$ANDROID_HOME/platform-tools" "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
+          BT="$ANDROID_HOME/build-tools/35.0.0"
+          if ! test -x "$BT/apksigner"; then "$SDK_BIN" 'build-tools;35.0.0'; fi
+          APK=$(find exact-reviewed -type f -name app-release-unsigned.apk -print -quit)
+          test -s "$APK"
+          printf '%s  %s\n' "$FILES_SHA" "$APK" | sha256sum -c -
+          COPY="$RUNNER_TEMP/Luna-Files-QA.apk"
+          Q=$(mktemp -d)
+          trap 'rm -rf "$Q"' EXIT
+          export LUNA_FILES_QA_PASS=$(openssl rand -hex 24)
+          keytool -genkeypair -keystore "$Q/files-qa.p12" -storetype PKCS12 -storepass:env LUNA_FILES_QA_PASS \
+            -alias files-qa -keyalg RSA -keysize 2048 -validity 2 -dname 'CN=Luna Files QA only' >/dev/null 2>&1
+          "$BT/apksigner" sign --ks "$Q/files-qa.p12" --ks-key-alias files-qa \
+            --ks-pass env:LUNA_FILES_QA_PASS --v1-signing-enabled false --v4-signing-enabled false \
+            --out "$COPY" "$APK"
+          PIN=$("$BT/apksigner" verify --print-certs --min-sdk-version 35 --max-sdk-version 35 "$COPY" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
+          PYTHONPATH=android-installer-qa python3 - "$COPY" "$APK" "$FILES_SHA" "$PIN" "$BT" <<'PY'
+          import json, pathlib, sys, types
+          import verify_installer_apk as verifier
+          signed, unsigned, digest, pin, sdk = sys.argv[1:]
+          verifier.PACKAGE = "org.luna.files"
+          args = types.SimpleNamespace(signed=pathlib.Path(signed), unsigned=pathlib.Path(unsigned), unsigned_sha256=digest, signer_fingerprint=pin, sdk_bin=pathlib.Path(sdk), version_code=1, version_name="1.0.0")
+          print(json.dumps(verifier.gate(args), sort_keys=True))
+          PY
+          "$BT/aapt" dump permissions "$COPY" | tee "$Q/perm"
+          awk '/android.permission.(MANAGE_EXTERNAL_STORAGE|READ_EXTERNAL_STORAGE|WRITE_EXTERNAL_STORAGE|READ_MEDIA_|QUERY_ALL_PACKAGES|REQUEST_INSTALL_PACKAGES|READ_CONTACTS|SEND_SMS|INTERNET)/ { deny=1 } END { exit deny }' "$Q/perm"
+          echo 'luna_files_no_broad_storage_or_network_permission=PASS'
+      - name: Boot a clean Android 15 emulator
+        if: steps.pin.outputs.run != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          IMAGE='system-images;android-35;google_apis;x86_64'
+          sdkmanager "$IMAGE" 'platform-tools' emulator
+          export ANDROID_USER_HOME="$RUNNER_TEMP/luna-android-user"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          printf 'no\n' | avdmanager create avd --name luna-qa --package "$IMAGE" --path "$ANDROID_AVD_HOME/luna-qa.avd" --force
+          avdmanager list avd
+          test -f "$ANDROID_AVD_HOME/luna-qa.ini"
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx luna-qa
+          # Download tooling before isolation; no physical, veth, or bridge interface
+          # is added to the namespace where emulator and its adb server run.
+          sudo ip netns add luna-qa
+          sudo ip -n luna-qa link set lo up
+          sudo ip -n luna-qa -brief link show
+          test "$(sudo ip -n luna-qa -o link show | wc -l)" = 1
+          if sudo ip -n luna-qa route get 192.0.2.1; then exit 1; fi
+          if sudo ip -n luna-qa -6 route get 2001:db8::1; then exit 1; fi
+          echo 'luna_host_netns_no_egress=PASS'
+          mkdir -p "$RUNNER_TEMP/luna-netns-bin"
+          cat >"$RUNNER_TEMP/luna-netns-bin/adb" <<'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          exec sudo nsenter --net=/run/netns/luna-qa --setgid "$(id -g)" --setuid "$(id -u)" -- \
+            /usr/bin/env HOME="$HOME" "$ANDROID_HOME/platform-tools/adb" "$@"
+          SH
+          chmod +x "$RUNNER_TEMP/luna-netns-bin/adb"
+          echo "$RUNNER_TEMP/luna-netns-bin" >> "$GITHUB_PATH"
+          export PATH="$RUNNER_TEMP/luna-netns-bin:$PATH"
+          nohup sudo nsenter --net=/run/netns/luna-qa --setgid "$(id -g)" --setuid "$(id -u)" -- \
+            /usr/bin/env HOME="$HOME" ANDROID_USER_HOME="$ANDROID_USER_HOME" ANDROID_EMULATOR_HOME="$ANDROID_EMULATOR_HOME" ANDROID_AVD_HOME="$ANDROID_AVD_HOME" \
+            "$ANDROID_HOME/emulator/emulator" -avd luna-qa -partition-size 4096 -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -memory 4096 > "$RUNNER_TEMP/emulator.log" 2>&1 < /dev/null &
+          timeout 240 adb wait-for-device || { tail -80 "$RUNNER_TEMP/emulator.log"; exit 1; }
+          for i in $(seq 1 90); do
+            if [[ $(adb shell getprop sys.boot_completed | tr -d '\r') == 1 ]]; then
+              adb shell getprop ro.build.version.sdk
+              adb shell getprop ro.product.cpu.abilist
+              exit 0
+            fi
+            sleep 3
+          done
+          tail -80 "$RUNNER_TEMP/emulator.log"
+          exit 1
+      - name: Select a real scoped DocumentsUI tree and verify file operations
+        if: steps.pin.outputs.run != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          trap 'adb logcat -d -b crash -v brief' ERR
+          adb logcat -c
+          adb shell cmd connectivity airplane-mode enable
+          adb shell svc wifi disable
+          adb shell svc data disable
+          adb install --no-incremental "$RUNNER_TEMP/Luna-Files-QA.apk"
+          python3 android-files-qa/files_rehearsal.py
+      - name: Stop isolated emulator
+        if: always()
+        shell: bash
+        run: |
+          if sudo ip netns list | grep -q '^luna-qa\b'; then
+            "$RUNNER_TEMP/luna-netns-bin/adb" emu kill || true
+            "$RUNNER_TEMP/luna-netns-bin/adb" kill-server || true
+            sudo ip netns delete luna-qa
+          fi
