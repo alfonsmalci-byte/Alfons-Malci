@@ -32,8 +32,8 @@ class TrustedCatalogTest {
         initSign(key.private); update(payload)
     }.sign()
 
-    private fun parse(payload: ByteArray, sig: ByteArray = signature(payload)): List<CatalogEntry> =
-        TrustedCatalog.parse(payload, sig, Base64.getEncoder().encodeToString(key.public.encoded), now)
+    private fun parse(payload: ByteArray, sig: ByteArray = signature(payload), schema: Int = 1): List<CatalogEntry> =
+        TrustedCatalog.parse(payload, sig, Base64.getEncoder().encodeToString(key.public.encoded), now, schema)
 
     @Test fun signedEmptyAndBothKnownPackages() {
         assertEquals(0, parse(body().toString().toByteArray()).size)
@@ -62,4 +62,26 @@ class TrustedCatalogTest {
         )
         for (case in cases) assertThrows(ReleaseRejected::class.java) { parse(case.toString().toByteArray()) }
     }
+    @Test fun v2AddsOnlyPinnedFilesWhileV1IsCompatible() {
+        val files = row("files").put("title", "LUNA Files").put("packageName", FILES_PACKAGE)
+            .put("asset", "LUNA-Files.apk").put("versionCode", 1)
+        val legacy = body(row()).toString().toByteArray()
+        assertEquals(INSTALLER_PACKAGE, parse(legacy).single().release.pkg)
+        val wrongVersion = body(files).toString().toByteArray()
+        assertThrows(ReleaseRejected::class.java) { parse(wrongVersion) }
+        val v2 = body(row(), row("luna"), files).put("schema", 2).toString().toByteArray()
+        assertEquals(listOf(INSTALLER_PACKAGE, LUNA_PACKAGE, FILES_PACKAGE),
+            parse(v2, schema = 2).map { it.release.pkg })
+        assertThrows(ReleaseRejected::class.java) { parse(v2) }
+        assertThrows(ReleaseRejected::class.java) { parse(legacy, schema = 2) }
+        for (invalid in listOf(
+            JSONObject(files.toString()).put("asset", "Luna.apk"),
+            JSONObject(files.toString()).put("packageName", LUNA_PACKAGE),
+            JSONObject(files.toString()).put("id", "doctor")
+        )) {
+            val payload = body(invalid).put("schema", 2).toString().toByteArray()
+            assertThrows(ReleaseRejected::class.java) { parse(payload, schema = 2) }
+        }
+    }
+
 }

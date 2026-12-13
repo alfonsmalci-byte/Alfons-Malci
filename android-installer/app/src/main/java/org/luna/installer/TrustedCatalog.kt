@@ -18,6 +18,8 @@ import java.security.spec.X509EncodedKeySpec
 import java.util.Base64
 import javax.net.ssl.HttpsURLConnection
 
+internal const val FILES_PACKAGE = "org.luna.files"
+internal const val FILES_CERT = "caf2d3cdab23d77375f801dbd74cb72c30cab9f405a0ade42b4cc70562c52651"
 internal const val INSTALLER_PACKAGE = "org.luna.installer"
 internal const val INSTALLER_CERT = "b4583044dc7372b2adfa504ac1ce87b6c03dfa0741628cbeb93a2ae369baf9e0"
 
@@ -32,9 +34,6 @@ internal data class CatalogEntry(
 /** Signed catalog data never determines its own trust roots, package allowlist or download host. */
 internal object TrustedCatalog {
     private const val REPO = "https://github.com/alfonsmalci-byte/Alfons-Malci/releases/"
-    private const val CATALOG_TAG = "luna-catalog-v1"
-    private const val INDEX = "luna-catalog-v1.json"
-    private const val SIGNATURE = "luna-catalog-v1.sig"
     private const val MAX_CATALOG = 32 * 1024
     private const val MAX_WINDOW = 31L * 86_400L
     private val TAG = Regex("[A-Za-z0-9][A-Za-z0-9._-]{0,79}")
@@ -43,22 +42,38 @@ internal object TrustedCatalog {
     private val rowFields = setOf(
         "id", "title", "packageName", "versionCode", "versionName", "apkSha256", "apkSize", "tag", "asset"
     )
+    private class CatalogIndexMissing : Exception()
     private data class Policy(val pkg: String, val cert: String, val asset: String)
     private val policies = mapOf(
         "installer" to Policy(INSTALLER_PACKAGE, INSTALLER_CERT, "LUNA-Installer.apk"),
-        "luna" to Policy(LUNA_PACKAGE, LUNA_CERT, APK_NAME)
+        "luna" to Policy(LUNA_PACKAGE, LUNA_CERT, APK_NAME),
+        "files" to Policy(FILES_PACKAGE, FILES_CERT, "LUNA-Files.apk")
     )
 
     fun fetch(): List<CatalogEntry> {
         val key = BuildConfig.MANIFEST_SPKI
         if (key.isBlank()) reject("No se ha configurado la clave pública del catálogo.")
-        val payload = get(URI(REPO + "download/" + CATALOG_TAG + "/" + INDEX), INDEX) {
+        return try {
+            fetchFeed(2, key)
+        } catch (_: CatalogIndexMissing) {
+            // An unpublished v2 may bootstrap from the legacy signed feed. Any
+            // other v2 error must remain visible instead of hiding corruption.
+            try { fetchFeed(1, key) }
+            catch (_: CatalogIndexMissing) { reject("No hay un catálogo oficial publicado.") }
+        }
+    }
+
+    private fun fetchFeed(schema: Int, key: String): List<CatalogEntry> {
+        val tag = "luna-catalog-v$schema"
+        val index = "$tag.json"
+        val signature = "$tag.sig"
+        val payload = get(URI(REPO + "download/" + tag + "/" + index), true) {
             readSmall(it, MAX_CATALOG)
         }
-        val sig = get(URI(REPO + "download/" + CATALOG_TAG + "/" + SIGNATURE), SIGNATURE) {
+        val sig = get(URI(REPO + "download/" + tag + "/" + signature)) {
             readSmall(it, MAX_SIGNATURE.toInt())
         }
-        return parse(payload, sig, key, ReleaseFiles.now())
+        return parse(payload, sig, key, ReleaseFiles.now(), schema)
     }
 
     /** PackageManager certificate pin must hold even for an already-installed APK. */
@@ -87,7 +102,7 @@ internal object TrustedCatalog {
         val file = File.createTempFile("luna-stage-", ".apk", ctx.cacheDir)
         try {
             val url = URI(REPO + "download/" + entry.tag + "/" + policy.asset)
-            get(url, policy.asset) { input ->
+            get(url) { input ->
                 val digest = MessageDigest.getInstance("SHA-256")
                 var copied = 0L
                 val buffer = ByteArray(64 * 1024)
@@ -161,7 +176,7 @@ internal object TrustedCatalog {
         }
     }
 
-    internal fun parse(payload: ByteArray, sig: ByteArray, publicSpki: String, now: Long): List<CatalogEntry> {
+    internal fun parse(payload: ByteArray, sig: ByteArray, publicSpki: String, now: Long, expectedSchema: Int = 1): List<CatalogEntry> {
         if (payload.size !in 1..MAX_CATALOG || sig.size.toLong() !in 1..MAX_SIGNATURE)
             reject("Catálogo o firma fuera de límite.")
         val authentic = runCatching {
@@ -177,7 +192,8 @@ internal object TrustedCatalog {
                 .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(payload)).toString()
             JSONObject(input)
         } catch (_: Exception) { reject("Formato del catálogo no válido.") }
-        if (root.keys().asSequence().toSet() != fields || root.number("schema") != 1L)
+        if (expectedSchema !in 1..2 || root.keys().asSequence().toSet() != fields ||
+            root.number("schema") != expectedSchema.toLong())
             reject("Esquema de catálogo no reconocido.")
         val issued = root.number("issuedAt")
         val expires = root.number("expiresAt")
@@ -185,12 +201,14 @@ internal object TrustedCatalog {
             expires <= now || expires <= issued || expires > issued + MAX_WINDOW)
             reject("El catálogo está caducado o tiene una fecha no válida.")
         val rows = root.optJSONArray("entries") ?: reject("Falta la lista de aplicaciones.")
-        if (rows.length() > policies.size) reject("El catálogo contiene aplicaciones no autorizadas.")
+        if (rows.length() > (if (expectedSchema == 1) 2 else policies.size)) reject("El catálogo contiene aplicaciones no autorizadas.")
         val seen = mutableSetOf<String>()
         return List(rows.length()) { i ->
             val row = rows.optJSONObject(i) ?: reject("Entrada de catálogo no válida.")
             if (row.keys().asSequence().toSet() != rowFields) reject("Campos de entrada no reconocidos.")
             val id = row.string("id")
+            if (expectedSchema == 1 && id !in setOf("installer", "luna"))
+                reject("La aplicación no pertenece al catálogo v1.")
             val title = row.string("title")
             val pkg = row.string("packageName")
             val code = row.number("versionCode")
@@ -242,7 +260,7 @@ internal object TrustedCatalog {
     }
 
     /** Only the fixed repository and the two GitHub object hosts may appear in redirects. */
-    private fun <T> get(initial: URI, asset: String, consume: (InputStream) -> T): T {
+    private fun <T> get(initial: URI, index: Boolean = false, consume: (InputStream) -> T): T {
         var url = initial
         var leftGithub = false
         repeat(5) {
@@ -268,7 +286,7 @@ internal object TrustedCatalog {
                         url = try { url.resolve(location) } catch (_: Exception) { reject("Redirección no válida.") }
                     }
                     200 -> return conn.inputStream.use(consume)
-                    404 -> if (asset == INDEX) reject("No hay un catálogo oficial publicado.")
+                    404 -> if (index) throw CatalogIndexMissing()
                         else reject("Falta un archivo de la publicación oficial.")
                     else -> reject("El servidor respondió con HTTP " + code + ".")
                 }
