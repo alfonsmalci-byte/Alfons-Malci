@@ -193,6 +193,31 @@ def launch_from_files(file):
     click((file,), {docs})
 
 
+def narrow_display(app_activity):
+    saved = {}
+    for command in ("size", "density"):
+        state = adb("shell", "wm", command)
+        override = re.search(r"\bOverride (?:size|density):\s*(\S+)", state)
+        saved[command] = override[1] if override else "reset"
+    try:
+        # Synthetic 320dp-wide emulator panel, never the owner's device.
+        adb("shell", "wm", "size", "640x1280")
+        adb("shell", "wm", "density", "320")
+        launch(app_activity, restart=True)
+        for tab, expected in (("Actualizaciones", "Buscar actualización"),
+                              ("Notificaciones", "Android permite avisos")):
+            node = need((tab,), {APP})
+            rect = re.findall(r"\d+", node.get("bounds", ""))
+            if len(rect) != 4 or int(rect[2]) > 640 or int(rect[3]) > 1280:
+                raise RuntimeError(f"{tab} does not expose a visible adaptive-flow control")
+            tap(node)
+            need((expected,), {APP}, prefix=True)
+        print("luna_installer_narrow_320dp_adaptive_tabs_open_correct_sections=PASS", flush=True)
+    finally:
+        for command, restore in saved.items():
+            adb("shell", "wm", command, restore)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--updated", type=pathlib.Path, required=True)
@@ -255,6 +280,7 @@ def main():
         raise RuntimeError("Daily WorkManager work disappeared after update and relaunch")
     if initial_schedule is not None:
         print("luna_installer_kept_exact_daily_workmanager_schedule=PASS", flush=True)
+    narrow_display(after)
 
 
 if __name__ == "__main__":
