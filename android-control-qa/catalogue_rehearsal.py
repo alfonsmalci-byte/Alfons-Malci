@@ -82,6 +82,15 @@ def find_history_entry(title):
             one_swipe()
     need((title,), {APP}, timeout=8)
 
+def control_text_contains(fragment):
+    return any(fragment in label(n) for n in snapshot() if n.get("package") == CONTROL)
+
+
+def control_history_success():
+    expect(lambda: control_text_contains("LUNA Control · Android confirmó el paquete instalado."),
+           "Control did not show the redacted Android-confirmed installation evidence", 25)
+
+
 def no_offer_and_no_install():
     if find(("Descargar e instalar",), {APP}, timeout=4) is not None or control_version() is not None:
         raise RuntimeError("Untrusted catalog exposed a Control offer or installed it")
@@ -189,12 +198,12 @@ def main():
     click(("Actividad",), {CONTROL})
     click(("Installer",), {CONTROL})
     need(("Instalación completada",), {CONTROL}, prefix=True, timeout=22)
-    need(("LUNA Control · Android confirmó el paquete instalado.",), {CONTROL}, prefix=True, timeout=22)
+    control_history_success()
     adb("shell", "am", "force-stop", CONTROL)
     adb("shell", "am", "start", "-W", "-n", control_activity)
     click(("Actividad",), {CONTROL})
     need(("Instalación completada",), {CONTROL}, prefix=True, timeout=22)
-    need(("LUNA Control · Android confirmó el paquete instalado.",), {CONTROL}, prefix=True, timeout=22)
+    control_history_success()
     print("luna_control_reads_authentic_installer_outcome_and_keeps_after_restart=PASS", flush=True)
 
     # Replace only the synthetic Control client after the positive proof; never touch Installer.
@@ -204,7 +213,8 @@ def main():
         raise RuntimeError("The negative client must have the same package and a different actual signer")
     adb("shell", "am", "start", "-W", "-n", control_activity)
     click(("Leer historial de Installer",), {CONTROL})
-    need(("Installer no autorizó el certificado de Control.",), {CONTROL}, prefix=True, timeout=30)
+    expect(lambda: control_text_contains("Installer no autorizó el certificado de Control."),
+           "Same package wrong-signature client was not shown explicit provider rejection", 30)
     click(("Actividad",), {CONTROL})
     if find(("Instalación completada",), {CONTROL}, prefix=True, timeout=4):
         raise RuntimeError("Same package, different certificate obtained protected history")
