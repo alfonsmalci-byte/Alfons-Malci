@@ -197,9 +197,6 @@ def main():
     adb("shell", "input", "keyevent", "82")
     for scale in ("window_animation_scale", "transition_animation_scale", "animator_duration_scale"):
         adb("shell", "settings", "put", "global", scale, "0")
-    # The stock emulator header consumed the viewport at default density. Use
-    # a roomier synthetic display to test actual controls, never a user's phone.
-    adb("shell", "wm", "density", "300")
     folders_and_fixtures()
     if args.inspect_apk:
         if not re.fullmatch(r"[a-f0-9]{64}", args.inspect_signer or ""):
