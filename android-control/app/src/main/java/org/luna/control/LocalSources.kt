@@ -13,8 +13,20 @@ internal object PublicSource {
         RUNS to "actions/runs?per_page=25", RELEASES to "releases?per_page=20")
     fun fetch(source: String): Evidence {
         val path = paths[source] ?: throw SourceProblem("Origen no permitido.")
+        val first = download(path)
+        val body = if (source == COMMENTS && first.page != null) download(path + "&page=" + first.page).body else first.body
+        return when (source) {
+            ISSUE -> GitData.issue(body)
+            COMMENTS -> GitData.comments(body)
+            RUNS -> GitData.runs(body)
+            RELEASES -> GitData.releases(body)
+            else -> throw SourceProblem("Origen no permitido.")
+        }
+    }
+    private data class Response(val body: String, val page: Int?)
+    private fun download(path: String): Response {
         val request = URI(BASE + path).toURL().openConnection() as HttpsURLConnection
-        val body = try {
+        return try {
             request.instanceFollowRedirects = false
             request.connectTimeout = 12_000
             request.readTimeout = 12_000
@@ -28,7 +40,11 @@ internal object PublicSource {
             if (code == 429 || (code == 403 && request.getHeaderField("X-RateLimit-Remaining") == "0"))
                 throw SourceProblem("GitHub alcanzó el límite de consultas; conserva la última evidencia.")
             if (code != 200) throw SourceProblem("GitHub respondió HTTP $code; conserva la última evidencia.")
-            request.inputStream.use { input ->
+            val last = request.getHeaderField("Link").orEmpty().split(',')
+                .firstOrNull { it.contains("rel=\"last\"") }
+            val page = Regex("[?&]page=(\\d+)").find(last.orEmpty())?.groupValues?.get(1)?.toIntOrNull()
+                ?.takeIf { it in 2..1000 }
+            val body = request.inputStream.use { input ->
                 val out = ByteArrayOutputStream()
                 val block = ByteArray(16 * 1024)
                 val limit = android.os.SystemClock.elapsedRealtime() + 30_000L
@@ -44,14 +60,8 @@ internal object PublicSource {
                 }
                 out.toString("UTF-8")
             }
+            Response(body, page)
         } finally { request.disconnect() }
-        return when (source) {
-            ISSUE -> GitData.issue(body)
-            COMMENTS -> GitData.comments(body)
-            RUNS -> GitData.runs(body)
-            RELEASES -> GitData.releases(body)
-            else -> throw SourceProblem("Origen no permitido.")
-        }
     }
 }
 

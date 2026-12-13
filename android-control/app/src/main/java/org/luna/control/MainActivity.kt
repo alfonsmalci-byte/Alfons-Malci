@@ -185,6 +185,24 @@ class MainActivity : ComponentActivity() {
                         item { Panel("Seguimiento de la incidencia #3","Muestra su estado y las casillas que GitHub registra. Una incidencia cerrada no prueba que una app funcione.") }
                         if (snap?.tasks.isNullOrEmpty()) item { Text("Todavía no hay tareas consultadas.") }
                         items(snap?.tasks.orEmpty(),key = { it.key }) { task -> Panel(task.title,task.state) }
+                        item { Panel("Trabajos de GitHub Actions",
+                            "Últimos estados observados por ejecución. Un resultado de GitHub no certifica el teléfono.") }
+                        val runs = snap?.events.orEmpty().filter { it.source == RUNS }
+                            .groupBy { it.key.substringAfter("run-").substringBefore(':') }
+                            .values.map { group -> group.maxWith(compareBy<Event> {
+                                it.key.substringAfterLast(':').toIntOrNull() ?: 0
+                            }.thenBy { it.at }.thenBy { it.kind != "pending" }) }
+                            .sortedByDescending { it.at }
+                        if (runs.isEmpty()) item { Text("Todavía no hay ejecuciones consultadas.") }
+                        items(runs,key = { "task-" + it.key }) { run ->
+                            val label = when (run.kind) {
+                                "pending" -> "Pendiente o en curso en GitHub"
+                                "verified" -> "Completada con éxito en GitHub"
+                                "error" -> "Terminó con error en GitHub"
+                                else -> "Terminó en GitHub"
+                            }
+                            Panel(run.title,label + "\n" + run.detail)
+                        }
                     }
                     Tab.APPS -> {
                         item { Panel("Estado en este teléfono","Versiones que Android informa de las cuatro aplicaciones Luna. No son pruebas de funcionamiento.") }
