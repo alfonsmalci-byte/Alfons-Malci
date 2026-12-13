@@ -51,20 +51,36 @@ def fresh_catalog(app_activity):
     click(("Consultar catálogo",), {APP})
 
 
+def one_swipe():
+    sizes = re.findall(r"(\d+)x(\d+)", adb("shell", "wm", "size"))
+    if not sizes:
+        raise RuntimeError("No disposable emulator display dimensions")
+    width, height = map(int, sizes[-1])
+    adb("shell", "input", "swipe", str(width//2), str(height*74//100),
+        str(width//2), str(height*42//100), "350")
+
+
 def get_offer(title):
     need(("Catálogo verificado.",), {APP}, prefix=True, timeout=30)
-    need((title,), {APP})
-    go = find(("Descargar e instalar",), {APP}, timeout=6)
-    if go is None:
-        sizes = re.findall(r"(\d+)x(\d+)", adb("shell", "wm", "size"))
-        if not sizes:
-            raise RuntimeError("No disposable emulator display dimensions")
-        width, height = map(int, sizes[-1])
-        adb("shell", "input", "swipe", str(width//2), str(height*72//100),
-            str(width//2), str(height*41//100), "350")
-        go = need(("Descargar e instalar",), {APP})
-    return go
+    observed_title = False
+    for attempt in range(3):
+        observed_title |= find((title,), {APP}, timeout=4) is not None
+        go = find(("Descargar e instalar",), {APP}, timeout=4) if observed_title else None
+        if go is not None:
+            return go
+        if attempt < 2:
+            one_swipe()
+    raise RuntimeError("Could not expose signed offer and enabled install action: " + title)
 
+
+def find_history_entry(title):
+    for attempt in range(3):
+        node = find((title,), {APP}, timeout=6)
+        if node is not None:
+            return
+        if attempt < 2:
+            one_swipe()
+    need((title,), {APP}, timeout=8)
 
 def no_offer_and_no_install():
     if find(("Descargar e instalar",), {APP}, timeout=4) is not None or files_version() is not None:
@@ -143,10 +159,10 @@ def main():
         tap(done)
     launch(app)
     click(("Historial",), {APP})
-    need(("Instalado · 1.0.0",), {APP}, timeout=30)
+    find_history_entry("Instalado · 1.0.0")
     launch(app, restart=True)
     click(("Historial",), {APP})
-    need(("Instalado · 1.0.0",), {APP})
+    find_history_entry("Instalado · 1.0.0")
     rows = [label(n).strip() for n in snapshot() if n.get("package") == APP]
     if rows.count("Instalado · 1.0.0") != 1:
         raise RuntimeError("Expected one persisted genuine Files installation outcome")
