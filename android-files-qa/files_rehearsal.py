@@ -81,44 +81,46 @@ def not_visible(*labels, timeout=2):
 
 def scope_picker(destination=None):
     inside = find(("Files in Scope",), DOCS, timeout=3)
-    if inside is None and destination and find((destination,), DOCS, timeout=3) is not None:
-        click((destination,), DOCS)
-        click(("Use this folder",), DOCS)
-        approval = find(("Allow",), DOCS, timeout=5)
-        if approval is not None:
-            tap(approval)
-        return
-    if inside is not None:
+    at_dest = destination and find(("Files in " + destination,), DOCS, timeout=3)
+    if at_dest:
+        pass
+    elif inside is not None:
         if destination:
             click((destination,), DOCS)
-        click(("Use this folder",), DOCS)
-        approval = find(("Allow",), DOCS, timeout=5)
-        if approval is not None:
-            tap(approval)
-        return
-    if not find(("LunaFilesQA",), DOCS, timeout=3):
-        click(("Show roots", "Open navigation drawer"), DOCS)
-        product = adb("shell", "getprop", "ro.product.model").strip()
-        root = find((product, "Internal storage", "This device"), DOCS, timeout=6)
-        if root is None:
-            adb("shell", "input", "keyevent", "4")
-            click(("More options",), DOCS)
-            click(("Show internal storage",), DOCS)
-            click(("Show roots", "Open navigation drawer"), DOCS)
-            root = need((product, "Internal storage", "This device"), DOCS)
-        tap(root)
-        click(("Documents",), DOCS)
-    click(("LunaFilesQA",), DOCS)
-    click(("Scope",), DOCS)
-    if destination:
-        click((destination,), DOCS)
-    click(("Use this folder",), DOCS)
-    if destination:
-        approval = find(("Allow",), DOCS, timeout=5)
-        if approval is not None:
-            tap(approval)
     else:
-        click(("Allow",), DOCS)
+        direct_dest = find((destination,), DOCS, timeout=3) if destination else None
+        if direct_dest is not None:
+            tap(direct_dest)
+        else:
+            folder = find(("LunaFilesQA",), DOCS, timeout=3)
+            if folder is None:
+                # The ACTION_OPEN_DOCUMENT_TREE selector often starts already on
+                # internal storage (without a drawer icon); walk Documents directly.
+                documents = find(("Documents",), DOCS, timeout=5)
+                if documents is None:
+                    click(("Show roots", "Open navigation drawer"), DOCS)
+                    product = adb("shell", "getprop", "ro.product.model").strip()
+                    root = find((product, "Internal storage", "This device"), DOCS, timeout=5)
+                    if root is None:
+                        adb("shell", "input", "keyevent", "4")
+                        click(("More options",), DOCS)
+                        click(("Show internal storage",), DOCS)
+                        click(("Show roots", "Open navigation drawer"), DOCS)
+                        root = need((product, "Internal storage", "This device"), DOCS)
+                    tap(root)
+                    documents = need(("Documents",), DOCS)
+                tap(documents)
+                folder = need(("LunaFilesQA",), DOCS)
+            tap(folder)
+            click(("Scope",), DOCS)
+            if destination:
+                click((destination,), DOCS)
+    click(("Use this folder",), DOCS)
+    approval = find(("Allow",), DOCS, timeout=8)
+    if approval is not None:
+        tap(approval)
+    elif not destination:
+        raise RuntimeError("Initial Android provider did not expose explicit tree-access Allow")
 
 
 def by_contains(fragment, *, timeout=10):
