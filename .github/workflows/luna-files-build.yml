@@ -1,0 +1,49 @@
+name: LUNA Files · APK sin firmar
+on:
+  push:
+    branches: [luna-files-fase1]
+    paths:
+      - 'android-files/**'
+      - '.github/workflows/luna-files-build.yml'
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    defaults:
+      run:
+        working-directory: android-files
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+      - name: Compilar y comprobar revisión
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_BIN=$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager -print | sort -V | tail -1)
+          test -x "$SDK_BIN"
+          "$SDK_BIN" 'platforms;android-35' 'build-tools;35.0.0'
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          gradle --no-daemon :app:testDebugUnitTest :app:lintRelease :app:assembleRelease
+          APK=app/build/outputs/apk/release/app-release-unsigned.apk
+          test -f "$APK"
+          mkdir -p "$RUNNER_TEMP/luna-files-output"
+          cp "$APK" "$RUNNER_TEMP/luna-files-output/"
+          cd "$RUNNER_TEMP/luna-files-output"
+          sha256sum app-release-unsigned.apk > SHA256SUMS
+          printf '%s\n' "$GITHUB_SHA" > source-commit.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: luna-files-release-unsigned
+          path: ${{ runner.temp }}/luna-files-output/
+          if-no-files-found: error
+          retention-days: 7
