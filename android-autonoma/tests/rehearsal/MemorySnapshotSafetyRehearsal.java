@@ -6,6 +6,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.os.SystemClock;
 import android.view.accessibility.AccessibilityNodeInfo;
+import android.database.sqlite.SQLiteDatabase;
 import android.database.sqlite.SQLiteDatabaseCorruptException;
 import android.database.sqlite.SQLiteOpenHelper;
 import android.os.Bundle;
@@ -139,6 +140,48 @@ public final class MemorySnapshotSafetyRehearsal extends Instrumentation {
                 check(snapshot.isFile(),"UI success without a copy");
                 check(Arrays.equals(pristine,Files.readAllBytes(source.toPath())),"UI changed source bytes");
             } finally { runOnMainSync(app::finish); }
+        } else if("integrity".equals(mode)) {
+            check(source.isFile()&&snapshot.isFile(),"expected healthy synthetic fixture");
+            byte[] pristineSource=Files.readAllBytes(source.toPath());
+            byte[] pristineSnapshot=Files.readAllBytes(snapshot.toPath());
+            check((long)prepare.invoke(null,ctx)==2,"healthy snapshot did not survive process restart");
+
+            String id=ctx.getSharedPreferences("memory_snapshot_preview_v1",Context.MODE_PRIVATE)
+                .getString("reserved_store_uuid",null);
+            check(id!=null,"missing destination UUID");
+            UUID store=UUID.fromString(id);
+            Method openKey=method(target.loadClass("org.luna.autonoma.MemoryDeviceKey"),"openExisting",UUID.class);
+            SecretKey key=(SecretKey)openKey.invoke(null,store);
+            Method verify=method(target.loadClass("org.luna.autonoma.MemorySnapshotIntegrity"),"verify",
+                SQLiteDatabase.class,UUID.class,SecretKey.class);
+            String[] changes={
+                "DELETE FROM shadow_turns WHERE id=(SELECT MAX(id) FROM shadow_turns)",
+                "UPDATE shadow_turns SET id=-20 WHERE id=(SELECT MAX(id) FROM shadow_turns)",
+                "DROP TABLE shadow_integrity"
+            };
+            for(int i=0;i<changes.length;i++) {
+                File damaged=new File(ctx.getNoBackupFilesDir(),"qa-integrity-"+i+".db");
+                Files.copy(snapshot.toPath(),damaged.toPath());
+                try(SQLiteDatabase writable=SQLiteDatabase.openDatabase(damaged.getPath(),null,SQLiteDatabase.OPEN_READWRITE)) {
+                    writable.execSQL(changes[i]);
+                }
+                byte[] afterMutation=Files.readAllBytes(damaged.toPath());
+                try(SQLiteDatabase read=SQLiteDatabase.openDatabase(damaged.getPath(),null,SQLiteDatabase.OPEN_READONLY)) {
+                    try {
+                        verify.invoke(null,read,store,key);
+                        throw new AssertionError("mutated snapshot accepted: "+i);
+                    } catch(InvocationTargetException ex) {
+                        String expected=i==2?"La copia no tiene verificación de integridad"
+                            :"La copia no conserva todos los turnos en su orden";
+                        check(ex.getCause() instanceof java.io.IOException && expected.equals(ex.getCause().getMessage()),
+                            "mutation rejected for the wrong cause: "+i+" "+ex.getCause());
+                    }
+                }
+                check(Arrays.equals(afterMutation,Files.readAllBytes(damaged.toPath())),"verification rewrote test mutation");
+                android.util.Log.i("LunaSnapshotQA","integrity_case_"+i+"=PASS");
+            }
+            check(Arrays.equals(pristineSnapshot,Files.readAllBytes(snapshot.toPath()))
+                && Arrays.equals(pristineSource,Files.readAllBytes(source.toPath())),"tests changed the originals");
         } else throw new AssertionError("unknown mode");
     }
 
