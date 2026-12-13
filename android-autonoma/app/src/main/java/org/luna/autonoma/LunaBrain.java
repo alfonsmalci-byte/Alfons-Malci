@@ -56,6 +56,11 @@ final class LunaBrain {
 
     static Result answerWithLocalConversation(String user,List<String[]> recent,LocalAnswerer local,
                                                Answerer freeExternal,String localName)throws Exception{
+        return answerWithLocalConversation(user,recent,local,freeExternal,localName,null);
+    }
+
+    static Result answerWithLocalConversation(String user,List<String[]> recent,LocalAnswerer local,
+                                               Answerer freeExternal,String localName,WorkFormat format)throws Exception{
         if(LunaContext.asksCapabilities(user))
             return new Result(capabilityReport(local!=null,freeExternal!=null),Route.TOOL);
         String identity=LunaContext.direct(user);
@@ -68,7 +73,7 @@ final class LunaBrain {
         IOException localFailure=null;
         if(local!=null){
             try{
-                String response=clean(local.respond(LunaContext.inferenceInput(user,recent,localName)));
+                String response=clean(local.respond(LunaContext.inferenceInput(user,recent,localName,format)));
                 if(unresponsive(user,response,recent)){
                    // One corrective attempt at most; no history written until a substantive answer arrives.
                    boolean loop=loopsInside(response);
@@ -81,7 +86,7 @@ final class LunaBrain {
                        ?LunaContext.withoutRepeatedReply(recent,response)
                        :recent;
                    if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();
-                   response=clean(local.respond(LunaContext.inferenceInput(request,correctionHistory,localName)));
+                   response=clean(local.respond(LunaContext.inferenceInput(request,correctionHistory,localName,format)));
                    if(copiesRequest(user,response)||copy&&copiesRequest(request,response))throw new PersistentCopy();
                    if(unresponsive(user,response,recent))
                        throw new IOException("El modelo no respondió a tu pregunta. Conservé tu borrador.");

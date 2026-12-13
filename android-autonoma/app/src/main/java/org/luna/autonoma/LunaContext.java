@@ -169,9 +169,14 @@ public final class LunaContext {
     record InferenceInput(String system, String userMessage) {}
 
     static InferenceInput inferenceInput(String user, List<String[]> recent, String localName) {
+        return inferenceInput(user,recent,localName,null);
+    }
+
+    static InferenceInput inferenceInput(String user, List<String[]> recent, String localName, WorkFormat format) {
         String name = localName == null ? null : introducedName("Me llamo " + localName);
         String profile = name == null ? "" :
                 "\nPerfil local confirmado: el usuario se llama «" + name + "». No le vuelvas a preguntar su nombre.\n";
+        if (format != null && format != WorkFormat.NONE && WorkFormat.applies(user)) profile += format.localGuidance();
         String current = clean(user, MAX_USER, true);
         String open = "\nSolicitud actual del usuario:\n";
         // Compute space using code points, not UTF-16 offsets.

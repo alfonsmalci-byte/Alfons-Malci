@@ -11,7 +11,7 @@ import javax.crypto.spec.GCMParameterSpec;
 
 /** Authenticated envelope with separate purposes for fields and the snapshot manifest. */
 final class MemoryEnvelope {
-    enum Field { PROMPT, REPLY, SNAPSHOT_MANIFEST }
+    enum Field { PROMPT, REPLY, SNAPSHOT_MANIFEST, WORK_FORMAT }
     static final int MAX_BYTES = 24 * 1024;
     private static final byte VERSION = 1;
     private static final int IV_BYTES = 12;
@@ -63,6 +63,7 @@ final class MemoryEnvelope {
             case PROMPT -> 0x01;
             case REPLY -> 0x02;
             case SNAPSHOT_MANIFEST -> 0x03;
+            case WORK_FORMAT -> 0x04;
         };
         return ByteBuffer.allocate(PURPOSE.length + 34).put(PURPOSE).put(VERSION)
             .putLong(store.getMostSignificantBits()).putLong(store.getLeastSignificantBits())

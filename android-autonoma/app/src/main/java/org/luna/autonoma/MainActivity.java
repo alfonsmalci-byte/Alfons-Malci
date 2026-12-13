@@ -243,7 +243,8 @@ public final class MainActivity extends Activity {
             String simple=LunaContext.profileReply(text,known,introduced);
             LunaBrain.Result answer;
             try{answer=simple!=null?new LunaBrain.Result(simple,LunaBrain.Route.IDENTITY):
-                    LunaBrain.answerWithLocalConversation(text,recent,local,external,known);}
+                    LunaBrain.answerWithLocalConversation(text,recent,local,external,known,
+                        local==null||containsAttachment||!WorkFormat.applies(text)?null:WorkPreference.read(getApplicationContext()));}
             catch(IOException issue){throw new LocalProblem(issue.getMessage()==null?"No se pudo responder. Conservé el borrador.":issue.getMessage());}
             store.add(text,answer.text);
             runOnUiThread(()->{
@@ -288,7 +289,7 @@ public final class MainActivity extends Activity {
 
     private static long asMiB(long bytes) { return (bytes+1048575L)/1048576L; }
     private void options() {
-        CharSequence[] actions={"Modelos", "Aplicaciones y herramientas", "Diagnóstico", "Exportar copia cifrada", "Restaurar copia cifrada", "Probar voz sin conexión", "Preparar copia cifrada local"};
+        CharSequence[] actions={"Modelos", "Aplicaciones y herramientas", "Diagnóstico", "Exportar copia cifrada", "Restaurar copia cifrada", "Probar voz sin conexión", "Preparar copia cifrada local", "Formato de listas de materiales"};
         new AlertDialog.Builder(this).setTitle("Luna").setItems(actions,(dlg,which)->{
             if(which==0) showModelSetup();
             if(which==1) connectionsMenu();
@@ -306,7 +307,34 @@ public final class MainActivity extends Activity {
             if(which==4) askPassword(RESTORE);
             if(which==5) playVoice("Prueba de voz: siete.",true);
             if(which==6) confirmPrivateSnapshot();
+            if(which==7) editWorkFormat();
         }).show();
+    }
+
+    private void editWorkFormat(){
+        if(busy)return;
+        runTask(()->{
+            WorkFormat current=WorkPreference.read(getApplicationContext());
+            runOnUiThread(()->{
+                if(isDestroyed())return;
+                WorkFormat[] choices=WorkFormat.values();
+                String[] labels=new String[choices.length];
+                for(int i=0;i<choices.length;i++)labels[i]=choices[i].label;
+                int[] selected={current.ordinal()};
+                new AlertDialog.Builder(this).setTitle("Formato de listas de materiales")
+                    .setSingleChoiceItems(labels,selected[0],(d,i)->selected[0]=i)
+                    .setNegativeButton("Cancelar",null).setPositiveButton("Guardar",(d,w)->{
+                        if(busy)return;
+                        if(choices[selected[0]]==current)return;
+                        runTask(()->{
+                            WorkPreference.write(getApplicationContext(),choices[selected[0]]);
+                            runOnUiThread(()->{
+                                if(!isDestroyed())status.setText("Preferencia cifrada guardada en este móvil.");
+                            });
+                        });
+                    }).show();
+            });
+        });
     }
 
     private void confirmPrivateSnapshot(){
