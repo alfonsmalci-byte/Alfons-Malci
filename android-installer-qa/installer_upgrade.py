@@ -136,15 +136,15 @@ def expect_ui_history(app_activity):
     expect(same_rows, "Lost, duplicated or changed one of the two synthetic real UI history rows", 22)
 
 
-def sqlite_rows(name, query):
+def sqlite_rows(relative, query):
     # Supplemental, read-only snapshot of our disposable app only, on a
     # verified emulator. Stock release artifacts are not made debuggable for QA.
     result = None
     with tempfile.TemporaryDirectory(prefix="luna-qa-private-sqlite-") as work:
-        local = pathlib.Path(work) / name
+        local = pathlib.Path(work) / pathlib.Path(relative).name
         for suffix in ("", "-wal"):
             p = subprocess.run(("adb", "exec-out", "su", "0", "cat",
-                                "/data/user/0/org.luna.installer/databases/" + name + suffix),
+                                "/data/user/0/org.luna.installer/" + relative + suffix),
                                capture_output=True, timeout=15)
             if p.returncode == 0 and p.stdout and (suffix or p.stdout.startswith(b"SQLite format 3\0")):
                 pathlib.Path(str(local) + suffix).write_bytes(p.stdout)
@@ -158,14 +158,18 @@ def sqlite_rows(name, query):
 
 
 def sqlite_history():
-    return sqlite_rows("installer_history.sqlite",
+    return sqlite_rows("databases/installer_history.sqlite",
                        "SELECT _id,state,msg FROM events WHERE state='Paquete rechazado' ORDER BY _id")
 
 
 def work_schedule():
-    return sqlite_rows("androidx.work.workdb",
-                       "SELECT w.interval_duration FROM WorkSpec w JOIN WorkName n ON n.work_spec_id=w.id "
-                       "WHERE n.name='luna-installer-catalog' AND w.state IN (0,1,4)")
+    query = ("SELECT w.interval_duration FROM WorkSpec w JOIN WorkName n ON n.work_spec_id=w.id "
+             "WHERE n.name='luna-installer-catalog' AND w.state IN (0,1,4)")
+    for path in ("no_backup/androidx.work.workdb", "databases/androidx.work.workdb"):
+        rows = sqlite_rows(path, query)
+        if rows is not None:
+            return rows
+    return None
 
 
 def launch_from_files(file):
