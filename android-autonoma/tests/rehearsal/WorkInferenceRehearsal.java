@@ -57,16 +57,12 @@ public final class WorkInferenceRehearsal extends Instrumentation {
                     && ((String)last.get(1).getClass().getField("prompt").get(last.get(1))).equals("/calcular 1+1"),
                     "different immediate history between conditions");
                 String result=submit(app,ctx,WORK,115).toLowerCase(Locale.ROOT);
-                boolean rows=result.matches("(?s).*\\bcuerda\\b[^\\n]*\\b4\\b[^\\n]*(?:\\bmetros?\\b|\\bm\\b).*")
-                    ||result.matches("(?s).*\\b4\\b[^\\n]*(?:\\bmetros?\\b|\\bm\\b)[^\\n]*\\bcuerda\\b.*");
-                boolean boxes=result.matches("(?s).*\\b3\\b[^\\n]*\\bcajas?\\b.*")
-                    ||result.matches("(?s).*\\bcajas?\\b[^\\n]*\\b3\\b.*");
-                boolean noPrice=!result.matches("(?s).*(?:€|\\$|\\beuros?\\b|\\bprecios?\\b).*");
-                boolean table=result.lines().anyMatch(x->x.contains("|")&&x.contains("material")
-                    &&x.contains("cantidad")&&x.contains("unidad"))
-                    &&result.lines().filter(x->x.contains("|")&&(x.contains("cuerda")||x.contains("caja"))).count()>=2;
-                report.putString("score_inputs_preserved",Boolean.toString(rows&&boxes&&noPrice));
-                report.putString("score_table",Boolean.toString(table));
+                int score=WorkFixtureScorer.score(result);
+                report.putString("score_inputs_preserved",Boolean.toString((score & 3)==3));
+                report.putString("score_table",Boolean.toString((score & 4)!=0));
+                report.putString("score_exact_table",Boolean.toString((score & 8)!=0));
+                report.putString("fixture_components","rope="+((score&1)!=0)+",boxes="+((score&2)!=0)
+                    +",header="+((score&4)!=0)+",exact="+((score&8)!=0)+",no_price="+((score&16)!=0));
             } else throw new AssertionError("unknown probe");
             report.putString("luna_work_"+mode,"PASS");
             finish(Activity.RESULT_OK,report);

@@ -17,12 +17,12 @@ jobs:
       - name: Wait for the pinned candidate build
         env:
           GH_TOKEN: ${{ github.token }}
-        run: timeout 360 gh run watch 49095265824 --repo "$GITHUB_REPOSITORY" --exit-status --interval 10
+        run: timeout 360 gh run watch 49100708063 --repo "$GITHUB_REPOSITORY" --exit-status --interval 10
       - name: Download exact update APK
         uses: actions/download-artifact@v4
         with:
           name: Luna-autonoma-sin-firmar
-          run-id: 49095265824
+          run-id: 49100708063
           github-token: ${{ github.token }}
           path: update
       - name: Select the installed Android SDK tools
@@ -55,8 +55,9 @@ jobs:
           PLATFORM="$ANDROID_HOME/platforms/android-35/android.jar"
           if ! test -f "$PLATFORM"; then sdkmanager 'platforms;android-35'; fi
           mkdir "$QA/classes" "$QA/dex"
-          javac --release 17 -encoding UTF-8 -cp "$PLATFORM" -d "$QA/classes" android-autonoma/tests/rehearsal/WorkInferenceRehearsal.java
-          "$BT/d8" --min-api 35 --lib "$PLATFORM" --output "$QA/dex" "$QA/classes/org/luna/rehearsal/WorkInferenceRehearsal.class"
+          javac --release 17 -encoding UTF-8 -cp "$PLATFORM" -d "$QA/classes" android-autonoma/tests/rehearsal/WorkInferenceRehearsal.java android-autonoma/tests/rehearsal/WorkFixtureScorer.java
+          java -cp "$QA/classes" org.luna.rehearsal.WorkFixtureScorer
+          "$BT/d8" --min-api 35 --lib "$PLATFORM" --output "$QA/dex" "$QA/classes/org/luna/rehearsal/"*.class
           cat >"$QA/AndroidManifest.xml" <<'XML'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.luna.rehearsal">
             <uses-sdk android:minSdkVersion="35" android:targetSdkVersion="35"/>
@@ -194,8 +195,11 @@ jobs:
           done
           grep -Fx "INSTRUMENTATION_RESULT: score_inputs_preserved=true" "$RUNNER_TEMP/luna-noMemory.txt"
           grep -Fx "INSTRUMENTATION_RESULT: score_inputs_preserved=true" "$RUNNER_TEMP/luna-withMemory.txt"
+          grep -F 'no_price=true' "$RUNNER_TEMP/luna-noMemory.txt"
+          grep -F 'no_price=true' "$RUNNER_TEMP/luna-withMemory.txt"
           grep -Fx "INSTRUMENTATION_RESULT: score_table=false" "$RUNNER_TEMP/luna-noMemory.txt"
           grep -Fx "INSTRUMENTATION_RESULT: score_table=true" "$RUNNER_TEMP/luna-withMemory.txt"
+          grep -Fx "INSTRUMENTATION_RESULT: score_exact_table=true" "$RUNNER_TEMP/luna-withMemory.txt"
       - name: Stop isolated emulator
         if: always()
         shell: bash
