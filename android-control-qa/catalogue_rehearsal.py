@@ -1,0 +1,196 @@
+#!/usr/bin/env python3
+"""Android 15 real loopback-catalog → Installer → Control consent and history rehearsal."""
+import argparse
+import pathlib
+import re
+import subprocess
+import sys
+import tempfile
+import time
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "android-installer-qa"))
+from ui_rehearsal import APP, SYSTEM_INSTALL, adb, click, find, label, launch, need, snapshot, tap
+from installer_upgrade import activity, expect, installed_version, signing_cert, source_allowed
+
+FILES = "org.luna.control"
+
+
+def control_version():
+    result = adb("shell", "dumpsys", "package", FILES)
+    m = re.search(r"\bversionCode=(\d+)", result)
+    return int(m[1]) if m else None
+
+
+def control_signer(sdk):
+    paths = adb("shell", "pm", "path", FILES).strip().splitlines()
+    if len(paths) != 1 or not paths[0].startswith("package:/data/app/"):
+        raise RuntimeError("Control must be one real Android-installed package")
+    with tempfile.TemporaryDirectory(prefix="luna-qa-installed-control-") as work:
+        file = pathlib.Path(work) / "base.apk"
+        adb("pull", paths[0].removeprefix("package:"), str(file))
+        response = subprocess.run((str(sdk / "apksigner"), "verify", "--print-certs",
+                                   "--min-sdk-version", "35", "--max-sdk-version", "35", str(file)),
+                                  check=True, capture_output=True, text=True, timeout=30).stdout
+        match = re.findall(r"^Signer #[0-9]+ certificate SHA-256 digest:\s*([a-f0-9]{64})$",
+                           response, re.I | re.M)
+        if len(match) != 1:
+            raise RuntimeError("Unexpected count of installed Control certificates")
+        return match[0].lower()
+
+
+def mode(fixture, value):
+    out = fixture / "mode"
+    tmp = fixture / "mode.next"
+    tmp.write_text(value, encoding="utf-8")
+    tmp.replace(out)
+
+
+def fresh_catalog(app_activity):
+    launch(app_activity, restart=True)
+    click(("Catálogo",), {APP})
+    click(("Consultar catálogo",), {APP})
+
+
+def one_swipe():
+    sizes = re.findall(r"(\d+)x(\d+)", adb("shell", "wm", "size"))
+    if not sizes:
+        raise RuntimeError("No disposable emulator display dimensions")
+    width, height = map(int, sizes[-1])
+    adb("shell", "input", "swipe", str(width//2), str(height*74//100),
+        str(width//2), str(height*42//100), "350")
+
+
+def get_offer(title):
+    need(("Catálogo verificado.",), {APP}, prefix=True, timeout=30)
+    observed_title = False
+    for attempt in range(3):
+        observed_title |= find((title,), {APP}, timeout=4) is not None
+        go = find(("Descargar e instalar",), {APP}, timeout=4) if observed_title else None
+        if go is not None:
+            return go
+        if attempt < 2:
+            one_swipe()
+    raise RuntimeError("Could not expose signed offer and enabled install action: " + title)
+
+
+def find_history_entry(title):
+    for attempt in range(3):
+        node = find((title,), {APP}, timeout=6)
+        if node is not None:
+            return
+        if attempt < 2:
+            one_swipe()
+    need((title,), {APP}, timeout=8)
+
+def no_offer_and_no_install():
+    if find(("Descargar e instalar",), {APP}, timeout=4) is not None or control_version() is not None:
+        raise RuntimeError("Untrusted catalog exposed a Control offer or installed it")
+    if find(("Install",), SYSTEM_INSTALL, timeout=3) is not None:
+        raise RuntimeError("Untrusted catalog reached native Android consent")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--fixtures", type=pathlib.Path, required=True)
+    parser.add_argument("--installer-fingerprint", required=True)
+    parser.add_argument("--control-fingerprint", required=True)
+    parser.add_argument("--sdk", type=pathlib.Path, required=True)
+    a = parser.parse_args()
+    if (adb("shell", "getprop", "ro.kernel.qemu").strip() != "1"
+            or adb("shell", "getprop", "ro.build.version.sdk").strip() != "35"):
+        raise RuntimeError("Only runs on the isolated Android 15 emulator")
+    if installed_version() != 4 or signing_cert(a.sdk) != a.installer_fingerprint or control_version() is not None:
+        raise RuntimeError("Unexpected v1.1.2 QA Installer identity or any preinstalled Control")
+    adb("shell", "input", "keyevent", "82")
+    for scale in ("window_animation_scale", "transition_animation_scale", "animator_duration_scale"):
+        adb("shell", "settings", "put", "global", scale, "0")
+    # Equivalent to the prior Android source permission, never consent to a package.
+    adb("shell", "cmd", "appops", "set", APP, "REQUEST_INSTALL_PACKAGES", "allow")
+    adb("shell", "pm", "grant", APP, "android.permission.POST_NOTIFICATIONS")
+    expect(source_allowed, "Synthetic existing Installer source grant could not be applied")
+
+    app = activity()
+    mode(a.fixtures, "bad-signature")
+    fresh_catalog(app)
+    need(("La firma del catálogo no es válida.",), {APP}, timeout=30)
+    no_offer_and_no_install()
+    print("luna_control_catalog_bad_v3_signature_cannot_fallback_or_offer_install=PASS", flush=True)
+
+    mode(a.fixtures, "wrong-package")
+    fresh_catalog(app)
+    need(("La entrada del catálogo no coincide con la política de seguridad.",), {APP}, timeout=30)
+    no_offer_and_no_install()
+    print("luna_control_catalog_authentic_wrong_package_rejected=PASS", flush=True)
+
+    mode(a.fixtures, "wrong-cert")
+    fresh_catalog(app)
+    tap(get_offer("LUNA Control QA"))
+    need(("Descarga rechazada: El identificador, versión o certificado del APK no coincide.",),
+         {APP}, timeout=50)
+    if find(("Install",), SYSTEM_INSTALL, timeout=4) is not None or control_version() is not None:
+        raise RuntimeError("APK with valid digest but wrong APK certificate reached native installation")
+    print("luna_control_catalog_authentic_metadata_wrong_certificate_rejected=PASS", flush=True)
+
+    mode(a.fixtures, "wrong-hash")
+    fresh_catalog(app)
+    tap(get_offer("LUNA Control QA"))
+    need(("Descarga rechazada: El tamaño o la huella SHA-256 del APK no coincide.",), {APP}, timeout=50)
+    if find(("Install",), SYSTEM_INSTALL, timeout=4) is not None or control_version() is not None:
+        raise RuntimeError("APK with changed exact-size bytes reached native installation")
+    print("luna_control_catalog_authenticated_same_size_wrong_digest_rejected=PASS", flush=True)
+
+    mode(a.fixtures, "valid")
+    fresh_catalog(app)
+    tap(get_offer("LUNA Control QA"))
+    prompt = find(("Install",), SYSTEM_INSTALL, timeout=34)
+    if prompt is None:
+        click(("Abrir confirmación",), {APP})
+        prompt = need(("Install",), SYSTEM_INSTALL, timeout=25)
+    if control_version() is not None:
+        raise RuntimeError("Control installed before genuine user consent")
+    tap(prompt)
+    expect(lambda: control_version() == 1, "Native Installer did not install Control code 1", 40)
+    if control_signer(a.sdk) != a.control_fingerprint:
+        raise RuntimeError("Actual installed Control APK did not use authorized disposable certificate")
+    if installed_version() != 4 or signing_cert(a.sdk) != a.installer_fingerprint:
+        raise RuntimeError("Existing Installer package or sign identity changed")
+    print("luna_control_signed_native_install_from_catalog_keeps_installer_identity=PASS", flush=True)
+    done = find(("Done",), SYSTEM_INSTALL, timeout=5)
+    if done is not None:
+        tap(done)
+    from installer_upgrade import notification_granted
+    expect(lambda: "Instalación finalizada" in adb("shell", "dumpsys", "notification", "--noredact")
+           and bool(re.search(r"NotificationRecord[^\n]*pkg=org\.luna\.installer(?: |\))",
+                              adb("shell", "dumpsys", "notification", "--noredact")) and notification_granted(),
+           "Android notification manager lacks real Installer completion notice", 30)
+    print("luna_control_catalog_android_completion_notification=PASS", flush=True)
+
+    launch(app, restart=True)
+    click(("Historial",), {APP})
+    find_history_entry("Instalado · 1.0.0")
+    print("luna_control_catalog_install_history_persists_after_installer_restart=PASS", flush=True)
+
+    denied = subprocess.run(("adb", "shell", "content", "query", "--uri",
+                             "content://org.luna.installer.controlhistory/events", "--user", "0"),
+                            capture_output=True, text=True, timeout=25)
+    denial = denied.stdout + denied.stderr
+    if "SecurityException" not in denial or "Row:" in denial:
+        raise RuntimeError("Unauthorized caller did not trigger a no-data SecurityException")
+    print("luna_control_provider_rejects_unauthorized_client_without_rows=PASS", flush=True)
+
+    activity_info = adb("shell", "cmd", "package", "resolve-activity", "--brief", CONTROL)
+    control_activity = next(x for x in activity_info.splitlines() if x.startswith(CONTROL + "/"))
+    adb("shell", "am", "start", "-W", "-n", control_activity)
+    click(("Leer historial de Installer",), {CONTROL})
+    click(("Actividad",), {CONTROL})
+    need(("Installer",), {CONTROL}, prefix=True, timeout=22)
+    need(("Instalado · 1.0.0",), {CONTROL}, prefix=True, timeout=22)
+    adb("shell", "am", "force-stop", CONTROL)
+    adb("shell", "am", "start", "-W", "-n", control_activity)
+    click(("Actividad",), {CONTROL})
+    need(("Instalado · 1.0.0",), {CONTROL}, prefix=True, timeout=22)
+    print("luna_control_reads_authentic_installer_outcome_and_keeps_after_restart=PASS", flush=True)
+
+
+if __name__ == "__main__":
+    main()
