@@ -332,6 +332,9 @@ public final class MainActivity extends Activity {
         }
         label.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(ConfirmedFacts.LABEL)});
         data.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(ConfirmedFacts.VALUE)});
+        var forget=new android.widget.Button(this);
+        forget.setText("Olvidar dato");
+        form.addView(forget);
         var result=new android.widget.TextView(this);
         result.setText("Solo se guardan datos que confirmes. No introduzcas contraseñas ni claves.");
         result.setAccessibilityLiveRegion(android.view.View.ACCESSIBILITY_LIVE_REGION_POLITE);
@@ -363,6 +366,49 @@ public final class MainActivity extends Activity {
                         if(!isDestroyed()&&dialog.isShowing()){
                             result.setText(shown);lookup.setEnabled(true);save.setEnabled(true);
                         }
+                    });
+                });
+            });
+            forget.setOnClickListener(v->{
+                String name;
+                try{name=ConfirmedFacts.label(label.getText().toString());}
+                catch(IllegalArgumentException bad){label.setError(bad.getMessage());return;}
+                if(busy)return;
+                lookup.setEnabled(false);save.setEnabled(false);forget.setEnabled(false);
+                runTask(()->{
+                    String current;
+                    try{current=ConfirmedFactStore.find(getApplicationContext(),name);}
+                    catch(Exception unreadable){
+                        runOnUiThread(()->{if(!isDestroyed()&&dialog.isShowing()){
+                            result.setText("No se pudo leer el registro privado. No se modificó.");
+                            lookup.setEnabled(true);save.setEnabled(true);forget.setEnabled(true);
+                        }});
+                        return;
+                    }
+                    runOnUiThread(()->{
+                        if(isDestroyed()||!dialog.isShowing())return;
+                        lookup.setEnabled(true);save.setEnabled(true);forget.setEnabled(true);
+                        if(current==null){
+                            result.setText("No hay un dato guardado con esa etiqueta.");
+                            return;
+                        }
+                        new AlertDialog.Builder(this).setTitle("Olvidar este dato")
+                            .setMessage("Se quitará «"+name+"» solo de este registro local. No cambia el historial ni los demás datos.")
+                            .setNegativeButton("Cancelar",null).setPositiveButton("Confirmar",(confirm,button)->{
+                                if(busy||!dialog.isShowing())return;
+                                lookup.setEnabled(false);save.setEnabled(false);forget.setEnabled(false);
+                                runTask(()->{
+                                    String message;
+                                    try{
+                                        ConfirmedFactStore.forget(getApplicationContext(),name,current);
+                                        message="Dato quitado del registro privado.";
+                                    }catch(Exception failure){message="No se pudo confirmar. Consulta la etiqueta antes de reintentar.";}
+                                    String shown=message;
+                                    runOnUiThread(()->{if(!isDestroyed()&&dialog.isShowing()){
+                                        result.setText(shown);lookup.setEnabled(true);save.setEnabled(true);forget.setEnabled(true);
+                                    }});
+                                });
+                            }).show();
                     });
                 });
             });

@@ -35,9 +35,26 @@ final class ConfirmedFactStore {
         if(value.equals(expected))return;
         if(expected==null&&prior.facts().size()>=ConfirmedFacts.LIMIT)
             throw new IOException("Ya hay 12 datos. Puedes corregir uno con su etiqueta.");
+        prior.facts().put(key,value);
+        replace(dest,prior);
+    }
+
+    /** Removes only a fact whose exact prior value was seen and confirmed by the owner. */
+    static synchronized void forget(Context ctx,String label,String expected)
+            throws IOException,GeneralSecurityException {
+        Objects.requireNonNull(expected,"expected private fact");
+        String key=ConfirmedFacts.key(label);
+        File dest=file(ctx);
+        State prior=load(dest);
+        if(!expected.equals(prior.facts().get(key)))
+            throw new IOException("El dato cambió. Vuelve a consultarlo antes de olvidarlo.");
+        prior.facts().remove(key);
+        replace(dest,prior);
+    }
+
+    private static void replace(File dest,State prior) throws IOException,GeneralSecurityException {
         UUID id=prior.id()==null?UUID.randomUUID():prior.id();
         var secret=prior.id()==null?MemoryDeviceKey.createForNewStore(id):MemoryDeviceKey.openExisting(id);
-        prior.facts().put(key,value);
         byte[] plain=ConfirmedFacts.encode(prior.facts());
         try {
             byte[] encrypted=MemoryEnvelope.seal(secret,id,SLOT,MemoryEnvelope.Field.CONFIRMED_FACTS,plain);
