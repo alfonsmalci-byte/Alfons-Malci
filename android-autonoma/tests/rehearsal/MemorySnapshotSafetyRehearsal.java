@@ -226,19 +226,30 @@ public final class MemorySnapshotSafetyRehearsal extends Instrumentation {
             try {
                 if("factsQuestion".equals(mode)||"factsQuestionForgotten".equals(mode)){
                     waitForText("He anotado la referencia anterior JUNCO41.",false);
-                    setField("Escribe a Luna","¿Qué tienes guardado como «Referencia de ensayo»?");
-                    click("Enviar");
-                    waitForText("Dato privado confirmado",false);
+                    String ordinary="Borrador normal de ensayo";
+                    setField("Escribe a Luna",ordinary);
+                    click("Consultar dato privado");
+                    setField("Etiqueta o pregunta privada","¿Qué tienes guardado como «Referencia de ensayo»?");
+                    clickDialogButton("button1","Consultar");
                     waitForText("factsQuestion".equals(mode)?label+": "+corrected:
                         "No hay un dato guardado con esa etiqueta.",false);
                     check(find(label+": "+first,false)==null,"older chat overrode the private record");
-                    clickDialogButton("button1","Cerrar");
-                    waitForText("Consulta privada local · no guardada en el chat",false);
-                    setField("Escribe a Luna","¿Qué dato guardaste como «Referencia inexistente»?");
-                    click("Enviar");
+                    setField("Etiqueta o pregunta privada","¿Cuál es mi referencia?");
+                    clickDialogButton("button1","Consultar");
                     waitForText("No hay un dato guardado con esa etiqueta.",false);
-                    clickDialogButton("button1","Cerrar");
-                    check(Arrays.equals(pristine,Files.readAllBytes(source.toPath())),"question or answer leaked to chat storage");
+                    setField("Etiqueta o pregunta privada","¿Qué tienes guardado como «?");
+                    clickDialogButton("button1","Consultar");
+                    var invalidField=waitForAttribute("Etiqueta o pregunta privada",true);
+                    if(invalidField.getError()==null)waitForText("Usa solo una etiqueta",false);
+                    clickDialogButton("button2","Cerrar");
+                    waitForText(ordinary,true);
+                    click("Consultar dato privado");
+                    var reopenedField=waitForAttribute("Etiqueta o pregunta privada",true);
+                    check(reopenedField.isShowingHintText()||reopenedField.getText()==null,
+                        "private input retained after dismissal");
+                    clickDialogButton("button2","Cerrar");
+                    waitForText(ordinary,true);
+                    check(Arrays.equals(pristine,Files.readAllBytes(source.toPath())),"private input or answer leaked to chat storage");
                     return;
                 }
                 click("Opciones");
