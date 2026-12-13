@@ -152,8 +152,11 @@ jobs:
         run: |
           set -euo pipefail
           # Refuse to clear data anywhere except our disposable isolated AVD.
-          test "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" = 1
-          adb emu avd name | grep -Fx luna-qa
+          adb emu avd name | tr -d '\r' | grep -Fx luna-qa
+          QEMU=$(adb shell getprop ro.boot.qemu | tr -d '\r')
+          LEGACY_QEMU=$(adb shell getprop ro.kernel.qemu | tr -d '\r')
+          printf 'qemu_boot=%s qemu_kernel=%s\n' "$QEMU" "$LEGACY_QEMU"
+          [[ "$QEMU" == 1 || "$LEGACY_QEMU" == 1 ]]
           adb shell pm clear org.luna.autonoma | tr -d '\r' | grep -Fx Success
           I=org.luna.rehearsal/org.luna.rehearsal.MemorySnapshotSafetyRehearsal
           timeout 65 adb shell am instrument -w -e mode uiFresh "$I" | tee "$RUNNER_TEMP/luna-memory-uiFresh"
