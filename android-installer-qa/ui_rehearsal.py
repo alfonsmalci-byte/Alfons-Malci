@@ -100,12 +100,41 @@ def launch(activity, *, restart=False):
     adb("shell", "am", "start", "-W", "-n", activity)
 
 
+def visible_file(name):
+    candidate = find((name,), DOCS, timeout=4)
+    if candidate is not None:
+        return candidate
+    # In a short picker viewport the thumbnail of a ZIP may be visible while
+    # its actual filename is offscreen. Never tap Preview in place of selecting it.
+    list_icon = find(("List view",), DOCS, timeout=3)
+    if list_icon is not None:
+        tap(list_icon)
+        candidate = find((name,), DOCS, timeout=4)
+        if candidate is not None:
+            return candidate
+    sizes = re.findall(r"(\d+)x(\d+)", adb("shell", "wm", "size"))
+    if not sizes:
+        raise RuntimeError("Cannot determine disposable emulator display size")
+    w, h = map(int, sizes[-1])
+    for y_from, y_to in ((73, 43), (76, 44), (43, 76), (43, 76)):
+        adb("shell", "input", "swipe", str(w//2), str(h*y_from//100),
+            str(w//2), str(h*y_to//100), "350")
+        candidate = find((name,), DOCS, timeout=4)
+        if candidate is not None:
+            return candidate
+    return need((name,), DOCS, timeout=5)
+
+
 def open_zip(name, activity):
     launch(activity)
     click(("Instalaciones",), {APP})
     click(("Abrir paquete verificado",), {APP})
     candidate = find((name,), DOCS, timeout=4)
     if candidate is None:
+        inside_qa = find(("Files in LunaControlQA",), DOCS, timeout=3)
+        if inside_qa is not None:
+            tap(visible_file(name))
+            return
         if not find(("LunaControlQA",), DOCS, timeout=3):
             click(("Show roots", "Open navigation drawer"), DOCS)
             product = adb("shell", "getprop", "ro.product.model").strip()
@@ -119,7 +148,7 @@ def open_zip(name, activity):
             tap(root)
             click(("Download", "Downloads"), DOCS)
         click(("LunaControlQA",), DOCS)
-        candidate = need((name,), DOCS)
+        candidate = visible_file(name)
     tap(candidate)
 
 
@@ -213,16 +242,6 @@ def main():
     for name in CASES:
         adb("push", str(args.fixtures / name), f"{SHARED}/{name}")
 
-    expected_failures = {
-        CASES[2]: ("Firma del manifiesto no válida.",),
-        CASES[3]: ("El identificador, versión o certificado del APK no coincide.",),
-        CASES[4]: ("Android no reconoce el APK o su firma.",
-                   "El identificador, versión o certificado del APK no coincide."),
-        CASES[5]: ("La huella SHA-256 del APK no coincide.",),
-    }
-    for name, reasons in expected_failures.items():
-        reject(name, activity, reason=reasons)
-
     open_zip(CASES[0], activity)
     prompt = platform_confirmation()
     if version() is not None or label(prompt).strip().casefold() != "install":
@@ -270,6 +289,16 @@ def main():
     print("luna_completion_notification=PASS", flush=True)
     history(activity, "Actualizado · 1.0.1", "Instalado · 1.0")
     print("luna_update_via_packageinstaller_user_consent=PASS", flush=True)
+
+    expected_failures = {
+        CASES[2]: ("Firma del manifiesto no válida.",),
+        CASES[3]: ("El identificador, versión o certificado del APK no coincide.",),
+        CASES[4]: ("Android no reconoce el APK o su firma.",
+                   "El identificador, versión o certificado del APK no coincide."),
+        CASES[5]: ("La huella SHA-256 del APK no coincide.",),
+    }
+    for name, reasons in expected_failures.items():
+        reject(name, activity, reason=reasons)
 
     for name in (CASES[1], CASES[0]):
         reject(name, activity, reason=("Ya está instalada esa versión o una posterior",))
