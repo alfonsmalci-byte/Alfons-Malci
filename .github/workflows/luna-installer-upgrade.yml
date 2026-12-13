@@ -1,7 +1,7 @@
-name: 'LUNA Installer · actualización exacta 1.0 a 1.1'
+name: 'LUNA Installer · puente exacto 1.1.0 a 1.1.1'
 on:
   push:
-    branches: [luna-installer-qa-fase2]
+    branches: [luna-installer-qa-files-bridge]
     paths:
       - 'android-installer-qa/update.pin'
       - 'android-installer-qa/installer_upgrade.py'
@@ -23,7 +23,7 @@ jobs:
         run: |
           set -euo pipefail
           if ! test -f android-installer-qa/update.pin; then
-            echo "Prepared: waiting for the reviewed exact 1.1.0 unsigned artifact." >> "$GITHUB_STEP_SUMMARY"
+            echo "Prepared: waiting for the reviewed exact 1.1.1 unsigned artifact." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           read -r run sha rest < android-installer-qa/update.pin
@@ -35,15 +35,15 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - name: Download exact audited 1.0.0 baseline
+      - name: Download exact audited 1.1.0 baseline
         uses: actions/download-artifact@v4
         if: steps.pin.outputs.run != ''
         with:
           name: luna-installer-release-unsigned
-          run-id: 49168614115
+          run-id: 49171589736
           github-token: ${{ github.token }}
           path: base
-      - name: Download exact reviewed 1.1.0 candidate
+      - name: Download exact reviewed 1.1.1 candidate
         uses: actions/download-artifact@v4
         if: steps.pin.outputs.run != ''
         with:
@@ -64,7 +64,7 @@ jobs:
           printf '%s\n' "$ANDROID_HOME/platform-tools" "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
           BT="$ANDROID_HOME/build-tools/35.0.0"
           if ! test -x "$BT/apksigner"; then "$SDK_BIN" 'build-tools;35.0.0'; fi
-          reference=a1e148203951e033f171f13d60e64cc95352a44f59e50d499f2199af3670c4fe
+          reference=d0a9519b92f0f3a042beb066a9f9f0c0f3aba7d6a426a9c70c7bc8d675600a65
           B=$(find base -type f -name app-release-unsigned.apk -print -quit)
           U=$(find update -type f -name app-release-unsigned.apk -print -quit)
           test -s "$B" && test -s "$U"
@@ -88,8 +88,8 @@ jobs:
             python3 android-installer-qa/verify_installer_apk.py --signed "$1" --unsigned "$2" \
               --unsigned-sha256 "$3" --signer-fingerprint "$PIN" --version-code "$4" --version-name "$5" --sdk-bin "$BT"
           }
-          verify "$OLD" "$B" "$reference" 1 1.0.0
-          verify "$NEW" "$U" "$CANDIDATE_SHA" 2 1.1.0
+          verify "$OLD" "$B" "$reference" 2 1.1.0
+          verify "$NEW" "$U" "$CANDIDATE_SHA" 3 1.1.1
       - name: Boot a clean Android 15 emulator
         if: steps.pin.outputs.run != ''
         shell: bash

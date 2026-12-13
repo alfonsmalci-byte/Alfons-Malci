@@ -124,7 +124,7 @@ def seed_ui(app_activity):
         click(("Abrir paquete verificado",), {APP})
         docs_bundle(name)
         need(("Paquete rechazado: " + why,), {APP})
-    print("luna_installer_1_0_seeded_android_permissions_schedule_and_two_real_history_rows=PASS",
+    print("luna_installer_1_1_seeded_android_permissions_schedule_and_two_real_history_rows=PASS",
           flush=True)
 
 
@@ -254,7 +254,7 @@ def main():
     if (adb("shell", "getprop", "ro.kernel.qemu").strip() != "1"
             or adb("shell", "getprop", "ro.build.version.sdk").strip() != "35"):
         raise RuntimeError("Only runs on a disposable Android 15 emulator")
-    if installed_version() != 1 or signing_cert(a.sdk) != a.base_cert:
+    if installed_version() != 2 or signing_cert(a.sdk) != a.base_cert:
         raise RuntimeError("Exact signer/version of installed baseline differs")
     adb("shell", "input", "keyevent", "82")
     for scale in ("window_animation_scale", "transition_animation_scale", "animator_duration_scale"):
@@ -274,13 +274,13 @@ def main():
     adb("push", str(a.updated), f"{ROOT}/{UPDATE}")
     launch_from_files(UPDATE)
     need(("Update",), SYSTEM_INSTALL)
-    if installed_version() != 1 or signing_cert(a.sdk) != a.base_cert:
+    if installed_version() != 2 or signing_cert(a.sdk) != a.base_cert:
         raise RuntimeError("Package/signer changed before genuine Android approval")
     click(("Update",), SYSTEM_INSTALL)
-    expect(lambda: installed_version() == 2, "Native Android Update did not install code 2", 28)
+    expect(lambda: installed_version() == 3, "Native Android Update did not install code 3", 28)
     if signing_cert(a.sdk) != a.base_cert:
         raise RuntimeError("Installed certificate changed; this was not the same-app update")
-    print("luna_installer_native_update_same_package_and_cert_1_to_2=PASS", flush=True)
+    print("luna_installer_native_update_same_package_and_cert_2_to_3=PASS", flush=True)
     rows_after_package_replacement = sqlite_history()
     report_history_digest("after_package_replacement", rows_after_package_replacement)
     if initial_rows is not None and rows_after_package_replacement != initial_rows:
