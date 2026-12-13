@@ -292,10 +292,6 @@ public final class MainActivity extends Activity {
         });
     }
 
-    private static String tail(String s,int limit) {
-        int count=s.codePointCount(0,s.length());
-        return count<=limit?s:s.substring(s.offsetByCodePoints(0,count-limit));
-    }
     private File modelFile(){return downloads.modelFile();}
     private ActivityManager.MemoryInfo memory(){
         ActivityManager.MemoryInfo info=new ActivityManager.MemoryInfo();
@@ -988,12 +984,14 @@ public final class MainActivity extends Activity {
 
     private void finishVoice(String id,boolean completed){
         if(isDestroyed())return;
-        LunaPlayback.Kind kind=playback.finish(id);
-        if(kind==null)return;
+        LunaPlayback.Result result=playback.finish(id,completed);
+        if(result==null)return;
         clearVoiceDeadline();
-        if(completed&&kind==LunaPlayback.Kind.TEST)
+        if(result.next()!=null){
+            enqueueVoice(result.next());
+        }else if(result.complete()&&result.kind()==LunaPlayback.Kind.TEST){
             status.setText("Android terminó la prueba. Comprueba si oíste «Prueba de voz: siete».");
-        else status.setText(completed?"Android terminó de leer.":"Android no completó la voz.");
+        }else status.setText(result.complete()?"Android terminó de leer la respuesta.":"Android no completó la voz.");
     }
 
     private void clearVoiceDeadline(){
@@ -1016,24 +1014,34 @@ public final class MainActivity extends Activity {
             if(!voice.isNetworkConnectionRequired()&&voice.getLocale().getLanguage().equals("es")&&
                 (voice.getFeatures()==null||!voice.getFeatures().contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED)) &&
                 tts.setVoice(voice)==TextToSpeech.SUCCESS){
-                String fragment=tail(text,Math.min(3900,TextToSpeech.getMaxSpeechInputLength()/2));
-                String id=playback.begin(test?LunaPlayback.Kind.TEST:LunaPlayback.Kind.REPLY);
-                if(tts.speak(fragment,TextToSpeech.QUEUE_FLUSH,null,id)!=TextToSpeech.SUCCESS){
-                    finishVoice(id,false);
-                    return;
+                try{
+                    int limit=Math.min(1200,TextToSpeech.getMaxSpeechInputLength());
+                    enqueueVoice(playback.begin(test?LunaPlayback.Kind.TEST:LunaPlayback.Kind.REPLY,text,limit));
+                }catch(IllegalArgumentException tooLong){
+                    status.setText("No se pudo preparar la respuesta completa para leerla.");
                 }
-                status.setText(test?"Prueba en cola. Escucha el altavoz.":"Lectura en cola…");
-                voiceDeadline=()->{
-                    if(!playback.current(id)||isDestroyed())return;
-                    stopVoice();
-                    status.setText("Android no confirmó que terminara la voz.");
-                };
-                voiceUi.postDelayed(voiceDeadline,test?12_000:150_000);
                 return;
             }
         }
         status.setText("No hay una voz española instalada sin Internet.");
     }
+    private void enqueueVoice(LunaPlayback.Part part){
+        String id=part.id();
+        if(tts.speak(part.text(),TextToSpeech.QUEUE_FLUSH,null,id)!=TextToSpeech.SUCCESS){
+            finishVoice(id,false);
+            return;
+        }
+        boolean test=part.kind()==LunaPlayback.Kind.TEST;
+        status.setText(test?"Prueba en cola. Escucha el altavoz.":
+            "Lectura local: parte "+part.index()+" de "+part.total()+".");
+        voiceDeadline=()->{
+            if(!playback.current(id)||isDestroyed())return;
+            stopVoice();
+            status.setText("Android no confirmó que terminara la voz.");
+        };
+        voiceUi.postDelayed(voiceDeadline,test?12_000:150_000);
+    }
+
     @Override protected void onSaveInstanceState(Bundle out){
         // Persist only an opaque cache handle, never draft text or image bytes.
         if(pendingCamera!=null) out.putString(CAMERA_PENDING,pendingCamera.token());
