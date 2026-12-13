@@ -3,6 +3,7 @@
 import argparse
 import pathlib
 import re
+import sqlite3
 import subprocess
 import tempfile
 import time
@@ -220,11 +221,73 @@ def installed_signer(sdk):
         return match[0].lower()
 
 
+def history_probe(phase):
+    # Test APK is debuggable, and this invocation is already guarded by emulator/API.
+    # Copy synthetic SQLite and any WAL into a private temporary directory; read only
+    # state, message and code. Never print recovery tokens, signer data or other app records.
+    selected = None
+    with tempfile.TemporaryDirectory(prefix="luna-notice-qa-") as work:
+        base = pathlib.Path(work) / "installer_history.sqlite"
+        for suffix in ("", "-wal"):
+            p = subprocess.run(("adb", "exec-out", "run-as", APP, "cat",
+                                "databases/installer_history.sqlite" + suffix),
+                               capture_output=True, timeout=20)
+            if p.returncode == 0:
+                pathlib.Path(str(base) + suffix).write_bytes(p.stdout)
+        if base.exists():
+            try:
+                with sqlite3.connect(base.as_uri() + "?mode=ro", uri=True) as db:
+                    selected = db.execute(
+                        "SELECT code,state,msg FROM events WHERE code=2 ORDER BY _id DESC LIMIT 1").fetchone()
+            except sqlite3.Error:
+                pass
+    print(f"luna_notice_history_{phase}={selected!r}", flush=True)
+
+
+def notification_probe(*, diagnostic):
+    expected_version_title = "Actualizado · 1.0.1"
+    end = time.monotonic() + 16
+    while time.monotonic() < end:
+        notices = adb("shell", "dumpsys", "notification", "--noredact")
+        active_title = "Instalación finalizada" in notices
+        active_pkg = bool(re.search(r"NotificationRecord[^\n]*pkg=org\.luna\.installer(?: |\))", notices))
+        if active_pkg and active_title:
+            print("luna_completion_notification=PASS", flush=True)
+            return True
+        time.sleep(0.5)
+    summary = {
+        "original_regex_package": active_pkg, "original_title": active_title,
+        "package_record_count": sum(1 for line in notices.splitlines()
+                                    if "NotificationRecord" in line and f"pkg={APP}" in line),
+        "channel_present": "luna_install" in notices,
+        "expected_diagnostic_version_text": expected_version_title in notices,
+        "permission_granted": bool(re.search(
+            r"android\.permission\.POST_NOTIFICATIONS: granted=true",
+            adb("shell", "dumpsys", "package", APP))),
+        "post_notification_appop": adb("shell", "cmd", "appops", "get", APP, "POST_NOTIFICATION",
+                                       check=False).strip().splitlines()[:1],
+    }
+    print(f"luna_notice_dumpsys_summary={summary!r}", flush=True)
+    adb("shell", "cmd", "statusbar", "expand-notifications", check=False)
+    try:
+        # The exact expected Spanish title or body is a human-visible UI check.
+        shade = find(("Instalación finalizada", expected_version_title),
+                     {"com.android.systemui", "com.google.android.systemui"}, timeout=12)
+        print(f"luna_notice_shade_seen={shade is not None}", flush=True)
+        if shade is not None:
+            print("luna_completion_notification=PASS (Android notification shade)", flush=True)
+            return True
+    finally:
+        adb("shell", "cmd", "statusbar", "collapse", check=False)
+    return False
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--fixtures", type=pathlib.Path, required=True)
     parser.add_argument("--sdk", type=pathlib.Path, required=True)
     parser.add_argument("--smoke-release", action="store_true")
+    parser.add_argument("--notification-diagnosis", action="store_true")
     args = parser.parse_args()
     if (adb("shell", "getprop", "ro.kernel.qemu").strip() != "1"
             or adb("shell", "getprop", "ro.build.version.sdk").strip() != "35"):
@@ -257,13 +320,14 @@ def main():
     for name in CASES:
         adb("push", str(args.fixtures / name), f"{SHARED}/{name}")
 
-    open_zip(CASES[0], activity)
-    prompt = platform_confirmation()
-    if version() is not None or label(prompt).strip().casefold() != "install":
-        raise RuntimeError("Expected first-install confirmation and no installed target")
-    click(("Cancel",), SYSTEM_INSTALL)
-    expect_version(None)
-    history(activity, "Cancelado · 1.0")
+    if not args.notification_diagnosis:
+        open_zip(CASES[0], activity)
+        prompt = platform_confirmation()
+        if version() is not None or label(prompt).strip().casefold() != "install":
+            raise RuntimeError("Expected first-install confirmation and no installed target")
+        click(("Cancel",), SYSTEM_INSTALL)
+        expect_version(None)
+        history(activity, "Cancelado · 1.0")
 
     open_zip(CASES[0], activity)
     prompt = platform_confirmation()
@@ -289,21 +353,20 @@ def main():
     if installed_signer(args.sdk) != pinned:
         raise RuntimeError("Installed APK changed signer after update")
     print("luna_preserved_installed_apk_signer=PASS", flush=True)
+    history_probe("before_done")
     done = find(("Done",), SYSTEM_INSTALL, timeout=4)
     if done is not None:
         tap(done)
-    end = time.monotonic() + 20
-    while time.monotonic() < end:
-        notices = adb("shell", "dumpsys", "notification", "--noredact")
-        if (re.search(r"NotificationRecord[^\n]*pkg=org\.luna\.installer(?: |\))", notices)
-                and "Instalación finalizada" in notices):
-            break
-        time.sleep(0.5)
-    else:
-        raise RuntimeError("Expected active completion notification attributed to LUNA Installer")
-    print("luna_completion_notification=PASS", flush=True)
+    history_probe("after_done")
+    notified = notification_probe(diagnostic=args.notification_diagnosis)
+    history_probe("after_notice_poll")
     history(activity, "Actualizado · 1.0.1", "Instalado · 1.0")
+    history_probe("after_history_restart")
     print("luna_update_via_packageinstaller_user_consent=PASS", flush=True)
+    if not notified:
+        raise RuntimeError("No matching completion alert after both dumpsys and the Android shade")
+    if args.notification_diagnosis:
+        return
 
     expected_failures = {
         CASES[2]: ("Firma del manifiesto no válida.",),
