@@ -12,17 +12,17 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "android-in
 from ui_rehearsal import APP, SYSTEM_INSTALL, adb, click, find, label, launch, need, snapshot, tap
 from installer_upgrade import activity, expect, installed_version, signing_cert, source_allowed
 
-FILES = "org.luna.control"
+CONTROL = "org.luna.control"
 
 
 def control_version():
-    result = adb("shell", "dumpsys", "package", FILES)
+    result = adb("shell", "dumpsys", "package", CONTROL)
     m = re.search(r"\bversionCode=(\d+)", result)
     return int(m[1]) if m else None
 
 
 def control_signer(sdk):
-    paths = adb("shell", "pm", "path", FILES).strip().splitlines()
+    paths = adb("shell", "pm", "path", CONTROL).strip().splitlines()
     if len(paths) != 1 or not paths[0].startswith("package:/data/app/"):
         raise RuntimeError("Control must be one real Android-installed package")
     with tempfile.TemporaryDirectory(prefix="luna-qa-installed-control-") as work:
@@ -105,6 +105,7 @@ def main():
     parser.add_argument("--control-fingerprint", required=True)
     parser.add_argument("--sdk", type=pathlib.Path, required=True)
     parser.add_argument("--wrong-client-apk", type=pathlib.Path, required=True)
+    parser.add_argument("--provider-only", action="store_true")
     a = parser.parse_args()
     if (adb("shell", "getprop", "ro.kernel.qemu").strip() != "1"
             or adb("shell", "getprop", "ro.build.version.sdk").strip() != "35"):
@@ -120,34 +121,35 @@ def main():
     expect(source_allowed, "Synthetic existing Installer source grant could not be applied")
 
     app = activity()
-    mode(a.fixtures, "bad-signature")
-    fresh_catalog(app)
-    need(("La firma del catálogo no es válida.",), {APP}, timeout=30)
-    no_offer_and_no_install()
-    print("luna_control_catalog_bad_v3_signature_cannot_fallback_or_offer_install=PASS", flush=True)
+    if not a.provider_only:
+        mode(a.fixtures, "bad-signature")
+        fresh_catalog(app)
+        need(("La firma del catálogo no es válida.",), {APP}, timeout=30)
+        no_offer_and_no_install()
+        print("luna_control_catalog_bad_v3_signature_cannot_fallback_or_offer_install=PASS", flush=True)
 
-    mode(a.fixtures, "wrong-package")
-    fresh_catalog(app)
-    need(("La entrada del catálogo no coincide con la política de seguridad.",), {APP}, timeout=30)
-    no_offer_and_no_install()
-    print("luna_control_catalog_authentic_wrong_package_rejected=PASS", flush=True)
+        mode(a.fixtures, "wrong-package")
+        fresh_catalog(app)
+        need(("La entrada del catálogo no coincide con la política de seguridad.",), {APP}, timeout=30)
+        no_offer_and_no_install()
+        print("luna_control_catalog_authentic_wrong_package_rejected=PASS", flush=True)
 
-    mode(a.fixtures, "wrong-cert")
-    fresh_catalog(app)
-    tap(get_offer("LUNA Control QA"))
-    need(("Descarga rechazada: El identificador, versión o certificado del APK no coincide.",),
-         {APP}, timeout=50)
-    if find(("Install",), SYSTEM_INSTALL, timeout=4) is not None or control_version() is not None:
-        raise RuntimeError("APK with valid digest but wrong APK certificate reached native installation")
-    print("luna_control_catalog_authentic_metadata_wrong_certificate_rejected=PASS", flush=True)
+        mode(a.fixtures, "wrong-cert")
+        fresh_catalog(app)
+        tap(get_offer("LUNA Control QA"))
+        need(("Descarga rechazada: El identificador, versión o certificado del APK no coincide.",),
+             {APP}, timeout=50)
+        if find(("Install",), SYSTEM_INSTALL, timeout=4) is not None or control_version() is not None:
+            raise RuntimeError("APK with valid digest but wrong APK certificate reached native installation")
+        print("luna_control_catalog_authentic_metadata_wrong_certificate_rejected=PASS", flush=True)
 
-    mode(a.fixtures, "wrong-hash")
-    fresh_catalog(app)
-    tap(get_offer("LUNA Control QA"))
-    need(("Descarga rechazada: El tamaño o la huella SHA-256 del APK no coincide.",), {APP}, timeout=50)
-    if find(("Install",), SYSTEM_INSTALL, timeout=4) is not None or control_version() is not None:
-        raise RuntimeError("APK with changed exact-size bytes reached native installation")
-    print("luna_control_catalog_authenticated_same_size_wrong_digest_rejected=PASS", flush=True)
+        mode(a.fixtures, "wrong-hash")
+        fresh_catalog(app)
+        tap(get_offer("LUNA Control QA"))
+        need(("Descarga rechazada: El tamaño o la huella SHA-256 del APK no coincide.",), {APP}, timeout=50)
+        if find(("Install",), SYSTEM_INSTALL, timeout=4) is not None or control_version() is not None:
+            raise RuntimeError("APK with changed exact-size bytes reached native installation")
+        print("luna_control_catalog_authenticated_same_size_wrong_digest_rejected=PASS", flush=True)
 
     mode(a.fixtures, "valid")
     fresh_catalog(app)

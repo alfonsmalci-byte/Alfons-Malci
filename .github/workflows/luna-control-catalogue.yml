@@ -156,7 +156,7 @@ jobs:
           done
           tail -80 "$RUNNER_TEMP/emulator.log"
           exit 1
-      - name: Prove digest/certificate policy, Android consent and private provider history
+      - name: Repeat authenticated consent for private provider completion checks
         if: steps.pin.outputs.ref != ''
         shell: bash
         run: |
@@ -178,15 +178,11 @@ jobs:
           adb shell svc data disable
           adb reverse tcp:8443 tcp:8443
           adb install --no-incremental "$RUNNER_TEMP/luna-control-bridge.apk"
-          python3 android-control-qa/catalogue_rehearsal.py \
+          python3 android-control-qa/catalogue_rehearsal.py --provider-only \
             --fixtures "$F" --installer-fingerprint "$(cat "$RUNNER_TEMP/luna-control-pin-installer.txt")" \
             --control-fingerprint "$(cat "$RUNNER_TEMP/luna-control-pin-control.txt")" \
             --wrong-client-apk "$RUNNER_TEMP/control-wrong.apk" \
             --sdk "$ANDROID_HOME/build-tools/35.0.0"
-          ! grep -Eq '^luna_control_catalog_request=bad-signature:(luna-catalog-v[12]|LUNA-Control)' "$N"
-          ! grep -Fx 'luna_control_catalog_request=wrong-package:LUNA-Control.apk' "$N"
-          grep -Fx 'luna_control_catalog_request=wrong-hash:LUNA-Control.apk' "$N"
-          grep -Fx 'luna_control_catalog_request=wrong-cert:LUNA-Control.apk' "$N"
           grep -Fx 'luna_control_catalog_request=valid:LUNA-Control.apk' "$N"
       - name: Stop isolated emulator
         if: always()
