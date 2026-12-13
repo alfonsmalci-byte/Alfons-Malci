@@ -31,8 +31,9 @@ internal class Store(context: Context) {
         buildList { while (rows.moveToNext()) add(SourceState(rows.getString(0), rows.getLong(1), rows.getLong(2),
             rows.getString(3), rows.getString(4))) }
     }
-    fun hasEvent(id: String): Boolean = db.readableDatabase.rawQuery("SELECT 1 FROM events WHERE id=?",arrayOf(id))
-        .use { it.moveToFirst() }
+    private fun previousKind(id: String): String? =
+        db.readableDatabase.rawQuery("SELECT kind FROM events WHERE id=?",arrayOf(id))
+            .use { if (it.moveToFirst()) it.getString(0) else null }
     fun events(limit: Int, kind: String = ""): List<Event> {
         val n = limit.coerceIn(100, 10_000).toString()
         val qry = if (kind == "alerts") "SELECT * FROM events WHERE kind IN ('error','release','notification','update') ORDER BY moment DESC,id DESC LIMIT ?"
@@ -60,7 +61,7 @@ internal class Store(context: Context) {
         try {
             evidence.events.forEach { e ->
                 val key = e.source + ":" + e.key
-                val isNew = !hasEvent(key)
+                val isNew = previousKind(key) != e.kind
                 val values = ContentValues().apply {
                     put("id",key);put("source",e.source);put("moment",e.at);put("kind",e.kind)
                     put("title",clean(e.title,180));put("detail",clean(e.detail,300))
