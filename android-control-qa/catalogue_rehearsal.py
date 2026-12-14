@@ -107,7 +107,7 @@ def control_history_success():
     if len(rows) != 1:
         raise RuntimeError("Expected one genuine installation result in Control SQLite")
     ident, source, title, detail = rows[0]
-    if (not ident.startswith("installer-") or source != "Installer" or title != "Instalación completada"
+    if (not re.fullmatch(r"Installer:installer-[1-9][0-9]*", ident) or source != "Installer" or title != "Instalación completada"
             or not detail.startswith("LUNA Control") or "Android confirmó el paquete instalado" not in detail):
         raise RuntimeError("Unexpected synthetic Control SQLite evidence: " + repr(rows))
     return rows[0]
