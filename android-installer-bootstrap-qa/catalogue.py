@@ -1,0 +1,214 @@
+#!/usr/bin/env python3
+"""Exercise signed sample catalogs with the existing Installer UI; no external endpoint."""
+import argparse
+import hashlib
+import http.server
+import json
+import pathlib
+import re
+import shutil
+import ssl
+import subprocess
+import time
+
+from catalog_fixture import apply_overlay, require_sub
+
+PREFIX = "/alfonsmalci-byte/Alfons-Malci/releases/download/"
+APK_URL = PREFIX + "qa-installer-bridge/LUNA-Installer.apk"
+ACTUAL_PIN = "b4583044dc7372b2adfa504ac1ce87b6c03dfa0741628cbeb93a2ae369baf9e0"
+
+
+def overlay(fixture, baseline, candidate, pin):
+    apply_overlay(baseline, fixture, pin)
+    if not re.fullmatch(r"[a-f0-9]{64}", pin):
+        raise RuntimeError("Not a disposable fingerprint")
+    kt = candidate / "app/src/main/java/org/luna/installer/TrustedCatalog.kt"
+    s = kt.read_text(encoding="utf-8")
+    for old, new in [
+        ("https://github.com/alfonsmalci-byte/Alfons-Malci/releases/",
+         "https://127.0.0.1:8443/alfonsmalci-byte/Alfons-Malci/releases/"),
+        ('host == "github.com" ->', 'host == "127.0.0.1" ->'),
+        ("url.port != -1", "url.port != 8443"),
+        (ACTUAL_PIN, pin),
+    ]:
+        s = require_sub(s, old, new)
+    kt.write_text(s, encoding="utf-8")
+    before = baseline / "app/src/debug"
+    after = candidate / "app/src/debug"
+    for name in ("AndroidManifest.xml", "res/raw/luna_catalog_qa_ca.pem", "res/xml/luna_catalog_qa_network.xml"):
+        src, dst = before / name, after / name
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        if dst.exists() and name != "AndroidManifest.xml":
+            raise RuntimeError("Unexpected existing TLS debug fixture")
+        shutil.copyfile(src, dst)
+
+
+def prepare(fixture):
+    apk = (fixture / "LUNA-Installer.apk").read_bytes()
+    if not 1000 < len(apk) < 96*1024*1024:
+        raise RuntimeError("Bridge test APK is outside v3 bounds")
+
+    def row(ident, title, package, code, name, size, asset, tag, digest="1"*64):
+        return dict(id=ident, title=title, packageName=package, versionCode=code, versionName=name,
+                    apkSize=size, asset=asset, tag=tag, apkSha256=digest)
+
+    common = [
+        row("installer", "LUNA Installer Puente QA", "org.luna.installer", 5, "1.1.3-bridge-qa", len(apk),
+            "LUNA-Installer.apk", "qa-installer-bridge", hashlib.sha256(apk).hexdigest()),
+        row("files", "LUNA Files QA", "org.luna.files", 1, "1.0.0", 18204873,
+            "LUNA-Files.apk", "qa-files-metadata-only"),
+        row("control", "LUNA Control QA", "org.luna.control", 1, "1.0.0", 19078256,
+            "LUNA-Control.apk", "qa-control-metadata-only"),
+    ]
+    metadata_only = row("luna", "Luna Autónoma QA", "org.luna.autonoma", 6, "1.3.0-cognitive-test", 513445678,
+                        "Luna.apk", "qa-luna-metadata-only")
+    now = int(time.time())
+    key = fixture / "catalog-key.pem"
+    for schema, rows in [(3, common), (4, common + [metadata_only])]:
+        payload = json.dumps(dict(schema=schema, issuedAt=now-120, expiresAt=now+3600, entries=rows),
+                             ensure_ascii=False, separators=(",", ":")).encode()
+        sig = subprocess.run(("openssl", "dgst", "-sha256", "-sign", str(key)), check=True, input=payload,
+                             capture_output=True, timeout=15).stdout
+        (fixture / f"v{schema}.json").write_bytes(payload)
+        (fixture / f"v{schema}.sig").write_bytes(sig)
+    key.unlink()
+    (fixture / "mode").write_text("v4-present", encoding="utf-8")
+
+
+def serve(fixture):
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            mode = (fixture / "mode").read_text(encoding="utf-8").strip()
+            leaf = self.path.rsplit("/", 1)[-1]
+            print(f"luna_bridge_request={mode}:{leaf}", flush=True)
+            data = None
+            if self.path == APK_URL:
+                data = (fixture / "LUNA-Installer.apk").read_bytes()
+            for schema in (3, 4):
+                if schema == 4 and mode == "v4-missing":
+                    continue
+                tag = f"luna-catalog-v{schema}"
+                for ext in ("json", "sig"):
+                    if self.path == PREFIX + f"{tag}/{tag}.{ext}":
+                        data = (fixture / f"v{schema}.{ext}").read_bytes()
+                        if schema == 4 and ext == "sig" and mode == "v4-invalid":
+                            data = data[:-1] + bytes([data[-1] ^ 1])
+            if data is None:
+                self.send_error(404)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, fmt, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 8443), Handler)
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.load_cert_chain(fixture / "tls.pem", fixture / "tls.key")
+    server.socket = tls.wrap_socket(server.socket, server_side=True)
+    print("luna_bridge_tls_ready", flush=True)
+    server.serve_forever()
+
+
+def verify(fixture, sdk):
+    from catalogue_rehearsal import fresh_catalog, get_offer, mode, one_swipe
+    from installer_upgrade import (
+        APP, ROOT, SYSTEM_INSTALL, activity, adb, click, expect, find, installed_version, need,
+        notification_granted, seed_ui, signing_cert, source_allowed, sqlite_history, tap, work_schedule,
+    )
+
+    pin = (fixture / "installer-cert.txt").read_text().strip()
+    if (adb("shell", "getprop", "ro.kernel.qemu").strip() != "1"
+            or adb("shell", "getprop", "ro.build.version.sdk").strip() != "35"
+            or installed_version() != 4 or signing_cert(sdk) != pin):
+        raise RuntimeError("Not the disposable signed Android 15 baseline")
+    adb("shell", "input", "keyevent", "82")
+    for setting in ("window_animation_scale", "transition_animation_scale", "animator_duration_scale"):
+        adb("shell", "settings", "put", "global", setting, "0")
+    adb("shell", "mkdir", "-p", ROOT)
+    before = activity()
+    seed_ui(before)
+    rows = sqlite_history()
+    if rows is None or len(rows) != 2 or work_schedule() != [(86_400_000,)]:
+        raise RuntimeError("Expected the two seeded rows and the exact schedule before updating")
+
+    log = fixture / "server.log"
+    marker = "luna_bridge_request="
+    def requests():
+        return [s[len(marker):] for s in log.read_text().splitlines() if s.startswith(marker)]
+    def require_since(count, expected):
+        got = requests()[count:]
+        if got != expected:
+            raise RuntimeError(f"Unexpected sequence: {got!r} != {expected!r}")
+
+    def check_offers(names):
+        need(("Catálogo verificado.",), {APP}, prefix=True, timeout=30)
+        unseen = set(names)
+        for turn in range(5):
+            for name in tuple(unseen):
+                if find((name,), {APP}, timeout=1) is not None:
+                    unseen.remove(name)
+            if not unseen:
+                return
+            if turn < 4:
+                one_swipe()
+        raise RuntimeError("Missing authenticated catalog rows: " + repr(sorted(unseen)))
+
+    v3 = ["luna-catalog-v3.json", "luna-catalog-v3.sig"]
+    v4 = ["luna-catalog-v4.json", "luna-catalog-v4.sig"]
+    companion = ["LUNA Files QA", "LUNA Control QA"]
+    start = len(requests())
+    fresh_catalog(before)
+    tap(get_offer("LUNA Installer Puente QA"))
+    need(("Update",), SYSTEM_INSTALL, timeout=40)
+    require_since(start, ["v4-present:"+leaf for leaf in v3 + ["LUNA-Installer.apk"]])
+    if installed_version() != 4:
+        raise RuntimeError("Bridge installed before native confirmation")
+    click(("Update",), SYSTEM_INSTALL)
+    expect(lambda: installed_version() == 5, "Catalog-triggered Android update did not install code 5", 40)
+    done = find(("Done",), SYSTEM_INSTALL, timeout=5)
+    if done is not None:
+        tap(done)
+    if signing_cert(sdk) != pin or sqlite_history() != rows or not notification_granted() or not source_allowed():
+        raise RuntimeError("Identity, private history or grants changed across the catalog update")
+    print("luna_catalog_v3_native_consent_bridge_update=PASS", flush=True)
+
+    for fixture_mode, sequence, names in [
+        ("v4-missing", [v4[0]] + v3, companion),
+        ("v4-present", v4, companion + ["Luna Autónoma QA"]),
+        ("v4-invalid", v4, None),
+    ]:
+        mode(fixture, fixture_mode)
+        start = len(requests())
+        fresh_catalog(activity())
+        if names is None:
+            need(("La firma del catálogo no es válida.",), {APP}, prefix=True, timeout=30)
+            if find(("Descargar e instalar",), {APP}, timeout=3) is not None:
+                raise RuntimeError("Invalid v4 exposed an offer")
+        else:
+            check_offers(names)
+        require_since(start, [fixture_mode+":"+leaf for leaf in sequence])
+    if sqlite_history() != rows or work_schedule() != [(86_400_000,)]:
+        raise RuntimeError("Synthetic history or daily schedule lost after restart")
+    print("luna_catalog_v4_absence_fallback_complete_companions_invalid_fail_closed=PASS", flush=True)
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("step", choices=("overlay", "prepare", "serve", "verify"))
+    p.add_argument("fixture", type=pathlib.Path)
+    p.add_argument("values", nargs="*")
+    a = p.parse_args()
+    if a.step == "overlay" and len(a.values) == 3:
+        overlay(a.fixture, pathlib.Path(a.values[0]), pathlib.Path(a.values[1]), a.values[2])
+    elif a.step == "prepare" and not a.values:
+        prepare(a.fixture)
+    elif a.step == "serve" and not a.values:
+        serve(a.fixture)
+    elif a.step == "verify" and len(a.values) == 1:
+        verify(a.fixture, pathlib.Path(a.values[0]))
+    else:
+        p.error("unexpected step argument count")
