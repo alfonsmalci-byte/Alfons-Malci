@@ -79,6 +79,20 @@ jobs:
           }
           sign "$fixture/base.apk" "$base/app/build/outputs/apk/debug/app-debug.apk" 4
           sign "$fixture/LUNA-Installer.apk" "$candidate/app/build/outputs/apk/debug/app-debug.apk" 5
+          # Rebuild the v3-only baseline behavior with a newer version code.
+          python3 - "$base/app/build.gradle.kts" <<'PY'
+          import pathlib, sys
+          path = pathlib.Path(sys.argv[1])
+          s = path.read_text()
+          for old, new in [('versionCode = 4', 'versionCode = 6'),
+                           ('versionName = "1.1.2"', 'versionName = "1.1.4-recovery-qa"')]:
+              if s.count(old) != 1:
+                  raise RuntimeError("Unexpected baseline version declaration")
+              s = s.replace(old, new)
+          path.write_text(s)
+          PY
+          gradle "${args[@]}" -p "$base" :app:assembleDebug
+          sign "$fixture/recovery.apk" "$base/app/build/outputs/apk/debug/app-debug.apk" 6
           python3 android-installer-bootstrap-qa/catalogue.py prepare "$fixture"
       - name: Boot a clean Android 15 emulator
         shell: bash

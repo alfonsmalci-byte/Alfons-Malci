@@ -13,6 +13,7 @@ import time
 
 PREFIX = "/alfonsmalci-byte/Alfons-Malci/releases/download/"
 APK_URL = PREFIX + "qa-installer-bridge/LUNA-Installer.apk"
+RECOVERY_URL = PREFIX + "qa-installer-recovery/LUNA-Installer.apk"
 ACTUAL_PIN = "b4583044dc7372b2adfa504ac1ce87b6c03dfa0741628cbeb93a2ae369baf9e0"
 
 
@@ -62,15 +63,23 @@ def prepare(fixture):
     ]
     metadata_only = row("luna", "Luna Autónoma QA", "org.luna.autonoma", 6, "1.3.0-cognitive-test", 513445678,
                         "Luna.apk", "qa-luna-metadata-only")
+    recovery = (fixture / "recovery.apk").read_bytes()
+    if not 1000 < len(recovery) < 96*1024*1024:
+        raise RuntimeError("Recovery test APK is outside v3 bounds")
+    v6 = row("installer", "LUNA Installer Recuperación QA", "org.luna.installer", 6, "1.1.4-recovery-qa",
+             len(recovery), "LUNA-Installer.apk", "qa-installer-recovery", hashlib.sha256(recovery).hexdigest())
+    recovery_common = [v6] + common[1:]
     now = int(time.time())
     key = fixture / "catalog-key.pem"
-    for schema, rows in [(3, common), (4, common + [metadata_only])]:
+    for schema, name, rows in [(3, "v3", common), (4, "v4", common + [metadata_only]),
+                              (3, "recover-v3", recovery_common),
+                              (4, "recover-v4", recovery_common + [metadata_only])]:
         payload = json.dumps(dict(schema=schema, issuedAt=now-120, expiresAt=now+3600, entries=rows),
                              ensure_ascii=False, separators=(",", ":")).encode()
         sig = subprocess.run(("openssl", "dgst", "-sha256", "-sign", str(key)), check=True, input=payload,
                              capture_output=True, timeout=15).stdout
-        (fixture / f"v{schema}.json").write_bytes(payload)
-        (fixture / f"v{schema}.sig").write_bytes(sig)
+        (fixture / f"{name}.json").write_bytes(payload)
+        (fixture / f"{name}.sig").write_bytes(sig)
     key.unlink()
     (fixture / "mode").write_text("v4-present", encoding="utf-8")
 
@@ -82,15 +91,18 @@ def serve(fixture):
             leaf = self.path.rsplit("/", 1)[-1]
             print(f"luna_bridge_request={mode}:{leaf}", flush=True)
             data = None
-            if self.path == APK_URL:
+            if self.path == APK_URL and mode == "v4-present":
                 data = (fixture / "LUNA-Installer.apk").read_bytes()
+            if self.path == RECOVERY_URL and mode == "recover":
+                data = (fixture / "recovery.apk").read_bytes()
             for schema in (3, 4):
                 if schema == 4 and mode == "v4-missing":
                     continue
                 tag = f"luna-catalog-v{schema}"
                 for ext in ("json", "sig"):
                     if self.path == PREFIX + f"{tag}/{tag}.{ext}":
-                        data = (fixture / f"v{schema}.{ext}").read_bytes()
+                        prefix = "recover-" if mode == "recover" else ""
+                        data = (fixture / f"{prefix}v{schema}.{ext}").read_bytes()
                         if schema == 4 and ext == "sig" and mode == "v4-invalid":
                             data = data[:-1] + bytes([data[-1] ^ 1])
             if data is None:
@@ -194,6 +206,31 @@ def verify(fixture, sdk):
     if sqlite_history() != rows or work_schedule() != [(86_400_000,)]:
         raise RuntimeError("Synthetic history or daily schedule lost after restart")
     print("luna_catalog_v4_absence_fallback_complete_companions_invalid_fail_closed=PASS", flush=True)
+
+    # Serve a valid higher-code v3-only recovery through v4 while the bridge is
+    # installed. Recovery needs a valid v4; an invalid v4 never silently falls back.
+    mode(fixture, "recover")
+    start = len(requests())
+    fresh_catalog(activity())
+    tap(get_offer("LUNA Installer Recuperación QA"))
+    need(("Update",), SYSTEM_INSTALL, timeout=40)
+    require_since(start, ["recover:"+leaf for leaf in v4 + ["LUNA-Installer.apk"]])
+    if installed_version() != 5:
+        raise RuntimeError("Recovery installed before native confirmation")
+    click(("Update",), SYSTEM_INSTALL)
+    expect(lambda: installed_version() == 6, "Recovery did not update in place to code 6", 40)
+    done = find(("Done",), SYSTEM_INSTALL, timeout=5)
+    if done is not None:
+        tap(done)
+    if (signing_cert(sdk) != pin or sqlite_history() != rows or not notification_granted()
+            or not source_allowed() or work_schedule() != [(86_400_000,)]):
+        raise RuntimeError("Recovery changed identity, private history, preferences or permissions")
+
+    start = len(requests())
+    fresh_catalog(activity())
+    check_offers(companion)
+    require_since(start, ["recover:"+leaf for leaf in v3])
+    print("luna_catalog_recovery_higher_code_same_signer_v3_behavior_preserved_state=PASS", flush=True)
 
 
 if __name__ == "__main__":
