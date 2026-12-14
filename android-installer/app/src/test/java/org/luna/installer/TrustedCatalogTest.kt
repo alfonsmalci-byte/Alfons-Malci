@@ -99,4 +99,25 @@ class TrustedCatalogTest {
         assertThrows(ReleaseRejected::class.java) { parse(wrongAsset, schema = 3) }
     }
 
+
+    @Test fun v4OnlyAllowsTheBundledCoreToExceedLegacyLimit() {
+        val candidate = row("luna").put("versionCode", 6).put("versionName", "1.3.0")
+            .put("apkSize", 513445678L)
+        fun payload(row: JSONObject, v: Int) = body(row).put("schema", v).toString().toByteArray()
+        assertEquals(513445678L, parse(payload(candidate, 4), schema = 4).single().release.size)
+        assertThrows(ReleaseRejected::class.java) { parse(payload(candidate, 3), schema = 3) }
+        val tampered = payload(JSONObject(candidate.toString()).put("apkSize", 513445679L), 4)
+        assertThrows(ReleaseRejected::class.java) { parse(tampered, signature(payload(candidate, 4)), 4) }
+        for (invalid in listOf(
+            JSONObject(candidate.toString()).put("versionCode", 5),
+            JSONObject(candidate.toString()).put("packageName", INSTALLER_PACKAGE),
+            JSONObject(candidate.toString()).put("asset", "LUNA-Installer.apk"),
+            JSONObject(candidate.toString()).put("apkSize", TrustedCatalog.QA_MAX_CORE_APK + 1),
+            row().put("apkSize", MAX_APK + 1),
+            row("files").put("packageName", FILES_PACKAGE).put("asset", "LUNA-Files.apk").put("apkSize", MAX_APK + 1),
+            row("control").put("packageName", CONTROL_PACKAGE).put("asset", "LUNA-Control.apk").put("apkSize", MAX_APK + 1)
+        )) {
+            assertThrows(ReleaseRejected::class.java) { parse(payload(invalid, 4), schema = 4) }
+        }
+    }
 }

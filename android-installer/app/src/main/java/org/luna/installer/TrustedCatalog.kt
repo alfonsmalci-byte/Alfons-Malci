@@ -30,7 +30,8 @@ internal data class CatalogEntry(
     val title: String,
     val release: Release,
     val tag: String,
-    val asset: String
+    val asset: String,
+    val schema: Int = 1
 )
 
 /** Signed catalog data never determines its own trust roots, package allowlist or download host. */
@@ -38,6 +39,14 @@ internal object TrustedCatalog {
     private const val REPO = "https://github.com/alfonsmalci-byte/Alfons-Malci/releases/"
     private const val MAX_CATALOG = 32 * 1024
     private const val MAX_WINDOW = 31L * 86_400L
+    internal const val QA_MAX_CORE_APK = 512L * 1024 * 1024
+    private const val QA_CORE_MIN_VERSION = 6L
+
+    // The test parser supports v4 in isolation. Installed Installer still fetches v3..v1.
+    private fun maxCatalogBytes(entry: CatalogEntry): Long =
+        if (entry.schema == 4 && entry.id == "luna" && entry.release.pkg == LUNA_PACKAGE &&
+            entry.asset == APK_NAME && entry.release.code >= QA_CORE_MIN_VERSION) QA_MAX_CORE_APK else MAX_APK
+
     private val TAG = Regex("[A-Za-z0-9][A-Za-z0-9._-]{0,79}")
     private val assetHosts = setOf("objects.githubusercontent.com", "release-assets.githubusercontent.com")
     private val fields = setOf("schema", "issuedAt", "expiresAt", "entries")
@@ -195,7 +204,7 @@ internal object TrustedCatalog {
                 .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(payload)).toString()
             JSONObject(input)
         } catch (_: Exception) { reject("Formato del catálogo no válido.") }
-        if (expectedSchema !in 1..3 || root.keys().asSequence().toSet() != fields ||
+        if (expectedSchema !in 1..4 || root.keys().asSequence().toSet() != fields ||
             root.number("schema") != expectedSchema.toLong())
             reject("Esquema de catálogo no reconocido.")
         val issued = root.number("issuedAt")
@@ -204,7 +213,7 @@ internal object TrustedCatalog {
             expires <= now || expires <= issued || expires > issued + MAX_WINDOW)
             reject("El catálogo está caducado o tiene una fecha no válida.")
         val rows = root.optJSONArray("entries") ?: reject("Falta la lista de aplicaciones.")
-        if (rows.length() > expectedSchema + 1) reject("El catálogo contiene aplicaciones no autorizadas.")
+        if (rows.length() > minOf(4, expectedSchema + 1)) reject("El catálogo contiene aplicaciones no autorizadas.")
         val seen = mutableSetOf<String>()
         return List(rows.length()) { i ->
             val row = rows.optJSONObject(i) ?: reject("Entrada de catálogo no válida.")
@@ -224,7 +233,7 @@ internal object TrustedCatalog {
             if (!seen.add(id) || title.length !in 1..60 || title != title.trim() ||
                 title.any { it.isISOControl() || CharCategory.FORMAT == it.category || it == '\u2028' || it == '\u2029' })
                 reject("Nombre o identificador duplicado en el catálogo.")
-            val item = CatalogEntry(id, title, Release(pkg, code, version, hash, size, expires), tag, asset)
+            val item = CatalogEntry(id, title, Release(pkg, code, version, hash, size, expires), tag, asset, expectedSchema)
             policyFor(item, now)
             item
         }
@@ -235,7 +244,7 @@ internal object TrustedCatalog {
         val r = entry.release
         if (r.pkg != p.pkg || entry.asset != p.asset || !TAG.matches(entry.tag) ||
             r.code !in 1..Int.MAX_VALUE.toLong() || !VERSION.matches(r.version) ||
-            !HEX.matches(r.hash) || r.size !in 1..MAX_APK || r.expires <= now)
+            !HEX.matches(r.hash) || r.size !in 1..maxCatalogBytes(entry) || r.expires <= now)
             reject("La entrada del catálogo no coincide con la política de seguridad.")
         return p
     }
