@@ -310,6 +310,43 @@ def check_private_facts(activity):
     if read_history() != baseline:
         raise RuntimeError("Private fact commands changed existing chat history")
     print("luna_cognitive_confirmed_facts_keystore_correction_and_restart=PASS", flush=True)
+    # Flip an authentication-tag byte in the disposable fixture, not user data.
+    # Preserve the exact encrypted original and restore it even if the UI check fails.
+    altered = old_snapshot[:-1] + bytes([old_snapshot[-1] ^ 1])
+    staged = "/data/local/tmp/luna-qa-private-fact-fixture"
+    def replace_fixture(payload):
+        with tempfile.TemporaryDirectory(prefix="luna-fact-fixture-") as work:
+            local = pathlib.Path(work) / "fixture.bin"
+            local.write_bytes(payload)
+            adb("push", str(local), staged)
+        try:
+            qa_root("cat " + shlex.quote(staged) + " > " + shlex.quote(file))
+        finally:
+            adb("shell", "rm", "-f", staged)
+    def fact_bytes():
+        return subprocess.run(("adb", "exec-out", "su", "0", "cat", file),
+                              capture_output=True, timeout=15, check=True).stdout
+    adb("shell", "am", "force-stop", APP)
+    try:
+        replace_fixture(altered)
+        restart(activity)
+        open_form()
+        fill("Etiqueta del dato", name)
+        click(("Consultar",), {APP})
+        need(("No se pudo leer el registro privado. No se modificó.",), {APP})
+        if fact_bytes() != altered or read_history() != baseline:
+            raise RuntimeError("Tampered local facts or existing chat were changed during rejection")
+    finally:
+        adb("shell", "am", "force-stop", APP)
+        replace_fixture(old_snapshot)
+    restart(activity)
+    open_form()
+    fill("Etiqueta del dato", name)
+    click(("Consultar",), {APP})
+    need((name + ": " + updated,), {APP})
+    if fact_bytes() != old_snapshot or read_history() != baseline:
+        raise RuntimeError("Restored synthetic private bytes or history did not match exactly")
+    print("luna_cognitive_fact_tamper_rejected_fixture_restored=PASS", flush=True)
 
 
 def main():
