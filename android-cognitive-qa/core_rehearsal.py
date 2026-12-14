@@ -38,6 +38,15 @@ def offline(settle_seconds=0):
     while True:
         conn = adb("shell", "dumpsys", "connectivity")
         observed = re.search(r"^\s*Active default network:[ \t]*([^\r\n]+)", conn, re.I | re.M)
+        # Netd can retain a cached default network ID. Check the kernel carrier
+        # independently; no non-loopback interface may have the administrative UP flag.
+        link_state = adb("shell", "ip -o link show")
+        links = re.findall(r"^\d+:\s+([^@:\s]+)(?:@[^:\s]+)?:\s*<([^>]+)>", link_state, re.M)
+        if links and any(name == "lo" for name, _ in links) and all(
+                name == "lo" or "UP" not in flags.split(",") for name, flags in links):
+            selected = observed and observed[1].strip().lower() not in ("none", "null")
+            print(f"luna_cognitive_guest_nonloopback_down=PASS framework_cached_default={bool(selected)}", flush=True)
+            return
         if observed and observed[1].strip().lower() in ("none", "null"):
             print("luna_cognitive_guest_no_default_network=PASS", flush=True)
             return

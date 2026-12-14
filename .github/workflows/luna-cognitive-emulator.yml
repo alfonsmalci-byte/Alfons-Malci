@@ -203,6 +203,17 @@ jobs:
           adb shell svc wifi disable
           adb shell svc data disable
           adb shell su 0 id -u | grep -Fx 0
+          # Wi-Fi and data toggles do not disable emulator virtual Ethernet.
+          # ADB is carried by the emulator transport, not the guest network.
+          adb shell 'su 0 sh -c '"'"'
+            set -eu
+            for net in /sys/class/net/*; do
+              iface=${net##*/}
+              [ "$iface" != lo ] || continue
+              ip link set dev "$iface" down
+            done
+          '"'"''
+          test "$(sudo ip -n luna-qa -o link show | wc -l)" = 1
           adb shell getprop ro.product.cpu.abilist
           adb shell getprop ro.dalvik.vm.native.bridge
           adb install --no-incremental "$RUNNER_TEMP/luna-cognitive-qa.apk"
