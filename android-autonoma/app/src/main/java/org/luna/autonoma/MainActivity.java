@@ -308,7 +308,7 @@ public final class MainActivity extends Activity {
 
     private static long asMiB(long bytes) { return (bytes+1048575L)/1048576L; }
     private void options() {
-        CharSequence[] actions={"Modelos", "Aplicaciones y herramientas", "Diagnóstico", "Exportar copia cifrada", "Restaurar copia cifrada", "Probar voz sin conexión"};
+        CharSequence[] actions={"Modelos", "Aplicaciones y herramientas", "Diagnóstico", "Exportar copia cifrada", "Restaurar copia cifrada", "Probar voz sin conexión", "Datos privados confirmados"};
         new AlertDialog.Builder(this).setTitle("Luna").setItems(actions,(dlg,which)->{
             if(which==0) showModelSetup();
             if(which==1) connectionsMenu();
@@ -327,7 +327,166 @@ public final class MainActivity extends Activity {
             if(which==3) askPassword(BACKUP);
             if(which==4) askPassword(RESTORE);
             if(which==5) playVoice("Prueba de voz: siete.",true);
+            if(which==6) openConfirmedFacts();
         }).show();
+    }
+
+    private static void privateFactInput(EditText field){
+        field.setSingleLine(true);
+        field.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        field.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+        field.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        field.setSaveEnabled(false);
+    }
+
+    private static void showPrivateFactDialog(AlertDialog dialog){
+        if(dialog.getWindow()!=null)
+            dialog.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+        dialog.show();
+    }
+
+    private void openConfirmedFacts(){
+        if(busy)return;
+        var form=new android.widget.LinearLayout(this);
+        form.setOrientation(android.widget.LinearLayout.VERTICAL);
+        int padding=(int)(20*getResources().getDisplayMetrics().density);
+        form.setPadding(padding,0,padding,padding);
+        var label=new android.widget.EditText(this);
+        var data=new android.widget.EditText(this);
+        label.setHint("Etiqueta del dato");
+        data.setHint("Dato que quieres guardar");
+        for(var field:new android.widget.EditText[]{label,data}){
+            privateFactInput(field);
+            form.addView(field);
+        }
+        label.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(ConfirmedFacts.LABEL)});
+        data.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(ConfirmedFacts.VALUE)});
+        var forget=new android.widget.Button(this);
+        forget.setText("Olvidar dato");
+        form.addView(forget);
+        var result=new android.widget.TextView(this);
+        result.setText("Solo se guardan datos que confirmes. No se envían a ningún modelo ni se incluyen en la copia del chat. No guardes contraseñas.");
+        result.setAccessibilityLiveRegion(android.view.View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        result.setTextIsSelectable(true);
+        form.addView(result);
+        var scroll=new android.widget.ScrollView(this);
+        scroll.addView(form);
+        var dialog=new AlertDialog.Builder(this).setTitle("Datos privados confirmados")
+            .setView(scroll).setNegativeButton("Cerrar",null).setNeutralButton("Consultar",null)
+            .setPositiveButton("Guardar",null).create();
+        dialog.setOnShowListener(ignored->{
+            var lookup=dialog.getButton(AlertDialog.BUTTON_NEUTRAL);
+            var save=dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+            lookup.setOnClickListener(v->{
+                String name;
+                try{name=ConfirmedFacts.label(label.getText().toString());}
+                catch(IllegalArgumentException bad){label.setError(bad.getMessage());return;}
+                if(busy)return;
+                lookup.setEnabled(false);save.setEnabled(false);
+                runTask(()->{
+                    String message;
+                    try{
+                        String found=ConfirmedFactStore.find(getApplicationContext(),name);
+                        message=found==null?"No hay un dato guardado con esa etiqueta.":name+": "+found;
+                    }catch(Exception fail){message="No se pudo leer el registro privado. No se modificó.";
+                    }
+                    String shown=message;
+                    runOnUiThread(()->{
+                        if(!isDestroyed()&&dialog.isShowing()){
+                            result.setText(shown);lookup.setEnabled(true);save.setEnabled(true);
+                        }
+                    });
+                });
+            });
+            forget.setOnClickListener(v->{
+                String name;
+                try{name=ConfirmedFacts.label(label.getText().toString());}
+                catch(IllegalArgumentException bad){label.setError(bad.getMessage());return;}
+                if(busy)return;
+                lookup.setEnabled(false);save.setEnabled(false);forget.setEnabled(false);
+                runTask(()->{
+                    String current;
+                    try{current=ConfirmedFactStore.find(getApplicationContext(),name);}
+                    catch(Exception unreadable){
+                        runOnUiThread(()->{if(!isDestroyed()&&dialog.isShowing()){
+                            result.setText("No se pudo leer el registro privado. No se modificó.");
+                            lookup.setEnabled(true);save.setEnabled(true);forget.setEnabled(true);
+                        }});
+                        return;
+                    }
+                    runOnUiThread(()->{
+                        if(isDestroyed()||!dialog.isShowing())return;
+                        lookup.setEnabled(true);save.setEnabled(true);forget.setEnabled(true);
+                        if(current==null){
+                            result.setText("No hay un dato guardado con esa etiqueta.");
+                            return;
+                        }
+                        var confirmationDialog=new AlertDialog.Builder(this).setTitle("Olvidar este dato")
+                            .setMessage("Se quitará «"+name+"» solo de este registro local. No cambia el historial ni los demás datos.")
+                            .setNegativeButton("Cancelar",null).setPositiveButton("Confirmar",(confirm,button)->{
+                                if(busy||!dialog.isShowing())return;
+                                lookup.setEnabled(false);save.setEnabled(false);forget.setEnabled(false);
+                                runTask(()->{
+                                    String message;
+                                    try{
+                                        ConfirmedFactStore.forget(getApplicationContext(),name,current);
+                                        message="Dato quitado del registro privado.";
+                                    }catch(Exception failure){message="No se pudo confirmar. Consulta la etiqueta antes de reintentar.";}
+                                    String shown=message;
+                                    runOnUiThread(()->{if(!isDestroyed()&&dialog.isShowing()){
+                                        result.setText(shown);lookup.setEnabled(true);save.setEnabled(true);forget.setEnabled(true);
+                                    }});
+                                });
+                            }).create();
+                        showPrivateFactDialog(confirmationDialog);
+                    });
+                });
+            });
+            save.setOnClickListener(v->{
+                String name,value;
+                try{name=ConfirmedFacts.label(label.getText().toString());}
+                catch(IllegalArgumentException bad){label.setError(bad.getMessage());return;}
+                try{value=ConfirmedFacts.value(data.getText().toString());}
+                catch(IllegalArgumentException bad){data.setError(bad.getMessage());return;}
+                if(busy)return;
+                lookup.setEnabled(false);save.setEnabled(false);
+                runTask(()->{
+                    String previous;
+                    try{previous=ConfirmedFactStore.find(getApplicationContext(),name);}
+                    catch(Exception unreadable){
+                        runOnUiThread(()->{if(!isDestroyed()&&dialog.isShowing()){
+                            result.setText("No se pudo leer el registro privado. No se modificó.");
+                            lookup.setEnabled(true);save.setEnabled(true);
+                        }});
+                        return;
+                    }
+                    runOnUiThread(()->{
+                        if(isDestroyed()||!dialog.isShowing())return;
+                        lookup.setEnabled(true);save.setEnabled(true);
+                        var confirmationDialog=new AlertDialog.Builder(this)
+                            .setTitle(previous==null?"Guardar dato nuevo":"Corregir dato guardado")
+                            .setMessage(name+"\n\n"+value+(previous==null?"":"\n\nSustituye el valor anterior de esa etiqueta."))
+                            .setNegativeButton("Cancelar",null).setPositiveButton("Confirmar",(confirmation,button)->{
+                                if(busy||!dialog.isShowing())return;
+                                lookup.setEnabled(false);save.setEnabled(false);
+                                runTask(()->{
+                                    String message;
+                                    try{
+                                        ConfirmedFactStore.save(getApplicationContext(),name,value,previous);
+                                        message="Dato cifrado guardado en este móvil.";
+                                    }catch(Exception failure){message="No se pudo confirmar el guardado. Consulta el dato antes de reintentar.";}
+                                    String shown=message;
+                                    runOnUiThread(()->{if(!isDestroyed()&&dialog.isShowing()){
+                                        result.setText(shown);lookup.setEnabled(true);save.setEnabled(true);
+                                    }});
+                                });
+                            }).create();
+                        showPrivateFactDialog(confirmationDialog);
+                    });
+                });
+            });
+        });
+        showPrivateFactDialog(dialog);
     }
 
     private android.content.SharedPreferences pref(){
