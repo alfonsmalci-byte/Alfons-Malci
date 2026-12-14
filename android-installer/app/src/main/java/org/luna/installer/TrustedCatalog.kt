@@ -215,7 +215,7 @@ internal object TrustedCatalog {
         val rows = root.optJSONArray("entries") ?: reject("Falta la lista de aplicaciones.")
         if (rows.length() > minOf(4, expectedSchema + 1)) reject("El catálogo contiene aplicaciones no autorizadas.")
         val seen = mutableSetOf<String>()
-        return List(rows.length()) { i ->
+        val entries = List(rows.length()) { i ->
             val row = rows.optJSONObject(i) ?: reject("Entrada de catálogo no válida.")
             if (row.keys().asSequence().toSet() != rowFields) reject("Campos de entrada no reconocidos.")
             val id = row.string("id")
@@ -237,6 +237,9 @@ internal object TrustedCatalog {
             policyFor(item, now)
             item
         }
+        if (expectedSchema == 4 && seen != policies.keys)
+            reject("El catálogo v4 debe conservar todas las aplicaciones de Luna.")
+        return entries
     }
 
     private fun policyFor(entry: CatalogEntry, now: Long = ReleaseFiles.now()): Policy {

@@ -103,8 +103,23 @@ class TrustedCatalogTest {
     @Test fun v4OnlyAllowsTheBundledCoreToExceedLegacyLimit() {
         val candidate = row("luna").put("versionCode", 6).put("versionName", "1.3.0")
             .put("apkSize", 513445678L)
-        fun payload(row: JSONObject, v: Int) = body(row).put("schema", v).toString().toByteArray()
-        assertEquals(513445678L, parse(payload(candidate, 4), schema = 4).single().release.size)
+        val files = row("files").put("packageName", FILES_PACKAGE).put("asset", "LUNA-Files.apk").put("versionCode", 1)
+        val control = row("control").put("packageName", CONTROL_PACKAGE).put("asset", "LUNA-Control.apk").put("versionCode", 1)
+        val companions = listOf(row().put("versionCode", 4), files, control)
+        fun payload(changed: JSONObject, v: Int): ByteArray {
+            val changedId = changed.getString("id")
+            val full = if (changedId == "luna") companions + changed
+                       else companions.map { if (it.getString("id") == changedId) changed else it } + candidate
+            return body(*full.toTypedArray()).put("schema", v).toString().toByteArray()
+        }
+        val complete = payload(candidate, 4)
+        val entries = parse(complete, schema = 4)
+        assertEquals(listOf("installer", "files", "control", "luna"), entries.map { it.id })
+        assertEquals(513445678L, entries.last().release.size)
+        assertThrows(ReleaseRejected::class.java) {
+            parse(body(candidate).put("schema", 4).toString().toByteArray(), schema = 4)
+        }
+        assertThrows(ReleaseRejected::class.java) { parse(complete, byteArrayOf(), 4) }
         assertThrows(ReleaseRejected::class.java) { parse(payload(candidate, 3), schema = 3) }
         val tampered = payload(JSONObject(candidate.toString()).put("apkSize", 513445679L), 4)
         assertThrows(ReleaseRejected::class.java) { parse(tampered, signature(payload(candidate, 4)), 4) }

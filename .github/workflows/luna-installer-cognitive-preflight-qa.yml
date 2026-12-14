@@ -27,5 +27,17 @@ jobs:
           set -euo pipefail
           sdk=$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager -print | sort -V | tail -1)
           "$sdk" 'platforms;android-35' 'build-tools;35.0.0'
-          gradle --no-daemon :app:testDebugUnitTest
+          cat >"$RUNNER_TEMP/luna-maven-repository.init.gradle" <<'GROOVY'
+          import org.gradle.api.artifacts.repositories.MavenArtifactRepository
+          gradle.settingsEvaluated { settings ->
+              [settings.pluginManagement.repositories, settings.dependencyResolutionManagement.repositories].each { repositories ->
+                  repositories.withType(MavenArtifactRepository).configureEach { repo ->
+                      if (repo.url.host in ['repo.maven.apache.org', 'repo1.maven.org']) {
+                          repo.setUrl('https://maven-central.storage-download.googleapis.com/maven2/')
+                      }
+                  }
+              }
+          }
+          GROOVY
+          gradle -I "$RUNNER_TEMP/luna-maven-repository.init.gradle" --no-daemon :app:testDebugUnitTest
           grep -F 'for (schema in 3 downTo 1)' app/src/main/java/org/luna/installer/TrustedCatalog.kt
