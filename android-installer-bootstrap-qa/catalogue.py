@@ -101,7 +101,12 @@ def serve(fixture):
                 tag = f"luna-catalog-v{schema}"
                 for ext in ("json", "sig"):
                     if self.path == PREFIX + f"{tag}/{tag}.{ext}":
-                        prefix = "recover-" if mode == "recover" else ""
+                        if schema == 4 and ext == "sig" and mode == "v4-incomplete":
+                            break
+                        # Both v4 payloads are correctly signed, but GitHub can
+                        # temporarily expose assets from two different releases.
+                        mixed_signature = schema == 4 and ext == "sig" and mode == "v4-mixed-pair"
+                        prefix = "recover-" if mode == "recover" or mixed_signature else ""
                         data = (fixture / f"{prefix}v{schema}.{ext}").read_bytes()
                         if schema == 4 and ext == "sig" and mode == "v4-invalid":
                             data = data[:-1] + bytes([data[-1] ^ 1])
@@ -230,15 +235,18 @@ def verify(fixture, sdk):
     for fixture_mode, sequence, names in [
         ("v4-missing", [v4[0]] + v3, companion),
         ("v4-present", v4, companion + ["Luna Autónoma QA"]),
-        ("v4-invalid", v4, None),
+        ("v4-invalid", v4, "La firma del catálogo no es válida."),
+        ("v4-incomplete", v4, "Falta un archivo de la publicación oficial."),
+        ("v4-mixed-pair", v4, "La firma del catálogo no es válida."),
+        ("v4-present", v4, companion + ["Luna Autónoma QA"]),
     ]:
         mode(fixture, fixture_mode)
         start = len(requests())
         fresh_catalog(activity())
-        if names is None:
-            need(("La firma del catálogo no es válida.",), {APP}, prefix=True, timeout=30)
+        if isinstance(names, str):
+            need((names,), {APP}, prefix=True, timeout=30)
             if find(("Descargar e instalar",), {APP}, timeout=3) is not None:
-                raise RuntimeError("Invalid v4 exposed an offer")
+                raise RuntimeError("Incomplete or invalid v4 exposed an offer")
         else:
             check_offers(names)
         require_since(start, [fixture_mode+":"+leaf for leaf in sequence])
