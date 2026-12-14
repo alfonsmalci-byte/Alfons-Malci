@@ -128,9 +128,49 @@ def serve(fixture):
 def verify(fixture, sdk):
     from catalogue_rehearsal import fresh_catalog, get_offer, mode, one_swipe
     from installer_upgrade import (
-        APP, ROOT, SYSTEM_INSTALL, activity, adb, click, expect, find, installed_version, need,
+        APP, ROOT, SYSTEM_INSTALL, activity, adb, expect, find, installed_version, need,
         notification_granted, seed_ui, signing_cert, source_allowed, sqlite_history, tap, work_schedule,
     )
+
+    from ui_rehearsal import snapshot, label, limited_snapshot
+
+    def approve_update(before_code, expected_code):
+        def buttons():
+            return [n for n in snapshot() if n.get("package") in SYSTEM_INSTALL
+                    and label(n).strip().casefold() == "update"
+                    and n.get("enabled") == "true" and n.get("clickable") == "true"]
+
+        # Require the enabled native action in two consecutive accessibility trees.
+        # This avoids tapping a text-only match or a button while the dialog settles.
+        previous = None
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            options = buttons()
+            if len(options) == 1:
+                node = options[0]
+                current = tuple(node.get(k) for k in ("package", "resource-id", "bounds"))
+                if current == previous:
+                    break
+                previous = current
+            else:
+                previous = None
+            time.sleep(0.35)
+        else:
+            raise RuntimeError("No stable clickable Android Update: " + repr(limited_snapshot()))
+        if installed_version() != before_code:
+            raise RuntimeError("Version changed before the native consent action")
+        print(f"luna_bridge_native_consent={before_code}->{expected_code}:{current}", flush=True)
+        tap(node)
+        try:
+            expect(lambda: installed_version() == expected_code, "Native update version did not advance", 60)
+        except RuntimeError as err:
+            android = adb("logcat", "-d", "-t", "2000", "-s", "PackageInstaller:V", "PackageInstallerSession:V",
+                          "PackageManager:V", "InstallStart:V", "InstallInstalling:V", check=False)
+            lines = [line for line in android.splitlines()
+                     if re.search(r"org\.luna\.installer|INSTALL_FAILED|failure|session|confirm", line, re.I)]
+            print("\n".join(lines[-30:]), flush=True)
+            raise RuntimeError(f"Native update code {before_code}->{expected_code}, got {installed_version()}: "
+                               + repr(limited_snapshot())) from err
 
     pin = (fixture / "installer-cert.txt").read_text().strip()
     if (adb("shell", "getprop", "ro.kernel.qemu").strip() != "1"
@@ -179,8 +219,7 @@ def verify(fixture, sdk):
     require_since(start, ["v4-present:"+leaf for leaf in v3 + ["LUNA-Installer.apk"]])
     if installed_version() != 4:
         raise RuntimeError("Bridge installed before native confirmation")
-    click(("Update",), SYSTEM_INSTALL)
-    expect(lambda: installed_version() == 5, "Catalog-triggered Android update did not install code 5", 40)
+    approve_update(4, 5)
     done = find(("Done",), SYSTEM_INSTALL, timeout=5)
     if done is not None:
         tap(done)
@@ -217,8 +256,7 @@ def verify(fixture, sdk):
     require_since(start, ["recover:"+leaf for leaf in v4 + ["LUNA-Installer.apk"]])
     if installed_version() != 5:
         raise RuntimeError("Recovery installed before native confirmation")
-    click(("Update",), SYSTEM_INSTALL)
-    expect(lambda: installed_version() == 6, "Recovery did not update in place to code 6", 40)
+    approve_update(5, 6)
     done = find(("Done",), SYSTEM_INSTALL, timeout=5)
     if done is not None:
         tap(done)
