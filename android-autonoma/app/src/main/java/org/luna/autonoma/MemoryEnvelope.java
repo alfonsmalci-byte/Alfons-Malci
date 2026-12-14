@@ -65,6 +65,7 @@ final class MemoryEnvelope {
             case SNAPSHOT_MANIFEST -> 0x03;
             case WORK_FORMAT -> 0x04;
             case CONFIRMED_FACTS -> 0x05;
+            case PRIVATE_JOBS -> 0x06;
         };
         return ByteBuffer.allocate(PURPOSE.length + 34).put(PURPOSE).put(VERSION)
             .putLong(store.getMostSignificantBits()).putLong(store.getLeastSignificantBits())
