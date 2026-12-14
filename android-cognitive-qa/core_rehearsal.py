@@ -212,6 +212,33 @@ def check_low_space(activity, model, prior, expected_digest):
     print("luna_cognitive_disk_failure_cleanup_and_original_cache_exact=PASS", flush=True)
 
 
+def check_native_tool_routes(activity, prior):
+    # Exercise exact decimal arithmetic and the restored 1.2.2 capability report via Send.
+    # Run after the generative checks so these fixtures cannot prime the model.
+    restart(activity)
+    fixtures = [
+        ("/calcular (53+12)*3/4", lambda r: r.strip() == "= 48,75", "calculator_decimal"),
+        ("Que puedes hacer sin Internet",
+         lambda r: all(s in normalized(r) for s in (
+             "todavia no he probado", "respaldo externo no esta habilitado",
+             "no hago busquedas automaticas")),
+         "capabilities_local_only"),
+    ]
+    baseline = prior
+    for prompt, answer_ok, marker in fixtures:
+        send(prompt)
+        need(("Herramienta local · guardado en este móvil",), {APP}, timeout=30)
+        saved = read_history()
+        if (len(saved) != len(baseline) + 1 or saved[:-1] != baseline
+                or saved[-1][2] != prompt or not answer_ok(saved[-1][3])):
+            raise RuntimeError(f"Native tool failed exact output or modified prior turns: {marker}")
+        restart(activity)
+        if read_history() != saved:
+            raise RuntimeError(f"Native tool result was lost after restart: {marker}")
+        print(f"luna_cognitive_native_{marker}_exact_persisted=PASS", flush=True)
+        baseline = saved
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model-sha", required=True)
@@ -262,6 +289,7 @@ def main():
     need((rows[-1][3],), {APP}, timeout=20)
     print("luna_cognitive_model_turns_persist_after_restart=PASS", flush=True)
     check_low_space(activity, cache, rows, expected)
+    check_native_tool_routes(activity, rows)
     offline()
     if not all(verdict.values()):
         raise RuntimeError("Neural inference verified but Spanish continuity acceptance failed")
