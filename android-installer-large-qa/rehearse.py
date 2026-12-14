@@ -70,6 +70,10 @@ def version_code():
 def marker():
     return adb("shell", "run-as", CORE, "cat", "files/qa-preserve.txt").strip()
 
+def retained_payloads():
+    out = adb("shell", "run-as", APP, "ls", "-1", "cache/luna-large-retry", check=False)
+    return [n for n in out.splitlines() if re.fullmatch(r"luna-6-[0-9a-f]{64}\.apk", n)]
+
 def payload_requests(log):
     return [l for l in log.read_text().splitlines() if l.startswith("luna_large_response=")]
 
@@ -132,10 +136,20 @@ def main(root, log, sdk):
     click(("Cancel",), SYSTEM_INSTALL, timeout=15)
     expect(lambda: "Cancelado" in states(), "Android cancellation not persisted", timeout=22)
     assert version_code() == 5 and data_preserved()
+    retained = retained_payloads()
+    assert len(retained) == 1
+    retained_size = int(adb("shell", "run-as", APP, "stat", "-c", "%s",
+                            "cache/luna-large-retry/" + retained[0]).strip())
+    assert retained_size == (root / "Luna.apk").stat().st_size
+    assert len(payload_requests(log)) == 2, "Cancel must not restart this transfer"
+    assert find(("Update",), SYSTEM_INSTALL, timeout=4) is None, "Cancel must not restart Android consent"
     select(home)
     click(("Update",), SYSTEM_INSTALL, timeout=130)
     expect(lambda: version_code() == 6, "Android did not update the verified fixture", timeout=55)
     expect(lambda: states().count("Actualizado") == 1, "One verified update must persist", timeout=35)
+    expect(lambda: not retained_payloads(), "Completed update should release the temporary APK", timeout=15)
+    assert len(payload_requests(log)) == 2, "Explicit retry should reuse the reverified local APK"
+    print("luna_large_cached_retry=PASS no new payload request after cancel; cache cleared after success", flush=True)
     expect(lambda: "Instalación finalizada" in adb("shell", "dumpsys", "notification", "--noredact"),
            "No completion notification appeared", timeout=20)
     launch(home, restart=True)
