@@ -1,0 +1,81 @@
+package org.luna.autonoma;
+
+import android.app.Activity;
+import android.app.Instrumentation;
+import android.content.Context;
+import android.os.Bundle;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.nio.charset.StandardCharsets;
+import java.security.GeneralSecurityException;
+import java.util.Arrays;
+import java.util.List;
+import java.util.UUID;
+
+/** Run only on an isolated test device. Always uses random fixture database names. */
+public final class CognitiveStoreInstrumentation extends Instrumentation {
+    private static void require(boolean value, String test) {
+        if (!value) throw new AssertionError(test);
+    }
+
+    @Override public void onCreate(Bundle args) {
+        super.onCreate(args);
+        start();
+    }
+
+    @Override public void onStart() {
+        Bundle result = new Bundle();
+        int code = Activity.RESULT_CANCELED;
+        Context context = getTargetContext().getApplicationContext();
+        String source = "cognitive-fixture-" + UUID.randomUUID();
+        String restored = "cognitive-fixture-" + UUID.randomUUID();
+        char[] testPassword = "SYNTHETIC-only-2026-password".toCharArray();
+        try {
+            byte[] copy;
+            String name = "Përshëndetje, Luna 🌙";
+            try (LocalStore first = new LocalStore(context, source)) {
+                first.add("mensaje antiguo", "no está en el contexto corto");
+                first.add(name, "Hola. El historial es local.");
+                first.add("Para el cálculo usa 19 metros.", "De acuerdo.");
+                ByteArrayOutputStream out = new ByteArrayOutputStream();
+                first.exportEncrypted(out, testPassword);
+                copy = out.toByteArray();
+            }
+            try (LocalStore reopened = new LocalStore(context, source)) {
+                List<LocalStore.Turn> visible = reopened.recent(40);
+                require(visible.size() == 3 && name.equals(visible.get(1).prompt), "persist after reopen");
+                List<String[]> window = reopened.recentContext();
+                require(window.size() == 2 && name.equals(window.get(0)[0]), "recent context order");
+                String question = "¿Qué medida te di?";
+                String rendered = LunaContext.prompt(question, window);
+                require(rendered.contains("19 metros") && !rendered.contains("mensaje antiguo")
+                    && rendered.endsWith(question), "context continuity and isolation");
+                String longPrompt = LunaContext.prompt("🌙".repeat(2200), window);
+                require(longPrompt.codePointCount(0, longPrompt.length()) < 2400, "Unicode context bound");
+            }
+            require(!new String(copy, StandardCharsets.ISO_8859_1).contains("19 metros"), "no plaintext backup");
+            try (LocalStore destination = new LocalStore(context, restored)) {
+                destination.add("entrada existente", "no sobrescribir");
+                destination.restoreEncrypted(new ByteArrayInputStream(copy), testPassword);
+                destination.restoreEncrypted(new ByteArrayInputStream(copy), testPassword);
+                byte[] tampered = copy.clone(); tampered[tampered.length - 1] ^= 1;
+                try {
+                    destination.restoreEncrypted(new ByteArrayInputStream(tampered), testPassword);
+                    throw new AssertionError("tampered backup accepted");
+                } catch (GeneralSecurityException expected) { }
+                List<LocalStore.Turn> all = destination.recent(40);
+                require(all.size() == 4 && "entrada existente".equals(all.get(3).prompt)
+                    && name.equals(all.get(1).prompt), "authenticated merge and preservation");
+            }
+            result.putString("stream", "\nOK: SQLite Android reopen, bounded context, encrypted backup, dedup and tamper rejection.\n");
+            code = Activity.RESULT_OK;
+        } catch (Exception | AssertionError error) {
+            result.putString("stream", "\nFAILED: " + error + "\n");
+        } finally {
+            Arrays.fill(testPassword, '\0');
+            context.deleteDatabase(source);
+            context.deleteDatabase(restored);
+        }
+        finish(code, result);
+    }
+}
