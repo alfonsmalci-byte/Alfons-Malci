@@ -1,0 +1,55 @@
+name: LUNA Cognitive Core · comparación local castellano
+on:
+  push:
+    branches: [luna-cognitive-model-compare]
+    paths: ['.github/workflows/luna-cognitive-model-compare.yml']
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Obtener pesos públicos fijados, sin cachés ni artefactos
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash android-autonoma/release/prepare-cognitive-engine.sh
+          url='https://huggingface.co/ggml-org/Qwen3-0.6B-GGUF/resolve/a41486f827d17edd055fe6b3b0ba3f8d427c0519/Qwen3-0.6B-Q4_0.gguf'
+          curl -q --proto '=https' --proto-redir '=https' -fLSs --retry 1 --max-time 180 --max-filesize 440000000 "$url" -o "$RUNNER_TEMP/qwen3.gguf"
+          printf '%s  %s\n' da2572f16c06133561ce56accaa822216f2391ef4d37fba427801cd6736417d4 "$RUNNER_TEMP/qwen3.gguf" | sha256sum -c
+          wc -c "$RUNNER_TEMP/qwen3.gguf"
+      - name: Comparar holdouts fijos sin red
+        shell: bash
+        run: |
+          set -euo pipefail
+          app="$PWD/android-autonoma"
+          python3 - "$app/app/src/main/cpp" <<'PY'
+          from pathlib import Path
+          import sys
+          root = Path(sys.argv[1])
+          core = root / 'luna_gguf.cpp'
+          p = core.read_text()
+          target = r'"<|im_end|>\n<|im_start|>assistant\n";'
+          assert p.count(target) == 1
+          p = p.replace('#include <array>', '#include <array>\n#include <cstdlib>')
+          p = p.replace(target, target[:-1] + r' + (std::getenv("LUNA_COMPARE_QWEN3") ? "<think>\n\n</think>\n\n" : "");')
+          core.write_text(p)
+          case = root / 'luna_gguf_smoke.cpp'
+          p = case.read_text()
+          for value, probe, code, label in [('second','Mariela',4,'name'),('third','temperatura',8,'thermometer')]:
+              t = f'if ({value}.find("{probe}") == std::string::npos) return {code};'
+              assert p.count(t) == 1
+              p = p.replace(t, f'if ({value}.find("{probe}") == std::string::npos) std::cerr << "LUNA_GGUF_HOST {label}=fail\\n";')
+          case.write_text(p)
+          PY
+          cmake -S "$app/app/src/main/cpp" -B "$RUNNER_TEMP/luna-gguf-compare" -DCMAKE_BUILD_TYPE=Release -DLUNA_LLAMA_SRC="$app/.luna-cognitive/llama"
+          cmake --build "$RUNNER_TEMP/luna-gguf-compare" --target luna_gguf_smoke --parallel 3
+          exe="$RUNNER_TEMP/luna-gguf-compare/luna_gguf_smoke"
+          echo "Evaluación Qwen2.5 0.5B Q4_K_M baseline"
+          timeout 90s "$exe" "$app/.luna-cognitive/assets/luna-cognitive/qwen2.5-0.5b-instruct-q4_k_m.gguf"
+          echo "Evaluación Qwen3 0.6B Q4_0, thinking desactivado"
+          LUNA_COMPARE_QWEN3=1 timeout 90s "$exe" "$RUNNER_TEMP/qwen3.gguf"
