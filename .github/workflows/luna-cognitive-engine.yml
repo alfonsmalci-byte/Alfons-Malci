@@ -32,13 +32,15 @@ jobs:
         with:
           gradle-version: '8.13'
           cache-read-only: true
-      - name: Preparar Android SDK (setup-android v3)
-        uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407
       - name: Compilar la candidata ARM64 con GGUF incluido, sin firmar ni publicar
         shell: bash
         run: |
           set -euo pipefail
-          sdkmanager 'ndk;28.2.13676358' 'cmake;3.22.1'
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          export ANDROID_HOME="$sdk" ANDROID_SDK_ROOT="$sdk"
+          manager="$sdk/cmdline-tools/latest/bin/sdkmanager"
+          test -x "$manager"
+          "$manager" --sdk_root="$sdk" 'ndk;28.2.13676358' 'cmake;3.22.1'
           gradle -p android-autonoma -PlunaCognitive=true :app:assembleRelease :app:lintRelease \
             -Dorg.gradle.workers.max=3
           apk=android-autonoma/app/build/outputs/apk/release/app-release-unsigned.apk
