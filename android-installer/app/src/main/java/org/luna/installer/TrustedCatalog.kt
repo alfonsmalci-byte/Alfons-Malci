@@ -111,6 +111,7 @@ internal object TrustedCatalog {
         if (!available(ctx, entry)) reject("Ya está instalada esa versión o una posterior.")
         val release = entry.release
         val trust = Trust(policy.pkg, BuildConfig.MANIFEST_SPKI, policy.cert)
+        if (release.size > MAX_APK) return prepareLargeCore(ctx, entry, trust, progress)
         val file = File.createTempFile("luna-stage-", ".apk", ctx.cacheDir)
         try {
             val url = URI(REPO + "download/" + entry.tag + "/" + policy.asset)
@@ -143,6 +144,35 @@ internal object TrustedCatalog {
         }
     }
 
+
+    private fun prepareLargeCore(
+        ctx: Context, entry: CatalogEntry, trust: Trust, progress: (Long, Long) -> Unit
+    ): ReleaseFiles.Staged {
+        // Represents three payload-sized copies plus a fixed margin. This is a conservative
+        // QA check, not a measured Redmi threshold. Never free unrelated files or caches.
+        val release = entry.release
+        val conservative = release.size * 3 + 128L * 1024 * 1024
+        if (ctx.cacheDir.usableSpace < conservative)
+            reject("No hay espacio libre suficiente para descargar, verificar e instalar Luna.")
+        val identityFields = listOf(entry.schema, entry.id, release.pkg, release.code, release.version,
+            release.hash, release.size, entry.tag, entry.asset, trust.cert)
+        val digest = MessageDigest.getInstance("SHA-256")
+        val key = digest.digest(identityFields.joinToString("\u0000").toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it.toInt() and 255) }
+        val url = URI(REPO + "download/" + entry.tag + "/" + entry.asset)
+        val part = CatalogResume.copy(ctx.cacheDir, key, release.size, release.hash, maxCatalogBytes(entry),
+            { offset -> CatalogBoundTransport(ctx, url, release.size).resume(offset) }, progress)
+        val file = File.createTempFile("luna-stage-", ".apk", ctx.cacheDir)
+        try {
+            java.nio.file.Files.move(part.toPath(), file.toPath(),
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+            ReleaseFiles.verify(ctx, file, release, trust)
+            return ReleaseFiles.Staged(file, release, trust, "Catálogo oficial")
+        } catch (e: Exception) {
+            file.delete()
+            throw e
+        }
+    }
 
     /** Explicit offline fallback; its sole authorizer is the already-known APK signer. */
     @Suppress("DEPRECATION")
