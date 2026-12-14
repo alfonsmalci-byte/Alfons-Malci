@@ -1,0 +1,49 @@
+name: Luna · grounded job follow-up comparison (host only)
+on:
+  push:
+    branches: [luna-cognitive-work-quality-qa]
+    paths: ['android-cognitive-work-qa/**', '.github/workflows/luna-cognitive-work-quality.yml']
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Fetch pinned llama.cpp and the same approved Qwen2.5 test weights
+        run: bash android-autonoma/release/prepare-cognitive-engine.sh
+      - name: Compare grounded-work instructions without opening sockets
+        shell: bash
+        run: |
+          set -euo pipefail
+          app="$PWD/android-autonoma"
+          src="$app/app/src/main/cpp"
+          build="$RUNNER_TEMP/luna-work-compare"
+          model="$app/.luna-cognitive/assets/luna-cognitive/qwen2.5-0.5b-instruct-q4_k_m.gguf"
+          cp android-cognitive-work-qa/work_probe.cpp "$src/luna_gguf_smoke.cpp"
+          cmake -S "$src" -B "$build" -DCMAKE_BUILD_TYPE=Release -DLUNA_LLAMA_SRC="$app/.luna-cognitive/llama"
+          cmake --build "$build" --target luna_gguf_smoke --parallel 3
+          timeout 120 "$build/luna_gguf_smoke" "$model" | tee "$RUNNER_TEMP/work-baseline.txt"
+          # Change only the system text in this disposable source copy.
+          python3 - "$src/luna_gguf.cpp" <<'PY'
+          from pathlib import Path
+          import sys
+          path = Path(sys.argv[1])
+          s = path.read_text()
+          old = 'Responde a la solicitud con claridad. '
+          new = ('Responde en el formato solicitado. Usa solo los datos que aparecen en la solicitud o el historial citado. '
+                 'Usa la corrección explícita más reciente. Si falta un dato, dilo sin inventarlo. ')
+          if s.count(old) != 1:
+              raise RuntimeError('reviewed system wording changed')
+          path.write_text(s.replace(old, new))
+          PY
+          cmake --build "$build" --target luna_gguf_smoke --parallel 3
+          timeout 120 "$build/luna_gguf_smoke" "$model" | tee "$RUNNER_TEMP/work-grounded.txt"
+          for probe in baseline grounded; do
+            test "$(grep -c '^luna_work_case ' "$RUNNER_TEMP/work-$probe.txt")" = 10
+            printf '%s: ' "$probe"
+            grep -E '^luna_work_score [0-9]+/10 .* sockets=blocked$' "$RUNNER_TEMP/work-$probe.txt"
+          done
