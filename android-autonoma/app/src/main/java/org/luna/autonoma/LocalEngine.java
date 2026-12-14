@@ -32,6 +32,8 @@ public final class LocalEngine implements AutoCloseable {
 
     private final Context context;
     private final Object state = new Object();
+    private final BundledGguf bundled;
+    private long activeFlag;
     private Conversation active;
     private boolean running;
     private boolean cancelled;
@@ -39,6 +41,7 @@ public final class LocalEngine implements AutoCloseable {
 
     public LocalEngine(Context context) {
         this.context = context.getApplicationContext();
+        this.bundled = new BundledGguf(this.context);
     }
 
     enum Stage { OPENING, GENERATING, CLOSING }
@@ -109,6 +112,61 @@ public final class LocalEngine implements AutoCloseable {
         }
     }
 
+    /** Cheap presence check. No load or verification of the full asset. */
+    boolean hasBundledModel() { return bundled.available(); }
+
+    String bundledModelLabel() { return hasBundledModel() ? BundledGguf.MODEL_LABEL : null; }
+
+    String generateBundled(String prompt, Consumer<Stage> progress) throws IOException {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            throw new IllegalStateException("El modelo debe ejecutarse fuera de la interfaz.");
+        }
+        synchronized (state) {
+            if (closed) throw new IllegalStateException("Motor cerrado.");
+            if (running) throw new IllegalStateException("Ya hay una respuesta local en curso.");
+            running = true;
+            cancelled = false;
+        }
+        try {
+            if (prompt == null || prompt.isBlank()) throw new IOException("Escribe un mensaje primero.");
+            if (prompt.codePointCount(0, prompt.length()) > MAX_PROMPT_CHARS) {
+                throw new IOException("El mensaje supera el límite local.");
+            }
+            int threads = availableThreads(BundledGguf.MODEL_BYTES);
+            checkCancelled();
+            progress.accept(Stage.OPENING);
+            File model = bundled.materialize(this::checkCancelled);
+            // Recheck because first-start preparation may take time and heat the device.
+            threads = Math.min(threads, availableThreads(BundledGguf.MODEL_BYTES));
+            BundledGguf.ensureLibrary();
+            long flag;
+            synchronized (state) {
+                checkCancelled();
+                activeFlag = flag = BundledGguf.newFlag();
+            }
+            progress.accept(Stage.GENERATING);
+            String answer = BundledGguf.infer(model, prompt, threads, flag);
+            checkCancelled();
+            if (answer.isBlank()) throw new IOException("El modelo incluido no devolvió texto.");
+            progress.accept(Stage.CLOSING);
+            return answer;
+        } catch (LinkageError loadFailure) {
+            throw new IOException("No se pudo cargar el motor llama.cpp para Android.");
+        } catch (IOException inferenceFailure) {
+            checkCancelled();
+            throw inferenceFailure;
+        } finally {
+            synchronized (state) {
+                try {
+                    if (activeFlag != 0) BundledGguf.releaseFlag(activeFlag);
+                } finally {
+                    activeFlag = 0;
+                    running = false;
+                }
+            }
+        }
+    }
+
     private File validateModel(File model) throws IOException {
         if (model == null) throw new IOException("Importa un modelo ligero .litertlm en Modelos.");
         File file = model.getCanonicalFile();
@@ -157,6 +215,7 @@ public final class LocalEngine implements AutoCloseable {
         synchronized (state) {
             if (!running) return;
             cancelled = true;
+            if (activeFlag != 0) BundledGguf.stopFlag(activeFlag);
             if (active != null) {
                 try {
                     active.cancelProcess();

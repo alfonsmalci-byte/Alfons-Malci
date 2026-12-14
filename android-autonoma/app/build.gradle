@@ -1,5 +1,15 @@
 plugins { id 'com.android.application' version '8.13.2' }
 
+def lunaCognitive = providers.gradleProperty('lunaCognitive').orElse('false').get() == 'true'
+def lunaCognitiveQa = providers.gradleProperty('lunaCognitiveQaAbi').orElse('').get()
+def cognitiveDir = new File(rootProject.projectDir, '.luna-cognitive')
+if (lunaCognitiveQa && (!lunaCognitive || lunaCognitiveQa != 'x86_64')) {
+  throw new GradleException('lunaCognitiveQaAbi=x86_64 is only for the Cognitive emulator candidate')
+}
+if (lunaCognitive && !new File(cognitiveDir, 'llama/include/llama.h').isFile()) {
+  throw new GradleException('Run bash android-autonoma/release/prepare-cognitive-engine.sh before building Cognitive Core')
+}
+
 android {
   namespace 'org.luna.autonoma'
   compileSdk 35
@@ -9,7 +19,28 @@ android {
     targetSdk 35
     versionCode 4
     versionName '1.2.1'
-    ndk { abiFilters 'arm64-v8a' }
+    ndk { abiFilters (lunaCognitiveQa ?: 'arm64-v8a') }
+    buildConfigField 'boolean', 'LUNA_COGNITIVE', lunaCognitive.toString()
+    if (lunaCognitive) {
+      externalNativeBuild {
+        cmake {
+          arguments "-DLUNA_LLAMA_SRC=${new File(cognitiveDir, 'llama').absolutePath}", '-DANDROID_STL=c++_static'
+          targets 'luna_gguf_jni'
+        }
+      }
+    }
+  }
+  buildFeatures { buildConfig true }
+  if (lunaCognitive) {
+    ndkVersion '28.2.13676358'
+    externalNativeBuild {
+      cmake {
+        path file('src/main/cpp/CMakeLists.txt')
+        version '3.22.1'
+      }
+    }
+    sourceSets.main.assets.srcDir new File(cognitiveDir, 'assets')
+    androidResources { noCompress.add('gguf') }
   }
   compileOptions {
     sourceCompatibility JavaVersion.VERSION_17
