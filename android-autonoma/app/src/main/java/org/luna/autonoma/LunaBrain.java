@@ -36,12 +36,6 @@ final class LunaBrain {
     private static final Pattern LINK_FOLLOW_UP = Pattern.compile("^(?:y )?" + SHARE_LINK + "[\\p{P}\\s]*$");
     private static final Pattern FIND_MEDIA = Pattern.compile(
         "^" + LOOKUP_ACTION + "\\s+(?:un|una)\\s+(?:cancion|video)\\b");
-    // An explicit request to find sellers or live ads is not a request for writing advice.
-    private static final Pattern PUBLIC_LISTING_REQUEST = Pattern.compile(
-        "^" + LOOKUP_ACTION + "\\s+(?:donde\\s+(?:venden|vendes|comprar|se vende[n]?)\\b[\\s:]+\\S"
-        + "|(?:(?:un|unos)\\s+)?(?:anuncio|anuncios|listado|listados)\\s+"
-        + "(?:(?:real|reales|actual|actuales|vigente|vigentes)\\s+)?(?:de|para)\\s+\\S)");
-    private static final String NO_LISTING_RESULT = "No he buscado anuncios ni vendedores. No tengo un precio, una foto ni una ubicación verificados. Puedes usar Opciones → Aplicaciones y herramientas → Buscar en Internet sin clave cuando tengas conexión.";
     private static final String NO_WEB_RESULT = "No he hecho esa búsqueda. Para buscar información pública, abre Opciones → Aplicaciones y herramientas → Buscar en Internet sin clave cuando tengas conexión. No te puedo dar un enlace verificado desde este chat.";
     private static final String ASK_FOR_MEDIA = "¿Qué título, artista o frase recuerdas? No he buscado ninguna canción o vídeo todavía.";
     private static final class PersistentCopy extends IOException {
@@ -50,6 +44,8 @@ final class LunaBrain {
     private LunaBrain(){}
 
     static Result answer(String user,List<String[]> recent,Answerer local,Answerer freeExternal)throws Exception{
+        if(LunaContext.asksCapabilities(user))
+            return new Result(capabilityReport(local!=null,freeExternal!=null),Route.TOOL);
         String identity=LunaContext.direct(user);
         if(identity!=null)return new Result(identity,Route.IDENTITY);
         String publicSearch=publicSearchGuidance(user,recent);
@@ -94,6 +90,19 @@ final class LunaBrain {
         throw new IOException("Prepara el modelo en la app. Sin modelo o respaldo gratuito autorizado no se genera una respuesta.");
     }
 
+    private static String capabilityReport(boolean localFileVisible,boolean externalPermittedForTurn) {
+        // A registered local route means the model file was present, not that it loaded or ran.
+        // An external route means policy permits a request this turn, not that the provider answered.
+        String local=localFileVisible
+            ?"Hay un modelo local en el móvil; todavía no he probado que pueda cargarlo para este turno."
+            :"No hay un modelo local preparado para conversación general sin Internet.";
+        String external=externalPermittedForTurn
+            ?"El respaldo externo está habilitado para este mensaje; no he comprobado conexión ni cuota."
+            :"El respaldo externo no está habilitado para este mensaje.";
+        return "Sin modelo puedo hacer cálculos y dar la fecha y hora del móvil. Desde Adjuntar puedo extraer texto de imágenes y de PDF con texto. "
+            +local+" "+external+" No hago búsquedas automáticas desde el chat.";
+    }
+
     private static String searchRequest(String user) {
         return fold(user).replaceAll("\\s+"," ")
             .replaceFirst("^[\\p{P}\\s]*(?:(?:luna|por favor)[\\s,;:]+[\\p{P}\\s]*){0,2}","");
@@ -103,7 +112,6 @@ final class LunaBrain {
         if(user==null||user.length()>4096)return null;
         String request=searchRequest(user);
         if(PUBLIC_WEB_REQUEST.matcher(request).find())return NO_WEB_RESULT;
-        if(PUBLIC_LISTING_REQUEST.matcher(request).find())return NO_LISTING_RESULT;
         if(FIND_MEDIA.matcher(request).find())return ASK_FOR_MEDIA;
         if(!LINK_FOLLOW_UP.matcher(request).matches())return null;
         // Only the immediate turn qualifies. Exact expected replies avoid treating older,
@@ -114,8 +122,6 @@ final class LunaBrain {
                 String prior=searchRequest(last[0]);
                 if(NO_WEB_RESULT.equals(last[1])&&PUBLIC_WEB_REQUEST.matcher(prior).find())
                     return "No tengo un enlace verificado: no he hecho la búsqueda.";
-                if(NO_LISTING_RESULT.equals(last[1])&&PUBLIC_LISTING_REQUEST.matcher(prior).find())
-                    return "No tengo un enlace confirmado del anuncio: no he hecho la búsqueda.";
                 if(ASK_FOR_MEDIA.equals(last[1])&&FIND_MEDIA.matcher(prior).find())
                     return ASK_FOR_MEDIA;
             }
