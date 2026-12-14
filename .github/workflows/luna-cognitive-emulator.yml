@@ -37,6 +37,7 @@ jobs:
           suite=${suite:-full}
           case "$suite" in
             full) test "$version" -ge 6 ;;
+            storage) [[ $mode == source && $version -ge 6 && $abi == arm64-v8a ]] ;;
             facts) [[ $mode == source && $version == 4 && $abi == arm64-v8a ]] ;;
             *) exit 1 ;;
           esac
@@ -81,7 +82,7 @@ jobs:
           test -x "$sdk"
           # Runner-provisioning network is used only before emulator launch + namespace isolation.
           flags=()
-          if [[ $SUITE == full ]]; then
+          if [[ $SUITE != facts ]]; then
             "$sdk" 'ndk;28.2.13676358' 'cmake;3.22.1' 'platforms;android-35' 'build-tools;35.0.0'
             test -x "$ANDROID_HOME/ndk/28.2.13676358/ndk-build"
             bash cognitive-source/android-autonoma/release/prepare-cognitive-engine.sh
@@ -145,7 +146,7 @@ jobs:
           grep -Fx "native-code: '$ABI'" <<<"$badging"
           printf 'luna_cognitive_native_abi=%s\n' "$ABI"
           if grep -F 'application-debuggable' <<<"$badging"; then exit 1; fi
-          if [[ $SUITE == full ]]; then
+          if [[ $SUITE != facts ]]; then
             python3 android-cognitive-qa/bundled_asset.py "$APK" "$MODEL_HASH" "$MODEL_SIZE"
           else
             python3 -c 'from zipfile import ZipFile; import sys; assert not any(n.endswith(".gguf") for n in ZipFile(sys.argv[1]).namelist())' "$APK"
@@ -234,6 +235,49 @@ jobs:
           test "$(sudo ip -n luna-qa -o link show | wc -l)" = 1
           adb shell getprop ro.product.cpu.abilist
           adb shell getprop ro.dalvik.vm.native.bridge
+          if [[ $SUITE == storage ]]; then
+            # Rehearse the two-copies part using Android's real install session and the
+            # exact disposable signed APK. This is not a test of the Installer network UI.
+            src="$RUNNER_TEMP/luna-cognitive-qa.apk"
+            tmp=/data/local/tmp/luna-core-session-storage-fixture.apk
+            apk_bytes=$(stat -c %s "$src")
+            dk() { adb shell df -k /data | tr -d '\r' | awk 'END {print $4}'; }
+            pristine=$(dk)
+            [[ $pristine =~ ^[0-9]+$ ]]
+            adb shell test ! -e "$tmp"
+            sid=
+            cleanup_measurement() {
+              if [[ -n ${sid:-} ]]; then adb shell pm install-abandon "$sid" >/dev/null 2>&1 || true; fi
+              adb shell rm -f "$tmp" >/dev/null 2>&1 || true
+            }
+            trap cleanup_measurement EXIT
+            adb push "$src" "$tmp"
+            device_sha=$(adb shell sha256sum "$tmp" | awk '{print $1}')
+            [[ $device_sha == "$(sha256sum "$src" | awk '{print $1}')" ]]
+            after_copy=$(dk)
+            created=$(adb shell pm install-create -S "$apk_bytes")
+            sid=$(sed -nE 's/^Success: created install session \[([0-9]+)\][[:space:]]*$/\1/p' <<<"$created")
+            [[ $sid =~ ^[0-9]+$ ]]
+            after_create=$(dk)
+            adb shell pm install-write -S "$apk_bytes" "$sid" base.apk "$tmp" | grep -F Success
+            after_stage=$(dk)
+            adb shell pm install-abandon "$sid" | grep -F Success
+            sid=
+            after_abandon=$(dk)
+            adb shell rm -f "$tmp"
+            adb shell test ! -e "$tmp"
+            for attempt in $(seq 1 10); do
+              after_cleanup=$(dk)
+              if (( after_cleanup + 32768 >= pristine )); then break; fi
+              sleep 2
+            done
+            printf 'luna_arm64_storage_probe apk_bytes=%s start_free_kib=%s copied_free_kib=%s created_free_kib=%s staged_free_kib=%s abandoned_free_kib=%s clean_free_kib=%s\n' \
+              "$apk_bytes" "$pristine" "$after_copy" "$after_create" "$after_stage" "$after_abandon" "$after_cleanup"
+            (( pristine - after_stage >= apk_bytes / 1024 ))
+            (( after_cleanup + 32768 >= pristine ))
+            echo 'luna_arm64_storage_session_abandon_and_cleanup=PASS'
+            trap - EXIT
+          fi
           adb install --no-incremental "$RUNNER_TEMP/luna-cognitive-qa.apk"
           adb logcat -c
           verify_host_isolation() {
