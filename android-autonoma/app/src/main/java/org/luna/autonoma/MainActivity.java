@@ -31,7 +31,6 @@ import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.util.Arrays;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
@@ -66,7 +65,7 @@ public final class MainActivity extends Activity {
     private LocalEngine engine;
     private LunaDictation dictation;
     private TextToSpeech tts;
-    private boolean voiceReady, busy;
+    private boolean voiceReady, busy, bundledModel;
     private final Handler voiceUi=new Handler(Looper.getMainLooper());
     private final LunaPlayback playback=new LunaPlayback();
     private Runnable voiceDeadline;
@@ -78,6 +77,7 @@ public final class MainActivity extends Activity {
         if(saved!=null) pendingCamera=CameraOutput.restore(this,saved.getString(CAMERA_PENDING));
         store=new LocalStore(getApplicationContext());
         engine=new LocalEngine(getApplicationContext());
+        bundledModel=engine.hasBundledModel();
         downloads=new ModelDownloads(getApplicationContext());
         vault=new CredentialVault(getApplicationContext());
         LinearLayout root=column();
@@ -96,11 +96,11 @@ public final class MainActivity extends Activity {
         menu=button("Opciones",this::options);
         header.addView(menu);
         root.addView(header);
-        status=label("Privada · Android · Sin conexión",13,DIM);
+        status=label(initialStatus(),13,DIM);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         root.addView(status);
         modelSetup=button("Descargar modelo local (647 MB)",this::showModelSetup);
-        modelSetup.setVisibility(modelFile().isFile()?View.GONE:View.VISIBLE);
+        modelSetup.setVisibility(bundledModel||modelFile().isFile()?View.GONE:View.VISIBLE);
         root.addView(modelSetup);
         scroll=new ScrollView(this);
         conversation=column();
@@ -131,7 +131,7 @@ public final class MainActivity extends Activity {
                 voiceReady=tts.setOnUtteranceProgressListener(voiceListener())==TextToSpeech.SUCCESS;
             }
         }));
-        runTask(()->loadHistory("Privada · Android · Sin conexión"));
+        runTask(()->loadHistory(initialStatus()));
     }
 
     private void addAction(LinearLayout row,Button item) {
@@ -201,6 +201,20 @@ public final class MainActivity extends Activity {
         LocalProblem(String message){super(message);}
     }
 
+    private String initialStatus() {
+        return bundledModel ? "Modelo incluido · sin Internet" : "Privada · Android · Sin conexión";
+    }
+
+    private void showInferenceStage(LocalEngine.Stage stage) {
+        runOnUiThread(()->{
+            if(!isDestroyed()&&busy) status.setText(switch(stage){
+                case OPENING -> "Preparando el modelo local…";
+                case GENERATING -> "Generando con el modelo local…";
+                case CLOSING -> "Liberando el modelo local…";
+            });
+        });
+    }
+
     private void submit() {
         if(busy) return;
         String text=prompt.getText().toString().strip();
@@ -208,24 +222,25 @@ public final class MainActivity extends Activity {
         dictation.stop();
         status.setText("Procesando en el móvil…");
         final boolean containsAttachment=draftHasAttachment;
-        final boolean allowExternal=FREE_ACCOUNT_POLICY_VERIFIED&&!containsAttachment&&pref().getBoolean(FREE_OPT_IN,false)
+        final boolean allowExternal=!bundledModel&&FREE_ACCOUNT_POLICY_VERIFIED&&!containsAttachment&&pref().getBoolean(FREE_OPT_IN,false)
             && vault.has("openrouter");
         runTask(()->{
             File model=modelFile();
-            List<String[]> recent=new ArrayList<>();
-            for(LocalStore.Turn t:store.recent(2)) recent.add(new String[]{t.prompt,t.reply});
-            LunaBrain.Answerer local=model.isFile()?(input)->{
-                checkBudget(model);
-                return engine.generate(model,input,stage->runOnUiThread(()->{
-                    if(!isDestroyed()&&busy){
-                        status.setText(switch(stage){
-                            case OPENING -> "Preparando el modelo local…";
-                            case GENERATING -> "Generando con el modelo local…";
-                            case CLOSING -> "Liberando el modelo local…";
-                        });
-                    }
-                }));
-            }:null;
+            List<String[]> recent=store.recentContext();
+            // The embedded route is local-only, including first run. A local failure
+            // never sends the prompt, attachments or conversation history to another route.
+            LunaBrain.Answerer local=null;
+            if(bundledModel) {
+                local=input->{
+                    checkBattery();
+                    return engine.generateBundled(input,this::showInferenceStage);
+                };
+            } else if(model.isFile()) {
+                local=input->{
+                    checkBudget(model);
+                    return engine.generate(model,input,this::showInferenceStage);
+                };
+            }
             LunaBrain.Answerer external=allowExternal?(input)->{
                 String secret=vault.get("openrouter");
                 if(secret==null)throw new LocalProblem("Conecta una clave de OpenRouter en Aplicaciones y herramientas.");
@@ -280,7 +295,12 @@ public final class MainActivity extends Activity {
         PowerManager p=getSystemService(PowerManager.class);
         if(p.getCurrentThermalStatus()>=PowerManager.THERMAL_STATUS_SEVERE)
             throw new LocalProblem("El móvil está demasiado caliente. Espera a que se enfríe.");
+        checkBattery();
+    }
+
+    private void checkBattery() throws LocalProblem {
         android.os.BatteryManager battery=getSystemService(android.os.BatteryManager.class);
+        if(battery==null)return;
         int level=battery.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY);
         if(level>=0&&level<=8&&!battery.isCharging())
             throw new LocalProblem("Batería muy baja. Carga el móvil antes de iniciar el modelo.");
@@ -298,8 +318,10 @@ public final class MainActivity extends Activity {
                 new AlertDialog.Builder(this).setTitle("Diagnóstico local")
                     .setMessage("Android "+Build.VERSION.RELEASE+" · "+String.join(", ",Build.SUPPORTED_ABIS)+"\nRAM física visible: "+
                         (m.totalMem/1048576)+" MiB\nRAM disponible: "+(m.availMem/1048576)+" MiB\nEstado térmico: "+temp+
-                        "\nRAM libre mínima para Qwen: "+asMiB(LocalEngine.minimumFreeBytes(QWEN_WEIGHT_BYTES,m.threshold))+
-                        " MiB\nModelo: "+(modelFile().isFile()?"importado":"sin importar")+"\nEl modelo y los datos de chat se guardan en este móvil.")
+                        (bundledModel ? "\nModelo: incluido, verificado por Luna al abrirlo. No usa Internet." :
+                            "\nRAM libre mínima para Qwen: "+asMiB(LocalEngine.minimumFreeBytes(QWEN_WEIGHT_BYTES,m.threshold))+
+                            " MiB\nModelo: "+(modelFile().isFile()?"importado":"sin importar"))+
+                        "\nEl modelo y los datos de chat se guardan en este móvil.")
                     .setPositiveButton("Cerrar",null).show();
             }
             if(which==3) askPassword(BACKUP);
@@ -441,6 +463,12 @@ public final class MainActivity extends Activity {
 
     private void showModelSetup() {
         if(busy) return;
+        if(bundledModel){
+            new AlertDialog.Builder(this).setTitle("Modelo local incluido")
+                .setMessage("Puedes conversar sin descargar un modelo ni conectarte. La primera respuesta puede tardar mientras Luna comprueba y prepara el modelo.")
+                .setPositiveButton("Cerrar",null).show();
+            return;
+        }
         boolean installed=modelFile().isFile();
         boolean active=downloadState!=null && switch(downloadState.kind){
             case QUEUED,DOWNLOADING,PAUSED,READY -> true;
@@ -485,7 +513,7 @@ public final class MainActivity extends Activity {
 
     private void refreshDownload(){
         modelUi.removeCallbacks(modelTick);
-        if(!modelForeground||modelPollRunning||isDestroyed())return;
+        if(bundledModel||!modelForeground||modelPollRunning||isDestroyed())return;
         modelPollRunning=true;
         boolean canVerify=!verificationPaused;
         MODEL_WORK.execute(()->{
