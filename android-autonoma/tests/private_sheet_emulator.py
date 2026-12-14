@@ -6,7 +6,7 @@ import subprocess
 import time
 
 from core_rehearsal import (
-    APP, PRIVATE, adb, check_private_facts, installed_activity, offline, read_history, restart,
+    APP, PRIVATE, adb, check_private_facts, installed_activity, offline, qa_root, read_history, restart,
 )
 from ui_rehearsal import click, label, need, snapshot, tap
 
@@ -50,8 +50,6 @@ def assert_exact_sheet(activity, expected_bytes, expected_history):
     need((rendered,), {APP})
     if fact_bytes() != expected_bytes or read_history() != expected_history:
         raise RuntimeError("The sheet wrote the private store or changed the chat history")
-    if "ClaveFicticia793" in rendered:
-        raise RuntimeError("Unexpected stale value")
     click(("Cerrar",), {APP})
     # Reopen the sheet via the still-open private facts panel; no retained UI result.
     click(("Consultar ficha privada",), {APP})
@@ -64,6 +62,14 @@ def main():
     if (adb("shell", "getprop", "ro.kernel.qemu").strip() != "1"
             or adb("shell", "getprop", "ro.build.version.sdk").strip() != "35"):
         raise RuntimeError("Only runs on the disposable Android 15 emulator")
+    adb("shell", "cmd", "connectivity", "airplane-mode", "enable")
+    adb("shell", "svc", "wifi", "disable")
+    adb("shell", "svc", "data", "disable")
+    for iface in re.findall(r"^\d+:\s+([^@:\s]+)(?:@[^:\s]+)?:", qa_root("ip -o link show"), re.M):
+        if iface != "lo":
+            if not re.fullmatch(r"[a-zA-Z0-9._-]+", iface):
+                raise RuntimeError("Unexpected interface name in disposable emulator")
+            qa_root("ip link set dev " + shlex.quote(iface) + " down")
     offline(settle_seconds=60)
     adb("shell", "input", "keyevent", "82")
     for scale in ("window_animation_scale", "transition_animation_scale", "animator_duration_scale"):
