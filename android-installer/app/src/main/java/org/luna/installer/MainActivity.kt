@@ -243,6 +243,10 @@ class MainActivity : ComponentActivity() {
                 record?.let { runCatching { history.update(it, "Descarga interrumpida", "Vuelve a elegir el paquete en el catálogo.") } }
                 candidate?.delete()
                 throw e
+            } catch (_: CatalogRangePolicy.Metered) {
+                // Keep the private partial. It is not a rejected package and is rechecked on retry.
+                record?.let { runCatching { history.update(it, CatalogRangePolicy.PAUSED, CatalogRangePolicy.PAUSED_HELP) } }
+                message = CatalogRangePolicy.PAUSED + ". " + CatalogRangePolicy.PAUSED_HELP
             } catch (e: Exception) {
                 val why = short(e)
                 if (stage == null) {

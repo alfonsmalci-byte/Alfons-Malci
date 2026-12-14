@@ -41,4 +41,23 @@ class CatalogRangePolicyTest {
             assertEquals(2, checked.read(ByteArray(2), 0, 2))
         }
     }
+
+    @Test fun changingNetworkDuringReadDoesNotReturnThatBlock() {
+        var allowed = true
+        val transport = object : ByteArrayInputStream(byteArrayOf(1, 2, 3)) {
+            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                val consumed = super.read(b, off, len)
+                allowed = false
+                return consumed
+            }
+        }
+        val checked = CatalogRangePolicy.guarded(transport) { allowed }
+        val observed = java.io.ByteArrayOutputStream()
+        val buffer = ByteArray(3)
+        assertThrows(CatalogRangePolicy.Metered::class.java) {
+            val count = checked.read(buffer, 0, 3)
+            observed.write(buffer, 0, count)
+        }
+        assertEquals(0, observed.size())
+    }
 }

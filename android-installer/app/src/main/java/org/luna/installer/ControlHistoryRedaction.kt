@@ -18,6 +18,7 @@ internal object ControlHistoryRedaction {
             "Actualización disponible" -> Triple("notification", "Actualización disponible", "El catálogo autenticado registró una versión disponible.")
             "Descargado y verificado" -> Triple("download", "Descarga verificada", "Huella, certificado y versión comprobados.")
             "Descargando" -> Triple("pending", "Descarga en preparación", "Installer registró el inicio de la descarga.")
+            CatalogRangePolicy.PAUSED -> Triple("pending", "Descarga pausada", "Installer puede retomar la descarga en una red apta.")
             "Confirmación pendiente", "Instalando" ->
                 Triple("pending", "Instalación pendiente", "La operación está pendiente de Android.")
             "Cancelado" -> Triple("event", "Instalación cancelada", "La instalación no se completó.")

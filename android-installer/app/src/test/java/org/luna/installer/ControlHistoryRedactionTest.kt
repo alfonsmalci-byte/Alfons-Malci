@@ -19,4 +19,11 @@ class ControlHistoryRedactionTest {
         assertFalse(row.title.contains("secret"))
         assertFalse(row.detail.contains("/private"))
     }
+
+    @Test fun exposesMeteredPauseAsFixedPendingLabelOnly() {
+        val row = ControlHistoryRedaction.event(42, 1000, LUNA_PACKAGE, CatalogRangePolicy.PAUSED)
+        assertEquals("pending", row.kind)
+        assertEquals("Descarga pausada", row.title)
+        assertEquals("Luna Autónoma · Installer puede retomar la descarga en una red apta.", row.detail)
+    }
 }
