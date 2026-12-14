@@ -62,10 +62,23 @@ def package_path():
     assert len(info) == 1 and info[0].startswith("package:/data/app/")
     return info[0].removeprefix("package:")
 
+def version_code():
+    dump = adb("shell", "dumpsys", "package", CORE)
+    m = re.search(r"\bversionCode=(\d+)\b", dump)
+    return int(m[1]) if m else None
+
+def marker():
+    return adb("shell", "run-as", CORE, "cat", "files/qa-preserve.txt").strip()
+
+def payload_requests(log):
+    return [l for l in log.read_text().splitlines() if l.startswith("luna_large_response=")]
+
 def main(root, log, sdk):
     assert adb("shell", "getprop", "ro.kernel.qemu").strip() == "1"
     assert adb("shell", "getprop", "ro.build.version.sdk").strip() == "35"
-    assert package_path() is None
+    assert version_code() == 5
+    adb("shell", "run-as " + CORE + " sh -c 'mkdir -p files && printf PRIVATE-QA-2468 > files/qa-preserve.txt'")
+    assert marker() == "PRIVATE-QA-2468"
     adb("shell", "appops", "set", APP, "REQUEST_INSTALL_PACKAGES", "allow")
     assert source_allowed()
     adb("shell", "pm", "grant", APP, "android.permission.POST_NOTIFICATIONS")
@@ -75,23 +88,32 @@ def main(root, log, sdk):
     saved = partial_size()
     assert 0 < saved <= 20 * 1024**2
     expect(lambda: "Descarga rechazada" in states(), "No interruption in history", timeout=15)
+    assert len(payload_requests(log)) == 1
+    adb("shell", "run-as", APP, "touch", "cache/qa-metered")
     select(home)
-    need(("Install",), SYSTEM_INSTALL, timeout=65)
-    assert package_path() is None, "Install must not complete before real Android consent"
-    log_lines = log.read_text().splitlines()
-    resumed = [l for l in log_lines if l.startswith("luna_large_response=206:")]
+    need(("Descarga pausada.",), {APP}, prefix=True, timeout=35)
+    expect(lambda: "Descarga pausada" in states(), "Paused status not saved", timeout=15)
+    assert states().count("Descarga rechazada") == 1
+    assert len(payload_requests(log)) == 1, "Pause must not make a new payload request"
+    assert partial_size() == saved and marker() == "PRIVATE-QA-2468"
+    adb("shell", "run-as", APP, "rm", "cache/qa-metered")
+    select(home)
+    need(("Update",), SYSTEM_INSTALL, timeout=65)
+    assert version_code() == 5 and marker() == "PRIVATE-QA-2468"
+    resumed = [l for l in payload_requests(log) if l.startswith("luna_large_response=206:")]
     assert len(resumed) == 1 and int(resumed[0].split(":")[1]) == saved, (saved, resumed)
     click(("Cancel",), SYSTEM_INSTALL, timeout=15)
     expect(lambda: "Cancelado" in states(), "Android cancellation not persisted", timeout=22)
-    assert package_path() is None
+    assert version_code() == 5 and marker() == "PRIVATE-QA-2468"
     select(home)
-    click(("Install",), SYSTEM_INSTALL, timeout=65)
-    expect(lambda: package_path() is not None, "Android did not install the verified fixture", timeout=55)
-    expect(lambda: "Instalado" in states(), "Verified install not persisted", timeout=35)
+    click(("Update",), SYSTEM_INSTALL, timeout=65)
+    expect(lambda: version_code() == 6, "Android did not update the verified fixture", timeout=55)
+    expect(lambda: states().count("Actualizado") == 1, "One verified update must persist", timeout=35)
     expect(lambda: "Instalación finalizada" in adb("shell", "dumpsys", "notification", "--noredact"),
            "No completion notification appeared", timeout=20)
     launch(home, restart=True)
-    assert all(x in states() for x in ("Descarga rechazada", "Cancelado", "Instalado"))
+    assert all(states().count(x) == 1 for x in ("Descarga rechazada", "Descarga pausada", "Cancelado", "Actualizado"))
+    assert marker() == "PRIVATE-QA-2468"
     with tempfile.TemporaryDirectory(prefix="luna-large-installed-") as work:
         base = pathlib.Path(work) / "installed.apk"
         adb("pull", package_path(), str(base), timeout=80)
@@ -104,7 +126,7 @@ def main(root, log, sdk):
         assert re.findall(r"^Signer #[0-9]+ certificate SHA-256 digest: ([a-f0-9]{64})$", certs, re.M) == [pin]
     dump = adb("shell", "dumpsys", "package", CORE)
     assert re.search(r"\bversionCode=6\b", dump) and ("versionName=" + VERSION) in dump
-    print("luna_android_large_path=PASS cut, exact 206, cancel, consent, notification, retained history, SHA-256 and disposable signer", flush=True)
+    print("luna_android_large_update=PASS cut, metered-policy pause, exact 206, cancel, consent, retained data and history, notification, SHA-256 and disposable signer", flush=True)
 
 if __name__ == "__main__":
     main(*(pathlib.Path(x) for x in sys.argv[1:]))

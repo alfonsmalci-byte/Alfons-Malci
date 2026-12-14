@@ -55,7 +55,7 @@ jobs:
           <manifest xmlns:android="http://schemas.android.com/apk/res/android"
                     package="org.luna.autonoma" android:versionCode="6" android:versionName="1.3.0-qa">
             <uses-sdk android:minSdkVersion="30" android:targetSdkVersion="35"/>
-            <application android:hasCode="false" android:label="Luna payload QA only"/>
+            <application android:hasCode="false" android:debuggable="true" android:label="Luna payload QA only"/>
           </manifest>
           XML
           "$BT/aapt2" link -I "$ANDROID_HOME/platforms/android-35/android.jar" \
@@ -71,6 +71,12 @@ jobs:
           }
           sign installer "$F/Installer-QA.apk" "$P/app/build/outputs/apk/debug/app-debug.apk"
           sign luna "$F/Luna.apk" "$F/payload-aligned.apk"
+          sed -e 's/versionCode="6"/versionCode="5"/' -e 's/1\.3\.0-qa/1.2.2-qa/' \
+            "$F/AndroidManifest.xml" > "$F/AndroidManifest-old.xml"
+          "$BT/aapt2" link -I "$ANDROID_HOME/platforms/android-35/android.jar" \
+            --manifest "$F/AndroidManifest-old.xml" -o "$F/previous-base.apk"
+          "$BT/zipalign" -f -P 16 4 "$F/previous-base.apk" "$F/previous-aligned.apk"
+          sign luna "$F/Previous-QA.apk" "$F/previous-aligned.apk"
           python3 android-installer-large-qa/fixture.py catalogue "$F"
           rm -- "$F/installer.p12" "$F/luna.p12" "$F/payload-base.apk" "$F/payload-aligned.apk"
       - name: Boot a clean Android 15 emulator
@@ -141,6 +147,7 @@ jobs:
           adb shell svc data disable
           adb reverse tcp:8443 tcp:8443
           adb install --no-incremental "$F/Installer-QA.apk"
+          adb install --no-incremental "$F/Previous-QA.apk"
           PYTHONPATH="$GITHUB_WORKSPACE/known-qa-tools/android-installer-qa" \
             python3 android-installer-large-qa/rehearse.py "$F" "$L" "$ANDROID_HOME/build-tools/35.0.0"
       - name: Stop isolated emulator

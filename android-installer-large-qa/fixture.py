@@ -33,7 +33,8 @@ def overlay(root, project):
     new = """{ offset ->
                 if (BuildConfig.DEBUG && url.host == "127.0.0.1" &&
                     url.port == 8443 && url.scheme == "https") {
-                    CatalogHttpsTransport(url, release.size, { true },
+                    CatalogHttpsTransport(url, release.size,
+                        { !File(ctx.cacheDir, "qa-metered").exists() },
                         { candidate -> candidate.toURL().openConnection(java.net.Proxy.NO_PROXY) as HttpsURLConnection },
                         { candidate, _, _ -> candidate == url }).resume(offset)
                 } else CatalogBoundTransport(ctx, url, release.size).resume(offset)
