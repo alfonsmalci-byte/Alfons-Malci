@@ -42,7 +42,7 @@ internal object TrustedCatalog {
     internal const val QA_MAX_CORE_APK = 512L * 1024 * 1024
     private const val QA_CORE_MIN_VERSION = 6L
 
-    // The test parser supports v4 in isolation. Installed Installer still fetches v3..v1.
+    // v4 is selected only by an explicitly opted-in, isolated bridge build.
     private fun maxCatalogBytes(entry: CatalogEntry): Long =
         if (entry.schema == 4 && entry.id == "luna" && entry.release.pkg == LUNA_PACKAGE &&
             entry.asset == APK_NAME && entry.release.code >= QA_CORE_MIN_VERSION) QA_MAX_CORE_APK else MAX_APK
@@ -53,7 +53,7 @@ internal object TrustedCatalog {
     private val rowFields = setOf(
         "id", "title", "packageName", "versionCode", "versionName", "apkSha256", "apkSize", "tag", "asset"
     )
-    private class CatalogIndexMissing : Exception()
+    internal class CatalogIndexMissing : Exception()
     private data class Policy(val pkg: String, val cert: String, val asset: String)
     private val policies = mapOf(
         "installer" to Policy(INSTALLER_PACKAGE, INSTALLER_CERT, "LUNA-Installer.apk"),
@@ -65,11 +65,16 @@ internal object TrustedCatalog {
     fun fetch(): List<CatalogEntry> {
         val key = BuildConfig.MANIFEST_SPKI
         if (key.isBlank()) reject("No se ha configurado la clave pública del catálogo.")
-        for (schema in 3 downTo 1) {
+        return selectFeed(BuildConfig.CATALOG_V4_BRIDGE) { fetchFeed(it, key) }
+    }
+
+    internal fun <T> selectFeed(bridge: Boolean, load: (Int) -> T): T {
+        val max = if (bridge) 4 else 3
+        for (schema in max downTo 1) {
             // A missing newer index is the only allowed fallback. If an index
             // exists, an invalid signature, missing signature or parse error
             // is surfaced instead of downgrading to a different publication.
-            try { return fetchFeed(schema, key) }
+            try { return load(schema) }
             catch (_: CatalogIndexMissing) { continue }
         }
         reject("No hay un catálogo oficial publicado.")

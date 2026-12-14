@@ -135,4 +135,44 @@ class TrustedCatalogTest {
             assertThrows(ReleaseRejected::class.java) { parse(payload(invalid, 4), schema = 4) }
         }
     }
+
+    @Test fun signedBootstrapKeepsCompanionRowsAndDoesNotDowngradeOnInvalidNewFeed() {
+        val bridge = row().put("versionCode", 5).put("versionName", "1.1.3-bridge-qa")
+        val files = row("files").put("packageName", FILES_PACKAGE).put("asset", "LUNA-Files.apk").put("versionCode", 1)
+        val control = row("control").put("packageName", CONTROL_PACKAGE).put("asset", "LUNA-Control.apk").put("versionCode", 1)
+        val core = row("luna").put("versionCode", 6).put("versionName", "1.3.0").put("apkSize", 513445678L)
+        val legacy = body(bridge, files, control).put("schema", 3).toString().toByteArray()
+        val full = body(bridge, files, control, core).put("schema", 4).toString().toByteArray()
+        val calls = mutableListOf<Int>()
+        fun query(optIn: Boolean, state: String): List<CatalogEntry> = TrustedCatalog.selectFeed(optIn) { v ->
+            calls.add(v)
+            when {
+                v == 3 -> parse(legacy, schema = 3)
+                v != 4 -> throw AssertionError("Unexpected fallback: $v")
+                state == "missing" -> throw TrustedCatalog.CatalogIndexMissing()
+                state == "unsigned" -> parse(full, byteArrayOf(), 4)
+                state == "expired" -> parse(body(bridge, files, control, core).put("schema", 4)
+                    .put("expiresAt", now).toString().toByteArray(), schema = 4)
+                state == "incomplete" -> parse(body(bridge, files, core).put("schema", 4)
+                    .toString().toByteArray(), schema = 4)
+                else -> parse(full, schema = 4)
+            }
+        }
+        val preBridge = query(false, "valid")
+        assertEquals(listOf(3), calls.toList())
+        assertEquals(listOf("installer", "files", "control"), preBridge.map { it.id })
+        assertEquals(5L, preBridge.first().release.code)
+        calls.clear()
+        assertEquals(preBridge, query(true, "missing"))
+        assertEquals(listOf(4, 3), calls.toList())
+        calls.clear()
+        assertEquals(preBridge.map { it.release } + listOf(parse(full, schema = 4).last().release),
+            query(true, "valid").map { it.release })
+        assertEquals(listOf(4), calls.toList())
+        for (state in listOf("unsigned", "expired", "incomplete")) {
+            calls.clear()
+            assertThrows(ReleaseRejected::class.java) { query(true, state) }
+            assertEquals(listOf(4), calls.toList())
+        }
+    }
 }
