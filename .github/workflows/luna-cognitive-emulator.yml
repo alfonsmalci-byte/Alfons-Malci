@@ -236,47 +236,66 @@ jobs:
           adb shell getprop ro.product.cpu.abilist
           adb shell getprop ro.dalvik.vm.native.bridge
           if [[ $SUITE == storage ]]; then
-            # Rehearse the two-copies part using Android's real install session and the
-            # exact disposable signed APK. This is not a test of the Installer network UI.
+            # Read-only diagnostics except for two fixture files/sessions we own on this disposable AVD.
             src="$RUNNER_TEMP/luna-cognitive-qa.apk"
             tmp=/data/local/tmp/luna-core-session-storage-fixture.apk
             apk_bytes=$(stat -c %s "$src")
+            expected_sha=$(sha256sum "$src" | awk '{print $1}')
             dk() { adb shell df -k /data | tr -d '\r' | awk 'END {print $4}'; }
-            pristine=$(dk)
-            [[ $pristine =~ ^[0-9]+$ ]]
-            adb shell test ! -e "$tmp"
+            host_no_route() {
+              test "$(sudo ip -n luna-qa -o link show | wc -l)" = 1 || return 1
+              if sudo ip -n luna-qa route get 192.0.2.1 >/dev/null 2>&1; then return 1; fi
+              if sudo ip -n luna-qa -6 route get 2001:db8::1 >/dev/null 2>&1; then return 1; fi
+            }
+            host_no_route
+            idle_before=$(dk)
+            sleep 35
+            idle_after=$(dk)
+            printf 'luna_arm64_storage_idle_35s start_free_kib=%s end_free_kib=%s\n' "$idle_before" "$idle_after"
             sid=
             cleanup_measurement() {
               if [[ -n ${sid:-} ]]; then adb shell pm install-abandon "$sid" >/dev/null 2>&1 || true; fi
               adb shell rm -f "$tmp" >/dev/null 2>&1 || true
             }
             trap cleanup_measurement EXIT
-            adb push "$src" "$tmp"
-            device_sha=$(adb shell sha256sum "$tmp" | awk '{print $1}')
-            [[ $device_sha == "$(sha256sum "$src" | awk '{print $1}')" ]]
-            after_copy=$(dk)
-            created=$(adb shell pm install-create -S "$apk_bytes")
-            sid=$(sed -nE 's/^Success: created install session \[([0-9]+)\][[:space:]]*$/\1/p' <<<"$created")
-            [[ $sid =~ ^[0-9]+$ ]]
-            after_create=$(dk)
-            adb shell pm install-write -S "$apk_bytes" "$sid" base.apk "$tmp" | grep -F Success
-            after_stage=$(dk)
-            adb shell pm install-abandon "$sid" | grep -F Success
-            sid=
-            after_abandon=$(dk)
-            adb shell rm -f "$tmp"
-            adb shell test ! -e "$tmp"
-            for attempt in $(seq 1 10); do
+            for cycle in 1 2; do
+              pristine=$(dk)
+              [[ $pristine =~ ^[0-9]+$ ]]
+              adb shell test ! -e "$tmp"
+              adb push "$src" "$tmp"
+              device_sha=$(adb shell sha256sum "$tmp" | awk '{print $1}')
+              [[ $device_sha == "$expected_sha" ]]
+              after_copy=$(dk)
+              created=$(adb shell pm install-create -S "$apk_bytes")
+              sid=$(sed -nE 's/^Success: created install session \[([0-9]+)\][[:space:]]*$/\1/p' <<<"$created")
+              [[ $sid =~ ^[0-9]+$ ]]
+              retired="$sid"
+              stage="/data/app/vmdl${retired}.tmp"
+              after_create=$(dk)
+              adb shell pm install-write -S "$apk_bytes" "$sid" base.apk "$tmp" | grep -F Success
+              staged_sha=$(adb shell su 0 sha256sum "$stage/base.apk" | awk '{print $1}')
+              [[ $staged_sha == "$expected_sha" ]]
+              after_stage=$(dk)
+              adb shell pm install-abandon "$sid" | grep -F Success
+              sid=
+              for attempt in $(seq 1 12); do
+                if adb shell su 0 test ! -e "$stage"; then break; fi
+                sleep 1
+              done
+              adb shell su 0 test ! -e "$stage"
+              after_abandon=$(dk)
+              adb shell rm -f "$tmp"
+              adb shell test ! -e "$tmp"
+              sleep 15
               after_cleanup=$(dk)
-              if (( after_cleanup + 32768 >= pristine )); then break; fi
-              sleep 2
+              printf 'luna_arm64_storage_probe cycle=%s apk_bytes=%s start_free_kib=%s copied_free_kib=%s created_free_kib=%s staged_free_kib=%s abandoned_free_kib=%s clean_free_kib=%s\n' \
+                "$cycle" "$apk_bytes" "$pristine" "$after_copy" "$after_create" "$after_stage" "$after_abandon" "$after_cleanup"
+              (( pristine - after_stage >= apk_bytes / 1024 ))
+              printf 'luna_arm64_storage_cycle_%s exact_sessions_fixture_removed=PASS aggregate_drift_kib=%s\n' "$cycle" "$(( pristine - after_cleanup ))"
             done
-            printf 'luna_arm64_storage_probe apk_bytes=%s start_free_kib=%s copied_free_kib=%s created_free_kib=%s staged_free_kib=%s abandoned_free_kib=%s clean_free_kib=%s\n' \
-              "$apk_bytes" "$pristine" "$after_copy" "$after_create" "$after_stage" "$after_abandon" "$after_cleanup"
-            (( pristine - after_stage >= apk_bytes / 1024 ))
-            (( after_cleanup + 32768 >= pristine ))
-            echo 'luna_arm64_storage_session_abandon_and_cleanup=PASS'
+            host_no_route
             trap - EXIT
+            exit 0
           fi
           adb install --no-incremental "$RUNNER_TEMP/luna-cognitive-qa.apk"
           adb logcat -c
