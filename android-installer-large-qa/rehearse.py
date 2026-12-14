@@ -77,8 +77,28 @@ def main(root, log, sdk):
     assert adb("shell", "getprop", "ro.kernel.qemu").strip() == "1"
     assert adb("shell", "getprop", "ro.build.version.sdk").strip() == "35"
     assert version_code() == 5
-    adb("shell", "run-as " + CORE + " sh -c 'mkdir -p files && printf PRIVATE-QA-2468 > files/qa-preserve.txt'")
-    assert marker() == "PRIVATE-QA-2468"
+    real = (root / "core-real.pin").is_file()
+    if real:
+        import core_rehearsal as core
+        core.offline(settle_seconds=45)
+        core.restart(core.installed_activity())
+        assert not core.read_history(), "Expected an empty, disposable legacy app"
+        prompt = "/calcular (53+12)*3/4"
+        core.send(prompt)
+        need(("Herramienta local · guardado en este móvil",), {CORE}, timeout=30)
+        previous = core.read_history()
+        assert len(previous) == 1 and previous[0][2:] == (prompt, "= 48,75")
+        adb("shell", "am", "force-stop", CORE)
+
+        def data_preserved():
+            return core.read_history() == previous
+    else:
+        adb("shell", "run-as " + CORE + " sh -c 'mkdir -p files && printf PRIVATE-QA-2468 > files/qa-preserve.txt'")
+
+        def data_preserved():
+            return marker() == "PRIVATE-QA-2468"
+
+    assert data_preserved()
     adb("shell", "appops", "set", APP, "REQUEST_INSTALL_PACKAGES", "allow")
     assert source_allowed()
     adb("shell", "pm", "grant", APP, "android.permission.POST_NOTIFICATIONS")
@@ -95,25 +115,25 @@ def main(root, log, sdk):
     expect(lambda: "Descarga pausada" in states(), "Paused status not saved", timeout=15)
     assert states().count("Descarga rechazada") == 1
     assert len(payload_requests(log)) == 1, "Pause must not make a new payload request"
-    assert partial_size() == saved and marker() == "PRIVATE-QA-2468"
+    assert partial_size() == saved and data_preserved()
     adb("shell", "run-as", APP, "rm", "cache/qa-metered")
     select(home)
-    need(("Update",), SYSTEM_INSTALL, timeout=65)
-    assert version_code() == 5 and marker() == "PRIVATE-QA-2468"
+    need(("Update",), SYSTEM_INSTALL, timeout=130)
+    assert version_code() == 5 and data_preserved()
     resumed = [l for l in payload_requests(log) if l.startswith("luna_large_response=206:")]
     assert len(resumed) == 1 and int(resumed[0].split(":")[1]) == saved, (saved, resumed)
     click(("Cancel",), SYSTEM_INSTALL, timeout=15)
     expect(lambda: "Cancelado" in states(), "Android cancellation not persisted", timeout=22)
-    assert version_code() == 5 and marker() == "PRIVATE-QA-2468"
+    assert version_code() == 5 and data_preserved()
     select(home)
-    click(("Update",), SYSTEM_INSTALL, timeout=65)
+    click(("Update",), SYSTEM_INSTALL, timeout=130)
     expect(lambda: version_code() == 6, "Android did not update the verified fixture", timeout=55)
     expect(lambda: states().count("Actualizado") == 1, "One verified update must persist", timeout=35)
     expect(lambda: "Instalación finalizada" in adb("shell", "dumpsys", "notification", "--noredact"),
            "No completion notification appeared", timeout=20)
     launch(home, restart=True)
     assert all(states().count(x) == 1 for x in ("Descarga rechazada", "Descarga pausada", "Cancelado", "Actualizado"))
-    assert marker() == "PRIVATE-QA-2468"
+    assert data_preserved()
     with tempfile.TemporaryDirectory(prefix="luna-large-installed-") as work:
         base = pathlib.Path(work) / "installed.apk"
         adb("pull", package_path(), str(base), timeout=80)
@@ -125,7 +145,27 @@ def main(root, log, sdk):
         pin = (root / "luna.sha").read_text().strip()
         assert re.findall(r"^Signer #[0-9]+ certificate SHA-256 digest: ([a-f0-9]{64})$", certs, re.M) == [pin]
     dump = adb("shell", "dumpsys", "package", CORE)
-    assert re.search(r"\bversionCode=6\b", dump) and ("versionName=" + VERSION) in dump
+    version = "1.3.0-cognitive-test" if real else VERSION
+    assert re.search(r"\bversionCode=6\b", dump) and ("versionName=" + version) in dump
+    if real:
+        _, _, model_hash, model_size = (root / "core-real.pin").read_text().split()
+        # Disable the loopback route too before executing the actual model.
+        adb("reverse", "--remove", "tcp:8443")
+        core.qa_root('set -e; for net in /sys/class/net/*; do iface=${net##*/}; '
+                     '[ "$iface" = lo ] || ip link set dev "$iface" down; done')
+        core.offline(settle_seconds=45)
+        actual = core.installed_activity()
+        core.restart(actual)
+        need(("Modelo incluido · sin Internet",), {CORE}, prefix=True, timeout=50)
+        assert data_preserved()
+        rows = core.infer(core.FIRST, 190)
+        assert len(rows) == len(previous) + 1 and rows[:-1] == previous
+        assert {"elira", "azul", "linterna"} <= core.words(rows[-1][3])
+        assert core.sha_and_size(core.expected_model_file()) == (model_hash, int(model_size))
+        core.restart(actual)
+        assert core.read_history() == rows
+        core.offline()
+        print("luna_neural_apk_via_installer=PASS real v5 SQLite history, actual ARM64 v6 model, native first turn offline and persisted after restart", flush=True)
     print("luna_android_large_update=PASS cut, metered-policy pause, exact 206, cancel, consent, retained data and history, notification, SHA-256 and disposable signer", flush=True)
 
 if __name__ == "__main__":

@@ -56,13 +56,17 @@ def payload(root):
 
 def catalogue(root):
     size = (root / "Luna.apk").stat().st_size
-    assert 96 * 1024**2 < size < 110 * 1024**2
+    real = (root / "core-real.pin").is_file()
+    if real:
+        assert 480 * 1024**2 < size <= 512 * 1024**2
+    else:
+        assert 96 * 1024**2 < size < 110 * 1024**2
     with (root / "Luna.apk").open("rb") as f:
         sha = hashlib.file_digest(f, "sha256").hexdigest()
     def row(id_, title, pkg, code, version, tag, asset, n, digest):
         return dict(id=id_, title=title, packageName=pkg, versionCode=code, versionName=version,
                     apkSha256=digest, apkSize=n, tag=tag, asset=asset)
-    entries = [row("luna", "Luna grande QA", "org.luna.autonoma", 6, "1.3.0-qa",
+    entries = [row("luna", "Luna grande QA", "org.luna.autonoma", 6, "1.3.0-cognitive-test" if real else "1.3.0-qa",
                    "qa-large-core", "Luna.apk", size, sha)]
     for id_, title, code, version in (("installer", "Installer", 4, "1.1.2"),
                                       ("files", "Files", 1, "1.0.0"), ("control", "Control", 1, "1.0.0")):
