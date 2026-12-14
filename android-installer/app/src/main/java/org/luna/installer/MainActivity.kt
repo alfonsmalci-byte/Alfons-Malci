@@ -104,6 +104,9 @@ class MainActivity : ComponentActivity() {
         visible = WeakReference(this)
         setup()
         try { InstallFlow.reconcile(this) } catch (_: SQLiteException) { message = STORAGE_ERROR }
+        lifecycleScope.launch(Dispatchers.IO) {
+            runCatching { CatalogRetry.clean(this@MainActivity.cacheDir, System.currentTimeMillis()) }
+        }
     }
     override fun onPause() {
         if (visible?.get() === this) visible = null

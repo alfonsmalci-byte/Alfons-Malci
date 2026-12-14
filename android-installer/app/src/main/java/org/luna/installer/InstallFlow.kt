@@ -159,6 +159,8 @@ internal object InstallFlow {
         if (history.finalizeActive(entry.id, state, "Versión y firma comprobadas después de instalar.")) {
             pending(ctx, entry)?.cancel()
             Notices.send(ctx, entry.session, "Instalación finalizada", state + " · " + entry.version)
+            if (entry.pkg == LUNA_PACKAGE)
+                runCatching { CatalogRetry.clean(ctx.cacheDir, System.currentTimeMillis(), entry.code) }
         }
         // A second observer must not re-notify for the same completed session.
         return true

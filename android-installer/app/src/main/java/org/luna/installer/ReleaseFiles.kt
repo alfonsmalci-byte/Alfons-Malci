@@ -17,8 +17,9 @@ internal object ReleaseFiles {
     val production = Trust(LUNA_PACKAGE, BuildConfig.MANIFEST_SPKI, LUNA_CERT)
     val localBundle: Trust get() = if (BuildConfig.DEBUG && BuildConfig.QA_SPKI.isNotBlank() && HEX.matches(BuildConfig.QA_CERT))
         Trust(QA_PACKAGE, BuildConfig.QA_SPKI, BuildConfig.QA_CERT) else production
-    data class Staged(val apk: File, val release: Release, val trust: Trust, val source: String) {
-        fun delete() { apk.delete() }
+    data class Staged(val apk: File, val release: Release, val trust: Trust, val source: String,
+                      val privateRetry: Boolean = false) {
+        fun delete() { if (!privateRetry) apk.delete() }
     }
 
     private const val BASE = "https://github.com/alfonsmalci-byte/Alfons-Malci/releases/latest/download/"
@@ -175,7 +176,16 @@ internal object ReleaseFiles {
         }
         if (release.code < History(ctx).highestSuccessful(release.pkg)) reject("No se permiten versiones anteriores.")
     }
+    fun checkRetrySpace(ctx: Context, release: Release) {
+        if (ctx.cacheDir.usableSpace < CatalogResume.requiredFreeBytes(release.size, release.size))
+            reject("No hay espacio libre suficiente para instalar la copia temporal de Luna.")
+    }
     fun recheck(ctx: Context, stage: Staged) {
+        if (stage.privateRetry) {
+            if (!CatalogRetry.usable(stage.apk, System.currentTimeMillis()))
+                reject("La copia temporal de Luna ya no está disponible. Vuelve a elegirla en el catálogo.")
+            checkRetrySpace(ctx, stage.release)
+        }
         if (!stage.apk.isFile) reject("El archivo temporal ya no está disponible.")
         val actual = stage.apk.inputStream().use { transfer(it, object : OutputStream() {
             override fun write(b: Int) = Unit

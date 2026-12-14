@@ -154,16 +154,28 @@ internal object TrustedCatalog {
         val digest = MessageDigest.getInstance("SHA-256")
         val key = digest.digest(identityFields.joinToString("\u0000").toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it.toInt() and 255) }
+        val file = CatalogRetry.slot(ctx.cacheDir, release.code, key, System.currentTimeMillis())
+        val candidate = ReleaseFiles.Staged(file, release, trust, "Catálogo oficial", privateRetry = true)
+        if (file.exists()) {
+            ReleaseFiles.checkRetrySpace(ctx, release)
+            progress(release.size, release.size)
+            try {
+                ReleaseFiles.recheck(ctx, candidate)
+                return candidate
+            } catch (e: Exception) {
+                // A failed recheck needs a new, explicit download choice. Do not fetch silently.
+                file.delete()
+                throw e
+            }
+        }
         val url = URI(REPO + "download/" + entry.tag + "/" + entry.asset)
         val part = CatalogResume.copy(ctx.cacheDir, key, release.size, release.hash, maxCatalogBytes(entry),
             { offset -> CatalogBoundTransport(ctx, url, release.size).resume(offset) },
             freeSpace = { ctx.cacheDir.usableSpace }, progress = progress)
-        val file = File.createTempFile("luna-stage-", ".apk", ctx.cacheDir)
         try {
-            java.nio.file.Files.move(part.toPath(), file.toPath(),
-                java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+            CatalogRetry.promote(part, file, System.currentTimeMillis())
             ReleaseFiles.verify(ctx, file, release, trust)
-            return ReleaseFiles.Staged(file, release, trust, "Catálogo oficial")
+            return candidate
         } catch (e: Exception) {
             file.delete()
             throw e
