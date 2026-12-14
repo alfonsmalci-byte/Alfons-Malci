@@ -505,7 +505,9 @@ public final class MainActivity extends Activity {
         labels.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_MULTI_LINE
             |InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         labels.setFilters(new android.text.InputFilter[]{
-            new android.text.InputFilter.LengthFilter(ConfirmedFactSheet.MAX_INPUT)});
+            // The extra code unit detects an over-limit paste rather than
+            // accepting its silently truncated prefix as a valid query.
+            new android.text.InputFilter.LengthFilter(ConfirmedFactSheet.MAX_INPUT+1)});
         labels.setHint("Una etiqueta por línea, hasta seis");
         labels.setMinLines(2);
         labels.setMaxLines(6);

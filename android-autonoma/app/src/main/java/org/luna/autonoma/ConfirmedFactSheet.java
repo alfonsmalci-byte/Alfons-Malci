@@ -8,7 +8,7 @@ import java.util.Map;
 /** Private, exact report from owner-confirmed data: not inference or free-form context. */
 final class ConfirmedFactSheet {
     static final int MAX_FIELDS=6;
-    static final int MAX_INPUT=(ConfirmedFacts.LABEL+1)*MAX_FIELDS;
+    static final int MAX_INPUT=(ConfirmedFacts.LABEL+2)*MAX_FIELDS;
     private static final String LIMIT="Escribe de una a seis etiquetas, una por línea.";
     record Label(String display,String key) {}
     private ConfirmedFactSheet() {}
