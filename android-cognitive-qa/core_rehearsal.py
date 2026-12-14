@@ -259,6 +259,51 @@ def check_native_tool_routes(activity, prior):
         baseline = saved
 
 
+def check_private_facts(activity):
+    # Synthetic local record only, no interaction with the model.
+    baseline = read_history()
+    file = PRIVATE + "/no_backup/luna-confirmed-facts.v1"
+    name, old, updated = "CasoQA67", "ClaveFicticia793", "Correccion842"
+    def open_form():
+        click(("Opciones",), {APP})
+        click(("Datos privados confirmados",), {APP})
+    def fill(hint, value):
+        control = need((hint,), {APP})
+        tap(control)
+        adb("shell", "input text " + shlex.quote(value))
+        need((value,), {APP})
+    def save(value, title):
+        fill("Etiqueta del dato", name)
+        fill("Dato que quieres guardar", value)
+        click(("Guardar",), {APP})
+        need((title,), {APP})
+        click(("Confirmar",), {APP})
+        need(("Dato cifrado guardado en este móvil.",), {APP})
+    restart(activity)
+    open_form()
+    save(old, "Guardar dato nuevo")
+    restart(activity)
+    open_form()
+    fill("Etiqueta del dato", name)
+    click(("Consultar",), {APP})
+    need((name + ": " + old,), {APP})
+    click(("Cerrar",), {APP})
+    open_form()
+    save(updated, "Corregir dato guardado")
+    old_snapshot = subprocess.run(("adb", "exec-out", "su", "0", "cat", file),
+                                  capture_output=True, timeout=15, check=True).stdout
+    if len(old_snapshot) < 46 or any(s.encode() in old_snapshot for s in (name, old, updated)):
+        raise RuntimeError("The synthetic local fact was not present as encrypted bytes")
+    restart(activity)
+    open_form()
+    fill("Etiqueta del dato", name)
+    click(("Consultar",), {APP})
+    need((name + ": " + updated,), {APP})
+    if read_history() != baseline:
+        raise RuntimeError("Private fact commands changed existing chat history")
+    print("luna_cognitive_confirmed_facts_keystore_correction_and_restart=PASS", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model-sha", required=True)
@@ -310,6 +355,7 @@ def main():
     print("luna_cognitive_model_turns_persist_after_restart=PASS", flush=True)
     check_low_space(activity, cache, rows, expected)
     check_native_tool_routes(activity, rows)
+    check_private_facts(activity)
     offline()
     if not all(verdict.values()):
         raise RuntimeError("Neural inference verified but Spanish continuity acceptance failed")
