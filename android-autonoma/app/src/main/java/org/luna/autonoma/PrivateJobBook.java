@@ -21,8 +21,8 @@ final class PrivateJobBook {
         String get(Field field){return fields.get(field);}
     }
     interface Keys {
-        SecretKey open(UUID id)throws GeneralSecurityException;
-        SecretKey create(UUID id)throws GeneralSecurityException;
+        SecretKey open(UUID id)throws IOException,GeneralSecurityException;
+        SecretKey create(UUID id)throws IOException,GeneralSecurityException;
     }
     private record State(UUID id,Map<UUID,Job> jobs){}
     private final Path file;

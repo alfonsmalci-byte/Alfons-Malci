@@ -1,5 +1,6 @@
 package org.luna.autonoma;
 import android.content.Context;
+import java.io.IOException;
 import java.security.GeneralSecurityException;
 import java.util.UUID;
 import javax.crypto.SecretKey;
@@ -10,8 +11,8 @@ final class AndroidPrivateJobs {
     static PrivateJobBook open(Context context){
         return new PrivateJobBook(context.getNoBackupFilesDir().toPath().resolve("luna-private-jobs.v1"),
             new PrivateJobBook.Keys(){
-                public SecretKey open(UUID id)throws GeneralSecurityException{return MemoryDeviceKey.openExisting(id);}
-                public SecretKey create(UUID id)throws GeneralSecurityException{return MemoryDeviceKey.createForNewStore(id);}
+                public SecretKey open(UUID id)throws IOException,GeneralSecurityException{return MemoryDeviceKey.openExisting(id);}
+                public SecretKey create(UUID id)throws IOException,GeneralSecurityException{return MemoryDeviceKey.createForNewStore(id);}
             });
     }
 }
