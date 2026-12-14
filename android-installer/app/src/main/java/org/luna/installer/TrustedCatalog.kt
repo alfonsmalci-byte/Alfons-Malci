@@ -148,12 +148,7 @@ internal object TrustedCatalog {
     private fun prepareLargeCore(
         ctx: Context, entry: CatalogEntry, trust: Trust, progress: (Long, Long) -> Unit
     ): ReleaseFiles.Staged {
-        // Represents three payload-sized copies plus a fixed margin. This is a conservative
-        // QA check, not a measured Redmi threshold. Never free unrelated files or caches.
         val release = entry.release
-        val conservative = release.size * 3 + 128L * 1024 * 1024
-        if (ctx.cacheDir.usableSpace < conservative)
-            reject("No hay espacio libre suficiente para descargar, verificar e instalar Luna.")
         val identityFields = listOf(entry.schema, entry.id, release.pkg, release.code, release.version,
             release.hash, release.size, entry.tag, entry.asset, trust.cert)
         val digest = MessageDigest.getInstance("SHA-256")
@@ -161,7 +156,8 @@ internal object TrustedCatalog {
             .joinToString("") { "%02x".format(it.toInt() and 255) }
         val url = URI(REPO + "download/" + entry.tag + "/" + entry.asset)
         val part = CatalogResume.copy(ctx.cacheDir, key, release.size, release.hash, maxCatalogBytes(entry),
-            { offset -> CatalogBoundTransport(ctx, url, release.size).resume(offset) }, progress)
+            { offset -> CatalogBoundTransport(ctx, url, release.size).resume(offset) },
+            freeSpace = { ctx.cacheDir.usableSpace }, progress = progress)
         val file = File.createTempFile("luna-stage-", ".apk", ctx.cacheDir)
         try {
             java.nio.file.Files.move(part.toPath(), file.toPath(),

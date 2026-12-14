@@ -11,6 +11,20 @@ import java.security.MessageDigest
 /** QA-only bounded copy from a single authenticated catalog row. Does not install an APK. */
 internal object CatalogResume {
     private const val BUFFER = 64 * 1024
+    private const val MAX_SIZE = 512L * 1024 * 1024
+    private const val HEADROOM = 128L * 1024 * 1024
+
+    // Conservative QA reserve: one copy for Android staging, one payload-size budget for
+    // first launch, plus overhead. Not a measured minimum on the Redmi.
+    internal fun requiredFreeBytes(expectedSize: Long, matchingBytes: Long): Long {
+        require(expectedSize in 1..MAX_SIZE && matchingBytes in 0..expectedSize)
+        return (expectedSize - matchingBytes) + 2 * expectedSize + HEADROOM
+    }
+
+    private fun checkSpace(expectedSize: Long, retainedBytes: Long, freeSpace: () -> Long) {
+        if (freeSpace() < requiredFreeBytes(expectedSize, retainedBytes))
+            throw java.io.IOException("No hay espacio libre suficiente para descargar, verificar e instalar Luna.")
+    }
     private val HEX = Regex("[0-9a-f]{64}")
     private class Invalid(message: String) : IllegalArgumentException(message)
 
@@ -25,10 +39,11 @@ internal object CatalogResume {
         expectedHash: String,
         policyLimit: Long,
         source: (Long) -> Source,
+        freeSpace: () -> Long = { privateDir.usableSpace },
         progress: (Long, Long) -> Unit = { _, _ -> }
     ): File {
         require(HEX.matches(authenticatedIdentity) && HEX.matches(expectedHash))
-        require(policyLimit in 1..(512L * 1024 * 1024) && expectedSize in 1..policyLimit)
+        require(policyLimit in 1..MAX_SIZE && expectedSize in 1..policyLimit)
         require(privateDir.isDirectory)
         // The caller derives identity from the verified row, not from caller-controlled URLs.
         val part = File(privateDir, "luna-" + authenticatedIdentity + ".part")
@@ -37,6 +52,7 @@ internal object CatalogResume {
         try {
             var offset = part.length()
             if (offset > expectedSize) throw Invalid("La descarga parcial supera su tamaño autenticado.")
+            checkSpace(expectedSize, offset, freeSpace)
             if (offset < expectedSize) {
                 val response = source(offset)
                 response.input.use { input ->
@@ -45,9 +61,18 @@ internal object CatalogResume {
                         response.endExclusive != expectedSize) {
                         throw Invalid("La respuesta no corresponde al tramo autenticado.")
                     }
-                    if (reset) offset = 0
                     RandomAccessFile(part, "rw").use { file ->
-                        if (reset) file.setLength(0)
+                        // Cache can disappear between the preflight and the HTTP response. Do not
+                        // seek past EOF and create a sparse, invalid prefix, or credit absent bytes.
+                        if (file.length() != offset)
+                            throw java.io.IOException("La descarga parcial dejó de estar disponible; vuelve a intentarlo.")
+                        if (reset) {
+                            file.setLength(0)
+                            offset = 0
+                            checkSpace(expectedSize, 0, freeSpace)
+                        } else {
+                            checkSpace(expectedSize, offset, freeSpace)
+                        }
                         file.seek(offset)
                         val buffer = ByteArray(BUFFER)
                         while (true) {

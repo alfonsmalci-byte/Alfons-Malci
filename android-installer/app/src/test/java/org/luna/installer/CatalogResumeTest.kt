@@ -60,4 +60,56 @@ class CatalogResumeTest {
         assertThrows(IllegalArgumentException::class.java) { copy { open(1, payload.copyOfRange(1, payload.size)) } }
         assertFalse(partial().exists())
     }
+
+    @Test fun resumesNearFreshThresholdWithoutCountingSavedBytesTwice() {
+        val apkBytes = 513_445_678L
+        val existing = 400L * 1024 * 1024
+        val fresh = CatalogResume.requiredFreeBytes(apkBytes, 0)
+        assertEquals(1_674_554_762L, fresh)
+        assertEquals(fresh - existing, CatalogResume.requiredFreeBytes(apkBytes, existing))
+
+        val initial = CatalogResume.requiredFreeBytes(size, 0)
+        fun withDiskBudget(source: (Long) -> CatalogResume.Source) =
+            CatalogResume.copy(folder.root, key, size, hash, 512L * 1024 * 1024, source,
+                freeSpace = { initial - partial().length() })
+        assertThrows(EOFException::class.java) {
+            withDiskBudget { open(0, payload.copyOfRange(0, 100_000)) }
+        }
+        assertEquals(100_000L, partial().length())
+        val done = withDiskBudget { offset ->
+            assertEquals(100_000L, offset)
+            open(offset, payload.copyOfRange(offset.toInt(), payload.size))
+        }
+        assertArrayEquals(payload, done.readBytes())
+    }
+
+    @Test fun missingOrUnrelatedCacheDoesNotBuySpace() {
+        val low = CatalogResume.requiredFreeBytes(size, 0) - 1
+        val unrelated = File(folder.root, "luna-" + "c".repeat(64) + ".part")
+        unrelated.writeBytes(payload)
+        val before = unrelated.readBytes()
+        assertThrows(java.io.IOException::class.java) {
+            CatalogResume.copy(folder.root, key, size, hash, 512L * 1024 * 1024,
+                source = { throw AssertionError("Low-space check must run before HTTP") },
+                freeSpace = { low })
+        }
+        assertFalse(partial().exists())
+        assertArrayEquals(before, unrelated.readBytes())
+    }
+
+    @Test fun cachePurgedWhileWaitingForRangeMustNotCreateSparsePrefix() {
+        partial().writeBytes(payload.copyOfRange(0, 100_000))
+        assertThrows(java.io.IOException::class.java) {
+            copy { offset ->
+                assertEquals(100_000L, offset)
+                assertTrue(partial().delete())
+                open(offset, payload.copyOfRange(offset.toInt(), payload.size))
+            }
+        }
+        assertEquals(0L, partial().length())
+        assertArrayEquals(payload, copy { offset ->
+            assertEquals(0L, offset)
+            open(0, payload)
+        }.readBytes())
+    }
 }
