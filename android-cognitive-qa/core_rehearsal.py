@@ -272,6 +272,14 @@ def check_private_facts(activity):
         tap(control)
         adb("shell", "input text " + shlex.quote(value))
         need((value,), {APP})
+        ime = adb("shell", "dumpsys", "input_method")
+        if "mInputShown=true" in ime or "mIsInputViewShown=true" in ime:
+            adb("shell", "input", "keyevent", "4")
+        # Wait for the keyboard to settle, then assert exact field and use fresh button bounds.
+        time.sleep(0.7)
+        field = need((value,), {APP})
+        if field.get("class") != "android.widget.EditText":
+            raise RuntimeError("The exact fixture did not remain in the private editor")
     def save(value, title):
         fill("Etiqueta del dato", name)
         fill("Dato que quieres guardar", value)
@@ -309,6 +317,7 @@ def main():
     parser.add_argument("--model-sha", required=True)
     parser.add_argument("--model-size", required=True, type=int)
     parser.add_argument("--turn-timeout", type=int, default=190)
+    parser.add_argument("--facts-only", action="store_true")
     a = parser.parse_args()
     if (adb("shell", "getprop", "ro.kernel.qemu").strip() != "1"
             or adb("shell", "getprop", "ro.build.version.sdk").strip() != "35"):
@@ -319,6 +328,10 @@ def main():
     print(f"luna_cognitive_guest_mem_kib={guest_mem}", flush=True)
     offline(settle_seconds=60)
     activity = installed_activity()
+    if a.facts_only:
+        check_private_facts(activity)
+        offline()
+        return
     before = private_kib()
     free_before = free_data_kib()
     restart(activity)

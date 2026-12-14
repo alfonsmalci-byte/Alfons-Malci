@@ -21,7 +21,7 @@ jobs:
           set -euo pipefail
           if test -f android-cognitive-qa/source.pin; then
             test ! -f android-cognitive-qa/candidate.pin
-            read -r source model_hash model_size version abi rest < android-cognitive-qa/source.pin
+            read -r source model_hash model_size version abi suite rest < android-cognitive-qa/source.pin
             [[ $abi == x86_64 || $abi == arm64-v8a ]]
             mode=source
             run=
@@ -34,8 +34,13 @@ jobs:
             abi=arm64-v8a
           fi
           [[ $source =~ ^[a-f0-9]{40}$ && $model_hash =~ ^[a-f0-9]{64}$ && $model_size =~ ^[0-9]{8,10}$ && $version =~ ^[0-9]+$ && -z $rest ]]
-          test "$version" -ge 6
-          for key in mode abi run artifact source apk_hash model_hash model_size version; do
+          suite=${suite:-full}
+          case "$suite" in
+            full) test "$version" -ge 6 ;;
+            facts) [[ $mode == source && $version == 4 && $abi == arm64-v8a ]] ;;
+            *) exit 1 ;;
+          esac
+          for key in mode abi run artifact source apk_hash model_hash model_size version suite; do
             printf '%s=%s\n' "$key" "${!key}" >> "$GITHUB_OUTPUT"
           done
       - uses: actions/download-artifact@v4
@@ -68,17 +73,23 @@ jobs:
         env:
           SOURCE: ${{ steps.pin.outputs.source }}
           ABI: ${{ steps.pin.outputs.abi }}
+          SUITE: ${{ steps.pin.outputs.suite }}
         run: |
           set -euo pipefail
           test "$(git -C cognitive-source rev-parse HEAD)" = "$SOURCE"
           sdk=$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager -print | sort -V | tail -1)
           test -x "$sdk"
           # Runner-provisioning network is used only before emulator launch + namespace isolation.
-          "$sdk" 'ndk;28.2.13676358' 'cmake;3.22.1' 'platforms;android-35' 'build-tools;35.0.0'
-          test -x "$ANDROID_HOME/ndk/28.2.13676358/ndk-build"
-          bash cognitive-source/android-autonoma/release/prepare-cognitive-engine.sh
-          flags=(-PlunaCognitive=true)
-          if [[ $ABI == x86_64 ]]; then flags+=(-PlunaCognitiveQaAbi=x86_64); fi
+          flags=()
+          if [[ $SUITE == full ]]; then
+            "$sdk" 'ndk;28.2.13676358' 'cmake;3.22.1' 'platforms;android-35' 'build-tools;35.0.0'
+            test -x "$ANDROID_HOME/ndk/28.2.13676358/ndk-build"
+            bash cognitive-source/android-autonoma/release/prepare-cognitive-engine.sh
+            flags=(-PlunaCognitive=true)
+            if [[ $ABI == x86_64 ]]; then flags+=(-PlunaCognitiveQaAbi=x86_64); fi
+          else
+            "$sdk" 'platforms;android-35' 'build-tools;35.0.0'
+          fi
           # Same Maven Central contents via Google's official mirror, not a settings/source edit.
           cat >"$RUNNER_TEMP/luna-maven-repository.init.gradle" <<'GROOVY'
           import org.gradle.api.artifacts.repositories.MavenArtifactRepository
@@ -106,6 +117,7 @@ jobs:
           APK_HASH: ${{ steps.pin.outputs.apk_hash }}
           ABI: ${{ steps.pin.outputs.abi }}
           MODE: ${{ steps.pin.outputs.mode }}
+          SUITE: ${{ steps.pin.outputs.suite }}
           MODEL_HASH: ${{ steps.pin.outputs.model_hash }}
           MODEL_SIZE: ${{ steps.pin.outputs.model_size }}
           SOURCE: ${{ steps.pin.outputs.source }}
@@ -133,7 +145,12 @@ jobs:
           grep -Fx "native-code: '$ABI'" <<<"$badging"
           printf 'luna_cognitive_native_abi=%s\n' "$ABI"
           if grep -F 'application-debuggable' <<<"$badging"; then exit 1; fi
-          python3 android-cognitive-qa/bundled_asset.py "$APK" "$MODEL_HASH" "$MODEL_SIZE"
+          if [[ $SUITE == full ]]; then
+            python3 android-cognitive-qa/bundled_asset.py "$APK" "$MODEL_HASH" "$MODEL_SIZE"
+          else
+            python3 -c 'from zipfile import ZipFile; import sys; assert not any(n.endswith(".gguf") for n in ZipFile(sys.argv[1]).namelist())' "$APK"
+            echo 'luna_facts_only_no_gguf=PASS'
+          fi
           QA=$(mktemp -d)
           trap 'rm -rf "$QA"' EXIT
           export QA_PW=$(openssl rand -hex 20)
@@ -195,6 +212,7 @@ jobs:
         env:
           MODEL_HASH: ${{ steps.pin.outputs.model_hash }}
           MODEL_SIZE: ${{ steps.pin.outputs.model_size }}
+          SUITE: ${{ steps.pin.outputs.suite }}
         run: |
           set -euo pipefail
           test "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" = 1
@@ -218,7 +236,9 @@ jobs:
           adb shell getprop ro.dalvik.vm.native.bridge
           adb install --no-incremental "$RUNNER_TEMP/luna-cognitive-qa.apk"
           adb logcat -c
-          if ! python3 android-cognitive-qa/core_rehearsal.py --model-sha "$MODEL_HASH" --model-size "$MODEL_SIZE"; then
+          args=()
+          if [[ $SUITE == facts ]]; then args=(--facts-only); fi
+          if ! python3 android-cognitive-qa/core_rehearsal.py --model-sha "$MODEL_HASH" --model-size "$MODEL_SIZE" "${args[@]}"; then
             adb logcat -d -b crash -v brief
             exit 1
           fi
