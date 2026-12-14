@@ -1,0 +1,53 @@
+name: Luna · private work sheet isolated checks
+on:
+  push:
+    branches: [luna-cognitive-private-work-qa]
+    paths: ['android-autonoma/**', '.github/workflows/luna-cognitive-private-work.yml']
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+          cache-disabled: true
+      - name: Verify the bounded sheet against synthetic corrections
+        working-directory: android-autonoma
+        shell: bash
+        run: |
+          set -euo pipefail
+          src=app/src/main/java/org/luna/autonoma
+          mkdir -p "$RUNNER_TEMP/work-sheet"
+          javac --release 17 -encoding UTF-8 -d "$RUNNER_TEMP/work-sheet" \
+            "$src"/{ConfirmedFactSheet,ConfirmedFacts,MemoryEnvelope}.java tests/ConfirmedFactSheetTest.java
+          java -cp "$RUNNER_TEMP/work-sheet" org.luna.autonoma.ConfirmedFactSheetTest
+      - name: Compile the Android interface without release or publication
+        working-directory: android-autonoma
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk=$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager -print | sort -V | tail -1)
+          "$sdk" 'platforms;android-35' 'build-tools;35.0.0'
+          cat >"$RUNNER_TEMP/luna-maven-repository.init.gradle" <<'GROOVY'
+          import org.gradle.api.artifacts.repositories.MavenArtifactRepository
+          gradle.settingsEvaluated { settings ->
+              [settings.pluginManagement.repositories, settings.dependencyResolutionManagement.repositories].each { repositories ->
+                  repositories.withType(MavenArtifactRepository).configureEach { repo ->
+                      if (repo.url.host in ['repo.maven.apache.org', 'repo1.maven.org']) {
+                          repo.setUrl('https://maven-central.storage-download.googleapis.com/maven2/')
+                      }
+                  }
+              }
+          }
+          GROOVY
+          gradle -I "$RUNNER_TEMP/luna-maven-repository.init.gradle" --no-daemon --max-workers=2 :app:assembleDebug

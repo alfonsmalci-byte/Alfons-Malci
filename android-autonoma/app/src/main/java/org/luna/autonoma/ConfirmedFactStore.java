@@ -25,6 +25,12 @@ final class ConfirmedFactStore {
     static synchronized String find(Context ctx,String label) throws IOException,GeneralSecurityException {
         return load(file(ctx)).facts().get(ConfirmedFacts.key(label));
     }
+    /** One authenticated read for all requested fields, with no writes or model context. */
+    static synchronized String sheet(Context ctx,String labels) throws IOException,GeneralSecurityException {
+        var requested=ConfirmedFactSheet.parse(labels);
+        return ConfirmedFactSheet.render(requested,load(file(ctx)).facts());
+    }
+
     static synchronized void save(Context ctx,String label,String data,String expected)
             throws IOException,GeneralSecurityException {
         String key=ConfirmedFacts.key(label),value=ConfirmedFacts.value(data);

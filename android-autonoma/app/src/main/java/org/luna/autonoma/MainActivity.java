@@ -361,6 +361,9 @@ public final class MainActivity extends Activity {
         }
         label.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(ConfirmedFacts.LABEL)});
         data.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(ConfirmedFacts.VALUE)});
+        var sheet=new android.widget.Button(this);
+        sheet.setText("Consultar ficha privada");
+        form.addView(sheet);
         var forget=new android.widget.Button(this);
         forget.setText("Olvidar dato");
         form.addView(forget);
@@ -374,6 +377,7 @@ public final class MainActivity extends Activity {
         var dialog=new AlertDialog.Builder(this).setTitle("Datos privados confirmados")
             .setView(scroll).setNegativeButton("Cerrar",null).setNeutralButton("Consultar",null)
             .setPositiveButton("Guardar",null).create();
+        sheet.setOnClickListener(v->{if(!busy)openConfirmedFactSheet();});
         dialog.setOnShowListener(ignored->{
             var lookup=dialog.getButton(AlertDialog.BUTTON_NEUTRAL);
             var save=dialog.getButton(AlertDialog.BUTTON_POSITIVE);
@@ -486,6 +490,61 @@ public final class MainActivity extends Activity {
                 });
             });
         });
+        showPrivateFactDialog(dialog);
+    }
+
+    private void openConfirmedFactSheet(){
+        if(busy)return;
+        var form=new android.widget.LinearLayout(this);
+        form.setOrientation(android.widget.LinearLayout.VERTICAL);
+        int padding=(int)(20*getResources().getDisplayMetrics().density);
+        form.setPadding(padding,0,padding,padding);
+        var labels=new EditText(this);
+        privateFactInput(labels);
+        labels.setSingleLine(false);
+        labels.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            |InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        labels.setFilters(new android.text.InputFilter[]{
+            new android.text.InputFilter.LengthFilter(ConfirmedFactSheet.MAX_INPUT)});
+        labels.setHint("Una etiqueta por línea, hasta seis");
+        labels.setMinLines(2);
+        labels.setMaxLines(6);
+        form.addView(labels);
+        var output=new TextView(this);
+        output.setSaveEnabled(false);
+        output.setText("Solo muestra datos confirmados. No los añade al chat ni los envía a un modelo.");
+        output.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        form.addView(output);
+        var scroll=new android.widget.ScrollView(this);
+        scroll.addView(form);
+        var dialog=new AlertDialog.Builder(this).setTitle("Ficha privada")
+            .setView(scroll).setNegativeButton("Cerrar",null).setPositiveButton("Consultar ficha",null).create();
+        dialog.setOnShowListener(ignore->{
+            var go=dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+            go.setOnClickListener(button->{
+                if(busy)return;
+                String input=labels.getText().toString();
+                try{ConfirmedFactSheet.parse(input);}
+                catch(IllegalArgumentException bad){
+                    output.setText("");
+                    labels.setError(bad.getMessage());return;
+                }
+                output.setText("Consultando datos confirmados…");
+                labels.setEnabled(false);go.setEnabled(false);
+                runTask(()->{
+                    String message;
+                    try{message=ConfirmedFactStore.sheet(getApplicationContext(),input);}
+                    catch(Exception failure){message="No se pudo leer el registro privado. No se modificó.";}
+                    String shown=message;
+                    runOnUiThread(()->{
+                        if(!isDestroyed()&&dialog.isShowing()){
+                            output.setText(shown);labels.setEnabled(true);go.setEnabled(true);
+                        }
+                    });
+                });
+            });
+        });
+        dialog.setOnDismissListener(ignore->{labels.setText("");output.setText("");});
         showPrivateFactDialog(dialog);
     }
 
