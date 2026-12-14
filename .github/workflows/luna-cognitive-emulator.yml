@@ -61,6 +61,7 @@ jobs:
         with:
           gradle-version: '8.13'
           cache-disabled: true
+          dependency-graph: disabled
       - name: Build exact opt-in APK in this runner; never cache or upload its contents
         if: steps.pin.outputs.mode == 'source'
         shell: bash
@@ -78,7 +79,21 @@ jobs:
           bash cognitive-source/android-autonoma/release/prepare-cognitive-engine.sh
           flags=(-PlunaCognitive=true)
           if [[ $ABI == x86_64 ]]; then flags+=(-PlunaCognitiveQaAbi=x86_64); fi
-          gradle -p cognitive-source/android-autonoma --no-daemon --no-build-cache --max-workers=2 :app:assembleRelease "${flags[@]}"
+          # Same Maven Central contents via Google's official mirror, not a settings/source edit.
+          cat >"$RUNNER_TEMP/luna-maven-repository.init.gradle" <<'GROOVY'
+          import org.gradle.api.artifacts.repositories.MavenArtifactRepository
+          gradle.settingsEvaluated { settings ->
+              [settings.pluginManagement.repositories, settings.dependencyResolutionManagement.repositories].each { repositories ->
+                  repositories.withType(MavenArtifactRepository).configureEach { repo ->
+                      if (repo.url.host in ['repo.maven.apache.org', 'repo1.maven.org']) {
+                          repo.setUrl('https://maven-central.storage-download.googleapis.com/maven2/')
+                      }
+                  }
+              }
+          }
+          GROOVY
+          gradle -I "$RUNNER_TEMP/luna-maven-repository.init.gradle" -p cognitive-source/android-autonoma \
+            --no-daemon --no-build-cache --max-workers=2 :app:assembleRelease "${flags[@]}"
           test -s cognitive-source/android-autonoma/app/build/outputs/apk/release/app-release-unsigned.apk
           printf 'luna_cognitive_pinned_source=%s abi=%s\n' "$SOURCE" "$ABI"
           test -z "$(git -C cognitive-source status --porcelain --untracked-files=no)"
