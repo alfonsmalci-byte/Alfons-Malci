@@ -4,6 +4,7 @@ import argparse
 import pathlib
 import re
 import subprocess
+import sqlite3
 import sys
 import tempfile
 import time
@@ -86,9 +87,30 @@ def control_text_contains(fragment):
     return any(fragment in label(n) for n in snapshot() if n.get("package") == CONTROL)
 
 
+def control_rows(query):
+    relative = "databases/control_evidence.sqlite"
+    with tempfile.TemporaryDirectory(prefix="control-evidence-readonly-") as work:
+        local = pathlib.Path(work) / "control_evidence.sqlite"
+        for suffix in ("", "-wal"):
+            p = subprocess.run(("adb", "exec-out", "run-as", CONTROL, "cat", relative + suffix),
+                               capture_output=True, timeout=15)
+            if p.returncode == 0 and p.stdout and (suffix or p.stdout.startswith(b"SQLite format 3\0")):
+                pathlib.Path(str(local) + suffix).write_bytes(p.stdout)
+        if not local.exists():
+            return []
+        with sqlite3.connect(local.as_uri() + "?mode=ro", uri=True) as db:
+            return db.execute(query).fetchall()
+
+
 def control_history_success():
-    expect(lambda: control_text_contains("LUNA Control · Android confirmó el paquete instalado."),
-           "Control did not show the redacted Android-confirmed installation evidence", 25)
+    rows = control_rows("SELECT id,source,title,detail FROM events WHERE kind='installation'")
+    if len(rows) != 1:
+        raise RuntimeError("Expected one genuine installation result in Control SQLite")
+    ident, source, title, detail = rows[0]
+    if (not ident.startswith("installer-") or source != "Installer" or title != "Instalación completada"
+            or not detail.startswith("LUNA Control") or "Android confirmó el paquete instalado" not in detail):
+        raise RuntimeError("Unexpected synthetic Control SQLite evidence: " + repr(rows))
+    return rows[0]
 
 
 def no_offer_and_no_install():
@@ -200,12 +222,14 @@ def main():
     click(("Actividad",), {CONTROL})
     click(("Installer",), {CONTROL})
     need(("Instalación completada",), {CONTROL}, prefix=True, timeout=22)
-    control_history_success()
+    control_row = control_history_success()
+    print("luna_control_reads_authentic_redacted_installer_history=PASS", flush=True)
     adb("shell", "am", "force-stop", CONTROL)
     adb("shell", "am", "start", "-W", "-n", control_activity)
     click(("Actividad",), {CONTROL})
     need(("Instalación completada",), {CONTROL}, prefix=True, timeout=22)
-    control_history_success()
+    if control_history_success() != control_row:
+        raise RuntimeError("Imported row not preserved across real process restart")
     print("luna_control_reads_authentic_installer_outcome_and_keeps_after_restart=PASS", flush=True)
 
     # Replace only the synthetic Control client after the positive proof; never touch Installer.
@@ -215,8 +239,9 @@ def main():
         raise RuntimeError("The negative client must have the same package and a different actual signer")
     adb("shell", "am", "start", "-W", "-n", control_activity)
     click(("Leer historial de Installer",), {CONTROL})
-    expect(lambda: control_text_contains("Installer no autorizó el certificado de Control."),
-           "Same package wrong-signature client was not shown explicit provider rejection", 30)
+    expect(lambda: any("Installer no autorizó el certificado de Control." in detail for (detail,) in
+                       control_rows("SELECT detail FROM sources WHERE name='Installer'")),
+           "Same package wrong-signature client did not record explicit provider rejection", 30)
     click(("Actividad",), {CONTROL})
     if find(("Instalación completada",), {CONTROL}, prefix=True, timeout=4):
         raise RuntimeError("Same package, different certificate obtained protected history")
