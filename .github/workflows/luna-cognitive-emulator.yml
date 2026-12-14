@@ -236,11 +236,31 @@ jobs:
           adb shell getprop ro.dalvik.vm.native.bridge
           adb install --no-incremental "$RUNNER_TEMP/luna-cognitive-qa.apk"
           adb logcat -c
+          verify_host_isolation() {
+            local label=$1 line pid exe
+            test "$(sudo ip -n luna-qa -o link show | wc -l)" = 1 || return 1
+            if sudo ip -n luna-qa route get 192.0.2.1 >/dev/null 2>&1; then return 1; fi
+            if sudo ip -n luna-qa -6 route get 2001:db8::1 >/dev/null 2>&1; then return 1; fi
+            local emulator_present=false
+            while read -r pid; do
+              [[ $pid =~ ^[0-9]+$ ]] || continue
+              exe=$(sudo readlink "/proc/$pid/exe" || true)
+              if [[ $exe == "$ANDROID_HOME"/emulator/qemu/* || $exe == "$ANDROID_HOME"/emulator/emulator ]]; then
+                emulator_present=true
+              fi
+            done < <(sudo ip netns pids luna-qa)
+            [[ $emulator_present == true ]] || return 1
+            printf 'luna_host_netns_no_egress_%s=PASS\n' "$label"
+          }
           args=()
           if [[ $SUITE == facts ]]; then args=(--facts-only); fi
-          if ! python3 android-cognitive-qa/core_rehearsal.py --model-sha "$MODEL_HASH" --model-size "$MODEL_SIZE" "${args[@]}"; then
+          verify_host_isolation before
+          result=0
+          python3 android-cognitive-qa/core_rehearsal.py --model-sha "$MODEL_HASH" --model-size "$MODEL_SIZE" "${args[@]}" || result=$?
+          verify_host_isolation after
+          if [[ $result != 0 ]]; then
             adb logcat -d -b crash -v brief
-            exit 1
+            exit "$result"
           fi
       - name: Stop isolated emulator
         if: always()

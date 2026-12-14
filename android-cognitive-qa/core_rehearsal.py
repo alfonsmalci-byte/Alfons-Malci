@@ -53,6 +53,13 @@ def offline(settle_seconds=0):
         if time.monotonic() >= deadline:
             value = "absent" if observed is None else (
                 "selected" if observed[1].strip().isdigit() else "unrecognized")
+            live = [name for name, flags in links if name != "lo" and "UP" in flags.split(",")]
+            defaults = []
+            for family in ("-4", "-6"):
+                routes = qa_root("ip " + family + " route show table all")
+                defaults.append(sum(line.startswith("default ") for line in routes.splitlines()))
+            print(f"luna_guest_isolation_diagnostic active_links={live!r} default_route_counts={defaults!r}",
+                  flush=True)
             raise RuntimeError(f"Android guest did not reach no-default-network (field={value})")
         time.sleep(2)
 
