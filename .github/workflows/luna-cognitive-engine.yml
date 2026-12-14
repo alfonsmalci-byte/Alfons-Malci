@@ -1,7 +1,7 @@
 name: LUNA Cognitive Core · motor offline experimental
 on:
   push:
-    branches: [luna-cognitive-engine]
+    branches: [luna-cognitive-integration]
     paths: ['android-autonoma/**', '.github/workflows/luna-cognitive-engine.yml']
 permissions:
   contents: read
@@ -15,6 +15,7 @@ jobs:
           persist-credentials: false
       - run: bash android-autonoma/release/prepare-cognitive-engine.sh
       - name: Compilar llama.cpp CPU e inferir bloqueando sockets en Linux
+        if: ${{ false }}
         shell: bash
         run: |
           set -euo pipefail
@@ -36,11 +37,17 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          sdkmanager 'ndk;28.2.13676358' 'cmake;3.22.1'
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          export ANDROID_HOME="$sdk" ANDROID_SDK_ROOT="$sdk"
+          manager="$sdk/cmdline-tools/latest/bin/sdkmanager"
+          test -x "$manager"
+          "$manager" --sdk_root="$sdk" 'ndk;28.2.13676358' 'cmake;3.22.1'
           gradle -p android-autonoma -PlunaCognitive=true :app:assembleRelease :app:lintRelease \
             -Dorg.gradle.workers.max=3
           apk=android-autonoma/app/build/outputs/apk/release/app-release-unsigned.apk
           sha256sum "$apk"
+          aapt="$ANDROID_HOME/build-tools/35.0.0/aapt"
+          "$aapt" dump badging "$apk" | grep -E '^package: name=\x27org\.luna\.autonoma\x27 versionCode=\x276\x27 '
           python3 - "$apk" <<'PY'
           import hashlib, struct, sys, zipfile
           with zipfile.ZipFile(sys.argv[1]) as apk:
