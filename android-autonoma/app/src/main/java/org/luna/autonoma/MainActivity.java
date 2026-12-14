@@ -182,19 +182,29 @@ public final class MainActivity extends Activity {
     }
 
     private interface Job { void run() throws Exception; }
-    private void runTask(Job work) {
+    private void runTask(Job work) {runTask(work,null);}
+
+    private void runTask(Job work,Runnable afterSuccess) {
         if(busy) return;
         busy=true;
         send.setEnabled(false); menu.setEnabled(false); dictationButton.setEnabled(false); modelSetup.setEnabled(false);
         WORK.execute(()->{
-            try { work.run(); }
+            boolean succeeded=false;
+            try { work.run(); succeeded=true; }
             catch(Exception|LinkageError failure) {
                 String safe=failure instanceof LocalProblem ? failure.getMessage() :
                     "No se completó la operación. Revisa el archivo, el modelo o los recursos del teléfono.";
                 runOnUiThread(()->{if(!isDestroyed()){status.setText(safe);}});
-            } finally {runOnUiThread(()->{
-                if(!isDestroyed()){busy=false; send.setEnabled(true); menu.setEnabled(true); dictationButton.setEnabled(true); modelSetup.setEnabled(true);}
-            });}
+            } finally {
+                boolean finished=succeeded;
+                runOnUiThread(()->{
+                    if(!isDestroyed()){
+                        busy=false;send.setEnabled(true);menu.setEnabled(true);
+                        dictationButton.setEnabled(true);modelSetup.setEnabled(true);
+                        if(finished&&afterSuccess!=null)afterSuccess.run();
+                    }
+                });
+            }
         });
     }
     private static final class LocalProblem extends IOException {
@@ -595,9 +605,8 @@ public final class MainActivity extends Activity {
             runTask(()->{
                 try{
                     AndroidPrivateJobs.open(getApplicationContext()).create(name);
-                    runOnUiThread(()->status.post(this::openPrivateJobs));
-                }catch(Exception bad){runOnUiThread(()->privateJobError("No se pudo crear el encargo. No se modificó."));}
-            });
+                }catch(Exception bad){throw new LocalProblem("No se pudo crear el encargo.");}
+            },this::openPrivateJobs);
         }));
         dialog.setOnDismissListener(ignore->title.setText(""));
         showPrivateFactDialog(dialog);
@@ -668,10 +677,9 @@ public final class MainActivity extends Activity {
                         try{
                             AndroidPrivateJobs.open(getApplicationContext())
                                 .put(job.id(),job.revision(),field,confirmed);
-                            runOnUiThread(()->status.post(()->openPrivateJob(job.id(),number)));
-                        }catch(Exception bad){runOnUiThread(()->privateJobError(
-                            "No se guardó. Vuelve a abrir el encargo antes de reintentar."));}
-                    });
+                        }catch(Exception bad){throw new LocalProblem(
+                            "No se pudo guardar. Vuelve a abrir el encargo antes de reintentar.");}
+                    },()->openPrivateJob(job.id(),number));
                 }).create();
             showPrivateFactDialog(confirmation);
         }));
