@@ -11,14 +11,14 @@ import ssl
 import subprocess
 import time
 
-from catalog_fixture import apply_overlay, require_sub
-
 PREFIX = "/alfonsmalci-byte/Alfons-Malci/releases/download/"
 APK_URL = PREFIX + "qa-installer-bridge/LUNA-Installer.apk"
 ACTUAL_PIN = "b4583044dc7372b2adfa504ac1ce87b6c03dfa0741628cbeb93a2ae369baf9e0"
 
 
 def overlay(fixture, baseline, candidate, pin):
+    from catalog_fixture import apply_overlay, require_sub
+
     apply_overlay(baseline, fixture, pin)
     if not re.fullmatch(r"[a-f0-9]{64}", pin):
         raise RuntimeError("Not a disposable fingerprint")
