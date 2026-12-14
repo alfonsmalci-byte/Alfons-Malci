@@ -31,6 +31,8 @@ import javax.crypto.spec.SecretKeySpec;
 
 public final class LocalStore extends SQLiteOpenHelper {
     private static final String TABLE = "turns";
+    private static final String DATABASE = "luna-local.db";
+    private static final int CONTEXT_TURNS = 2;
     private static final String[] COLS = {"uid", "prompt", "reply"};
     private static final int TEXT_BYTES = 24 * 1024;
     private static final int MAX_BACKUP_BYTES = 8 * 1024 * 1024;
@@ -53,7 +55,12 @@ public final class LocalStore extends SQLiteOpenHelper {
     }
 
     public LocalStore(Context context) {
-        super(context.getApplicationContext(), "luna-local.db", null, 1);
+        this(context, DATABASE);
+    }
+
+    /** Test fixtures use a distinct name; the production name and version stay unchanged. */
+    LocalStore(Context context, String database) {
+        super(context.getApplicationContext(), database, null, 1);
     }
 
     @Override public void onCreate(SQLiteDatabase db) {
@@ -70,6 +77,14 @@ public final class LocalStore extends SQLiteOpenHelper {
         List<Turn> result = query("id DESC", Integer.toString(Math.min(limit, 500)));
         Collections.reverse(result);
         return result;
+    }
+
+    /** Separate the local prompt window from the longer on-screen transcript. */
+    List<String[]> recentContext() {
+        List<Turn> turns = recent(CONTEXT_TURNS);
+        List<String[]> window = new ArrayList<>(turns.size());
+        for (Turn turn : turns) window.add(new String[] {turn.prompt, turn.reply});
+        return window;
     }
 
     private List<Turn> query(String order, String limit) {
