@@ -40,7 +40,7 @@ def offline(settle_seconds=0):
         observed = re.search(r"^\s*Active default network:[ \t]*([^\r\n]+)", conn, re.I | re.M)
         # Netd can retain a cached default network ID. Check the kernel carrier
         # independently; no non-loopback interface may have the administrative UP flag.
-        link_state = adb("shell", "ip -o link show")
+        link_state = qa_root("ip -o link show")
         links = re.findall(r"^\d+:\s+([^@:\s]+)(?:@[^:\s]+)?:\s*<([^>]+)>", link_state, re.M)
         if links and any(name == "lo" for name, _ in links) and all(
                 name == "lo" or "UP" not in flags.split(",") for name, flags in links):
