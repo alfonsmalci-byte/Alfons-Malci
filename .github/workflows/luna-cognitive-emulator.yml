@@ -2,14 +2,14 @@ name: 'Luna Autónoma · APK con Cognitive Core local · Android 15 QA'
 on:
   push:
     branches: [luna-cognitive-qa]
-    paths: ['android-cognitive-qa/candidate.pin']
+    paths: ['android-cognitive-qa/candidate.pin', 'android-cognitive-qa/source.pin']
 permissions:
   contents: read
   actions: read
 jobs:
   emulator:
     runs-on: ubuntu-24.04
-    timeout-minutes: 29
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
         with:
@@ -19,22 +19,78 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          read -r run artifact source apk_hash model_hash model_size version rest < android-cognitive-qa/candidate.pin
-          [[ $run =~ ^[0-9]+$ && $artifact =~ ^[A-Za-z0-9._-]+$ && $source =~ ^[a-f0-9]{40}$ && $apk_hash =~ ^[a-f0-9]{64}$ && $model_hash =~ ^[a-f0-9]{64}$ && $model_size =~ ^[0-9]{8,10}$ && $version =~ ^[0-9]+$ && -z $rest ]]
+          if test -f android-cognitive-qa/source.pin; then
+            test ! -f android-cognitive-qa/candidate.pin
+            read -r source model_hash model_size version abi rest < android-cognitive-qa/source.pin
+            [[ $abi == x86_64 || $abi == arm64-v8a ]]
+            mode=source
+            run=
+            artifact=
+            apk_hash=
+          else
+            read -r run artifact source apk_hash model_hash model_size version rest < android-cognitive-qa/candidate.pin
+            [[ $run =~ ^[0-9]+$ && $artifact =~ ^[A-Za-z0-9._-]+$ && $apk_hash =~ ^[a-f0-9]{64}$ ]]
+            mode=artifact
+            abi=arm64-v8a
+          fi
+          [[ $source =~ ^[a-f0-9]{40}$ && $model_hash =~ ^[a-f0-9]{64}$ && $model_size =~ ^[0-9]{8,10}$ && $version =~ ^[0-9]+$ && -z $rest ]]
           test "$version" -ge 6
-          for key in run artifact source apk_hash model_hash model_size version; do
+          for key in mode abi run artifact source apk_hash model_hash model_size version; do
             printf '%s=%s\n' "$key" "${!key}" >> "$GITHUB_OUTPUT"
           done
       - uses: actions/download-artifact@v4
+        if: steps.pin.outputs.mode == 'artifact'
         with:
           name: ${{ steps.pin.outputs.artifact }}
           run-id: ${{ steps.pin.outputs.run }}
           github-token: ${{ github.token }}
           path: candidate
+      - uses: actions/checkout@v4
+        if: steps.pin.outputs.mode == 'source'
+        with:
+          ref: ${{ steps.pin.outputs.source }}
+          path: cognitive-source
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        if: steps.pin.outputs.mode == 'source'
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        if: steps.pin.outputs.mode == 'source'
+        with:
+          gradle-version: '8.13'
+          cache-disabled: true
+      - name: Build exact opt-in APK in this runner; never cache or upload its contents
+        if: steps.pin.outputs.mode == 'source'
+        shell: bash
+        env:
+          SOURCE: ${{ steps.pin.outputs.source }}
+          ABI: ${{ steps.pin.outputs.abi }}
+        run: |
+          set -euo pipefail
+          test "$(git -C cognitive-source rev-parse HEAD)" = "$SOURCE"
+          sdk=$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager -print | sort -V | tail -1)
+          test -x "$sdk"
+          # Runner-provisioning network is used only before emulator launch + namespace isolation.
+          "$sdk" 'ndk;28.2.13676358' 'cmake;3.22.1' 'platforms;android-35' 'build-tools;35.0.0'
+          test -x "$ANDROID_HOME/ndk/28.2.13676358/ndk-build"
+          bash cognitive-source/android-autonoma/release/prepare-cognitive-engine.sh
+          flags=(-PlunaCognitive=true)
+          if [[ $ABI == x86_64 ]]; then flags+=(-PlunaCognitiveQaAbi=x86_64); fi
+          gradle -p cognitive-source/android-autonoma --no-daemon --no-build-cache --max-workers=2 :app:assembleRelease "${flags[@]}"
+          test -s cognitive-source/android-autonoma/app/build/outputs/apk/release/app-release-unsigned.apk
+          printf 'luna_cognitive_pinned_source=%s abi=%s\n' "$SOURCE" "$ABI"
+          test -z "$(git -C cognitive-source status --porcelain --untracked-files=no)"
+          mkdir candidate
+          mv cognitive-source/android-autonoma/app/build/outputs/apk/release/app-release-unsigned.apk candidate/
+          printf '%s\n' "$SOURCE" > candidate/source-commit.txt
       - name: Verify the exact APK, native identities and embedded model; sign only for isolated emulator
         shell: bash
         env:
           APK_HASH: ${{ steps.pin.outputs.apk_hash }}
+          ABI: ${{ steps.pin.outputs.abi }}
+          MODE: ${{ steps.pin.outputs.mode }}
           MODEL_HASH: ${{ steps.pin.outputs.model_hash }}
           MODEL_SIZE: ${{ steps.pin.outputs.model_size }}
           SOURCE: ${{ steps.pin.outputs.source }}
@@ -51,13 +107,16 @@ jobs:
           mapfile -t apks < <(find candidate -type f -name '*.apk')
           test "${#apks[@]}" -eq 1
           APK="${apks[0]}"
-          printf '%s  %s\n' "$APK_HASH" "$APK" | sha256sum -c -
+          if [[ $MODE == artifact ]]; then printf '%s  %s\n' "$APK_HASH" "$APK" | sha256sum -c -; fi
+          actual=$(sha256sum "$APK" | cut -d' ' -f1)
+          echo "luna_cognitive_unsigned_apk_sha256=$actual"
           if test -f candidate/source-commit.txt; then grep -Fx "$SOURCE" candidate/source-commit.txt; fi
           "$BT/zipalign" -c -P 16 4 "$APK"
           badging=$("$BT/aapt" dump badging "$APK")
           grep -F "package: name='org.luna.autonoma' versionCode='$VERSION'" <<<"$badging"
           grep -Fx "targetSdkVersion:'35'" <<<"$badging"
-          grep -F "native-code: 'arm64-v8a'" <<<"$badging"
+          grep -Fx "native-code: '$ABI'" <<<"$badging"
+          printf 'luna_cognitive_native_abi=%s\n' "$ABI"
           if grep -F 'application-debuggable' <<<"$badging"; then exit 1; fi
           python3 android-cognitive-qa/bundled_asset.py "$APK" "$MODEL_HASH" "$MODEL_SIZE"
           QA=$(mktemp -d)
