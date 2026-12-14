@@ -30,11 +30,22 @@ def qa_root(script):
     return adb("shell", "su 0 sh -c " + shlex.quote(script))
 
 
-def offline():
-    conn = adb("shell", "dumpsys", "connectivity")
-    if not re.search(r"Active default network:\s*(none|null)", conn, re.I):
-        raise RuntimeError("The Android 15 emulator does not report no default network")
-    print("luna_cognitive_guest_no_default_network=PASS", flush=True)
+def offline(settle_seconds=0):
+    # Radio shutdown is asynchronous just after emulator boot. Never run inference
+    # until the guest actually loses its default network; host egress remains isolated.
+    deadline = time.monotonic() + settle_seconds
+    observed = None
+    while True:
+        conn = adb("shell", "dumpsys", "connectivity")
+        observed = re.search(r"^\s*Active default network:[ \t]*([^\r\n]+)", conn, re.I | re.M)
+        if observed and observed[1].strip().lower() in ("none", "null"):
+            print("luna_cognitive_guest_no_default_network=PASS", flush=True)
+            return
+        if time.monotonic() >= deadline:
+            value = "absent" if observed is None else (
+                "selected" if observed[1].strip().isdigit() else "unrecognized")
+            raise RuntimeError(f"Android guest did not reach no-default-network (field={value})")
+        time.sleep(2)
 
 
 def installed_activity():
@@ -252,7 +263,7 @@ def main():
     if not 3*1024*1024 <= guest_mem <= 4400*1024:
         raise RuntimeError(f"Incorrect RAM profile for nominal 4 GiB Android guest: {guest_mem}")
     print(f"luna_cognitive_guest_mem_kib={guest_mem}", flush=True)
-    offline()
+    offline(settle_seconds=60)
     activity = installed_activity()
     before = private_kib()
     free_before = free_data_kib()
