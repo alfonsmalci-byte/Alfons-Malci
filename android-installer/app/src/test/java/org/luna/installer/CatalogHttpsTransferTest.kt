@@ -1,14 +1,13 @@
 package org.luna.installer
 
-import com.sun.net.httpserver.HttpsConfigurator
-import com.sun.net.httpserver.HttpsServer
 import java.io.File
 import java.io.IOException
-import java.net.InetSocketAddress
+import java.net.InetAddress
 import java.net.Proxy
 import java.net.URI
 import java.security.KeyStore
 import java.security.MessageDigest
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -16,6 +15,8 @@ import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.KeyManagerFactory
 import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLServerSocket
+import kotlin.concurrent.thread
 import javax.net.ssl.TrustManagerFactory
 import org.junit.Assert.*
 import org.junit.Rule
@@ -69,36 +70,61 @@ class CatalogHttpsTransferTest {
         val key = "a".repeat(64)
         val part = File(folder.root, "luna-" + key + ".part")
         val (serverTls, clientTls) = localTls()
-        val server = HttpsServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val server = (serverTls.serverSocketFactory.createServerSocket(
+            0, 4, InetAddress.getByName("127.0.0.1")) as SSLServerSocket).apply { soTimeout = 35_000 }
         val requests = AtomicInteger()
         val observedRange = AtomicReference<String>()
         val observedIdentity = AtomicReference<String>()
-        server.httpsConfigurator = HttpsConfigurator(serverTls)
-        server.createContext("/Luna.apk") { exchange ->
-            val n = requests.incrementAndGet()
+        val failure = AtomicReference<Throwable>()
+        val serving = thread(name = "luna-qa-loopback-tls", isDaemon = true) {
             try {
-                if (n == 1) {
-                    exchange.responseHeaders.set("Connection", "close")
-                    exchange.sendResponseHeaders(200, size)
-                    try { visit(0, cut) { at, count -> exchange.responseBody.write(fixture, at, count) } }
-                    finally { exchange.close() }
-                } else {
-                    val range = exchange.requestHeaders.getFirst("Range") ?: ""
-                    observedRange.set(range)
-                    observedIdentity.set(exchange.requestHeaders.getFirst("Accept-Encoding"))
-                    val start = range.removePrefix("bytes=").removeSuffix("-").toLongOrNull() ?: -1
-                    if (start !in 1 until size) exchange.sendResponseHeaders(400, -1)
-                    else {
-                        exchange.responseHeaders.set("Content-Range", "bytes " + start + "-" + (size - 1) + "/" + size)
-                        exchange.sendResponseHeaders(206, size - start)
-                        visit(start, size) { at, count -> exchange.responseBody.write(fixture, at, count) }
+                repeat(2) { event ->
+                    server.accept().use { socket ->
+                        socket.soTimeout = 15_000
+                        val reader = socket.getInputStream().bufferedReader(Charsets.US_ASCII)
+                        check(reader.readLine() == "GET /Luna.apk HTTP/1.1")
+                        val headers = mutableMapOf<String, String>()
+                        var ended = false
+                        repeat(32) {
+                            if (!ended) {
+                                val line = reader.readLine() ?: error("Truncated HTTP request")
+                                if (line.isEmpty()) ended = true
+                                else {
+                                    val colon = line.indexOf(':')
+                                    check(colon > 0)
+                                    headers[line.substring(0, colon).lowercase(Locale.ROOT)] = line.substring(colon + 1).trim()
+                                }
+                            }
+                        }
+                        check(ended)
+                        requests.incrementAndGet()
+                        val out = socket.getOutputStream().buffered()
+                        fun response(headersText: String, from: Long, until: Long) {
+                            out.write(headersText.toByteArray(Charsets.US_ASCII))
+                            visit(from, until) { at, count -> out.write(fixture, at, count) }
+                            out.flush()
+                        }
+                        if (event == 0) {
+                            // Advertise the full APK, then terminate the TLS connection after the prefix.
+                            response("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: " + size + "\r\n\r\n", 0, cut)
+                        } else {
+                            val range = headers["range"].orEmpty()
+                            observedRange.set(range)
+                            observedIdentity.set(headers["accept-encoding"])
+                            val offset = range.removePrefix("bytes=").removeSuffix("-").toLong()
+                            check(offset in 1 until size)
+                            response("HTTP/1.1 206 Partial Content\r\nConnection: close\r\nContent-Length: " +
+                                (size - offset) + "\r\nContent-Range: bytes " + offset + "-" + (size - 1) + "/" +
+                                size + "\r\n\r\n", offset, size)
+                        }
                     }
                 }
-            } finally { exchange.close() }
+            } catch (problem: Throwable) {
+                if (!server.isClosed) failure.set(problem)
+            }
         }
-        server.start()
         try {
-            val url = URI("https://127.0.0.1:" + server.address.port + "/Luna.apk")
+            val url = URI("https://127.0.0.1:" + server.localPort + "/Luna.apk")
             val networkAllowed = AtomicBoolean(true)
             val transfer = CatalogHttpsTransport(url, size, networkAllowed::get, { uri ->
                 (uri.toURL().openConnection(Proxy.NO_PROXY) as HttpsURLConnection).apply {
@@ -120,6 +146,12 @@ class CatalogHttpsTransferTest {
             assertEquals("bytes=" + saved + "-", observedRange.get())
             assertEquals("identity", observedIdentity.get())
             assertEquals(2, requests.get())
-        } finally { server.stop(0) }
+            serving.join(5_000)
+            failure.get()?.let { throw AssertionError("Fixture server failed", it) }
+            assertFalse(serving.isAlive)
+        } finally {
+            server.close()
+            serving.join(2_000)
+        }
     }
 }
