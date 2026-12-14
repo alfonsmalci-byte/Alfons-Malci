@@ -73,6 +73,13 @@ def marker():
 def payload_requests(log):
     return [l for l in log.read_text().splitlines() if l.startswith("luna_large_response=")]
 
+def offline_guest(core):
+    # The radio toggles leave emulator pseudo-interfaces up. Keep only guest
+    # loopback for TLS through adb reverse; the host namespace has no egress.
+    core.qa_root('set -e; for net in /sys/class/net/*; do iface=${net##*/}; '
+                 '[ "$iface" = lo ] || ip link set dev "$iface" down; done')
+    core.offline(settle_seconds=45)
+
 def main(root, log, sdk):
     assert adb("shell", "getprop", "ro.kernel.qemu").strip() == "1"
     assert adb("shell", "getprop", "ro.build.version.sdk").strip() == "35"
@@ -80,7 +87,7 @@ def main(root, log, sdk):
     real = (root / "core-real.pin").is_file()
     if real:
         import core_rehearsal as core
-        core.offline(settle_seconds=45)
+        offline_guest(core)
         core.restart(core.installed_activity())
         assert not core.read_history(), "Expected an empty, disposable legacy app"
         prompt = "/calcular (53+12)*3/4"
@@ -151,9 +158,7 @@ def main(root, log, sdk):
         _, _, model_hash, model_size = (root / "core-real.pin").read_text().split()
         # Disable the loopback route too before executing the actual model.
         adb("reverse", "--remove", "tcp:8443")
-        core.qa_root('set -e; for net in /sys/class/net/*; do iface=${net##*/}; '
-                     '[ "$iface" = lo ] || ip link set dev "$iface" down; done')
-        core.offline(settle_seconds=45)
+        offline_guest(core)
         actual = core.installed_activity()
         core.restart(actual)
         need(("Modelo incluido · sin Internet",), {CORE}, prefix=True, timeout=50)
