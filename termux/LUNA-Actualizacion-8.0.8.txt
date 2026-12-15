@@ -1,0 +1,579 @@
+#!/usr/bin/env python3
+"""Actualización local de la Luna existente (8.0.8).
+No descarga código, no consulta APIs, no modifica .env ni memoria.
+Los cambios de código se validan en una copia antes de instalarlos.
+"""
+from pathlib import Path
+import difflib, fcntl, hashlib, os, shutil, subprocess, sys, tempfile, time
+
+PATCHES = {'luna_cerebro_local.py': {'base': None,
+                           'nuevo': '"""Conexión al cerebro local de la misma Luna. Sin proxies ni llamadas '
+                                    'externas."""\n'
+                                    'import argparse\n'
+                                    'import http.client\n'
+                                    'import json\n'
+                                    'import os\n'
+                                    'from pathlib import Path\n'
+                                    'import secrets\n'
+                                    'import shutil\n'
+                                    'import subprocess\n'
+                                    '\n'
+                                    'HOST="127.0.0.1"\n'
+                                    'PUERTO=8089\n'
+                                    'ALIAS="luna-local"\n'
+                                    'MODELO="qwen2.5-0.5b-instruct-q4_k_m.gguf"\n'
+                                    'MAX_BYTES=1024*1024\n'
+                                    'AVISO_CORTE_LOCAL="⚠️ El proveedor alcanzó su límite de salida. La respuesta está '
+                                    'incompleta. Usa /continuar para solicitar otro tramo."\n'
+                                    '\n'
+                                    'class CerebroError(ValueError):\n'
+                                    '    pass\n'
+                                    '\n'
+                                    'def carpeta():\n'
+                                    '    return Path.home()/".luna-local"\n'
+                                    '\n'
+                                    'def _directorio():\n'
+                                    '    d=carpeta()\n'
+                                    '    if d.is_symlink():raise CerebroError("Carpeta local no segura.")\n'
+                                    '    d.mkdir(mode=0o700,parents=True,exist_ok=True)\n'
+                                    '    d.chmod(0o700)\n'
+                                    '    return d\n'
+                                    '\n'
+                                    'def _clave(crear=False):\n'
+                                    '    p=_directorio()/"api_key"\n'
+                                    '    if crear and not p.exists():\n'
+                                    '        try:\n'
+                                    '            fd=os.open(p,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)\n'
+                                    '            with os.fdopen(fd,"w") as f:f.write(secrets.token_hex(32)+"\\n")\n'
+                                    '        except FileExistsError:pass\n'
+                                    '    if not p.is_file() or p.is_symlink() or p.stat().st_mode & 0o077:\n'
+                                    '        raise CerebroError("No hay una clave local segura. Inicia el servidor de '
+                                    'Luna.")\n'
+                                    '    valor=p.read_text().strip()\n'
+                                    '    if len(valor)!=64 or any(c not in "0123456789abcdef" for c in valor):\n'
+                                    '        raise CerebroError("Formato de clave local no válido.")\n'
+                                    '    return valor\n'
+                                    '\n'
+                                    'def modo():\n'
+                                    '    try:\n'
+                                    '        p=carpeta()/"modo"\n'
+                                    '        if p.is_symlink():return "local"\n'
+                                    '        valor=p.read_text().strip()\n'
+                                    '        return valor if valor in {"local","hibrido","nube"} else "local"\n'
+                                    '    except FileNotFoundError:return "nube"\n'
+                                    '    except OSError:return "local"\n'
+                                    '\n'
+                                    'def fijar_modo(valor):\n'
+                                    '    if valor not in {"local","hibrido","nube"}:\n'
+                                    '        raise CerebroError("Usa local, hibrido o nube.")\n'
+                                    '    d=_directorio()\n'
+                                    '    import tempfile\n'
+                                    '    fd,tmp=tempfile.mkstemp(dir=d,prefix=".modo-")\n'
+                                    '    try:\n'
+                                    '        with os.fdopen(fd,"w") as f:\n'
+                                    '            f.write(valor+"\\n")\n'
+                                    '            f.flush();os.fsync(f.fileno())\n'
+                                    '        os.replace(tmp,d/"modo")\n'
+                                    '    finally:\n'
+                                    '        if os.path.exists(tmp):os.unlink(tmp)\n'
+                                    '\n'
+                                    'def _peticion(ruta,cuerpo=None,timeout=5):\n'
+                                    '    clave=_clave()\n'
+                                    '    conn=http.client.HTTPConnection(HOST,PUERTO,timeout=timeout)\n'
+                                    '    try:\n'
+                                    '        conn.request("GET" if cuerpo is None else "POST",ruta,\n'
+                                    '                     body=None if cuerpo is None else '
+                                    'json.dumps(cuerpo,ensure_ascii=False).encode(),\n'
+                                    '                     headers={"Authorization":"Bearer '
+                                    '"+clave,"Content-Type":"application/json","Connection":"close"})\n'
+                                    '        r=conn.getresponse()\n'
+                                    '        if r.status!=200:raise CerebroError(f"Servidor local HTTP {r.status}.")\n'
+                                    '        datos=r.read(MAX_BYTES+1)\n'
+                                    '        if len(datos)>MAX_BYTES:raise CerebroError("Respuesta local demasiado '
+                                    'grande.")\n'
+                                    '        obj=json.loads(datos)\n'
+                                    '        if not isinstance(obj,dict):raise CerebroError("Formato local '
+                                    'inválido.")\n'
+                                    '        return obj\n'
+                                    '    except (OSError,http.client.HTTPException,ValueError) as exc:\n'
+                                    '        if isinstance(exc,CerebroError):raise\n'
+                                    '        raise CerebroError("No obtuve respuesta del motor local: '
+                                    '"+type(exc).__name__) from None\n'
+                                    '    finally:\n'
+                                    '        conn.close()\n'
+                                    '\n'
+                                    'def estado():\n'
+                                    '    d=carpeta()\n'
+                                    '    m=d/MODELO\n'
+                                    '    info={"modo":modo(),"modelo_archivo":m.is_file() and not m.is_symlink(),\n'
+                                    '          "binario":bool(shutil.which("llama-server") or '
+                                    'shutil.which("llama")),"servidor":False}\n'
+                                    '    try:\n'
+                                    '        datos=_peticion("/v1/models")\n'
+                                    '        info["servidor"]=any(isinstance(x,dict) and x.get("id")==ALIAS for x in '
+                                    'datos.get("data",[]))\n'
+                                    '    except (CerebroError,OSError,TypeError):\n'
+                                    '        pass\n'
+                                    '    return info\n'
+                                    '\n'
+                                    'def resumen():\n'
+                                    '    s=estado()\n'
+                                    '    return (f"Motor seleccionado: {s[\'modo\']}\\n"\n'
+                                    '            f"Binario llama.cpp: {\'detectado\' if s[\'binario\'] else \'no '
+                                    'detectado\'}\\n"\n'
+                                    '            f"Archivo GGUF: {\'presente\' if s[\'modelo_archivo\'] else '
+                                    '\'ausente\'}\\n"\n'
+                                    '            f"Servidor local autenticado y modelo anunciado: {\'sí\' if '
+                                    's[\'servidor\'] else \'no\'}\\n"\n'
+                                    '            "La generación se comprueba mediante /probar_local.")\n'
+                                    '\n'
+                                    'def responder(mensajes,max_tokens=350):\n'
+                                    '    if not isinstance(mensajes,list) or not mensajes:\n'
+                                    '        raise CerebroError("Falta la pregunta.")\n'
+                                    '    if any(not isinstance(m,dict) or not isinstance(m.get("content"),str) or '
+                                    'm.get("role") not in {"system","user","assistant"} for m in mensajes):\n'
+                                    '        raise CerebroError("El motor local solo admite texto.")\n'
+                                    '    if sum(len(m["content"]) for m in mensajes)>10000:\n'
+                                    '        raise CerebroError("Contexto excesivo para el motor pequeño; usa /local '
+                                    'con una pregunta breve.")\n'
+                                    '    datos=_peticion("/v1/chat/completions",{"model":ALIAS,"messages":mensajes,\n'
+                                    '                    '
+                                    '"max_tokens":min(512,max(32,int(max_tokens))),"temperature":0.2,"stream":False},timeout=150)\n'
+                                    '    opciones=datos.get("choices")\n'
+                                    '    if not isinstance(opciones,list) or not opciones or not '
+                                    'isinstance(opciones[0],dict):\n'
+                                    '        raise CerebroError("El motor local no devolvió una respuesta.")\n'
+                                    '    opcion=opciones[0]\n'
+                                    '    mensaje=opcion.get("message") or {}\n'
+                                    '    texto=mensaje.get("content") if isinstance(mensaje,dict) else None\n'
+                                    '    motivo=str(opcion.get("finish_reason","")).lower()\n'
+                                    '    if motivo in '
+                                    '{"content_filter","safety","blocked","tool_calls","function_call"}:\n'
+                                    '        raise CerebroError("El motor local no completó la generación.")\n'
+                                    '    if not isinstance(texto,str) or not texto.strip():\n'
+                                    '        raise CerebroError("El motor local no produjo texto.")\n'
+                                    '    return texto.strip()+("\\n\\n"+AVISO_CORTE_LOCAL if motivo in '
+                                    '{"length","max_tokens"} else "")\n'
+                                    '\n'
+                                    'def probar():\n'
+                                    '    return responder([{"role":"system","content":"Responde brevemente en '
+                                    'español."},\n'
+                                    '                      {"role":"user","content":"Escribe una frase corta de '
+                                    'saludo."}],64)\n'
+                                    '\n'
+                                    'def servir():\n'
+                                    '    d=_directorio()\n'
+                                    '    modelo=d/MODELO\n'
+                                    '    if not modelo.is_file() or modelo.is_symlink():raise CerebroError("Falta el '
+                                    'modelo GGUF de Luna.")\n'
+                                    '    with modelo.open("rb") as f:\n'
+                                    '        if f.read(4)!=b"GGUF":raise CerebroError("El archivo no es un GGUF '
+                                    'válido.")\n'
+                                    '    _clave(crear=True)\n'
+                                    '    binario=shutil.which("llama-server")\n'
+                                    '    if binario:\n'
+                                    '        args=[binario]\n'
+                                    '    else:\n'
+                                    '        binario=shutil.which("llama")\n'
+                                    '        if not binario:raise CerebroError("Instala el paquete llama-cpp de '
+                                    'Termux.")\n'
+                                    '        args=[binario,"serve"]\n'
+                                    '    '
+                                    'ayuda=subprocess.run(args+["--help"],capture_output=True,text=True,timeout=20)\n'
+                                    '    texto=ayuda.stdout+ayuda.stderr\n'
+                                    '    if "--api-key-file" not in texto or "--alias" not in texto:\n'
+                                    '        raise CerebroError("El binario no anuncia las opciones necesarias de '
+                                    'autenticación y modelo.")\n'
+                                    '    args+=["-m",str(modelo),"--host",HOST,"--port",str(PUERTO),"--alias",ALIAS,\n'
+                                    '           '
+                                    '"--api-key-file",str(d/"api_key"),"-c","4096","-t","2","--parallel","1"]\n'
+                                    '    if "--log-disable" in texto:args+=["--log-disable"]\n'
+                                    '    os.execv(args[0],args)\n'
+                                    '\n'
+                                    'if __name__=="__main__":\n'
+                                    '    parser=argparse.ArgumentParser()\n'
+                                    '    parser.add_argument("--servir",action="store_true")\n'
+                                    '    parser.add_argument("--probar",action="store_true")\n'
+                                    '    args=parser.parse_args()\n'
+                                    '    try:\n'
+                                    '        if args.servir:servir()\n'
+                                    '        elif args.probar:print("Generación local recibida:",probar())\n'
+                                    '        else:print(resumen())\n'
+                                    '    except (CerebroError,OSError,subprocess.SubprocessError) as exc:\n'
+                                    '        print("Motor local no disponible:",exc)\n'
+                                    '        raise SystemExit(1)\n'},
+ 'sabiduria_luna.py': {'base': 'd6193ed799f0dd12e0e9cd67137dab1435f16d13fcbc7fffbb40ff4b3313331b',
+                       'final': '1607ae9989cee160666ab6f5d7b885133c319e58e8d951077f869126e3474014',
+                       'ediciones': [(12, 13, 'NUCLEO_VERSION = "8.0.8"\n')]},
+ 'telegram_luna.py': {'base': 'bf335a477f2c51584bd7b7a35a6334f1f9d7f801c87949b8f7cbd866661099e2',
+                      'final': '3d6cdb5c006a991433206343ff822f8d6943376106bbb34ab5fd74f5c6c2dae9',
+                      'ediciones': [(50,
+                                     51,
+                                     'from sabiduria_luna import NUCLEO_VERSION, SYSTEM_PROMPT, '
+                                     'cargar_memoria_privada, construir_prompt\n'
+                                     'import luna_cerebro_local as cerebro\n'),
+                                    (698,
+                                     698,
+                                     '    @property\n    def modo_motor(self):\n        return cerebro.modo()\n\n'),
+                                    (699,
+                                     699,
+                                     '        modo = self.modo_motor\n'
+                                     '        if modo in {"local", "hibrido"}:\n'
+                                     '            limitados = list(mensajes)\n'
+                                     '            # Mantiene el prompt inicial y la última petición; no borra el '
+                                     'historial del disco.\n'
+                                     '            while len(limitados)>2 and sum(len(str(m.get("content",""))) for m '
+                                     'in limitados)>10000:\n'
+                                     '                limitados.pop(1)\n'
+                                     '            try:\n'
+                                     '                texto = cerebro.responder(limitados, self.max_tokens)\n'
+                                     '                self.ultimo_proveedor = "local"\n'
+                                     '                self.ultimo_modelo = cerebro.ALIAS\n'
+                                     '                if len(limitados)!=len(mensajes):\n'
+                                     '                    texto += "\\n[Contexto antiguo omitido del motor pequeño; '
+                                     'memoria local conservada.]"\n'
+                                     '                return texto, "local", cerebro.ALIAS\n'
+                                     '            except (cerebro.CerebroError, OSError) as exc:\n'
+                                     '                if modo == "local":\n'
+                                     '                    raise LunaError("Motor local: " + str(exc) + " No se '
+                                     'consultó la nube.") from None\n'
+                                     '                # El modo híbrido es una autorización explícita para usar los '
+                                     'proveedores existentes.\n'),
+                                    (707,
+                                     707,
+                                     '        if self.modo_motor == "local":\n'
+                                     '            raise LunaError("Visión neuronal local no instalada; no se envió la '
+                                     'imagen a la nube.")\n'),
+                                    (740,
+                                     740,
+                                     '        if self.modo_motor == "local":\n'
+                                     '            raise LunaError("Transcripción local no instalada; no se envió el '
+                                     'audio a la nube.")\n'),
+                                    (1428,
+                                     1428,
+                                     '/motor local|hibrido|nube — selección persistente del motor\n'
+                                     '/local pregunta · /probar_local — generación local sin enviar preguntas a '
+                                     'proveedores\n'),
+                                    (1783,
+                                     1783,
+                                     '            if comando in {"/motor", "/local", "/probar_local"}:\n'
+                                     '                self.telegram.escribiendo(chat_id)\n'
+                                     '                try:\n'
+                                     '                    if comando == "/motor":\n'
+                                     '                        if argumento:\n'
+                                     '                            valor = argumento.strip().lower()\n'
+                                     '                            if valor in {"local","hibrido"}:\n'
+                                     '                                if not cerebro.estado()["servidor"]:\n'
+                                     '                                    raise cerebro.CerebroError("El servidor '
+                                     'local aún no está listo; conservé el modo anterior.")\n'
+                                     '                            cerebro.fijar_modo(valor)\n'
+                                     '                        salida = cerebro.resumen()\n'
+                                     '                        if cerebro.modo()=="hibrido":\n'
+                                     '                            salida += "\\nSi el motor local falla, puede usar '
+                                     'los proveedores existentes."\n'
+                                     '                    elif comando == "/probar_local":\n'
+                                     '                        salida = "Generación local recibida (sin proveedor '
+                                     'externo):\\n" + cerebro.probar()\n'
+                                     '                    else:\n'
+                                     '                        if not argumento.strip():\n'
+                                     '                            raise cerebro.CerebroError("Usa /local seguido de '
+                                     'una pregunta breve.")\n'
+                                     '                        salida = "Motor local (sin proveedor externo):\\n" + '
+                                     'cerebro.responder([\n'
+                                     '                            {"role":"system","content":SYSTEM_PROMPT},\n'
+                                     '                            {"role":"user","content":argumento}],350)\n'
+                                     '                    if comando in {"/local","/probar_local"} and '
+                                     'accion_no_registrada(salida):\n'
+                                     '                        salida = "El modelo afirmó una acción sin registro. No '
+                                     'puedo confirmarla."\n'
+                                     '                except (cerebro.CerebroError,OSError) as exc:\n'
+                                     '                    salida = "Motor local no disponible: " + '
+                                     'proteger_secretos(str(exc))\n'
+                                     '                self.telegram.enviar(chat_id, proteger_secretos(salida))\n'
+                                     '                return\n'),
+                                    (1825,
+                                     1826,
+                                     '                self.telegram.enviar(chat_id, "Funciones conectadas: /version, '
+                                     '/estado, /diagnostico, /automejora, /calcular, /razonar, /verificar, '
+                                     '/prueba_respuesta, /continuar, /leer_web, /investigar, /motor, /local, '
+                                     '/probar_local, /tarea, /tareas, /hecho, /recordar, /recuerdos, /buscar_recuerdo, '
+                                     '/aprender, /consultar_recuerdo, /aprendizajes, /historial_aprendizaje, '
+                                     '/guardar_foto, /mis_fotos, /sistema, /error, /buscar y OCR de imágenes con /ocr. '
+                                     'El OCR requiere Tesseract e idiomas; conversación y síntesis usan los '
+                                     'proveedores configurados. No se afirma que todas las APIs funcionen ni que haya '
+                                     'navegador JavaScript o acciones externas autónomas.")\n'),
+                                    (1985,
+                                     1985,
+                                     '        if solicitud_web and getattr(self.motor, "modo_motor", "nube") == '
+                                     '"local":\n'
+                                     '            self.telegram.enviar(chat_id, "Modo local: no se hizo una búsqueda '
+                                     'externa. Usa /leer_web o /investigar si quieres consultarla expresamente.")\n'
+                                     '            return\n')]},
+ 'test_luna_cerebro_808.py': {'base': None,
+                              'nuevo': 'import os\n'
+                                       'import tempfile\n'
+                                       'import unittest\n'
+                                       'from pathlib import Path\n'
+                                       'from unittest.mock import Mock,patch\n'
+                                       'import luna_cerebro_local as c\n'
+                                       'from telegram_luna import MotorIA,LunaError\n'
+                                       'from test_telegram_luna import _RendimientoFalso,_aplicacion_falsa\n'
+                                       '\n'
+                                       'MSG=[{"role":"user","content":"hola"}]\n'
+                                       'class CerebroTests(unittest.TestCase):\n'
+                                       '    def setUp(self):\n'
+                                       '        self.temporal=tempfile.TemporaryDirectory()\n'
+                                       '        self.addCleanup(self.temporal.cleanup)\n'
+                                       '        self.d=Path(self.temporal.name)/"local"\n'
+                                       '        p=patch("luna_cerebro_local.carpeta",return_value=self.d)\n'
+                                       '        p.start();self.addCleanup(p.stop)\n'
+                                       '    def motor(self):\n'
+                                       '        return '
+                                       'MotorIA({"GROQ_API_KEY":"prueba","LUNA_PROVIDERS":"groq","GROQ_MODEL":"prueba"},solicitante=Mock(),rendimiento=_RendimientoFalso())\n'
+                                       '    def test_modo_persistente_y_privado(self):\n'
+                                       '        self.assertEqual(c.modo(),"nube")\n'
+                                       '        c.fijar_modo("local");self.assertEqual(c.modo(),"local")\n'
+                                       '        self.assertEqual((self.d/"modo").stat().st_mode & 0o777,0o600)\n'
+                                       '        (self.d/"modo").write_text("corrupto")\n'
+                                       '        self.assertEqual(c.modo(),"local")\n'
+                                       '    def test_clave_privada(self):\n'
+                                       '        clave=c._clave(crear=True)\n'
+                                       '        self.assertEqual(len(clave),64)\n'
+                                       '        self.assertEqual(c._clave(),clave)\n'
+                                       '        os.chmod(self.d/"api_key",0o644)\n'
+                                       '        with self.assertRaises(c.CerebroError):c._clave()\n'
+                                       '    def test_http_solo_loopback(self):\n'
+                                       '        c._clave(crear=True)\n'
+                                       '        '
+                                       'conn=Mock();r=conn.getresponse.return_value;r.status=200;r.read.return_value=b\'{"data":[]}\'\n'
+                                       '        with '
+                                       'patch("luna_cerebro_local.http.client.HTTPConnection",return_value=conn) as '
+                                       'http:\n'
+                                       '            self.assertEqual(c._peticion("/v1/models"),{"data":[]})\n'
+                                       '        http.assert_called_once_with("127.0.0.1",8089,timeout=5)\n'
+                                       '        self.assertIn("Bearer '
+                                       '",conn.request.call_args.kwargs["headers"]["Authorization"])\n'
+                                       '        conn.close.assert_called_once()\n'
+                                       '    def test_generacion_y_corte(self):\n'
+                                       '        with '
+                                       'patch("luna_cerebro_local._peticion",return_value={"choices":[{"finish_reason":"length","message":{"content":"hola"}}]}) '
+                                       'as pet:\n'
+                                       '            self.assertIn(c.AVISO_CORTE_LOCAL,c.responder(MSG))\n'
+                                       '        self.assertEqual(pet.call_args.args[1]["messages"],MSG)\n'
+                                       '        self.assertEqual(pet.call_args.args[1]["model"],"luna-local")\n'
+                                       '    def test_estado_no_simula_generacion(self):\n'
+                                       '        with '
+                                       'patch("luna_cerebro_local._peticion",return_value={"data":[{"id":"otro"}]}):\n'
+                                       '            self.assertFalse(c.estado()["servidor"])\n'
+                                       '        with '
+                                       'patch("luna_cerebro_local._peticion",return_value={"data":[{"id":"luna-local"}]}):\n'
+                                       '            self.assertTrue(c.estado()["servidor"])\n'
+                                       '    def test_local_no_consulta_cloud(self):\n'
+                                       '        c.fijar_modo("local");m=self.motor()\n'
+                                       '        with patch("luna_cerebro_local.responder",return_value="local"):\n'
+                                       '            self.assertEqual(m.responder(MSG),("local","local","luna-local"))\n'
+                                       '        m.solicitante.assert_not_called()\n'
+                                       '    def test_falla_local_sin_fallback(self):\n'
+                                       '        c.fijar_modo("local");m=self.motor()\n'
+                                       '        with '
+                                       'patch("luna_cerebro_local.responder",side_effect=c.CerebroError("sin '
+                                       'servidor")):\n'
+                                       '            with self.assertRaisesRegex(LunaError,"No se consultó la '
+                                       'nube"):m.responder(MSG)\n'
+                                       '        m.solicitante.assert_not_called()\n'
+                                       '    def test_hibrido_fallback_explicito(self):\n'
+                                       '        c.fijar_modo("hibrido");m=self.motor()\n'
+                                       '        with '
+                                       'patch("luna_cerebro_local.responder",side_effect=c.CerebroError("sin '
+                                       'servidor")),patch.object(m,"_responder_con",return_value=("remoto","groq","modelo")) '
+                                       'as nube:\n'
+                                       '            self.assertEqual(m.responder(MSG)[0],"remoto")\n'
+                                       '        nube.assert_called_once_with(MSG)\n'
+                                       '    def test_nube_original(self):\n'
+                                       '        m=self.motor()\n'
+                                       '        with patch("luna_cerebro_local.responder") as '
+                                       'local,patch.object(m,"_responder_con",return_value=("remoto","groq","modelo")):\n'
+                                       '            self.assertEqual(m.responder(MSG)[0],"remoto")\n'
+                                       '        local.assert_not_called()\n'
+                                       '    def test_adjuntos_no_cloud_en_local(self):\n'
+                                       '        c.fijar_modo("local");m=self.motor()\n'
+                                       '        with '
+                                       'self.assertRaises(LunaError):m.responder_imagen(MSG,b"imagen","image/jpeg")\n'
+                                       '        with self.assertRaises(LunaError):m.transcribir_audio(b"voz")\n'
+                                       '        m.solicitante.assert_not_called()\n'
+                                       '    def test_bot_local_sin_modelo_remoto(self):\n'
+                                       '        m=Mock();app=_aplicacion_falsa(m)\n'
+                                       '        with patch("luna_cerebro_local.responder",return_value="Hola '
+                                       'Alfons"):\n'
+                                       '            app.manejar({"chat":{"id":1,"type":"private"},"text":"/local '
+                                       'hola"})\n'
+                                       '        self.assertIn("Hola Alfons",app.telegram.enviados[-1][1])\n'
+                                       '        m.responder.assert_not_called()\n'
+                                       '    def test_no_cambia_modo_si_falta_servidor(self):\n'
+                                       '        m=Mock();app=_aplicacion_falsa(m)\n'
+                                       '        with '
+                                       'patch("luna_cerebro_local.estado",return_value={"servidor":False}):\n'
+                                       '            app.manejar({"chat":{"id":1,"type":"private"},"text":"/motor '
+                                       'local"})\n'
+                                       '        self.assertEqual(c.modo(),"nube")\n'
+                                       '        self.assertIn("conservé el modo '
+                                       'anterior",app.telegram.enviados[-1][1])\n'
+                                       '    def test_web_bloqueada_modo_local(self):\n'
+                                       '        c.fijar_modo("local");app=_aplicacion_falsa(self.motor())\n'
+                                       '        with patch("telegram_luna.buscar_contexto") as buscar:\n'
+                                       '            app.manejar({"chat":{"id":1,"type":"private"},"text":"/buscar '
+                                       'noticias hoy"})\n'
+                                       '        buscar.assert_not_called()\n'
+                                       '        self.assertIn("Modo local",app.telegram.enviados[-1][1])\n'
+                                       '    def test_sin_texto_no_simula(self):\n'
+                                       '        with '
+                                       'patch("luna_cerebro_local._peticion",return_value={"choices":[{"message":{"content":""}}]}):\n'
+                                       '            with self.assertRaises(c.CerebroError):c.responder(MSG)\n'}}
+
+def normalizar(texto):
+    return texto.rstrip("\n")+"\n"
+
+def huella(texto):
+    return hashlib.sha256(normalizar(texto).encode()).hexdigest()
+
+def preparar(raiz):
+    nuevos = {}
+    for nombre, desc in PATCHES.items():
+        p = raiz / nombre
+        if p.is_symlink():
+            raise RuntimeError(f"No se modifica enlace: {nombre}")
+        if desc["base"] is None:
+            if p.exists():
+                raise RuntimeError(f"El archivo nuevo ya existe: {nombre}")
+            nuevos[nombre] = desc["nuevo"]
+            continue
+        if not p.is_file():
+            raise RuntimeError(f"Falta {nombre}")
+        texto = normalizar(p.read_text(encoding="utf-8"))
+        if huella(texto) != desc["base"]:
+            raise RuntimeError(f"Revisión diferente de {nombre}. No se instala; envía este mensaje.")
+        lineas = texto.splitlines(keepends=True)
+        for i,j,valor in reversed(desc["ediciones"]):
+            lineas[i:j] = valor.splitlines(keepends=True)
+        nuevo = "".join(lineas)
+        if huella(nuevo) != desc["final"]:
+            raise RuntimeError(f"Huella incorrecta en {nombre}")
+        compile(nuevo,nombre,"exec")
+        nuevos[nombre] = nuevo
+    return nuevos
+
+QA = '''
+import socket,unittest
+def sin_red(*a,**k): raise OSError("Red desactivada durante pruebas")
+socket.socket.connect=sin_red
+socket.socket.connect_ex=sin_red
+socket.create_connection=sin_red
+socket.getaddrinfo=sin_red
+r=unittest.TextTestRunner(verbosity=1).run(unittest.defaultTestLoader.discover("."))
+if r.testsRun < 262 or not r.wasSuccessful():
+    raise SystemExit(1)
+print("QA COMPLETA:",r.testsRun,"pruebas superadas")
+'''
+
+def probar(raiz,nuevos):
+    with tempfile.TemporaryDirectory(prefix="luna-qa-808-") as temporal:
+        d=Path(temporal)
+        for p in list(raiz.glob("*.py"))+list(raiz.glob("*.sh")):
+            if p.is_file() and not p.is_symlink() and not p.name.startswith("."):
+                shutil.copy2(p,d/p.name)
+        for n,s in nuevos.items():
+            (d/n).write_text(s,encoding="utf-8")
+        env={k:os.environ[k] for k in ("PATH","PREFIX","LANG","LC_ALL") if k in os.environ}
+        env.update(HOME=str(d),TMPDIR=str(d),PYTHONDONTWRITEBYTECODE="1")
+        subprocess.run([sys.executable,"-c",QA],cwd=d,env=env,check=True,timeout=240)
+        # Ensaya también el mismo verificador que usa el servicio de mantenimiento.
+        subprocess.run([sys.executable,"-c",
+            "from pathlib import Path; from automejora_luna import SistemaAutomejora; "
+            "ok,detalle=SistemaAutomejora(Path.cwd()).verificar_directorio(Path.cwd()); "
+            "print(detalle); raise SystemExit(not ok)"],cwd=d,env=env,check=True,timeout=240)
+
+def escribir_atomico(p,contenido,modo):
+    fd,tmp=tempfile.mkstemp(dir=p.parent,prefix=".luna-808-")
+    try:
+        with os.fdopen(fd,"wb") as f:
+            f.write(contenido); f.flush(); os.fsync(f.fileno())
+        os.chmod(tmp,modo)
+        os.replace(tmp,p)
+    finally:
+        if os.path.exists(tmp): os.unlink(tmp)
+
+def servicio(*args):
+    return subprocess.run(["sv",*args],capture_output=True,text=True,timeout=20,check=False)
+
+def activo(nombre):
+    r=servicio("status",nombre)
+    return r.returncode==0 and r.stdout.startswith("run:")
+
+def main():
+    verificar="--verificar" in sys.argv
+    raiz=Path.home()/"luna"
+    if verificar and len(sys.argv)>2:
+        raiz=Path(sys.argv[2]).resolve()
+    if not raiz.is_dir() or not (raiz/"telegram_luna.py").is_file():
+        raise RuntimeError("No encontré la instalación ~/luna.")
+    print("Preparando actualización de la misma Luna...",flush=True)
+    nuevos=preparar(raiz)
+    probar(raiz,nuevos)
+    if verificar:
+        print("SOLO VERIFICACIÓN: no se modificó la instalación.")
+        return
+    if not shutil.which("sv") or not activo("luna-telegram") or not activo("luna-automejora"):
+        raise RuntimeError("Los dos servicios deben estar activos antes de instalar.")
+    with open(raiz/".luna_automejora.lock","a+") as lock:
+        fin=time.monotonic()+90
+        while True:
+            try: fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB); break
+            except BlockingIOError:
+                if time.monotonic()>=fin:
+                    raise RuntimeError("Automejora ocupada; no cambié nada. Repite más tarde.")
+                time.sleep(2)
+        # Revalidar después de esperar al servicio, antes de tocar los archivos.
+        if preparar(raiz)!=nuevos:
+            raise RuntimeError("El código cambió mientras se probaba. No se instaló.")
+        backup=Path(tempfile.mkdtemp(prefix="luna-respaldo-808-",dir=Path.home()))
+        for n in nuevos:
+            p=raiz/n
+            if p.exists(): shutil.copy2(p,backup/n)
+        print("Respaldo de código:",backup,flush=True)
+        escritos=[]
+        try:
+            if servicio("down","luna-automejora").returncode:
+                raise RuntimeError("No se pudo pausar el mantenimiento.")
+            for n,s in nuevos.items():
+                p=raiz/n
+                modo=(p.stat().st_mode & 0o777) if p.exists() else 0o600
+                escribir_atomico(p,s.encode(),modo); escritos.append(n)
+            if servicio("restart","luna-telegram").returncode:
+                raise RuntimeError("El bot no se reinició.")
+            time.sleep(3)
+            if not activo("luna-telegram"):
+                raise RuntimeError("El bot no quedó activo.")
+        except Exception:
+            for n in reversed(escritos):
+                anterior=backup/n; p=raiz/n
+                if anterior.exists():
+                    escribir_atomico(p,anterior.read_bytes(),anterior.stat().st_mode & 0o777)
+                elif p.is_file():
+                    p.unlink()  # solo el archivo nuevo creado por este instalador
+            servicio("restart","luna-telegram")
+            raise
+        finally:
+            # Liberar antes de iniciar la nueva versión del mantenimiento.
+            fcntl.flock(lock,fcntl.LOCK_UN)
+            r=servicio("up","luna-automejora")
+            if r.returncode:
+                print("ATENCIÓN: no se pudo iniciar luna-automejora; ejecuta sv up luna-automejora")
+    print("LUNA 8.0.8 INSTALADA; datos y .env intactos.")
+    for nombre in ("luna-telegram","luna-automejora"):
+        print(servicio("status",nombre).stdout.strip())
+
+if __name__=="__main__":
+    try: main()
+    except Exception as e:
+        print("INSTALACIÓN NO COMPLETADA:",str(e),file=sys.stderr)
+        raise SystemExit(1)
