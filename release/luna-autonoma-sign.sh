@@ -12,7 +12,8 @@ input=$1; digest=${2,,}; ks=$3; alias=$4; cert=${5,,}; output=$6
 tools=${ANDROID_BUILD_TOOLS:?Indica el directorio privado de tus Android Build Tools}
 [[ -x $tools/apksigner && -x $tools/zipalign && -x $tools/aapt ]]
 printf '%s  %s\n' "$digest" "$input" | sha256sum --status -c -
-pkg=$("$tools/aapt" dump badging "$input" | sed -n '1p')
+badge=$("$tools/aapt" dump badging "$input")
+pkg=$(sed -n '1p' <<<"$badge")
 [[ $pkg == "package: name='org.luna.autonoma'"* ]]
 permissions=$("$tools/aapt" dump permissions "$input")
 if grep -Fq 'android.permission.INTERNET' <<<"$permissions"; then
@@ -33,10 +34,36 @@ fi
 outdir=$(dirname -- "$output")
 tmp=$(mktemp -d -- "$outdir/.luna-sign.XXXXXX")
 trap 'rm -rf -- "$tmp"' EXIT
-"$tools/zipalign" -f -P 16 4 "$input" "$tmp/aligned.apk"
+alignment=4
+sign_options=()
+case ${LUNA_RELEASE_ASSET_POLICY:-standard} in
+  standard) ;;
+  direct-reviewed)
+    # The reviewed candidate contains the pinned GGUF. Leave the normal signing path unchanged.
+    [[ $badge != *application-debuggable* ]]
+    [[ $(grep -Fx "native-code: 'arm64-v8a'" <<<"$badge") ]]
+    script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+    validator="$script_dir/../android-cognitive-asset-qa/apk_zip_slice.py"
+    help=$("$tools/apksigner" sign --help)
+    grep -Fq -- '--alignment-preserved' <<<"$help"
+    python3 "$validator" "$input" >/dev/null
+    alignment=64
+    sign_options=(--alignment-preserved true --v1-signing-enabled false --v4-signing-enabled false)
+    ;;
+  *) echo "Política de preparación del APK desconocida." >&2; exit 2 ;;
+esac
+"$tools/zipalign" -f -P 16 "$alignment" "$input" "$tmp/aligned.apk"
+if [[ $alignment == 64 ]]; then
+  start=$(python3 "$validator" "$tmp/aligned.apk")
+  [[ $start =~ ^[0-9]+$ && $((start % 64)) == 0 ]]
+fi
 # apksigner asks for the password interactively; never pass it as an argument or log it.
-"$tools/apksigner" sign --ks "$ks" --ks-key-alias "$alias" --v2-signing-enabled true --out "$tmp/signed.apk" "$tmp/aligned.apk"
-"$tools/zipalign" -c -P 16 4 "$tmp/signed.apk"
+"$tools/apksigner" sign --ks "$ks" --ks-key-alias "$alias" --v2-signing-enabled true "${sign_options[@]}" --out "$tmp/signed.apk" "$tmp/aligned.apk"
+"$tools/zipalign" -c -P 16 "$alignment" "$tmp/signed.apk"
+if [[ $alignment == 64 ]]; then
+  [[ $(python3 "$validator" "$tmp/signed.apk") == "$start" ]]
+  printf 'Offset GGUF verificado tras firma: %s\n' "$start"
+fi
 report=$("$tools/apksigner" verify --verbose --print-certs "$tmp/signed.apk")
 grep -Eq "^Verified using v[23] scheme .*: true$" <<<"$report"
 # Refuse to release a different identity even if the APK signature is valid.

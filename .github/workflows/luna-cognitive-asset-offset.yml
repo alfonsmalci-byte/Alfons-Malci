@@ -9,6 +9,7 @@ on:
       - 'android-cognitive-qa/**'
       - 'android-autonoma/app/src/main/java/org/luna/autonoma/**'
       - 'android-autonoma/tests/**'
+      - 'release/luna-autonoma-sign.sh'
       - 'android-installer-qa/ui_rehearsal.py'
       - '.github/workflows/luna-cognitive-asset-offset.yml'
 permissions:
@@ -161,6 +162,21 @@ jobs:
             "$bt/apksigner" verify --min-sdk-version 35 --max-sdk-version 35 --print-certs "$signed" \
               | grep -Fx "Signer #1 certificate SHA-256 digest: $cert"
           done
+          # This runs only with the ephemeral lab key created above. No production key or upload.
+          export ANDROID_BUILD_TOOLS="$bt"
+          export LUNA_RELEASE_ASSET_POLICY=direct-reviewed
+          export LUNA_RELEASE_NETWORK_POLICY=reviewed-hybrid
+          release_unsigned="$out/release/app-release-unsigned.apk"
+          release_sha=$(sha256sum "$release_unsigned" | cut -d' ' -f1)
+          bash -n release/luna-autonoma-sign.sh
+          if bash release/luna-autonoma-sign.sh "$release_unsigned" "$(printf '%064d' 0)" "$f/qa.p12" descriptor "$cert" "$f/reject.apk"; then
+            echo "Incorrect input digest accepted"; exit 1
+          fi
+          test ! -e "$f/reject.apk"
+          printf '%s\n' "$LUNA_DESCRIPTOR_QA_PASS" | bash release/luna-autonoma-sign.sh "$release_unsigned" "$release_sha" "$f/qa.p12" descriptor "$cert" "$f/ReleaseSignerQa.apk"
+          "$bt/apksigner" verify --min-sdk-version 35 --max-sdk-version 35 --print-certs "$f/ReleaseSignerQa.apk" \
+            | grep -Fx "Signer #1 certificate SHA-256 digest: $cert"
+          echo 'luna_release_signer_fixture_align_and_digest=PASS'
           rm -- "$f/qa.p12"
           "$bt/aapt" dump badging "$f/App.apk" | grep -Fx "native-code: 'arm64-v8a'"
           offset=$(python3 android-cognitive-asset-qa/apk_zip_slice.py "$f/App.apk")
