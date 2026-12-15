@@ -1,0 +1,481 @@
+#!/usr/bin/env python3
+"""Actualización local de la Luna existente (8.0.4).
+No descarga código, no consulta APIs, no modifica .env ni memoria.
+Los cambios de código se validan en una copia antes de instalarlos.
+"""
+from pathlib import Path
+import difflib, fcntl, hashlib, os, shutil, subprocess, sys, tempfile, time
+
+PATCHES = {'memoria_avanzada_luna.py': {'base': 'd921eb6e9978298d994017c8d8d6c7e57b27562113ccc0f62ea74052ddb4c349',
+                              'final': '8a22c1bae3c36a0ada4a51e1793528b97b5f60eb61a7c22cabd66a5257f7c9e6',
+                              'ediciones': [(9, 9, 'import fcntl\nfrom contextlib import contextmanager\n'),
+                                            (66,
+                                             71,
+                                             '    @contextmanager\n'
+                                             '    def _bloqueo(self):\n'
+                                             '        self.ruta.parent.mkdir(parents=True, exist_ok=True)\n'
+                                             '        fd = os.open(str(self.ruta) + ".lock", os.O_CREAT | os.O_RDWR, '
+                                             '0o600)\n'
+                                             '        with os.fdopen(fd, "a+") as lock:\n'
+                                             '            fcntl.flock(lock, fcntl.LOCK_EX)\n'
+                                             '            yield\n'
+                                             '\n'
+                                             '    def _datos(self):\n'
+                                             '        datos = _leer_privado(self.ruta, 1024 * 1024)\n'
+                                             '        if datos is None:\n'
+                                             '            return {"version": 1, "recuerdos": []}\n'
+                                             '        if not isinstance(datos.get("recuerdos", []), list) or any(\n'
+                                             '            not isinstance(item, str) for item in datos.get("recuerdos", '
+                                             '[])\n'),
+                                            (73,
+                                             74,
+                                             '        aprendizajes = datos.get("aprendizajes", [])\n'
+                                             '        if not isinstance(aprendizajes, list) or any(\n'
+                                             '            not isinstance(item, dict)\n'
+                                             '            or not all(isinstance(item.get(k), str) for k in '
+                                             '("pregunta", "respuesta", "fecha"))\n'
+                                             '            or not isinstance(item.get("historial"), list)\n'
+                                             '            or any(not isinstance(h, dict) or not '
+                                             'all(isinstance(h.get(k), str)\n'
+                                             '                for k in ("respuesta", "fecha")) for h in '
+                                             'item["historial"])\n'
+                                             '            for item in aprendizajes\n'
+                                             '        ):\n'
+                                             '            raise MemoriaError("Aprendizajes dañados; no los '
+                                             'sobrescribí")\n'
+                                             '        return datos\n'
+                                             '\n'
+                                             '    def _guardar(self, datos):\n'
+                                             '        if len(json.dumps(datos, ensure_ascii=False, '
+                                             'indent=2).encode("utf-8")) > 1024 * 1024:\n'
+                                             '            raise MemoriaError("Memoria llena; conservé los datos '
+                                             'anteriores")\n'
+                                             '        _guardar_privado(self.ruta, datos)\n'
+                                             '\n'
+                                             '    @staticmethod\n'
+                                             '    def _clave(texto):\n'
+                                             '        limpio = "".join(c for c in unicodedata.normalize("NFKD", '
+                                             'texto.casefold())\n'
+                                             '                         if not unicodedata.combining(c))\n'
+                                             '        return " ".join(re.findall(r"\\w+", limpio))\n'
+                                             '\n'
+                                             '    @staticmethod\n'
+                                             '    def _validar(texto, limite):\n'
+                                             '        texto = " ".join(texto.split())\n'
+                                             '        if proteger_secretos(texto) != texto or re.search(\n'
+                                             '            '
+                                             'r"(?i)\\b(?:sk-[a-z0-9_-]{16,}|ghp_[a-z0-9]{20,}|\\d{6,12}:[a-z0-9_-]{20,})\\b", '
+                                             'texto\n'
+                                             '        ):\n'
+                                             '            raise MemoriaError("Parece una clave o token; no lo '
+                                             'guardaré")\n'
+                                             '        if not texto or len(texto) > limite:\n'
+                                             '            raise MemoriaError(f"Escribe entre 1 y {limite} '
+                                             'caracteres")\n'
+                                             '        return texto\n'
+                                             '\n'
+                                             '    def listar(self) -> list[str]:\n'
+                                             '        return self._datos().get("recuerdos", [])[:MAX_RECUERDOS]\n'),
+                                            (76,
+                                             90,
+                                             '        texto = self._validar(texto, MAX_RECUERDO_CHARS)\n'
+                                             '        with self._bloqueo():\n'
+                                             '            datos = self._datos()\n'
+                                             '            recuerdos = datos.setdefault("recuerdos", [])\n'
+                                             '            if texto.casefold() in {item.casefold() for item in '
+                                             'recuerdos}:\n'
+                                             '                return False\n'
+                                             '            if len(recuerdos) >= MAX_RECUERDOS:\n'
+                                             '                raise MemoriaError("La memoria está llena; conservé los '
+                                             'recuerdos")\n'
+                                             '            recuerdos.append(texto)\n'
+                                             '            self._guardar(datos)\n'),
+                                            (93,
+                                             99,
+                                             '        with self._bloqueo():\n'
+                                             '            datos = self._datos()\n'
+                                             '            recuerdos = datos.setdefault("recuerdos", [])\n'
+                                             '            if not 1 <= numero <= len(recuerdos):\n'
+                                             '                raise MemoriaError("Número inexistente; consulta '
+                                             '/recuerdos")\n'
+                                             '            eliminado = recuerdos.pop(numero - 1)\n'
+                                             '            self._guardar(datos)\n'
+                                             '            return eliminado\n'
+                                             '\n'
+                                             '    def aprender(self, pregunta: str, respuesta: str) -> str:\n'
+                                             '        pregunta = self._validar(pregunta, 240)\n'
+                                             '        respuesta = self._validar(respuesta, 600)\n'
+                                             '        clave = self._clave(pregunta)\n'
+                                             '        if not clave or pregunta.startswith("/"):\n'
+                                             '            raise MemoriaError("Escribe una pregunta válida, sin '
+                                             'comandos")\n'
+                                             '        fecha = datetime.now(timezone.utc).isoformat()\n'
+                                             '        with self._bloqueo():\n'
+                                             '            datos = self._datos()\n'
+                                             '            lista = datos.setdefault("aprendizajes", [])\n'
+                                             '            for item in lista:\n'
+                                             '                if self._clave(item["pregunta"]) == clave:\n'
+                                             '                    if item["respuesta"] == respuesta:\n'
+                                             '                        return "ya existe"\n'
+                                             '                    if len(item["historial"]) >= 25:\n'
+                                             '                        raise MemoriaError("Historial lleno; conservé '
+                                             'todas las versiones")\n'
+                                             '                    item["historial"].append({"respuesta": '
+                                             'item["respuesta"], "fecha": item["fecha"]})\n'
+                                             '                    item.update(respuesta=respuesta, fecha=fecha)\n'
+                                             '                    self._guardar(datos)\n'
+                                             '                    return "corregido"\n'
+                                             '            if len(lista) >= 300:\n'
+                                             '                raise MemoriaError("Memoria llena; conservé los '
+                                             'aprendizajes")\n'
+                                             '            lista.append({"pregunta": pregunta, "respuesta": respuesta, '
+                                             '"fecha": fecha, "historial": []})\n'
+                                             '            self._guardar(datos)\n'
+                                             '            return "guardado"\n'
+                                             '\n'
+                                             '    def consultar(self, pregunta):\n'
+                                             '        clave = self._clave(pregunta)\n'
+                                             '        if not clave:\n'
+                                             '            return None\n'
+                                             '        return next((item for item in self._datos().get("aprendizajes", '
+                                             '[])\n'
+                                             '                     if self._clave(item["pregunta"]) == clave), None)\n'
+                                             '\n'
+                                             '    def contar_aprendizajes(self):\n'
+                                             '        return len(self._datos().get("aprendizajes", []))\n'
+                                             '\n'
+                                             '    def buscar(self, consulta):\n'
+                                             '        palabras = set(self._clave(consulta).split())\n'
+                                             '        if not palabras:\n'
+                                             '            raise MemoriaError("Usa /buscar_recuerdo palabras")\n'
+                                             '        datos = self._datos()\n'
+                                             '        candidatos = [f"{i}. {t}" for i, t in '
+                                             'enumerate(datos.get("recuerdos", []), 1)]\n'
+                                             '        candidatos += [f"Enseñado: {a[\'pregunta\']} — '
+                                             '{a[\'respuesta\']}"\n'
+                                             '                       for a in datos.get("aprendizajes", [])]\n'
+                                             '        filas = []\n'
+                                             '        for i, texto in enumerate(candidatos):\n'
+                                             '            contenido = texto.split(". ", 1)[-1] if i < '
+                                             'len(datos.get("recuerdos", [])) else texto\n'
+                                             '            tokens = set(self._clave(contenido).split())\n'
+                                             '            puntos = len(tokens & palabras)\n'
+                                             '            if puntos:\n'
+                                             '                filas.append((-puntos, i, proteger_secretos(texto)))\n'
+                                             '        return [t for _, _, t in sorted(filas)[:8]]\n')]},
+ 'sabiduria_luna.py': {'base': '9861ad9fa2507e1cdeed394390db24cf56326322b522d459e9e52e690225e971',
+                       'final': '1e51f01f78c63c40b13eb2d449ba658e33826f0f7eb96c551c31c8ab82888a5f',
+                       'ediciones': [(12, 13, 'NUCLEO_VERSION = "8.0.4"\n')]},
+ 'telegram_luna.py': {'base': '71a26f40badf7259a2fddd2284905326c74f064f45ad7020ea8a2183315b1eab',
+                      'final': '2e7597ed25d0429a721def44f1fa5cb1b968a7fdb32f53020514a709fcfcec09',
+                      'ediciones': [(1386,
+                                     1386,
+                                     '/aprender pregunta => respuesta · /consultar_recuerdo pregunta · /aprendizajes · '
+                                     '/historial_aprendizaje pregunta\n'),
+                                    (1747,
+                                     1748,
+                                     '                self.telegram.enviar(chat_id, "Funciones conectadas: /version, '
+                                     '/estado, /diagnostico, /automejora, /calcular, /razonar, /tarea, /tareas, '
+                                     '/hecho, /recordar, /recuerdos, /buscar_recuerdo, /aprender, /consultar_recuerdo, '
+                                     '/aprendizajes, /historial_aprendizaje, /guardar_foto, /mis_fotos, /sistema, '
+                                     '/error, /buscar y OCR de imágenes con /ocr. El OCR requiere Tesseract e idiomas; '
+                                     'conversación y síntesis usan los proveedores configurados. No se afirma que '
+                                     'todas las APIs funcionen ni que haya navegador JavaScript o acciones externas '
+                                     'autónomas.")\n'),
+                                    (1755,
+                                     1756,
+                                     '            if comando in {"/calcular", "/tarea", "/tareas", "/hecho", '
+                                     '"/archivos", "/buscar_archivo", "/salud_local"}:\n'),
+                                    (1758,
+                                     1758,
+                                     '                return\n'
+                                     '            if comando in {"/aprender", "/consultar_recuerdo", "/aprendizajes", '
+                                     '"/historial_aprendizaje", "/buscar_recuerdo"}:\n'
+                                     '                recuerdos = Recuerdos(ROOT / "recuerdos_luna.json")\n'
+                                     '                try:\n'
+                                     '                    if comando == "/aprender":\n'
+                                     '                        pregunta, separador, respuesta = '
+                                     'argumento.partition("=>")\n'
+                                     '                        if not separador:\n'
+                                     '                            raise MemoriaError("Usa /aprender pregunta => '
+                                     'respuesta")\n'
+                                     '                        resultado = recuerdos.aprender(pregunta, respuesta)\n'
+                                     '                        salida = f"Aprendizaje local: {resultado}. No es una '
+                                     'verificación externa."\n'
+                                     '                    elif comando == "/aprendizajes":\n'
+                                     '                        salida = f"Aprendizajes locales: '
+                                     '{recuerdos.contar_aprendizajes()}."\n'
+                                     '                    elif comando == "/buscar_recuerdo":\n'
+                                     '                        salida = "\\n".join(recuerdos.buscar(argumento)) or "No '
+                                     'encontré ese recuerdo."\n'
+                                     '                    else:\n'
+                                     '                        item = recuerdos.consultar(argumento)\n'
+                                     '                        if item is None:\n'
+                                     '                            salida = "No tengo ese aprendizaje guardado."\n'
+                                     '                        else:\n'
+                                     '                            salida = "Recuerdo enseñado por ti (no verificado '
+                                     'externamente): " + proteger_secretos(item["respuesta"])\n'
+                                     '                            if comando == "/historial_aprendizaje":\n'
+                                     '                                salida += "\\nVersiones anteriores: " + ("; '
+                                     '".join(proteger_secretos(h["respuesta"]) for h in item["historial"][-4:]) or '
+                                     '"ninguna")\n'
+                                     '                except (MemoriaError, OSError) as exc:\n'
+                                     '                    salida = f"No pude completar la memoria local: '
+                                     '{proteger_secretos(str(exc))}"\n'
+                                     '                self.telegram.enviar(chat_id, salida[:3500])\n'),
+                                    (1773,
+                                     1773,
+                                     '            if comando and not comando.startswith("/") and not '
+                                     'necesita_web(texto_comando):\n'
+                                     '                try:\n'
+                                     '                    item = Recuerdos(ROOT / '
+                                     '"recuerdos_luna.json").consultar(texto_comando)\n'
+                                     '                except (MemoriaError, OSError):\n'
+                                     '                    item = None\n'
+                                     '                if item is not None:\n'
+                                     '                    self.telegram.enviar(chat_id, "Recuerdo enseñado por ti (no '
+                                     'verificado externamente): " + proteger_secretos(item["respuesta"]))\n'
+                                     '                    return\n')]},
+ 'test_luna_aprendizaje_804.py': {'base': None,
+                                  'nuevo': 'import json\n'
+                                           'import tempfile\n'
+                                           'import unittest\n'
+                                           'from pathlib import Path\n'
+                                           'from unittest.mock import Mock, patch\n'
+                                           'from memoria_avanzada_luna import Recuerdos, MemoriaError\n'
+                                           'from test_telegram_luna import _aplicacion_falsa\n'
+                                           '\n'
+                                           'class AprendizajeTests(unittest.TestCase):\n'
+                                           '    def setUp(self):\n'
+                                           '        self.temporal = tempfile.TemporaryDirectory()\n'
+                                           '        self.addCleanup(self.temporal.cleanup)\n'
+                                           '        self.root = Path(self.temporal.name)\n'
+                                           '        self.ruta = self.root / "recuerdos_luna.json"\n'
+                                           '        self.m = Recuerdos(self.ruta)\n'
+                                           '\n'
+                                           '    def test_persistencia(self):\n'
+                                           '        self.assertEqual(self.m.aprender("¿Código de prueba?", "Alfa"), '
+                                           '"guardado")\n'
+                                           '        self.assertEqual(Recuerdos(self.ruta).consultar("codigo de '
+                                           'prueba")["respuesta"], "Alfa")\n'
+                                           '        self.assertIsNone(self.m.consultar("código de otro proyecto"))\n'
+                                           '\n'
+                                           '    def test_correccion_y_duplicado(self):\n'
+                                           '        self.m.aprender("Código", "Alfa")\n'
+                                           '        self.assertEqual(self.m.aprender("Código", "Alfa"), "ya existe")\n'
+                                           '        self.assertEqual(self.m.aprender("Código", "Beta"), "corregido")\n'
+                                           '        item = self.m.consultar("Código")\n'
+                                           '        self.assertEqual(item["respuesta"], "Beta")\n'
+                                           '        self.assertEqual([h["respuesta"] for h in item["historial"]], '
+                                           '["Alfa"])\n'
+                                           '\n'
+                                           '    def test_preservar_recuerdos_y_campos(self):\n'
+                                           '        '
+                                           'self.ruta.write_text(json.dumps({"version":1,"recuerdos":["Antiguo"],"extra":42}))\n'
+                                           '        self.m.aprender("Código", "Alfa")\n'
+                                           '        self.m.recordar("Nuevo")\n'
+                                           '        self.m.olvidar(2)\n'
+                                           '        self.assertEqual(self.m.listar(), ["Antiguo"])\n'
+                                           '        self.assertEqual(self.m.contar_aprendizajes(), 1)\n'
+                                           '        self.assertEqual(json.loads(self.ruta.read_text())["extra"],42)\n'
+                                           '\n'
+                                           '    def test_busqueda(self):\n'
+                                           '        self.m.recordar("Cita médica lunes")\n'
+                                           '        self.m.recordar("Cita médica martes")\n'
+                                           '        self.m.recordar("Viaje tren")\n'
+                                           '        self.m.aprender("Cita médica horario", "lunes")\n'
+                                           '        resultados = self.m.buscar("cita médica lunes")\n'
+                                           '        self.assertEqual(len(resultados), 3)\n'
+                                           '        self.assertIn("lunes", resultados[0])\n'
+                                           '        self.assertEqual(self.m.buscar("elefante"), [])\n'
+                                           '\n'
+                                           '    def test_corrupcion(self):\n'
+                                           '        self.ruta.write_text(\'{"recuerdos": [], "aprendizajes": 12}\')\n'
+                                           '        original = self.ruta.read_bytes()\n'
+                                           '        with self.assertRaises(MemoriaError):\n'
+                                           '            self.m.aprender("Código", "Alfa")\n'
+                                           '        with self.assertRaises(MemoriaError):\n'
+                                           '            self.m.recordar("Nuevo")\n'
+                                           '        self.assertEqual(original, self.ruta.read_bytes())\n'
+                                           '\n'
+                                           '    def test_secretos(self):\n'
+                                           '        with self.assertRaises(MemoriaError):\n'
+                                           '            self.m.aprender("Código", "sk-" + "x"*30)\n'
+                                           '        self.assertFalse(self.ruta.exists())\n'
+                                           '\n'
+                                           '    def test_bot_sin_motor(self):\n'
+                                           '        motor = Mock()\n'
+                                           '        app = _aplicacion_falsa(motor)\n'
+                                           '        with patch("telegram_luna.ROOT",self.root):\n'
+                                           '            for texto in ("/aprender Código de prueba => Alfa", "/aprender '
+                                           'Código de prueba => Beta",\n'
+                                           '                          "/consultar_recuerdo Código de prueba", '
+                                           '"/historial_aprendizaje Código de prueba",\n'
+                                           '                          "/buscar_recuerdo Código", "/aprendizajes", '
+                                           '"Código de prueba"):\n'
+                                           '                '
+                                           'app.manejar({"chat":{"id":1,"type":"private"},"text":texto})\n'
+                                           '        motor.responder.assert_not_called()\n'
+                                           '        mensajes = [t for _, t in app.telegram.enviados]\n'
+                                           '        self.assertIn("guardado", mensajes[0])\n'
+                                           '        self.assertIn("corregido", mensajes[1])\n'
+                                           '        self.assertIn("Beta", mensajes[2])\n'
+                                           '        self.assertIn("Alfa", mensajes[3])\n'
+                                           '        self.assertIn("Beta", mensajes[4])\n'
+                                           '        self.assertIn("1", mensajes[5])\n'
+                                           '        self.assertIn("Beta", mensajes[6])\n'
+                                           '        self.assertEqual(self.m.consultar("Código de '
+                                           'prueba")["respuesta"],"Beta")\n'
+                                           '        self.assertEqual(self.m.contar_aprendizajes(),1)\n'
+                                           '\n'
+                                           '    def test_permiso_privado(self):\n'
+                                           '        self.m.aprender("Código", "Alfa")\n'
+                                           '        self.assertEqual(self.ruta.stat().st_mode & 0o777, 0o600)\n'}}
+
+def normalizar(texto):
+    return texto.rstrip("\n")+"\n"
+
+def huella(texto):
+    return hashlib.sha256(normalizar(texto).encode()).hexdigest()
+
+def preparar(raiz):
+    nuevos = {}
+    for nombre, desc in PATCHES.items():
+        p = raiz / nombre
+        if p.is_symlink():
+            raise RuntimeError(f"No se modifica enlace: {nombre}")
+        if desc["base"] is None:
+            if p.exists():
+                raise RuntimeError(f"El archivo nuevo ya existe: {nombre}")
+            nuevos[nombre] = desc["nuevo"]
+            continue
+        if not p.is_file():
+            raise RuntimeError(f"Falta {nombre}")
+        texto = normalizar(p.read_text(encoding="utf-8"))
+        if huella(texto) != desc["base"]:
+            raise RuntimeError(f"Revisión diferente de {nombre}. No se instala; envía este mensaje.")
+        lineas = texto.splitlines(keepends=True)
+        for i,j,valor in reversed(desc["ediciones"]):
+            lineas[i:j] = valor.splitlines(keepends=True)
+        nuevo = "".join(lineas)
+        if huella(nuevo) != desc["final"]:
+            raise RuntimeError(f"Huella incorrecta en {nombre}")
+        compile(nuevo,nombre,"exec")
+        nuevos[nombre] = nuevo
+    return nuevos
+
+QA = '''
+import socket,unittest
+def sin_red(*a,**k): raise OSError("Red desactivada durante pruebas")
+socket.socket.connect=sin_red
+socket.socket.connect_ex=sin_red
+socket.create_connection=sin_red
+socket.getaddrinfo=sin_red
+r=unittest.TextTestRunner(verbosity=1).run(unittest.defaultTestLoader.discover("."))
+if r.testsRun < 213 or not r.wasSuccessful():
+    raise SystemExit(1)
+print("QA COMPLETA:",r.testsRun,"pruebas superadas")
+'''
+
+def probar(raiz,nuevos):
+    with tempfile.TemporaryDirectory(prefix="luna-qa-804-") as temporal:
+        d=Path(temporal)
+        for p in list(raiz.glob("*.py"))+list(raiz.glob("*.sh")):
+            if p.is_file() and not p.is_symlink() and not p.name.startswith("."):
+                shutil.copy2(p,d/p.name)
+        for n,s in nuevos.items():
+            (d/n).write_text(s,encoding="utf-8")
+        env={k:os.environ[k] for k in ("PATH","PREFIX","LANG","LC_ALL") if k in os.environ}
+        env.update(HOME=str(d),TMPDIR=str(d),PYTHONDONTWRITEBYTECODE="1")
+        subprocess.run([sys.executable,"-c",QA],cwd=d,env=env,check=True,timeout=240)
+        # Ensaya también el mismo verificador que usa el servicio de mantenimiento.
+        subprocess.run([sys.executable,"-c",
+            "from pathlib import Path; from automejora_luna import SistemaAutomejora; "
+            "ok,detalle=SistemaAutomejora(Path.cwd()).verificar_directorio(Path.cwd()); "
+            "print(detalle); raise SystemExit(not ok)"],cwd=d,env=env,check=True,timeout=240)
+
+def escribir_atomico(p,contenido,modo):
+    fd,tmp=tempfile.mkstemp(dir=p.parent,prefix=".luna-804-")
+    try:
+        with os.fdopen(fd,"wb") as f:
+            f.write(contenido); f.flush(); os.fsync(f.fileno())
+        os.chmod(tmp,modo)
+        os.replace(tmp,p)
+    finally:
+        if os.path.exists(tmp): os.unlink(tmp)
+
+def servicio(*args):
+    return subprocess.run(["sv",*args],capture_output=True,text=True,timeout=20,check=False)
+
+def activo(nombre):
+    r=servicio("status",nombre)
+    return r.returncode==0 and r.stdout.startswith("run:")
+
+def main():
+    verificar="--verificar" in sys.argv
+    raiz=Path.home()/"luna"
+    if verificar and len(sys.argv)>2:
+        raiz=Path(sys.argv[2]).resolve()
+    if not raiz.is_dir() or not (raiz/"telegram_luna.py").is_file():
+        raise RuntimeError("No encontré la instalación ~/luna.")
+    print("Preparando actualización de la misma Luna...",flush=True)
+    nuevos=preparar(raiz)
+    probar(raiz,nuevos)
+    if verificar:
+        print("SOLO VERIFICACIÓN: no se modificó la instalación.")
+        return
+    if not shutil.which("sv") or not activo("luna-telegram") or not activo("luna-automejora"):
+        raise RuntimeError("Los dos servicios deben estar activos antes de instalar.")
+    with open(raiz/".luna_automejora.lock","a+") as lock:
+        fin=time.monotonic()+90
+        while True:
+            try: fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB); break
+            except BlockingIOError:
+                if time.monotonic()>=fin:
+                    raise RuntimeError("Automejora ocupada; no cambié nada. Repite más tarde.")
+                time.sleep(2)
+        # Revalidar después de esperar al servicio, antes de tocar los archivos.
+        if preparar(raiz)!=nuevos:
+            raise RuntimeError("El código cambió mientras se probaba. No se instaló.")
+        backup=Path(tempfile.mkdtemp(prefix="luna-respaldo-804-",dir=Path.home()))
+        for n in nuevos:
+            p=raiz/n
+            if p.exists(): shutil.copy2(p,backup/n)
+        print("Respaldo de código:",backup,flush=True)
+        escritos=[]
+        try:
+            if servicio("down","luna-automejora").returncode:
+                raise RuntimeError("No se pudo pausar el mantenimiento.")
+            for n,s in nuevos.items():
+                p=raiz/n
+                modo=(p.stat().st_mode & 0o777) if p.exists() else 0o600
+                escribir_atomico(p,s.encode(),modo); escritos.append(n)
+            if servicio("restart","luna-telegram").returncode:
+                raise RuntimeError("El bot no se reinició.")
+            time.sleep(3)
+            if not activo("luna-telegram"):
+                raise RuntimeError("El bot no quedó activo.")
+        except Exception:
+            for n in reversed(escritos):
+                anterior=backup/n; p=raiz/n
+                if anterior.exists():
+                    escribir_atomico(p,anterior.read_bytes(),anterior.stat().st_mode & 0o777)
+                elif p.is_file():
+                    p.unlink()  # solo el archivo nuevo creado por este instalador
+            servicio("restart","luna-telegram")
+            raise
+        finally:
+            # Liberar antes de iniciar la nueva versión del mantenimiento.
+            fcntl.flock(lock,fcntl.LOCK_UN)
+            r=servicio("up","luna-automejora")
+            if r.returncode:
+                print("ATENCIÓN: no se pudo iniciar luna-automejora; ejecuta sv up luna-automejora")
+    print("LUNA 8.0.4 INSTALADA; datos y .env intactos.")
+    for nombre in ("luna-telegram","luna-automejora"):
+        print(servicio("status",nombre).stdout.strip())
+
+if __name__=="__main__":
+    try: main()
+    except Exception as e:
+        print("INSTALACIÓN NO COMPLETADA:",str(e),file=sys.stderr)
+        raise SystemExit(1)
