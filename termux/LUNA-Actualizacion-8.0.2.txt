@@ -1,0 +1,324 @@
+#!/usr/bin/env python3
+"""Actualización local de la Luna existente (8.0.2).
+No descarga código, no consulta APIs, no modifica .env ni memoria.
+Los cambios de código se validan en una copia antes de instalarlos.
+"""
+from pathlib import Path
+import difflib, fcntl, hashlib, os, shutil, subprocess, sys, tempfile, time
+
+PATCHES = {'memoria_avanzada_luna.py': {'base': 'ff4224c96585a007017d721d061d9fd96c320e27453bd7b8b2a7a01246810ef4',
+                              'final': '6404353c99069f3a1423f035213e0d7950064287ba981afbd61a25da4ac06347',
+                              'ediciones': [(212,
+                                             212,
+                                             '\n'
+                                             'class FotosPrivadas:\n'
+                                             '    """Archivo de referencias fotográficas, separado del repositorio y '
+                                             'de la IA."""\n'
+                                             '    def __init__(self, ruta: Path):\n'
+                                             '        self.ruta = ruta\n'
+                                             '\n'
+                                             '    def _archivos(self):\n'
+                                             '        if self.ruta.is_symlink():\n'
+                                             '            raise MemoriaError("La carpeta de fotos no puede ser un '
+                                             'enlace.")\n'
+                                             '        if not self.ruta.exists():\n'
+                                             '            return []\n'
+                                             '        return [p for p in self.ruta.iterdir()\n'
+                                             '                if '
+                                             're.fullmatch(r"[a-f0-9]{64}\\.(?:jpg|png|webp)",p.name)\n'
+                                             '                and p.is_file() and not p.is_symlink()]\n'
+                                             '\n'
+                                             '    def cantidad(self):\n'
+                                             '        return len(self._archivos())\n'
+                                             '\n'
+                                             '    def guardar(self, datos: bytes):\n'
+                                             '        import hashlib\n'
+                                             '        if not isinstance(datos, bytes) or not datos or '
+                                             'len(datos)>12*1024*1024:\n'
+                                             '            raise MemoriaError("Foto vacía o superior a 12 MB.")\n'
+                                             '        if datos.startswith(b"\\xff\\xd8\\xff"):\n'
+                                             '            ext="jpg"\n'
+                                             '        elif datos.startswith(b"\\x89PNG\\r\\n\\x1a\\n"):\n'
+                                             '            ext="png"\n'
+                                             '        elif len(datos)>=12 and datos[:4]==b"RIFF" and '
+                                             'datos[8:12]==b"WEBP":\n'
+                                             '            ext="webp"\n'
+                                             '        else:\n'
+                                             '            raise MemoriaError("Formato de imagen no admitido.")\n'
+                                             '        archivos=self._archivos()\n'
+                                             '        self.ruta.mkdir(mode=0o700,parents=True,exist_ok=True)\n'
+                                             '        self.ruta.chmod(0o700)\n'
+                                             '        destino=self.ruta/(hashlib.sha256(datos).hexdigest()+"."+ext)\n'
+                                             '        if destino.is_symlink():\n'
+                                             '            raise MemoriaError("Destino de imagen no seguro.")\n'
+                                             '        if destino in archivos:\n'
+                                             '            return False\n'
+                                             '        if len(archivos)>=20 or sum(p.stat().st_size for p in '
+                                             'archivos)+len(datos)>64*1024*1024:\n'
+                                             '            raise MemoriaError("Archivo de fotos lleno. No se eliminó '
+                                             'ninguna foto.")\n'
+                                             '        temporal=None\n'
+                                             '        try:\n'
+                                             '            with tempfile.NamedTemporaryFile(dir=self.ruta,delete=False) '
+                                             'as f:\n'
+                                             '                temporal=Path(f.name);os.chmod(temporal,0o600)\n'
+                                             '                f.write(datos);f.flush();os.fsync(f.fileno())\n'
+                                             '            try:\n'
+                                             '                os.link(temporal,destino)\n'
+                                             '            except FileExistsError:\n'
+                                             '                return False\n'
+                                             '            return True\n'
+                                             '        finally:\n'
+                                             '            if temporal is not None:\n'
+                                             '                temporal.unlink(missing_ok=True)\n')]},
+ 'sabiduria_luna.py': {'base': '8baf90ccec38cc406bb4cd83b13c7e80d784dd000645af7506fb0718fc89502a',
+                       'final': 'fd2b24c166b63cc8ee6d8fe7a6b5cf220c5a9715b4061d53b108dc244538c26e',
+                       'ediciones': [(12, 13, 'NUCLEO_VERSION = "8.0.2"\n'),
+                                     (31,
+                                      32,
+                                      'SYSTEM_PROMPT = """Eres Luna, IA personal de Alfons, una asistente práctica, '
+                                      'cuidadosa y honesta. No existe /ocr <ruta local>: el comando admite una imagen '
+                                      'con pie /ocr; no afirmes tener conciencia ni acceso a datos no autorizados. No '
+                                      'afirmes reconocer rostros ni tener scripts de reconocimiento; las fotos '
+                                      'guardadas son referencias independientes y no autentican personas.\n')]},
+ 'telegram_luna.py': {'base': 'bab52ffd158c31ad6a25458df3cc7e0871873f0d3a821d672eb092f5d4939183',
+                      'final': '043206d539cc756c474f9519b710f3c5602b163338d950e5604e6b52ae6e996b',
+                      'ediciones': [(54,
+                                     55,
+                                     'from memoria_avanzada_luna import Recuerdos, MemoriaError, FotosPrivadas\n'),
+                                    (60, 60, 'FOTOS_PRIVADAS = Path.home() / ".luna_fotos_privadas"\n'),
+                                    (1383,
+                                     1383,
+                                     '/guardar_foto — pie de foto para guardar una referencia privada\n'
+                                     '/mis_fotos — cantidad de fotos guardadas\n'),
+                                    (1698,
+                                     1698,
+                                     '        pie_foto = mensaje.get("caption")\n'
+                                     '        pie_foto = pie_foto.strip() if isinstance(pie_foto,str) else ""\n'
+                                     '        if comando == "/guardar_foto" or pie_foto.split(maxsplit=1)[:1] == '
+                                     '["/guardar_foto"]:\n'
+                                     '            fotos = mensaje.get("photo")\n'
+                                     '            if not isinstance(fotos,list) or not fotos:\n'
+                                     '                self.telegram.enviar(chat_id,"Envía una foto con /guardar_foto '
+                                     'como pie de foto.")\n'
+                                     '                return\n'
+                                     '            try:\n'
+                                     '                opciones = [f for f in fotos if isinstance(f,dict) and '
+                                     'f.get("file_id")]\n'
+                                     '                if not opciones:\n'
+                                     '                    raise MemoriaError("No se recibió una foto válida.")\n'
+                                     '                foto=max(opciones,key=lambda f: '
+                                     'int(f.get("width",0))*int(f.get("height",0)))\n'
+                                     '                datos=self.telegram.descargar_archivo(str(foto["file_id"]))\n'
+                                     '                archivo=FotosPrivadas(FOTOS_PRIVADAS)\n'
+                                     '                nueva=archivo.guardar(datos)\n'
+                                     '                self.telegram.enviar(chat_id,("Foto guardada localmente." if '
+                                     'nueva else "La foto ya estaba guardada.")+\n'
+                                     '                    f" Total: {archivo.cantidad()}. No se envió a un modelo ni '
+                                     'se verificó una identidad por el rostro.")\n'
+                                     '            except (MemoriaError,LunaError,OSError,ValueError) as e:\n'
+                                     '                self.telegram.enviar(chat_id,f"No se guardó la foto: '
+                                     '{type(e).__name__}.")\n'
+                                     '            return\n'
+                                     '        if comando == "/mis_fotos":\n'
+                                     '            try:\n'
+                                     '                self.telegram.enviar(chat_id,f"Fotos privadas guardadas: '
+                                     '{FotosPrivadas(FOTOS_PRIVADAS).cantidad()}. No se usa reconocimiento facial.")\n'
+                                     '            except (MemoriaError,OSError):\n'
+                                     '                self.telegram.enviar(chat_id,"No pude comprobar el archivo de '
+                                     'fotos.")\n'
+                                     '            return\n'),
+                                    (1713,
+                                     1714,
+                                     '                self.telegram.enviar(chat_id, "Funciones conectadas: /version, '
+                                     '/estado, /diagnostico, /automejora, /calcular, /tarea, /tareas, /hecho, '
+                                     '/recordar, /recuerdos, /buscar_recuerdo, /guardar_foto, /mis_fotos, /sistema, '
+                                     '/error, /buscar y OCR de imágenes con /ocr. El OCR requiere Tesseract e idiomas; '
+                                     'conversación y síntesis usan los proveedores configurados. No se afirma que '
+                                     'todas las APIs funcionen ni que haya navegador JavaScript o acciones externas '
+                                     'autónomas.")\n')]},
+ 'test_luna_fotos_802.py': {'base': None,
+                            'nuevo': 'import tempfile,unittest\n'
+                                     'from pathlib import Path\n'
+                                     'from unittest.mock import patch,Mock\n'
+                                     'from memoria_avanzada_luna import FotosPrivadas,MemoriaError\n'
+                                     'from test_telegram_luna import _aplicacion_falsa\n'
+                                     '\n'
+                                     'class Fotos802Tests(unittest.TestCase):\n'
+                                     '    def test_guardar_privado_y_no_duplicar(self):\n'
+                                     '        with tempfile.TemporaryDirectory() as d:\n'
+                                     '            ruta=Path(d)/"fotos";a=FotosPrivadas(ruta)\n'
+                                     '            self.assertTrue(a.guardar(b"\\xff\\xd8\\xffmock"))\n'
+                                     '            self.assertFalse(a.guardar(b"\\xff\\xd8\\xffmock"))\n'
+                                     '            self.assertEqual(FotosPrivadas(ruta).cantidad(),1)\n'
+                                     '            self.assertEqual(ruta.stat().st_mode&0o777,0o700)\n'
+                                     '            self.assertEqual(next(ruta.iterdir()).stat().st_mode&0o777,0o600)\n'
+                                     '    def test_formato_invalido(self):\n'
+                                     '        with tempfile.TemporaryDirectory() as d:\n'
+                                     '            a=FotosPrivadas(Path(d)/"fotos")\n'
+                                     '            with self.assertRaises(MemoriaError):a.guardar(b"texto")\n'
+                                     '            self.assertEqual(a.cantidad(),0)\n'
+                                     '    def test_bot_guarda_sin_modelo(self):\n'
+                                     '        with tempfile.TemporaryDirectory() as '
+                                     'd,patch("telegram_luna.FOTOS_PRIVADAS",Path(d)/"fotos"):\n'
+                                     '            '
+                                     'app=_aplicacion_falsa(object());app.telegram.descargar_archivo=Mock(return_value=b"\\xff\\xd8\\xffmock")\n'
+                                     '            '
+                                     'app.manejar({"chat":{"id":1,"type":"private"},"photo":[{"file_id":"foto","width":1,"height":1}],"caption":"/guardar_foto"})\n'
+                                     '            self.assertIn("Foto guardada",app.telegram.enviados[-1][1])\n'
+                                     '            app.manejar({"chat":{"id":1,"type":"private"},"text":"/mis_fotos"})\n'
+                                     '            self.assertIn("guardadas: 1",app.telegram.enviados[-1][1])\n'
+                                     '    def test_bot_no_autorizado_no_descarga(self):\n'
+                                     '        '
+                                     'app=_aplicacion_falsa(object());app.propietario=Mock();app.propietario.autorizar.return_value=(False,False);app.telegram.descargar_archivo=Mock()\n'
+                                     '        '
+                                     'app.manejar({"chat":{"id":2,"type":"private"},"photo":[{"file_id":"foto"}],"caption":"/guardar_foto"})\n'
+                                     '        app.telegram.descargar_archivo.assert_not_called()\n'}}
+
+def normalizar(texto):
+    return texto.rstrip("\n")+"\n"
+
+def huella(texto):
+    return hashlib.sha256(normalizar(texto).encode()).hexdigest()
+
+def preparar(raiz):
+    nuevos = {}
+    for nombre, desc in PATCHES.items():
+        p = raiz / nombre
+        if p.is_symlink():
+            raise RuntimeError(f"No se modifica enlace: {nombre}")
+        if desc["base"] is None:
+            if p.exists():
+                raise RuntimeError(f"El archivo nuevo ya existe: {nombre}")
+            nuevos[nombre] = desc["nuevo"]
+            continue
+        if not p.is_file():
+            raise RuntimeError(f"Falta {nombre}")
+        texto = normalizar(p.read_text(encoding="utf-8"))
+        if huella(texto) != desc["base"]:
+            raise RuntimeError(f"Revisión diferente de {nombre}. No se instala; envía este mensaje.")
+        lineas = texto.splitlines(keepends=True)
+        for i,j,valor in reversed(desc["ediciones"]):
+            lineas[i:j] = valor.splitlines(keepends=True)
+        nuevo = "".join(lineas)
+        if huella(nuevo) != desc["final"]:
+            raise RuntimeError(f"Huella incorrecta en {nombre}")
+        compile(nuevo,nombre,"exec")
+        nuevos[nombre] = nuevo
+    return nuevos
+
+QA = '''
+import socket,unittest
+def sin_red(*a,**k): raise OSError("Red desactivada durante pruebas")
+socket.socket.connect=sin_red
+socket.socket.connect_ex=sin_red
+socket.create_connection=sin_red
+socket.getaddrinfo=sin_red
+r=unittest.TextTestRunner(verbosity=1).run(unittest.defaultTestLoader.discover("."))
+if r.testsRun < 196 or not r.wasSuccessful():
+    raise SystemExit(1)
+print("QA COMPLETA:",r.testsRun,"pruebas superadas")
+'''
+
+def probar(raiz,nuevos):
+    with tempfile.TemporaryDirectory(prefix="luna-qa-802-") as temporal:
+        d=Path(temporal)
+        for p in list(raiz.glob("*.py"))+list(raiz.glob("*.sh")):
+            if p.is_file() and not p.is_symlink() and not p.name.startswith("."):
+                shutil.copy2(p,d/p.name)
+        for n,s in nuevos.items():
+            (d/n).write_text(s,encoding="utf-8")
+        env={k:os.environ[k] for k in ("PATH","PREFIX","LANG","LC_ALL") if k in os.environ}
+        env.update(HOME=str(d),TMPDIR=str(d),PYTHONDONTWRITEBYTECODE="1")
+        subprocess.run([sys.executable,"-c",QA],cwd=d,env=env,check=True,timeout=240)
+        # Ensaya también el mismo verificador que usa el servicio de mantenimiento.
+        subprocess.run([sys.executable,"-c",
+            "from pathlib import Path; from automejora_luna import SistemaAutomejora; "
+            "ok,detalle=SistemaAutomejora(Path.cwd()).verificar_directorio(Path.cwd()); "
+            "print(detalle); raise SystemExit(not ok)"],cwd=d,env=env,check=True,timeout=240)
+
+def escribir_atomico(p,contenido,modo):
+    fd,tmp=tempfile.mkstemp(dir=p.parent,prefix=".luna-802-")
+    try:
+        with os.fdopen(fd,"wb") as f:
+            f.write(contenido); f.flush(); os.fsync(f.fileno())
+        os.chmod(tmp,modo)
+        os.replace(tmp,p)
+    finally:
+        if os.path.exists(tmp): os.unlink(tmp)
+
+def servicio(*args):
+    return subprocess.run(["sv",*args],capture_output=True,text=True,timeout=20,check=False)
+
+def activo(nombre):
+    r=servicio("status",nombre)
+    return r.returncode==0 and r.stdout.startswith("run:")
+
+def main():
+    verificar="--verificar" in sys.argv
+    raiz=Path.home()/"luna"
+    if verificar and len(sys.argv)>2:
+        raiz=Path(sys.argv[2]).resolve()
+    if not raiz.is_dir() or not (raiz/"telegram_luna.py").is_file():
+        raise RuntimeError("No encontré la instalación ~/luna.")
+    print("Preparando actualización de la misma Luna...",flush=True)
+    nuevos=preparar(raiz)
+    probar(raiz,nuevos)
+    if verificar:
+        print("SOLO VERIFICACIÓN: no se modificó la instalación.")
+        return
+    if not shutil.which("sv") or not activo("luna-telegram") or not activo("luna-automejora"):
+        raise RuntimeError("Los dos servicios deben estar activos antes de instalar.")
+    with open(raiz/".luna_automejora.lock","a+") as lock:
+        fin=time.monotonic()+90
+        while True:
+            try: fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB); break
+            except BlockingIOError:
+                if time.monotonic()>=fin:
+                    raise RuntimeError("Automejora ocupada; no cambié nada. Repite más tarde.")
+                time.sleep(2)
+        # Revalidar después de esperar al servicio, antes de tocar los archivos.
+        if preparar(raiz)!=nuevos:
+            raise RuntimeError("El código cambió mientras se probaba. No se instaló.")
+        backup=Path(tempfile.mkdtemp(prefix="luna-respaldo-802-",dir=Path.home()))
+        for n in nuevos:
+            p=raiz/n
+            if p.exists(): shutil.copy2(p,backup/n)
+        print("Respaldo de código:",backup,flush=True)
+        escritos=[]
+        try:
+            if servicio("down","luna-automejora").returncode:
+                raise RuntimeError("No se pudo pausar el mantenimiento.")
+            for n,s in nuevos.items():
+                p=raiz/n
+                modo=(p.stat().st_mode & 0o777) if p.exists() else 0o600
+                escribir_atomico(p,s.encode(),modo); escritos.append(n)
+            if servicio("restart","luna-telegram").returncode:
+                raise RuntimeError("El bot no se reinició.")
+            time.sleep(3)
+            if not activo("luna-telegram"):
+                raise RuntimeError("El bot no quedó activo.")
+        except Exception:
+            for n in reversed(escritos):
+                anterior=backup/n; p=raiz/n
+                if anterior.exists():
+                    escribir_atomico(p,anterior.read_bytes(),anterior.stat().st_mode & 0o777)
+                elif p.is_file():
+                    p.unlink()  # solo el archivo nuevo creado por este instalador
+            servicio("restart","luna-telegram")
+            raise
+        finally:
+            # Liberar antes de iniciar la nueva versión del mantenimiento.
+            fcntl.flock(lock,fcntl.LOCK_UN)
+            r=servicio("up","luna-automejora")
+            if r.returncode:
+                print("ATENCIÓN: no se pudo iniciar luna-automejora; ejecuta sv up luna-automejora")
+    print("LUNA 8.0.2 INSTALADA; datos y .env intactos.")
+    for nombre in ("luna-telegram","luna-automejora"):
+        print(servicio("status",nombre).stdout.strip())
+
+if __name__=="__main__":
+    try: main()
+    except Exception as e:
+        print("INSTALACIÓN NO COMPLETADA:",str(e),file=sys.stderr)
+        raise SystemExit(1)
