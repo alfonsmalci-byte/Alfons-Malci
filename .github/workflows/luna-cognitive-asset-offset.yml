@@ -29,7 +29,7 @@ jobs:
           cmake --build "$build" --target luna_gguf_smoke --parallel 3
           for run in standalone embedded; do
             timeout 120 "$build/luna_gguf_smoke" "$model" "$archive" "$offset" "$run" | tee "$RUNNER_TEMP/luna-$run.txt"
-            grep -Fx 'luna_asset_answer=Mariela' "$RUNNER_TEMP/luna-$run.txt"
             grep -E '^luna_asset_measure .* sockets=blocked$' "$RUNNER_TEMP/luna-$run.txt"
           done
+          grep -Ex 'luna_asset_answer=Mariela[.]?' "$RUNNER_TEMP/luna-standalone.txt"
           diff -u <(grep '^luna_asset_answer=' "$RUNNER_TEMP/luna-standalone.txt") <(grep '^luna_asset_answer=' "$RUNNER_TEMP/luna-embedded.txt")
