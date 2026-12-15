@@ -612,16 +612,6 @@ public final class MainActivity extends Activity {
         showPrivateFactDialog(dialog);
     }
 
-    private static String privateJobLabel(PrivateJobBook.Field field){
-        return switch(field){
-            case DATE -> "Fecha";
-            case PRICE -> "Precio";
-            case QUANTITY -> "Cantidad";
-            case STATUS -> "Estado";
-            case NOTES -> "Notas";
-        };
-    }
-
     private void openPrivateJob(java.util.UUID id,int number){
         if(busy)return;
         runTask(()->{
@@ -634,15 +624,22 @@ public final class MainActivity extends Activity {
                     CharSequence[] values=new CharSequence[fields.length];
                     for(int i=0;i<fields.length;i++){
                         String value=job.get(fields[i]);
-                        values[i]=privateJobLabel(fields[i])+": "+(value==null?"Sin confirmar":value);
+                        values[i]=PrivateJobBook.label(fields[i])+": "+(value==null?"Sin confirmar":value);
                     }
                     var title="Encargo "+number+" · "+job.title();
                     showPrivateFactDialog(new AlertDialog.Builder(this).setTitle(title)
                         .setItems(values,(dialog,selected)->editPrivateJob(job,fields[selected],number))
+                        .setNeutralButton("Ver resumen",(dialog,v)->showPrivateJobSummary(job,number))
                         .setNegativeButton("Volver",(dialog,v)->openPrivateJobs()).create());
                 });
             }catch(Exception bad){runOnUiThread(()->privateJobError("No se pudo leer el encargo. No se modificó."));}
         });
+    }
+
+    private void showPrivateJobSummary(PrivateJobBook.Job job,int number){
+        showPrivateFactDialog(new AlertDialog.Builder(this).setTitle("Resumen del encargo "+number)
+            .setMessage(PrivateJobBook.internalSummary(job))
+            .setPositiveButton("Cerrar resumen",(d,w)->openPrivateJob(job.id(),number)).create());
     }
 
     private void editPrivateJob(PrivateJobBook.Job job,PrivateJobBook.Field field,int number){
@@ -651,7 +648,7 @@ public final class MainActivity extends Activity {
         privateFactInput(editor);
         editor.setFilters(new android.text.InputFilter[]{
             new android.text.InputFilter.LengthFilter(ConfirmedFacts.VALUE+1)});
-        var label=privateJobLabel(field);
+        var label=PrivateJobBook.label(field);
         if(field==PrivateJobBook.Field.DATE)editor.setHint("AAAA-MM-DD");
         else if(field==PrivateJobBook.Field.PRICE)editor.setHint("Importe y moneda, por ejemplo 80 EUR");
         else if(field==PrivateJobBook.Field.STATUS)editor.setHint("Pendiente, En curso o Completado");

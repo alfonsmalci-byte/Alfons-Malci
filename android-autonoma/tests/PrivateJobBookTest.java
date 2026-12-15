@@ -47,6 +47,14 @@ public final class PrivateJobBookTest {
             require(corrected.get(beta.id()).equals(beforeB)&&corrected.get(beta.id()).get(PRICE)==null,
                 "B was modified or received a price from A");
             byte[] valid=Files.readAllBytes(path);
+            String summaryA=PrivateJobBook.internalSummary(corrected.get(a.id()));
+            String summaryB=PrivateJobBook.internalSummary(corrected.get(beta.id()));
+            require(summaryA.equals("Encargo: Reparar mesa\nFecha: 2027-01-08\nPrecio: 80 EUR"+
+                "\n\nSin confirmar: Cantidad, Estado, Notas\n\nResumen privado. No se ha enviado."),
+                "A summary lost exact fields, claimed delivery or added data");
+            require(summaryB.equals("Encargo: Reparar mesa\nFecha: 2027-01-07"+
+                "\n\nSin confirmar: Precio, Cantidad, Estado, Notas\n\nResumen privado. No se ha enviado."),
+                "B summary invented data, reused A price or claimed delivery");
             String raw=new String(valid,StandardCharsets.ISO_8859_1);
             require(!raw.contains("Reparar mesa")&&!raw.contains("80 EUR")&&!raw.contains("2027-01-08"),
                 "plaintext work fields persisted");

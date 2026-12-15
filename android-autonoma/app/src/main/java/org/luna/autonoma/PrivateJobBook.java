@@ -20,6 +20,29 @@ final class PrivateJobBook {
         Job{fields=Map.copyOf(fields);}
         String get(Field field){return fields.get(field);}
     }
+    static String label(Field field){
+        return switch(field){
+            case DATE -> "Fecha";
+            case PRICE -> "Precio";
+            case QUANTITY -> "Cantidad";
+            case STATUS -> "Estado";
+            case NOTES -> "Notas";
+        };
+    }
+
+    /** Read-only internal summary of one authenticated snapshot. No inference or delivery. */
+    static String internalSummary(Job job){
+        var summary=new StringBuilder("Encargo: ").append(job.title());
+        var missing=new StringJoiner(", ");
+        for(var field:Field.values()){
+            String value=job.get(field);
+            if(value==null)missing.add(label(field));
+            else summary.append("\n").append(label(field)).append(": ").append(value);
+        }
+        if(missing.length()>0)summary.append("\n\nSin confirmar: ").append(missing);
+        return summary.append("\n\nResumen privado. No se ha enviado.").toString();
+    }
+
     interface Keys {
         SecretKey open(UUID id)throws IOException,GeneralSecurityException;
         SecretKey create(UUID id)throws IOException,GeneralSecurityException;

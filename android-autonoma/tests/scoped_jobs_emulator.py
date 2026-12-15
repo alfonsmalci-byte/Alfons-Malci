@@ -51,6 +51,16 @@ def edit(row, old, new, *, cancel=False):
     click(("Cancelar" if cancel else "Confirmar",), {APP})
 
 
+def verify_summary(expected):
+    limit = time.monotonic() + 24
+    while time.monotonic() < limit:
+        for node in snapshot():
+            if node.get("package") == APP and label(node).split() == expected.split():
+                return
+        time.sleep(0.35)
+    raise RuntimeError("Private summary did not match the confirmed fixture")
+
+
 def main():
     if (adb("shell", "getprop", "ro.kernel.qemu").strip() != "1"
             or adb("shell", "getprop", "ro.build.version.sdk").strip() != "35"):
@@ -94,10 +104,19 @@ def main():
     click((A,), {APP})
     need(("Fecha: 2027-01-08",), {APP})
     need(("Precio: 80 EUR",), {APP})
+    click(("Ver resumen",), {APP})
+    need(("Resumen del encargo 1",), {APP})
+    verify_summary("Encargo: Trabajo QA\nFecha: 2027-01-08\nPrecio: 80 EUR\n\n"
+          "Sin confirmar: Cantidad, Estado, Notas\n\nResumen privado. No se ha enviado.")
+    click(("Cerrar resumen",), {APP})
     click(("Volver",), {APP})
     click((B,), {APP})
     need(("Fecha: 2027-01-07",), {APP})
     need(("Precio: Sin confirmar",), {APP})
+    click(("Ver resumen",), {APP})
+    need(("Resumen del encargo 2",), {APP})
+    verify_summary("Encargo: Trabajo QA\nFecha: 2027-01-07\n\n"
+          "Sin confirmar: Precio, Cantidad, Estado, Notas\n\nResumen privado. No se ha enviado.")
     if read_history()!=history:
         raise RuntimeError("Saving private job fields wrote to chat")
     persisted=subprocess.run(("adb","exec-out","su","0","cat",PRIVATE+"/no_backup/luna-private-jobs.v1"),
