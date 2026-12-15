@@ -318,7 +318,7 @@ public final class MainActivity extends Activity {
 
     private static long asMiB(long bytes) { return (bytes+1048575L)/1048576L; }
     private void options() {
-        CharSequence[] actions={"Modelos", "Aplicaciones y herramientas", "Diagnóstico", "Exportar copia cifrada", "Restaurar copia cifrada", "Probar voz sin conexión", "Datos privados confirmados", "Encargos privados"};
+        CharSequence[] actions={"Modelos", "Aplicaciones y herramientas", "Diagnóstico", "Exportar copia de chats", "Restaurar copia de chats", "Probar voz sin conexión", "Datos privados confirmados", "Encargos privados"};
         new AlertDialog.Builder(this).setTitle("Luna").setItems(actions,(dlg,which)->{
             if(which==0) showModelSetup();
             if(which==1) connectionsMenu();
@@ -918,8 +918,9 @@ public final class MainActivity extends Activity {
         EditText password=new EditText(this);
         password.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
         password.setFilters(new InputFilter[]{new InputFilter.LengthFilter(256)});
-        new AlertDialog.Builder(this).setTitle(operation==BACKUP?"Cifrar copia":"Restaurar sin borrar datos")
-            .setMessage("Usa una contraseña de al menos 10 caracteres. Luna no la guardará.")
+        new AlertDialog.Builder(this).setTitle(operation==BACKUP?"Cifrar copia de chats":"Restaurar copia de chats")
+            .setMessage((operation==BACKUP?"La copia solo incluye los chats.":"Los chats se combinan sin borrar los que ya tienes.")
+                +" No incluye encargos, datos privados confirmados, claves, modelos ni ajustes. Usa una contraseña de al menos 10 caracteres. Luna no la guardará.")
             .setView(password).setNegativeButton("Cancelar",null).setPositiveButton("Continuar",(dlg,which)->{
                 if(password.length()<10){status.setText("La contraseña es demasiado corta.");return;}
                 clearPassword();
@@ -1034,7 +1035,10 @@ public final class MainActivity extends Activity {
                 } else {
                     try(InputStream in=getContentResolver().openInputStream(uri)){
                         if(in==null)throw new IOException();
-                        store.restoreEncrypted(in,password);
+                        try {store.restoreEncrypted(in,password);}
+                        catch(javax.crypto.AEADBadTagException invalid){
+                            throw new LocalProblem("Contraseña incorrecta o copia de chats dañada. No se modificó el historial.");
+                        }
                     }
                     loadHistory("Copia autenticada y combinada con el historial local");
                 }

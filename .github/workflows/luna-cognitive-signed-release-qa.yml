@@ -231,6 +231,17 @@ jobs:
             timeout 360 python3 -u android-autonoma/tests/scoped_jobs_emulator.py | tee "$RUNNER_TEMP/luna-combined-private-jobs.txt"
           grep -Fx 'luna_private_jobs_native_same_title_correction_cancelled_price_restart_private_file=PASS' "$RUNNER_TEMP/luna-combined-private-jobs.txt"
           offline_only
+      - name: Restore old encrypted chats using Android's file picker
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+          java android-cognitive-qa/ChatArchiveV1Fixture.java "$RUNNER_TEMP/Luna-chat-v1.luna"
+          adb shell mkdir -p /sdcard/Download/LunaRestoreQA
+          adb push "$RUNNER_TEMP/Luna-chat-v1.luna" /sdcard/Download/LunaRestoreQA/Luna-chat-v1.luna
+          timeout 300 python3 -u android-cognitive-qa/chat_archive_picker.py | tee "$RUNNER_TEMP/luna-chat-archive.txt"
+          grep -Fx 'luna_chat_v1_picker_wrong_password_no_write=PASS' "$RUNNER_TEMP/luna-chat-archive.txt"
+          grep -Fx 'luna_chat_v1_native_picker_merge_restart_idempotent=PASS' "$RUNNER_TEMP/luna-chat-archive.txt"
       - name: Stop isolated emulator
         if: always()
         shell: bash
