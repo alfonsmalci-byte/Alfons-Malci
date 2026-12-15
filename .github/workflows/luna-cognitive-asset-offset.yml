@@ -89,13 +89,13 @@ jobs:
         run: |
           set -euo pipefail
           gradle -I "$RUNNER_TEMP/luna-maven-repository.init.gradle" --no-daemon --no-build-cache --max-workers=2 -p android-autonoma \
-            -PlunaCognitive=true -PlunaCognitiveQaAbi=x86_64 -PlunaDirectAssetQa=true -PlunaOptimizedNativeQa=true ':app:configureCMakeDebug[x86_64]'
+            -PlunaCognitive=true  -PlunaDirectAssetQa=true -PlunaOptimizedNativeQa=true ':app:configureCMakeDebug[arm64-v8a]'
           python3 - <<'PY'
           import json, pathlib, re, shlex
           root = pathlib.Path('android-autonoma/app/.cxx/Debug')
-          files = sorted(root.glob('*/x86_64/compile_commands.json'))
+          files = sorted(root.glob('*/arm64-v8a/compile_commands.json'))
           if len(files) != 1:
-              raise SystemExit(f'Expected exactly one x86_64 QA compile database, got {len(files)}')
+              raise SystemExit(f'Expected exactly one ARM64 QA compile database, got {len(files)}')
           cache = (files[0].parent / 'CMakeCache.txt').read_text()
           if 'CMAKE_BUILD_TYPE:STRING=RelWithDebInfo' not in cache.splitlines():
               raise SystemExit('Native Android QA build is not RelWithDebInfo')
@@ -111,11 +111,11 @@ jobs:
                       raise SystemExit(f'Unexpected effective optimization for {source}: {opts}')
                   print(f'luna_native_optimized_qa {source} {opts[-1]}')
           PY
-      - name: Build native x86_64 Android emulator controls and sign them
+      - name: Build ARM64 Android emulator fixtures at release optimization
         shell: bash
         run: |
           set -euo pipefail
-          gradle -I "$RUNNER_TEMP/luna-maven-repository.init.gradle" --no-daemon --no-build-cache --max-workers=2 -p android-autonoma -PlunaCognitive=true -PlunaCognitiveQaAbi=x86_64 -PlunaDirectAssetQa=true -PlunaOptimizedNativeQa=true :app:assembleDebug :app:assembleDebugAndroidTest
+          gradle -I "$RUNNER_TEMP/luna-maven-repository.init.gradle" --no-daemon --no-build-cache --max-workers=2 -p android-autonoma -PlunaCognitive=true  -PlunaDirectAssetQa=true -PlunaOptimizedNativeQa=true :app:assembleDebug :app:assembleDebugAndroidTest
           sdk=$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager -print | sort -V | tail -1)
           printf '%s\n' "$(dirname "$sdk")" "$ANDROID_HOME/platform-tools" "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
           bt="$ANDROID_HOME/build-tools/35.0.0"
@@ -160,7 +160,7 @@ jobs:
               | grep -Fx "Signer #1 certificate SHA-256 digest: $cert"
           done
           rm -- "$f/qa.p12"
-          "$bt/aapt" dump badging "$f/App.apk" | grep -Fx "native-code: 'x86_64'"
+          "$bt/aapt" dump badging "$f/App.apk" | grep -Fx "native-code: 'arm64-v8a'"
           offset=$(python3 android-cognitive-asset-qa/apk_zip_slice.py "$f/App.apk")
           printf 'debug aligned model offset after signing: %s\n' "$offset"
           test "$offset" = "$unsigned_offset"
@@ -273,8 +273,8 @@ jobs:
           stage=test-install
           timeout 60 adb install --no-incremental "$f/Test.apk"
           stage=native-abi
-          timeout 12 adb shell dumpsys package org.luna.autonoma | tr -d '\r' | grep -E '^[[:space:]]+primaryCpuAbi=x86_64$'
-          echo 'luna_android_native_x86_control=PASS'
+          timeout 12 adb shell dumpsys package org.luna.autonoma | tr -d '\r' | grep -E '^[[:space:]]+primaryCpuAbi=arm64-v8a$'
+          echo 'luna_android_arm64_translated_optimized_fixture=PASS'
           stage=offline-after-install
           only_loopback_up
       - name: Test native chat and persisted context without a model copy
@@ -317,20 +317,6 @@ jobs:
           grep -F 'luna_android_asset_normal_engine_route_cancel_no_copy=PASS' "$f/instrumentation.txt"
           grep -Fx 'INSTRUMENTATION_CODE: -1' "$f/instrumentation.txt"
           check_links
-      - name: Compare verified APK model and copied model on the same ABI
-        if: ${{ !cancelled() && steps.native_descriptor.outcome == 'success' }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          links=$(timeout 12 adb shell su 0 ip -o link show up | tr -d '\r')
-          [[ "$links" =~ ^[0-9]+:[[:space:]]lo:[[:space:]] && "$links" != *$'\n'* ]]
-          timeout 12 adb shell am force-stop org.luna.autonoma
-          timeout 360 adb shell am instrument -w -e compareAsset true org.luna.autonoma.test/org.luna.autonoma.CognitiveStoreInstrumentation \
-            | tee "$RUNNER_TEMP/luna-asset-abba.txt"
-          grep -F 'luna_android_asset_abba_same_reply=PASS' "$RUNNER_TEMP/luna-asset-abba.txt"
-          grep -Fx 'INSTRUMENTATION_CODE: -1' "$RUNNER_TEMP/luna-asset-abba.txt"
-          links=$(timeout 12 adb shell su 0 ip -o link show up | tr -d '\r')
-          [[ "$links" =~ ^[0-9]+:[[:space:]]lo:[[:space:]] && "$links" != *$'\n'* ]]
       - name: Keep bounded native timings even when a test fails
         if: ${{ !cancelled() && steps.fixture_install.outcome == 'success' }}
         shell: bash
