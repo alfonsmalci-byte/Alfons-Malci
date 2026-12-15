@@ -125,7 +125,6 @@ def main():
     need(("Ficha guardada",), {APP})
     names=qa_root("ls -1 /sdcard/Download/Luna").splitlines()
     new=[name for name in names if name not in before.splitlines()]
-    import re
     if len(new)!=1 or not re.fullmatch(r"Luna-Encargo-[0-9a-f-]{36}[.]txt",new[0]):
         raise RuntimeError("Expected one new non-personal filename")
     raw=subprocess.run(("adb","exec-out","su","0","cat","/sdcard/Download/Luna/"+new[0]),
