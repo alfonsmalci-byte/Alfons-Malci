@@ -1,0 +1,443 @@
+#!/usr/bin/env python3
+"""Android-15 UI rehearsal of an APK-bundled GGUF. Only synthetic CI emulator data."""
+import argparse
+import hashlib
+import pathlib
+import re
+import shlex
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+import unicodedata
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "android-installer-qa"))
+from ui_rehearsal import adb, click, label, launch, need, snapshot, tap
+
+APP = "org.luna.autonoma"
+PRIVATE = "/data/user/0/" + APP
+CACHE = PRIVATE + "/files/luna-gguf"
+FILLER = "/data/local/tmp/luna-cog-qa-only-space"
+MODEL = "Modelo en este móvil · guardado en este móvil"
+FIRST = "Escribe una frase corta donde una linterna azul ayude a una nina llamada Elira. No expliques nada mas."
+SECOND = "Continua esa historia con una frase nueva. Conserva el nombre y el color y pon la escena junto al rio."
+NEGATIVE = "Inventa una frase breve sobre una mochila naranja que flota por el campo."
+MIB = 1024 * 1024
+
+
+def qa_root(script):
+    return adb("shell", "su 0 sh -c " + shlex.quote(script))
+
+
+def offline(settle_seconds=0):
+    # Radio shutdown is asynchronous just after emulator boot. Never run inference
+    # until the guest actually loses its default network; host egress remains isolated.
+    deadline = time.monotonic() + settle_seconds
+    observed = None
+    while True:
+        conn = adb("shell", "dumpsys", "connectivity")
+        observed = re.search(r"^\s*Active default network:[ \t]*([^\r\n]+)", conn, re.I | re.M)
+        # Netd can retain a cached default network ID. Check the kernel carrier
+        # independently; no non-loopback interface may have the administrative UP flag.
+        link_state = qa_root("ip -o link show")
+        links = re.findall(r"^\d+:\s+([^@:\s]+)(?:@[^:\s]+)?:\s*<([^>]+)>", link_state, re.M)
+        if links and any(name == "lo" for name, _ in links) and all(
+                name == "lo" or "UP" not in flags.split(",") for name, flags in links):
+            selected = observed and observed[1].strip().lower() not in ("none", "null")
+            print(f"luna_cognitive_guest_nonloopback_down=PASS framework_cached_default={bool(selected)}", flush=True)
+            return
+        if observed and observed[1].strip().lower() in ("none", "null"):
+            print("luna_cognitive_guest_no_default_network=PASS", flush=True)
+            return
+        if time.monotonic() >= deadline:
+            value = "absent" if observed is None else (
+                "selected" if observed[1].strip().isdigit() else "unrecognized")
+            live = [name for name, flags in links if name != "lo" and "UP" in flags.split(",")]
+            defaults = []
+            for family in ("-4", "-6"):
+                routes = qa_root("ip " + family + " route show table all")
+                defaults.append(sum(line.startswith("default ") for line in routes.splitlines()))
+            print(f"luna_guest_isolation_diagnostic active_links={live!r} default_route_counts={defaults!r}",
+                  flush=True)
+            raise RuntimeError(f"Android guest did not reach no-default-network (field={value})")
+        time.sleep(2)
+
+
+def installed_activity():
+    raw = adb("shell", "cmd", "package", "resolve-activity", "--brief", "-a",
+              "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER", "-p", APP)
+    component = next((s for s in raw.splitlines() if s.startswith(APP + "/")), "")
+    if not component:
+        raise RuntimeError("APK has no genuine Android launcher")
+    return component
+
+
+def restart(activity):
+    adb("shell", "am", "force-stop", APP)
+    launch(activity)
+    need(("Enviar",), {APP}, timeout=30)
+
+
+def nodes():
+    return [n for n in snapshot() if n.get("package") == APP]
+
+
+def edit():
+    boxes = [n for n in nodes() if n.get("class") == "android.widget.EditText"]
+    if len(boxes) != 1:
+        raise RuntimeError("Expected one native compose box")
+    return boxes[0]
+
+
+def send(prompt):
+    field = edit()
+    if label(field).strip() not in ("", "Escribe a Luna"):
+        raise RuntimeError("Previous draft unexpectedly nonempty before a fixture")
+    tap(field)
+    adb("shell", "input text " + shlex.quote(prompt.replace(" ", "%s")))
+    if unicodedata.normalize("NFC", label(edit()).strip()) != prompt:
+        raise RuntimeError("Android did not type the exact synthetic prompt")
+    started = time.monotonic()
+    click(("Enviar",), {APP})
+    return started
+
+
+def read_history():
+    # Process-stable SQLite page + WAL, using su only on the confirmed throwaway emulator.
+    with tempfile.TemporaryDirectory(prefix="luna-cog-synthetic-") as work:
+        path = pathlib.Path(work) / "luna-local.db"
+        for suffix in ("", "-wal"):
+            p = subprocess.run(("adb", "exec-out", "su", "0", "cat",
+                                PRIVATE + "/databases/luna-local.db" + suffix),
+                               capture_output=True, timeout=15)
+            if p.returncode == 0 and p.stdout and (suffix or p.stdout.startswith(b"SQLite format 3\0")):
+                pathlib.Path(str(path) + suffix).write_bytes(p.stdout)
+        if not path.exists():
+            return []
+        with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True) as db:
+            return db.execute("SELECT id,uid,prompt,reply FROM turns ORDER BY id").fetchall()
+
+
+def normalized(s):
+    return "".join(c for c in unicodedata.normalize("NFD", s.lower())
+                   if unicodedata.category(c) != "Mn")
+
+
+def words(s):
+    return set(re.findall(r"[a-z]+", normalized(s)))
+
+
+def semantic(rows):
+    a, b = rows
+    a_tokens, b_tokens = words(a[3]), words(b[3])
+    return {"first_kept_name_color": {"elira", "azul", "linterna"} <= a_tokens,
+            "second_kept_context_not_present_in_prompt": {"elira", "azul", "rio"} <= b_tokens,
+            "not_a_repeat": normalized(a[3]).strip() != normalized(b[3]).strip(),
+            "answer_not_a_prompt_echo": a[3] != FIRST and b[3] != SECOND
+                and "no expliques nada" not in normalized(a[3]) and "conserva el nombre" not in normalized(b[3])}
+
+
+def pss_kib():
+    data = adb("shell", "dumpsys", "meminfo", APP, timeout=15)
+    vals = [int(x) for x in re.findall(r"TOTAL PSS:\s*([0-9]+)", data)]
+    if not vals:
+        vals = [int(x) for x in re.findall(r"^\s*TOTAL\s+([0-9]+)", data, re.M)]
+    return sum(vals)
+
+
+def private_kib():
+    result = qa_root("du -sk " + PRIVATE).split()
+    if not result or not re.fullmatch(r"\d+", result[0]):
+        raise RuntimeError("Cannot measure private app space in disposable emulator")
+    return int(result[0])
+
+
+def expected_model_file():
+    raw = qa_root("find " + CACHE + " -maxdepth 1 -type f -name '*.gguf' -print")
+    files = [s for s in raw.splitlines() if re.fullmatch(re.escape(CACHE)+r"/[A-Za-z0-9._-]+\.gguf", s)]
+    if len(files) != 1:
+        raise RuntimeError("Expected exactly one verified extracted GGUF matching the bundled asset")
+    return files[0]
+
+
+def require_no_model_copy():
+    if qa_root(f"if test -e {shlex.quote(CACHE)}; then echo present; else echo absent; fi").strip() != "absent":
+        raise RuntimeError("Direct APK inference created a private GGUF cache")
+
+
+def infer(prompt, timeout):
+    started = send(prompt)
+    measured = []
+    end = started + timeout
+    while time.monotonic() < end:
+        measured.append(pss_kib())
+        visible = {label(n).strip() for n in nodes()}
+        if MODEL in visible and label(edit()).strip() in ("", "Escribe a Luna"):
+            rows = read_history()
+            if rows and rows[-1][2] == prompt and rows[-1][3].strip():
+                elapsed = round(time.monotonic() - started, 2)
+                if not max(measured):
+                    raise RuntimeError("Inference returned but no process PSS observed")
+                print(f"luna_cognitive_neural_saved=true elapsed_observed_s={elapsed} peak_sampled_pss_kib={max(measured)} samples={len(measured)}", flush=True)
+                return rows
+        time.sleep(0.35)
+    raise RuntimeError("Timed out before both the actual local model route and synthetic saved reply")
+
+
+def sha_and_size(path):
+    out = qa_root("sha256sum " + shlex.quote(path) + " && stat -c %s " + shlex.quote(path)).splitlines()
+    return out[0].split()[0], int(out[-1])
+
+
+def free_data_kib():
+    out = adb("shell", "df -k /data").strip().splitlines()[-1].split()
+    if len(out) < 6 or not out[-3].isdigit():
+        raise RuntimeError("Could not measure validated private /data capacity")
+    return int(out[-3])
+
+
+def check_low_space(activity, model, prior, expected_digest):
+    hidden = model + ".qa-held"
+    adb("shell", "am", "force-stop", APP)
+    freeze = free_data_kib()
+    reserved = 300 * 1024
+    if freeze <= reserved + 4*1024:
+        raise RuntimeError("Synthetic emulator lacks initial headroom for controlled low-space case")
+    try:
+        # Keep the byte-exact existing private cache intact in a same-filesystem QA-only sibling.
+        qa_root(f"set -e; test ! -e {shlex.quote(hidden)}; test ! -e {FILLER}; "
+                f"mv {shlex.quote(model)} {shlex.quote(hidden)}; "
+                f"if command -v fallocate >/dev/null; then fallocate -l {(freeze - reserved)*1024} {FILLER}; "
+                f"else dd if=/dev/zero of={FILLER} bs=1M count={(freeze - reserved)//1024}; fi")
+        if not 96*1024 < free_data_kib() < 375*1024:
+            raise RuntimeError("Unsafe or ineffective synthetic disk-fill bound")
+        restart(activity)
+        sent = time.monotonic()
+        # Some builds may fail on eager model check; valid user proof requires native draft + Send.
+        send(NEGATIVE)
+        deadline = sent + 50
+        observed = ""
+        while time.monotonic() < deadline:
+            labels = [label(n).strip() for n in nodes()]
+            observed = next((t for t in labels if ("espacio" in normalized(t)
+                                                   and t not in (FIRST, SECOND, NEGATIVE))), "")
+            if observed and label(edit()).strip() == NEGATIVE:
+                break
+            time.sleep(0.35)
+        if not observed:
+            raise RuntimeError("No visible no-space failure; cannot claim safe protected handling")
+        if label(edit()).strip() != NEGATIVE or read_history() != prior:
+            raise RuntimeError("Low-space failure modified draft or persisted history")
+        exists = qa_root(f"if test -f {shlex.quote(model)}; then echo installed; else echo absent; fi").strip()
+        if exists != "absent":
+            raise RuntimeError("Failed model publication exposed a partial final GGUF")
+        if sha_and_size(hidden) != expected_digest:
+            raise RuntimeError("Previously verified cache was mutated during failure")
+        print("luna_cognitive_insufficient_space_closed_draft_and_history_preserved=PASS", flush=True)
+    finally:
+        adb("shell", "am", "force-stop", APP)
+        qa_root(f"rm -f {FILLER}; if test -f {shlex.quote(hidden)}; then "
+                f"mv -f {shlex.quote(hidden)} {shlex.quote(model)}; fi")
+    if sha_and_size(model) != expected_digest or read_history() != prior:
+        raise RuntimeError("Synthetic QA recovery did not restore original cache/history")
+    print("luna_cognitive_disk_failure_cleanup_and_original_cache_exact=PASS", flush=True)
+
+
+def check_native_tool_routes(activity, prior):
+    # Exercise exact decimal arithmetic and the restored 1.2.2 capability report via Send.
+    # Run after the generative checks so these fixtures cannot prime the model.
+    restart(activity)
+    fixtures = [
+        ("/calcular (53+12)*3/4", lambda r: r.strip() == "= 48,75", "calculator_decimal"),
+        ("Que puedes hacer sin Internet",
+         lambda r: all(s in normalized(r) for s in (
+             "todavia no he probado", "respaldo externo no esta habilitado",
+             "no hago busquedas automaticas")),
+         "capabilities_local_only"),
+    ]
+    baseline = prior
+    for prompt, answer_ok, marker in fixtures:
+        send(prompt)
+        need(("Herramienta local · guardado en este móvil",), {APP}, timeout=30)
+        saved = read_history()
+        if (len(saved) != len(baseline) + 1 or saved[:-1] != baseline
+                or saved[-1][2] != prompt or not answer_ok(saved[-1][3])):
+            raise RuntimeError(f"Native tool failed exact output or modified prior turns: {marker}")
+        restart(activity)
+        if read_history() != saved:
+            raise RuntimeError(f"Native tool result was lost after restart: {marker}")
+        print(f"luna_cognitive_native_{marker}_exact_persisted=PASS", flush=True)
+        baseline = saved
+
+
+def check_private_facts(activity):
+    # Synthetic local record only, no interaction with the model.
+    baseline = read_history()
+    file = PRIVATE + "/no_backup/luna-confirmed-facts.v1"
+    name, old, updated = "CasoQA67", "ClaveFicticia793", "Correccion842"
+    def open_form():
+        click(("Opciones",), {APP})
+        click(("Datos privados confirmados",), {APP})
+    def fill(hint, value):
+        control = need((hint,), {APP})
+        tap(control)
+        adb("shell", "input text " + shlex.quote(value))
+        need((value,), {APP})
+        ime = adb("shell", "dumpsys", "input_method")
+        if "mInputShown=true" in ime or "mIsInputViewShown=true" in ime:
+            adb("shell", "input", "keyevent", "4")
+        # Wait for the keyboard to settle, then assert exact field and use fresh button bounds.
+        time.sleep(0.7)
+        field = need((value,), {APP})
+        if field.get("class") != "android.widget.EditText":
+            raise RuntimeError("The exact fixture did not remain in the private editor")
+    def save(value, title):
+        fill("Etiqueta del dato", name)
+        fill("Dato que quieres guardar", value)
+        click(("Guardar",), {APP})
+        need((title,), {APP})
+        click(("Confirmar",), {APP})
+        need(("Dato cifrado guardado en este móvil.",), {APP})
+    restart(activity)
+    open_form()
+    save(old, "Guardar dato nuevo")
+    restart(activity)
+    open_form()
+    fill("Etiqueta del dato", name)
+    click(("Consultar",), {APP})
+    need((name + ": " + old,), {APP})
+    click(("Cerrar",), {APP})
+    open_form()
+    save(updated, "Corregir dato guardado")
+    old_snapshot = subprocess.run(("adb", "exec-out", "su", "0", "cat", file),
+                                  capture_output=True, timeout=15, check=True).stdout
+    if len(old_snapshot) < 46 or any(s.encode() in old_snapshot for s in (name, old, updated)):
+        raise RuntimeError("The synthetic local fact was not present as encrypted bytes")
+    restart(activity)
+    open_form()
+    fill("Etiqueta del dato", name)
+    click(("Consultar",), {APP})
+    need((name + ": " + updated,), {APP})
+    if read_history() != baseline:
+        raise RuntimeError("Private fact commands changed existing chat history")
+    print("luna_cognitive_confirmed_facts_keystore_correction_and_restart=PASS", flush=True)
+    # Flip an authentication-tag byte in the disposable fixture, not user data.
+    # Preserve the exact encrypted original and restore it even if the UI check fails.
+    altered = old_snapshot[:-1] + bytes([old_snapshot[-1] ^ 1])
+    staged = "/data/local/tmp/luna-qa-private-fact-fixture"
+    def replace_fixture(payload):
+        with tempfile.TemporaryDirectory(prefix="luna-fact-fixture-") as work:
+            local = pathlib.Path(work) / "fixture.bin"
+            local.write_bytes(payload)
+            adb("push", str(local), staged)
+        try:
+            qa_root("cat " + shlex.quote(staged) + " > " + shlex.quote(file))
+        finally:
+            adb("shell", "rm", "-f", staged)
+    def fact_bytes():
+        return subprocess.run(("adb", "exec-out", "su", "0", "cat", file),
+                              capture_output=True, timeout=15, check=True).stdout
+    adb("shell", "am", "force-stop", APP)
+    try:
+        replace_fixture(altered)
+        restart(activity)
+        open_form()
+        fill("Etiqueta del dato", name)
+        click(("Consultar",), {APP})
+        need(("No se pudo leer el registro privado. No se modificó.",), {APP})
+        if fact_bytes() != altered or read_history() != baseline:
+            raise RuntimeError("Tampered local facts or existing chat were changed during rejection")
+    finally:
+        adb("shell", "am", "force-stop", APP)
+        replace_fixture(old_snapshot)
+    restart(activity)
+    open_form()
+    fill("Etiqueta del dato", name)
+    click(("Consultar",), {APP})
+    need((name + ": " + updated,), {APP})
+    if fact_bytes() != old_snapshot or read_history() != baseline:
+        raise RuntimeError("Restored synthetic private bytes or history did not match exactly")
+    print("luna_cognitive_fact_tamper_rejected_fixture_restored=PASS", flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--model-sha", required=True)
+    parser.add_argument("--model-size", required=True, type=int)
+    parser.add_argument("--turn-timeout", type=int, default=190)
+    parser.add_argument("--facts-only", action="store_true")
+    parser.add_argument("--direct-asset", action="store_true")
+    a = parser.parse_args()
+    if a.direct_asset and a.facts_only:
+        parser.error("--direct-asset and --facts-only are mutually exclusive")
+    if (adb("shell", "getprop", "ro.kernel.qemu").strip() != "1"
+            or adb("shell", "getprop", "ro.build.version.sdk").strip() != "35"):
+        raise RuntimeError("Refusing to run fixture-only app-private checks outside Android 15 emulator")
+    guest_mem = int(re.search(r"^MemTotal:\s+([0-9]+)", adb("shell", "cat", "/proc/meminfo"), re.M)[1])
+    if not 3*1024*1024 <= guest_mem <= 4400*1024:
+        raise RuntimeError(f"Incorrect RAM profile for nominal 4 GiB Android guest: {guest_mem}")
+    print(f"luna_cognitive_guest_mem_kib={guest_mem}", flush=True)
+    offline(settle_seconds=60)
+    activity = installed_activity()
+    if a.facts_only:
+        check_private_facts(activity)
+        offline()
+        return
+    before = private_kib()
+    free_before = free_data_kib()
+    restart(activity)
+    need(("Modelo incluido · sin Internet",), {APP}, prefix=True, timeout=45)
+    if read_history():
+        raise RuntimeError("Not a clean synthetic sandbox")
+    if a.direct_asset:
+        require_no_model_copy()
+    first = infer(FIRST, a.turn_timeout)
+    if len(first) != 1:
+        raise RuntimeError("Expected exactly one persisted model turn")
+    if a.direct_asset:
+        require_no_model_copy()
+        print(f"luna_chat_direct_asset_private_before_kib={before} private_after_first_kib={private_kib()}", flush=True)
+    else:
+        cache = expected_model_file()
+        expected = (a.model_sha, a.model_size)
+        if sha_and_size(cache) != expected:
+            raise RuntimeError("Installed model was not byte-identical to the embedded GGUF")
+        print(f"luna_cognitive_embedded_model_extraction_bytes={a.model_size} app_private_before_kib={before} "
+              f"app_private_after_first_kib={private_kib()} data_free_before_kib={free_before} "
+              f"data_free_after_first_kib={free_data_kib()}", flush=True)
+    restart(activity)
+    if read_history() != first:
+        raise RuntimeError("First model turn lost after real force-stop/relaunch")
+    need((FIRST,), {APP}, timeout=20)
+    need((first[0][3],), {APP}, timeout=20)
+    rows = infer(SECOND, a.turn_timeout)
+    if len(rows) != 2 or rows[:1] != first:
+        raise RuntimeError("Second model reply replaced first recorded turn")
+    verdict = semantic(rows)
+    print(f"luna_cognitive_semantic_assertions={verdict!r}", flush=True)
+    if not all(verdict.values()):
+        print(f"luna_cognitive_failed_synthetic_answers={[r[3] for r in rows]!r}", flush=True)
+    restart(activity)
+    if read_history() != rows:
+        raise RuntimeError("SQLite history changed after second force-stop")
+    need((SECOND,), {APP}, timeout=20)
+    need((rows[-1][3],), {APP}, timeout=20)
+    print("luna_cognitive_model_turns_persist_after_restart=PASS", flush=True)
+    if a.direct_asset:
+        if not all(verdict.values()):
+            raise RuntimeError("Direct APK inference did not preserve the synthetic context")
+        require_no_model_copy()
+        offline()
+        print("luna_android_asset_chat_two_turns_restarted_no_copy=PASS", flush=True)
+        return
+    check_low_space(activity, cache, rows, expected)
+    check_native_tool_routes(activity, rows)
+    check_private_facts(activity)
+    offline()
+    if not all(verdict.values()):
+        raise RuntimeError("Neural inference verified but Spanish continuity acceptance failed")
+
+
+if __name__ == "__main__":
+    main()

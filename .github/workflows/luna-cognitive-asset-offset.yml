@@ -13,6 +13,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - run: python3 -m py_compile android-cognitive-qa/core_rehearsal.py android-installer-qa/ui_rehearsal.py
       - run: bash android-autonoma/release/prepare-cognitive-engine.sh
       - name: Compare standalone and aligned embedded GGUF with sockets blocked
         shell: bash
@@ -247,6 +248,31 @@ jobs:
           grep -Fx 'INSTRUMENTATION_CODE: -1' "$f/instrumentation.txt"
           stage=offline-after-instrumentation
           only_loopback_up
+      - name: Test native chat and persisted context without a model copy
+        shell: bash
+        run: |
+          set -euo pipefail
+          check_links() {
+            local links
+            links=$(timeout 12 adb shell su 0 ip -o link show up | tr -d '\r')
+            printf 'Up guest interfaces:\n%s\n' "$links"
+            [[ "$links" =~ ^[0-9]+:[[:space:]]lo:[[:space:]] && "$links" != *
+        if: always()
+        shell: bash
+        run: |
+          if sudo ip netns list | grep -q '^luna-qa\b'; then
+            "$RUNNER_TEMP/luna-netns-bin/adb" emu kill || true
+            "$RUNNER_TEMP/luna-netns-bin/adb" kill-server || true
+            sudo ip netns delete luna-qa
+          fi
+\n'* ]]
+          }
+          check_links
+          timeout 510 python3 -u android-cognitive-qa/core_rehearsal.py --direct-asset \
+            --model-sha 74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db \
+            --model-size 491400032 | tee "$RUNNER_TEMP/luna-descriptor-chat.txt"
+          grep -Fx 'luna_android_asset_chat_two_turns_restarted_no_copy=PASS' "$RUNNER_TEMP/luna-descriptor-chat.txt"
+          check_links
       - name: Stop isolated emulator
         if: always()
         shell: bash
