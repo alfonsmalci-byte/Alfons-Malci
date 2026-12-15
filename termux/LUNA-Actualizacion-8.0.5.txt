@@ -1,0 +1,400 @@
+#!/usr/bin/env python3
+"""Actualización local de la Luna existente (8.0.5).
+No descarga código, no consulta APIs, no modifica .env ni memoria.
+Los cambios de código se validan en una copia antes de instalarlos.
+"""
+from pathlib import Path
+import difflib, fcntl, hashlib, os, shutil, subprocess, sys, tempfile, time
+
+PATCHES = {'luna_agente.py': {'base': '4cec4d05cad0b9ab9184d634ab35555b1ab639cfb13b21969e3471fb7773be6d',
+                    'final': '883d8dea798da28d35be59c6bd361be0bda38fc5f43c1a617cbe6ecf1899bc4a',
+                    'ediciones': [(7, 7, 'from luna_verificador import revisar_evidencia, accion_no_registrada\n'),
+                                  (40,
+                                   40,
+                                   '        if revisar_evidencia(texto,resultados) or '
+                                   "accion_no_registrada(texto):raise ValueError('Síntesis no respaldada')\n")]},
+ 'luna_verificador.py': {'base': None,
+                         'nuevo': '"""Verificación local acotada: coherencia numérica y procedencia, no verdad '
+                                  'universal."""\n'
+                                  'import ast\n'
+                                  'import re\n'
+                                  'from fractions import Fraction\n'
+                                  '\n'
+                                  "_URL = re.compile(r'https?://[^\\s<>\\]\\)]+', re.I)\n"
+                                  "_NUM = re.compile(r'(?<!\\w)\\d+(?:[.,]\\d+)?(?!\\w)')\n"
+                                  '_PRECIO = '
+                                  "re.compile(r'(?<!\\w)(?:(€|\\$|EUR|USD)\\s*(\\d+(?:[.,]\\d+)?)|(\\d+(?:[.,]\\d+)?)\\s*(euros?|EUR|€|USD|d[oó]lares?|\\$))(?!\\w)', "
+                                  're.I)\n'
+                                  "_HORA = re.compile(r'(?<!\\d)([01]?\\d|2[0-3]):([0-5]\\d)(?!\\d)')\n"
+                                  "_ACCION = re.compile(r'\\b(?:he|hemos|ya he|acabo "
+                                  "de)\\s+(?:instalad[oa]|publicad[oa]|enviad[oa]|reservad[oa]|comprad[oa]|pagad[oa]|eliminad[oa]|ejecutad[oa]|modificad[oa]|subid[oa]|descargad[oa]|verificad[oa]|comprobad[oa])\\b', "
+                                  're.I)\n'
+                                  '\n'
+                                  'def _sin_links(texto):\n'
+                                  "    return re.sub(r'\\[\\d+\\]', '', _URL.sub('', texto))\n"
+                                  '\n'
+                                  'def _numero(valor):\n'
+                                  "    return valor.replace(',', '.').lstrip('0') or '0'\n"
+                                  '\n'
+                                  'def _precios(texto):\n'
+                                  '    valores=set()\n'
+                                  '    for pref, n1, n2, suf in _PRECIO.findall(texto):\n'
+                                  '        moneda=(pref or suf).lower()\n'
+                                  "        tipo='EUR' if moneda in ('€','eur','euro','euros') else 'USD'\n"
+                                  '        valores.add((_numero(n1 or n2),tipo))\n'
+                                  '    return valores\n'
+                                  '\n'
+                                  'def _horas(texto):\n'
+                                  '    return {(int(h),int(m)) for h,m in _HORA.findall(texto)}\n'
+                                  '\n'
+                                  'def revisar_evidencia(respuesta, resultados):\n'
+                                  '    """Solo comprueba datos literales; una coincidencia no demuestra una '
+                                  'afirmación."""\n'
+                                  '    if not isinstance(respuesta,str) or not respuesta.strip():\n'
+                                  '        return ["Respuesta vacía"]\n'
+                                  "    urls={str(r.get('url','')).rstrip('.,;') for r in resultados}\n"
+                                  '    evidencia="\\n".join(str(r.get(\'title\',\'\'))+\' '
+                                  "'+str(r.get('snippet',''))+' '+str((r.get('pagina') or {}).get('texto','')) for r "
+                                  'in resultados)\n'
+                                  '    texto=_sin_links(respuesta)\n'
+                                  '    base=_sin_links(evidencia)\n'
+                                  '    hallazgos=[]\n'
+                                  "    if any(u.rstrip('.,;') not in urls for u in _URL.findall(respuesta)):\n"
+                                  '        hallazgos.append("Enlace no recuperado")\n'
+                                  '    if _precios(texto)-_precios(base):\n'
+                                  '        hallazgos.append("Precio o moneda sin respaldo literal")\n'
+                                  '    if _horas(texto)-_horas(base):\n'
+                                  '        hallazgos.append("Hora sin respaldo literal")\n'
+                                  '    if {_numero(n) for n in _NUM.findall(texto)}-{_numero(n) for n in '
+                                  '_NUM.findall(base)}:\n'
+                                  '        hallazgos.append("Número no encontrado en la evidencia")\n'
+                                  '    return hallazgos\n'
+                                  '\n'
+                                  'def accion_no_registrada(texto):\n'
+                                  '    if not isinstance(texto,str):\n'
+                                  '        return False\n'
+                                  '    return any(not re.search(r"\\b(?:no|nunca|jamas|jamás)\\s+$", '
+                                  'texto[max(0,m.start()-20):m.start()],re.I)\n'
+                                  '               for m in _ACCION.finditer(texto))\n'
+                                  '\n'
+                                  'def verificar_calculo(entrada):\n'
+                                  '    """Igualdad racional exacta, sin eval ni acceso externo."""\n'
+                                  '    try:\n'
+                                  '        izq, sep, der=entrada.partition("=")\n'
+                                  '        if not sep or "=" in der or len(entrada)>160:\n'
+                                  '            raise ValueError()\n'
+                                  '        def valor(expresion):\n'
+                                  '            expresion=expresion.strip().replace(",",".")\n'
+                                  '            if not re.fullmatch(r"[0-9.()+*/\\s-]+",expresion):\n'
+                                  '                raise ValueError()\n'
+                                  '            arbol=ast.parse(expresion,mode="eval")\n'
+                                  '            if len(list(ast.walk(arbol)))>70:\n'
+                                  '                raise ValueError()\n'
+                                  '            def evaluar(n):\n'
+                                  '                if isinstance(n,ast.Constant) and type(n.value) in (int,float):\n'
+                                  '                    literal=ast.get_source_segment(expresion,n)\n'
+                                  '                    if len(literal)>24:\n'
+                                  '                        raise ValueError()\n'
+                                  '                    return Fraction(literal)\n'
+                                  '                if isinstance(n,ast.UnaryOp) and '
+                                  'isinstance(n.op,(ast.UAdd,ast.USub)):\n'
+                                  '                    v=evaluar(n.operand)\n'
+                                  '                    return -v if isinstance(n.op,ast.USub) else v\n'
+                                  '                if isinstance(n,ast.BinOp) and '
+                                  'isinstance(n.op,(ast.Add,ast.Sub,ast.Mult,ast.Div)):\n'
+                                  '                    a,b=evaluar(n.left),evaluar(n.right)\n'
+                                  '                    if isinstance(n.op,ast.Add):return a+b\n'
+                                  '                    if isinstance(n.op,ast.Sub):return a-b\n'
+                                  '                    if isinstance(n.op,ast.Mult):return a*b\n'
+                                  '                    return a/b\n'
+                                  '                raise ValueError()\n'
+                                  '            return evaluar(arbol.body)\n'
+                                  '        a,b=valor(izq),valor(der)\n'
+                                  '        if a==b:\n'
+                                  '            return f"Correcto. Comprobación exacta: {a} = {b}."\n'
+                                  '        return f"Incorrecto. Resultado real: {a}; valor propuesto: {b}."\n'
+                                  '    except '
+                                  '(ValueError,SyntaxError,ZeroDivisionError,OverflowError,RecursionError):\n'
+                                  '        return "No pude verificar. Usa /verificar 25*18 = 450 (solo números y + - * '
+                                  '/; sin potencias)."\n'},
+ 'sabiduria_luna.py': {'base': '1e51f01f78c63c40b13eb2d449ba658e33826f0f7eb96c551c31c8ab82888a5f',
+                       'final': 'e6ab08dbd151083f37b8f50a6ffb78c8877b85726682da40805035737d6410ac',
+                       'ediciones': [(12, 13, 'NUCLEO_VERSION = "8.0.5"\n')]},
+ 'telegram_luna.py': {'base': '2e7597ed25d0429a721def44f1fa5cb1b968a7fdb32f53020514a709fcfcec09',
+                      'final': 'dba15f854b037f9af7763cf71ce780d42eb5e5004cc1a8ccf4bbaa0e02b64a1a',
+                      'ediciones': [(57,
+                                     57,
+                                     'from luna_verificador import revisar_evidencia, accion_no_registrada, '
+                                     'verificar_calculo\n'),
+                                    (1384, 1384, '/verificar 25*18 = 450 — comprueba una igualdad sin usar APIs\n'),
+                                    (1739,
+                                     1739,
+                                     '            if comando == "/verificar":\n'
+                                     '                self.telegram.enviar(chat_id, verificar_calculo(argumento))\n'
+                                     '                return\n'),
+                                    (1748,
+                                     1749,
+                                     '                self.telegram.enviar(chat_id, "Funciones conectadas: /version, '
+                                     '/estado, /diagnostico, /automejora, /calcular, /razonar, /verificar, /tarea, '
+                                     '/tareas, /hecho, /recordar, /recuerdos, /buscar_recuerdo, /aprender, '
+                                     '/consultar_recuerdo, /aprendizajes, /historial_aprendizaje, /guardar_foto, '
+                                     '/mis_fotos, /sistema, /error, /buscar y OCR de imágenes con /ocr. El OCR '
+                                     'requiere Tesseract e idiomas; conversación y síntesis usan los proveedores '
+                                     'configurados. No se afirma que todas las APIs funcionen ni que haya navegador '
+                                     'JavaScript o acciones externas autónomas.")\n'),
+                                    (2004,
+                                     2005,
+                                     '            hallazgos = revisar_evidencia(respuesta, resultados_web)\n'
+                                     '            if hallazgos or accion_no_registrada(respuesta) or '
+                                     'contradice_busqueda_real(respuesta) or not '
+                                     'respuesta_cumple_datos_solicitados(\n'),
+                                    (2008,
+                                     2009,
+                                     '                respuesta = ("No pude comprobar la síntesis; muestro los '
+                                     'fragmentos recuperados, no hechos confirmados.\\n\\n" if hallazgos else "") + '
+                                     'respuesta_resultados_directos(pregunta, resultados_web)\n'),
+                                    (2010,
+                                     2011,
+                                     '                respuesta = "🔎 Síntesis de resultados web; coincidencia de datos '
+                                     'revisada, no verificación independiente.\\n\\n" + respuesta\n'),
+                                    (2015,
+                                     2015,
+                                     '        elif accion_no_registrada(respuesta):\n'
+                                     '            respuesta = "No tengo un registro de ejecución que confirme esa '
+                                     'acción. No puedo afirmar que se haya realizado. Puedes pedirme instrucciones o '
+                                     'una comprobación concreta."\n')]},
+ 'test_luna_verificador_805.py': {'base': None,
+                                  'nuevo': 'import tempfile\n'
+                                           'import unittest\n'
+                                           'from pathlib import Path\n'
+                                           'from unittest.mock import Mock, patch\n'
+                                           'from luna_verificador import revisar_evidencia, verificar_calculo, '
+                                           'accion_no_registrada\n'
+                                           'from luna_agente import responder_evidencia\n'
+                                           'from test_telegram_luna import _aplicacion_falsa\n'
+                                           '\n'
+                                           'ROWS=[{"title":"Tren","url":"https://example.com","snippet":"Precio 80 '
+                                           'euros; salida 09:30.","evidencia":{"exacta":True}}]\n'
+                                           '\n'
+                                           'class VerificadorTests(unittest.TestCase):\n'
+                                           '    def test_correcto(self):\n'
+                                           '        self.assertIn("Correcto", verificar_calculo("25*18 = 450"))\n'
+                                           '        self.assertIn("Correcto", verificar_calculo("1/3 = 2/6"))\n'
+                                           '    def test_incorrecto(self):\n'
+                                           '        self.assertIn("Incorrecto", verificar_calculo("25*18 = 400"))\n'
+                                           '        self.assertIn("450", verificar_calculo("25*18 = 400"))\n'
+                                           '    def test_seguridad(self):\n'
+                                           '        for entrada in ("2**999999=0","1/0=0","__import__(\'os\')=0", '
+                                           '"1=2=3"):\n'
+                                           '            self.assertIn("No pude verificar", '
+                                           'verificar_calculo(entrada))\n'
+                                           '    def test_coincidencias(self):\n'
+                                           '        self.assertEqual(revisar_evidencia("80 EUR, salida 9:30 '
+                                           '[1]",ROWS),[])\n'
+                                           '    def test_precio(self):\n'
+                                           '        self.assertTrue(revisar_evidencia("Cuesta 90 euros",ROWS))\n'
+                                           '        self.assertIn("Precio o moneda sin respaldo literal", '
+                                           'revisar_evidencia("80 USD",ROWS))\n'
+                                           '    def test_hora(self):\n'
+                                           '        self.assertIn("Hora sin respaldo '
+                                           'literal",revisar_evidencia("Salida 09:00",ROWS))\n'
+                                           '    def test_fuente(self):\n'
+                                           '        self.assertTrue(revisar_evidencia("Ver '
+                                           'https://inventado.com",ROWS))\n'
+                                           '        self.assertFalse(revisar_evidencia("Ver '
+                                           'https://example.com",ROWS))\n'
+                                           '    def test_accion(self):\n'
+                                           '        self.assertTrue(accion_no_registrada("Ya he instalado la '
+                                           'aplicación"))\n'
+                                           '        self.assertFalse(accion_no_registrada("Puedes instalar la '
+                                           'aplicación"))\n'
+                                           '        self.assertFalse(accion_no_registrada("No he instalado la '
+                                           'aplicación"))\n'
+                                           '    def test_agente_no_entrega_precio_falso(self):\n'
+                                           '        motor=Mock()\n'
+                                           '        motor.responder.return_value=("Cuesta 999 euros [1]","p","m")\n'
+                                           '        respuesta=responder_evidencia(motor,"precio",ROWS)\n'
+                                           '        self.assertIn("80 euros",respuesta)\n'
+                                           '        self.assertNotIn("999 euros",respuesta)\n'
+                                           '    def test_bot_rechaza_precio_falso(self):\n'
+                                           '        motor=Mock()\n'
+                                           '        motor.responder.return_value=("Cuesta 999 euros","p","m")\n'
+                                           '        app=_aplicacion_falsa(motor)\n'
+                                           '        with tempfile.TemporaryDirectory() as t, '
+                                           'patch("telegram_luna.ROOT",Path(t)),patch("telegram_luna.buscar_contexto",return_value=("precio '
+                                           'del tren",ROWS,[])):\n'
+                                           '            app.manejar({"chat":{"id":1,"type":"private"},"text":"/buscar '
+                                           'precio del tren"})\n'
+                                           '        respuesta=app.telegram.enviados[-1][1]\n'
+                                           '        self.assertIn("80 euros",respuesta)\n'
+                                           '        self.assertNotIn("999 euros",respuesta)\n'
+                                           '        motor.responder.assert_called_once()\n'
+                                           '    def test_bot_verifica_sin_motor(self):\n'
+                                           '        motor=Mock()\n'
+                                           '        app=_aplicacion_falsa(motor)\n'
+                                           '        with tempfile.TemporaryDirectory() as t, '
+                                           'patch("telegram_luna.ROOT",Path(t)):\n'
+                                           '            '
+                                           'app.manejar({"chat":{"id":1,"type":"private"},"text":"/verificar 25*18 = '
+                                           '400"})\n'
+                                           '        self.assertIn("450",app.telegram.enviados[-1][1])\n'
+                                           '        motor.responder.assert_not_called()\n'
+                                           '    def test_bot_no_afirma_accion(self):\n'
+                                           '        motor=Mock()\n'
+                                           '        motor.responder.return_value=("He instalado la '
+                                           'aplicación","p","m")\n'
+                                           '        app=_aplicacion_falsa(motor)\n'
+                                           '        with tempfile.TemporaryDirectory() as t, '
+                                           'patch("telegram_luna.ROOT",Path(t)):\n'
+                                           '            app.manejar({"chat":{"id":1,"type":"private"},"text":"¿Está '
+                                           'preparada la aplicación?"})\n'
+                                           '        self.assertIn("No tengo un '
+                                           'registro",app.telegram.enviados[-1][1])\n'}}
+
+def normalizar(texto):
+    return texto.rstrip("\n")+"\n"
+
+def huella(texto):
+    return hashlib.sha256(normalizar(texto).encode()).hexdigest()
+
+def preparar(raiz):
+    nuevos = {}
+    for nombre, desc in PATCHES.items():
+        p = raiz / nombre
+        if p.is_symlink():
+            raise RuntimeError(f"No se modifica enlace: {nombre}")
+        if desc["base"] is None:
+            if p.exists():
+                raise RuntimeError(f"El archivo nuevo ya existe: {nombre}")
+            nuevos[nombre] = desc["nuevo"]
+            continue
+        if not p.is_file():
+            raise RuntimeError(f"Falta {nombre}")
+        texto = normalizar(p.read_text(encoding="utf-8"))
+        if huella(texto) != desc["base"]:
+            raise RuntimeError(f"Revisión diferente de {nombre}. No se instala; envía este mensaje.")
+        lineas = texto.splitlines(keepends=True)
+        for i,j,valor in reversed(desc["ediciones"]):
+            lineas[i:j] = valor.splitlines(keepends=True)
+        nuevo = "".join(lineas)
+        if huella(nuevo) != desc["final"]:
+            raise RuntimeError(f"Huella incorrecta en {nombre}")
+        compile(nuevo,nombre,"exec")
+        nuevos[nombre] = nuevo
+    return nuevos
+
+QA = '''
+import socket,unittest
+def sin_red(*a,**k): raise OSError("Red desactivada durante pruebas")
+socket.socket.connect=sin_red
+socket.socket.connect_ex=sin_red
+socket.create_connection=sin_red
+socket.getaddrinfo=sin_red
+r=unittest.TextTestRunner(verbosity=1).run(unittest.defaultTestLoader.discover("."))
+if r.testsRun < 225 or not r.wasSuccessful():
+    raise SystemExit(1)
+print("QA COMPLETA:",r.testsRun,"pruebas superadas")
+'''
+
+def probar(raiz,nuevos):
+    with tempfile.TemporaryDirectory(prefix="luna-qa-805-") as temporal:
+        d=Path(temporal)
+        for p in list(raiz.glob("*.py"))+list(raiz.glob("*.sh")):
+            if p.is_file() and not p.is_symlink() and not p.name.startswith("."):
+                shutil.copy2(p,d/p.name)
+        for n,s in nuevos.items():
+            (d/n).write_text(s,encoding="utf-8")
+        env={k:os.environ[k] for k in ("PATH","PREFIX","LANG","LC_ALL") if k in os.environ}
+        env.update(HOME=str(d),TMPDIR=str(d),PYTHONDONTWRITEBYTECODE="1")
+        subprocess.run([sys.executable,"-c",QA],cwd=d,env=env,check=True,timeout=240)
+        # Ensaya también el mismo verificador que usa el servicio de mantenimiento.
+        subprocess.run([sys.executable,"-c",
+            "from pathlib import Path; from automejora_luna import SistemaAutomejora; "
+            "ok,detalle=SistemaAutomejora(Path.cwd()).verificar_directorio(Path.cwd()); "
+            "print(detalle); raise SystemExit(not ok)"],cwd=d,env=env,check=True,timeout=240)
+
+def escribir_atomico(p,contenido,modo):
+    fd,tmp=tempfile.mkstemp(dir=p.parent,prefix=".luna-805-")
+    try:
+        with os.fdopen(fd,"wb") as f:
+            f.write(contenido); f.flush(); os.fsync(f.fileno())
+        os.chmod(tmp,modo)
+        os.replace(tmp,p)
+    finally:
+        if os.path.exists(tmp): os.unlink(tmp)
+
+def servicio(*args):
+    return subprocess.run(["sv",*args],capture_output=True,text=True,timeout=20,check=False)
+
+def activo(nombre):
+    r=servicio("status",nombre)
+    return r.returncode==0 and r.stdout.startswith("run:")
+
+def main():
+    verificar="--verificar" in sys.argv
+    raiz=Path.home()/"luna"
+    if verificar and len(sys.argv)>2:
+        raiz=Path(sys.argv[2]).resolve()
+    if not raiz.is_dir() or not (raiz/"telegram_luna.py").is_file():
+        raise RuntimeError("No encontré la instalación ~/luna.")
+    print("Preparando actualización de la misma Luna...",flush=True)
+    nuevos=preparar(raiz)
+    probar(raiz,nuevos)
+    if verificar:
+        print("SOLO VERIFICACIÓN: no se modificó la instalación.")
+        return
+    if not shutil.which("sv") or not activo("luna-telegram") or not activo("luna-automejora"):
+        raise RuntimeError("Los dos servicios deben estar activos antes de instalar.")
+    with open(raiz/".luna_automejora.lock","a+") as lock:
+        fin=time.monotonic()+90
+        while True:
+            try: fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB); break
+            except BlockingIOError:
+                if time.monotonic()>=fin:
+                    raise RuntimeError("Automejora ocupada; no cambié nada. Repite más tarde.")
+                time.sleep(2)
+        # Revalidar después de esperar al servicio, antes de tocar los archivos.
+        if preparar(raiz)!=nuevos:
+            raise RuntimeError("El código cambió mientras se probaba. No se instaló.")
+        backup=Path(tempfile.mkdtemp(prefix="luna-respaldo-805-",dir=Path.home()))
+        for n in nuevos:
+            p=raiz/n
+            if p.exists(): shutil.copy2(p,backup/n)
+        print("Respaldo de código:",backup,flush=True)
+        escritos=[]
+        try:
+            if servicio("down","luna-automejora").returncode:
+                raise RuntimeError("No se pudo pausar el mantenimiento.")
+            for n,s in nuevos.items():
+                p=raiz/n
+                modo=(p.stat().st_mode & 0o777) if p.exists() else 0o600
+                escribir_atomico(p,s.encode(),modo); escritos.append(n)
+            if servicio("restart","luna-telegram").returncode:
+                raise RuntimeError("El bot no se reinició.")
+            time.sleep(3)
+            if not activo("luna-telegram"):
+                raise RuntimeError("El bot no quedó activo.")
+        except Exception:
+            for n in reversed(escritos):
+                anterior=backup/n; p=raiz/n
+                if anterior.exists():
+                    escribir_atomico(p,anterior.read_bytes(),anterior.stat().st_mode & 0o777)
+                elif p.is_file():
+                    p.unlink()  # solo el archivo nuevo creado por este instalador
+            servicio("restart","luna-telegram")
+            raise
+        finally:
+            # Liberar antes de iniciar la nueva versión del mantenimiento.
+            fcntl.flock(lock,fcntl.LOCK_UN)
+            r=servicio("up","luna-automejora")
+            if r.returncode:
+                print("ATENCIÓN: no se pudo iniciar luna-automejora; ejecuta sv up luna-automejora")
+    print("LUNA 8.0.5 INSTALADA; datos y .env intactos.")
+    for nombre in ("luna-telegram","luna-automejora"):
+        print(servicio("status",nombre).stdout.strip())
+
+if __name__=="__main__":
+    try: main()
+    except Exception as e:
+        print("INSTALACIÓN NO COMPLETADA:",str(e),file=sys.stderr)
+        raise SystemExit(1)
