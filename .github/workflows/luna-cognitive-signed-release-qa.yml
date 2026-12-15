@@ -6,6 +6,7 @@ on:
       - '.github/workflows/luna-cognitive-signed-release-qa.yml'
 permissions:
   contents: read
+  actions: read
 jobs:
   verify-release:
     runs-on: ubuntu-24.04
@@ -25,6 +26,12 @@ jobs:
           gradle-version: '8.13'
           cache-disabled: true
           dependency-graph: disabled
+      - uses: actions/download-artifact@v4
+        with:
+          name: Luna-autonoma-sin-firmar
+          run-id: 48931142366
+          github-token: ${{ github.token }}
+          path: legacy
       - name: Build non-debuggable ARM64 release and verify signing changes no payload
         shell: bash
         run: |
@@ -70,6 +77,15 @@ jobs:
           "$bt/apksigner" verify --min-sdk-version 35 --max-sdk-version 35 --print-certs "$f/ReleaseSignerQa.apk" \
             | grep -Fx "Signer #1 certificate SHA-256 digest: $cert"
           echo 'luna_release_signer_fixture_align_and_digest=PASS'
+          legacy=$(find legacy -type f -name app-release-unsigned.apk -print -quit)
+          test -n "$legacy"
+          printf "%s  %s\n" b72fddeaf9340fb0064e9d06598c1e89343acf0872a13c4405d6dc829c6bd0ca "$legacy" | sha256sum -c -
+          legacy_badge=$("$bt/aapt" dump badging "$legacy")
+          grep -Fq "package: name='org.luna.autonoma' versionCode='4'" <<<"$legacy_badge"
+          "$bt/apksigner" sign --ks "$f/qa.p12" --ks-key-alias descriptor --ks-pass env:LUNA_DESCRIPTOR_QA_PASS \
+            --v1-signing-enabled false --v4-signing-enabled false --out "$f/LegacyQa.apk" "$legacy"
+          "$bt/apksigner" verify --min-sdk-version 35 --max-sdk-version 35 --print-certs "$f/LegacyQa.apk" \
+            | grep -Fx "Signer #1 certificate SHA-256 digest: $cert"
           rm -- "$f/qa.p12"
           badge=$("$bt/aapt" dump badging "$f/ReleaseSignerQa.apk")
           [[ "$badge" != *application-debuggable* ]]
@@ -189,8 +205,15 @@ jobs:
           done
           test "$offline" = 1
           echo 'luna_guest_only_loopback_up=PASS'
-          stage=app-install
-          timeout 150 adb install --no-incremental "$f/ReleaseSignerQa.apk"
+          stage=legacy-install
+          timeout 100 adb install --no-incremental "$f/LegacyQa.apk"
+          only_loopback_up
+          stage=legacy-seed
+          timeout 180 python3 -u android-cognitive-qa/legacy_chat_seed.py "$f/legacy-history.json" | tee "$f/legacy-seed.log"
+          grep -Fx "luna_signed_release_legacy_fixture_seeded=PASS" "$f/legacy-seed.log"
+          stage=app-update
+          timeout 150 adb install --no-incremental -r "$f/ReleaseSignerQa.apk"
+          shell dumpsys package org.luna.autonoma | grep -E "versionCode=6([[:space:]]|$)"
           timeout 12 adb shell dumpsys package org.luna.autonoma | tr -d '\r' | grep -E '^[[:space:]]+primaryCpuAbi=arm64-v8a$'
           stage=installed-apk-digest
           installed=$(shell pm path org.luna.autonoma | tr -d '\r')
@@ -213,7 +236,8 @@ jobs:
           check_links
           timeout 780 python3 -u android-cognitive-qa/core_rehearsal.py --direct-asset \
             --model-sha 74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db \
-            --model-size 491400032 | tee "$RUNNER_TEMP/luna-descriptor-chat.txt"
+            --model-size 491400032 --expected-prior-history "$RUNNER_TEMP/descriptor-fixture/legacy-history.json" | tee "$RUNNER_TEMP/luna-descriptor-chat.txt"
+          grep -Fx "luna_signed_release_legacy_rows_preserved_before_inference=PASS" "$RUNNER_TEMP/luna-descriptor-chat.txt"
           grep -Fx "luna_android_asset_chat_two_turns_restarted_no_copy=PASS" "$RUNNER_TEMP/luna-descriptor-chat.txt"
           logs=$(timeout 12 adb logcat -d -s "LunaAssetQA:I" "*:S")
           if grep -Fq "LunaAssetQA:" <<<"$logs"; then echo "Release printed debug asset traces"; exit 1; fi

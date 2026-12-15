@@ -2,6 +2,7 @@
 """Android-15 UI rehearsal of an APK-bundled GGUF. Only synthetic CI emulator data."""
 import argparse
 import hashlib
+import json
 import pathlib
 import re
 import shlex
@@ -403,6 +404,7 @@ def main():
     parser.add_argument("--turn-timeout", type=int, default=190)
     parser.add_argument("--facts-only", action="store_true")
     parser.add_argument("--direct-asset", action="store_true")
+    parser.add_argument("--expected-prior-history", type=pathlib.Path)
     a = parser.parse_args()
     if a.direct_asset and a.facts_only:
         parser.error("--direct-asset and --facts-only are mutually exclusive")
@@ -423,13 +425,16 @@ def main():
     free_before = free_data_kib()
     restart(activity)
     need(("Modelo incluido · sin Internet",), {APP}, prefix=True, timeout=45)
-    if read_history():
-        raise RuntimeError("Not a clean synthetic sandbox")
+    prior = [tuple(row) for row in json.loads(a.expected_prior_history.read_text())] if a.expected_prior_history else []
+    if read_history() != prior or (a.expected_prior_history and not prior):
+        raise RuntimeError("Installed chat history differs from the synthetic baseline")
+    if prior:
+        print("luna_signed_release_legacy_rows_preserved_before_inference=PASS", flush=True)
     if a.direct_asset:
         require_no_model_copy()
     first = infer(FIRST, a.turn_timeout, diagnose=a.direct_asset)
-    if len(first) != 1:
-        raise RuntimeError("Expected exactly one persisted model turn")
+    if len(first) != len(prior) + 1 or first[:-1] != prior:
+        raise RuntimeError("Expected exactly one new persisted model turn")
     if a.direct_asset:
         require_no_model_copy()
         print(f"luna_chat_direct_asset_private_before_kib={before} private_after_first_kib={private_kib()}", flush=True)
@@ -445,11 +450,11 @@ def main():
     if read_history() != first:
         raise RuntimeError("First model turn lost after real force-stop/relaunch")
     need((FIRST,), {APP}, timeout=20)
-    need((first[0][3],), {APP}, timeout=20)
+    need((first[-1][3],), {APP}, timeout=20)
     rows = infer(SECOND, a.turn_timeout, diagnose=a.direct_asset)
-    if len(rows) != 2 or rows[:1] != first:
-        raise RuntimeError("Second model reply replaced first recorded turn")
-    verdict = semantic(rows)
+    if len(rows) != len(prior) + 2 or rows[:-1] != first:
+        raise RuntimeError("Second model reply replaced prior recorded turns")
+    verdict = semantic(rows[-2:])
     print(f"luna_cognitive_semantic_assertions={verdict!r}", flush=True)
     if not all(verdict.values()):
         print(f"luna_cognitive_failed_synthetic_answers={[r[3] for r in rows]!r}", flush=True)
