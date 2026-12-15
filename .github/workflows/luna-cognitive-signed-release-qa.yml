@@ -43,7 +43,7 @@ jobs:
               }
           }
           GROOVY
-          gradle -I "$RUNNER_TEMP/luna-maven-repository.init.gradle" --no-daemon --no-build-cache --max-workers=2 -p android-autonoma -PlunaCognitive=true :app:assembleRelease
+          gradle -I "$RUNNER_TEMP/luna-maven-repository.init.gradle" --no-daemon --no-build-cache --max-workers=2 -p android-autonoma -PlunaCognitive=true -PlunaDirectAssetReleaseCandidate=true :app:assembleRelease
           printf '%s\n' "$(dirname "$sdk")" "$ANDROID_HOME/platform-tools" "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
           bt="$ANDROID_HOME/build-tools/35.0.0"
           f="$RUNNER_TEMP/descriptor-fixture"
@@ -211,10 +211,13 @@ jobs:
             [[ "$links" =~ ^[0-9]+:[[:space:]]lo:[[:space:]] && "$links" != *$'\n'* ]]
           }
           check_links
-          timeout 780 python3 -u android-cognitive-qa/core_rehearsal.py \
+          timeout 780 python3 -u android-cognitive-qa/core_rehearsal.py --direct-asset \
             --model-sha 74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db \
             --model-size 491400032 | tee "$RUNNER_TEMP/luna-descriptor-chat.txt"
-          grep -Fx "luna_cognitive_model_turns_persist_after_restart=PASS" "$RUNNER_TEMP/luna-descriptor-chat.txt"
+          grep -Fx "luna_android_asset_chat_two_turns_restarted_no_copy=PASS" "$RUNNER_TEMP/luna-descriptor-chat.txt"
+          logs=$(timeout 12 adb logcat -d -s "LunaAssetQA:I" "*:S")
+          if grep -Fq "LunaAssetQA:" <<<"$logs"; then echo "Release printed debug asset traces"; exit 1; fi
+          echo "luna_direct_release_no_debug_trace=PASS"
           check_links
       - name: Validate encrypted private jobs against existing native chat history
         if: ${{ !cancelled() && steps.native_chat.outcome == 'success' }}

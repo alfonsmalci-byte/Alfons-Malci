@@ -145,7 +145,7 @@ std::string luna_generate(const std::string &path, const std::string &user_text,
 
 #ifdef __ANDROID__
 std::string luna_qa_generate_descriptor(int fd, long long offset, long long length,
-                                      const std::string &user_text, int threads, std::atomic_bool &cancelled) {
+                                      const std::string &user_text, int threads, std::atomic_bool &cancelled, bool trace) {
     if (cancelled.load()) return {};
     constexpr long long size = 491400032;
     struct stat status{};
@@ -161,7 +161,7 @@ std::string luna_qa_generate_descriptor(int fd, long long offset, long long leng
     std::unique_ptr<FILE, decltype(closer)> file(stream, closer);
     if (fseeko(file.get(), static_cast<off_t>(offset), SEEK_SET))
         throw std::runtime_error("No se pudo elegir la entrada GGUF.");
-    return generate("", file.get(), user_text, threads, cancelled, true);
+    return generate("", file.get(), user_text, threads, cancelled, trace);
 }
 #else
 // Host experiment only. It accepts a lab fixture with a separately verified pinned asset.

@@ -98,9 +98,14 @@ final class BundledGguf {
         return count == MODEL_BYTES && MessageDigest.isEqual(hash.digest(), SHA256);
     }
 
+    private static boolean directAssetEnabled() {
+        return (BuildConfig.DEBUG && BuildConfig.LUNA_DIRECT_ASSET_QA)
+            || (!BuildConfig.DEBUG && BuildConfig.LUNA_DIRECT_ASSET_RELEASE_CANDIDATE);
+    }
+
     /** Cheap structural gate; hash verification is required separately for each inference. */
     boolean alignedAssetQa() {
-        if (!BuildConfig.DEBUG || !BuildConfig.LUNA_DIRECT_ASSET_QA || !available()) return false;
+        if (!directAssetEnabled() || !available()) return false;
         try (AssetFileDescriptor model = context.getAssets().openFd(ASSET)) {
             long start = model.getStartOffset();
             return model.getLength() == MODEL_BYTES && start > 0 && start % 64 == 0;
@@ -112,7 +117,7 @@ final class BundledGguf {
     interface ThreadBudget { int check() throws IOException; }
 
     String inferAssetQa(String prompt, ThreadBudget budget, long flag, Runnable checkCancelled) throws IOException {
-        if (!BuildConfig.DEBUG || !available()) throw new IOException("Prueba local no disponible.");
+        if ((!BuildConfig.DEBUG && !directAssetEnabled()) || !available()) throw new IOException("Modelo local directo no disponible.");
         final long verifying = android.os.SystemClock.elapsedRealtime();
         try (AssetFileDescriptor model = context.getAssets().openFd(ASSET);
              InputStream slice = model.createInputStream()) {
@@ -127,7 +132,8 @@ final class BundledGguf {
             final long generating = android.os.SystemClock.elapsedRealtime();
             try {
                 final byte[] out = runAssetQa(model.getParcelFileDescriptor().getFd(), model.getStartOffset(),
-                    model.getLength(), prompt.getBytes(StandardCharsets.UTF_8), threads, flag);
+                    model.getLength(), prompt.getBytes(StandardCharsets.UTF_8), threads, flag,
+                    BuildConfig.DEBUG && BuildConfig.LUNA_DIRECT_ASSET_QA);
                 return new String(out, StandardCharsets.UTF_8).strip();
             } finally {
                 if (BuildConfig.LUNA_DIRECT_ASSET_QA) android.util.Log.i("LunaAssetQA",
@@ -137,7 +143,7 @@ final class BundledGguf {
     }
 
     private static native byte[] runAssetQa(int fd, long start, long size, byte[] prompt,
-                                            int threads, long flag) throws IOException;
+                                            int threads, long flag, boolean traceQa) throws IOException;
 
     static void ensureLibrary() { System.loadLibrary("luna_gguf_jni"); }
 

@@ -6,6 +6,10 @@ def directAssetQa = providers.gradleProperty('lunaDirectAssetQa').orElse('false'
 if (directAssetQa && !lunaCognitive) throw new GradleException('Direct asset QA requires Cognitive Core')
 def optimizedNativeQa = providers.gradleProperty('lunaOptimizedNativeQa').orElse('false').get() == 'true'
 if (optimizedNativeQa && !directAssetQa) throw new GradleException('Optimized native QA requires direct asset QA')
+def directAssetReleaseCandidate = providers.gradleProperty('lunaDirectAssetReleaseCandidate').orElse('false').get() == 'true'
+if (directAssetReleaseCandidate && (!lunaCognitive || lunaCognitiveQa || directAssetQa || optimizedNativeQa)) {
+  throw new GradleException('Direct release candidate requires the standalone ARM64 Cognitive release settings')
+}
 def cognitiveDir = new File(rootProject.projectDir, '.luna-cognitive')
 if (lunaCognitiveQa && (!lunaCognitive || lunaCognitiveQa != 'x86_64')) {
   throw new GradleException('lunaCognitiveQaAbi=x86_64 is only for the Cognitive emulator candidate')
@@ -26,6 +30,7 @@ android {
     if (lunaCognitive) testInstrumentationRunner 'org.luna.autonoma.CognitiveStoreInstrumentation'
     ndk { abiFilters (lunaCognitiveQa ?: 'arm64-v8a') }
     buildConfigField 'boolean', 'LUNA_COGNITIVE', lunaCognitive.toString()
+    buildConfigField 'boolean', 'LUNA_DIRECT_ASSET_RELEASE_CANDIDATE', 'false'
     if (lunaCognitive) {
       externalNativeBuild {
         cmake {
@@ -68,6 +73,7 @@ android {
     }
     release {
       minifyEnabled false
+      buildConfigField 'boolean', 'LUNA_DIRECT_ASSET_RELEASE_CANDIDATE', directAssetReleaseCandidate.toString()
       buildConfigField 'boolean', 'LUNA_DIRECT_ASSET_QA', 'false'
     }
   }

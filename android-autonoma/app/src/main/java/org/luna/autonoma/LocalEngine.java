@@ -136,6 +136,9 @@ public final class LocalEngine implements AutoCloseable {
             checkCancelled();
             progress.accept(Stage.OPENING);
             final boolean direct = bundled.alignedAssetQa();
+            if (BuildConfig.LUNA_DIRECT_ASSET_RELEASE_CANDIDATE && !direct) {
+                throw new IOException("El modelo incluido no está alineado. El APK necesita revisión.");
+            }
             final File model = direct ? null : bundled.materialize(this::checkCancelled);
             final int copyThreads = direct ? 0 : Math.min(initialThreads, availableThreads(BundledGguf.MODEL_BYTES));
             BundledGguf.ensureLibrary();
