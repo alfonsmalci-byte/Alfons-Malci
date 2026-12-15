@@ -1,0 +1,336 @@
+#!/usr/bin/env python3
+"""Actualización local de la Luna existente (8.0.3).
+No descarga código, no consulta APIs, no modifica .env ni memoria.
+Los cambios de código se validan en una copia antes de instalarlos.
+"""
+from pathlib import Path
+import difflib, fcntl, hashlib, os, shutil, subprocess, sys, tempfile, time
+
+PATCHES = {'luna_agente.py': {'base': '4525eafd8dbc517816afeabf106614d16079588a009498b30ef7a2f67a8be385',
+                    'final': '4cec4d05cad0b9ab9184d634ab35555b1ab639cfb13b21969e3471fb7773be6d',
+                    'ediciones': [(85,
+                                   85,
+                                   '\n'
+                                   'def resolver_ecuacion_lineal(expresion):\n'
+                                   '    """Ecuación exacta de una variable x usando fracciones, sin eval."""\n'
+                                   '    import ast\n'
+                                   '    from fractions import Fraction\n'
+                                   '    if len(expresion)>160 or expresion.count("=")!=1:\n'
+                                   '        raise ValueError("Usa una ecuación lineal de hasta 160 caracteres con una '
+                                   'igualdad.")\n'
+                                   '    expresion=expresion.lower().replace(",",".")\n'
+                                   '    def lado(texto):\n'
+                                   '        texto=texto.strip()\n'
+                                   '        arbol=ast.parse(texto,mode="eval")\n'
+                                   '        if len(list(ast.walk(arbol)))>70: raise ValueError("Ecuación demasiado '
+                                   'compleja.")\n'
+                                   '        def evaluar(n):\n'
+                                   '            if isinstance(n,ast.Name) and n.id=="x": return '
+                                   'Fraction(1),Fraction(0)\n'
+                                   '            if isinstance(n,ast.Constant) and type(n.value) in (int,float):\n'
+                                   '                literal=ast.get_source_segment(texto,n)\n'
+                                   '                if len(literal)>24 or "e" in literal.lower():raise '
+                                   'ValueError("Número fuera del límite.")\n'
+                                   '                return Fraction(0),Fraction(literal)\n'
+                                   '            if isinstance(n,ast.UnaryOp) and '
+                                   'isinstance(n.op,(ast.UAdd,ast.USub)):\n'
+                                   '                a,b=evaluar(n.operand)\n'
+                                   '                return (-a,-b) if isinstance(n.op,ast.USub) else (a,b)\n'
+                                   '            if isinstance(n,ast.BinOp):\n'
+                                   '                a,b=evaluar(n.left);c,d=evaluar(n.right)\n'
+                                   '                if isinstance(n.op,ast.Add):return a+c,b+d\n'
+                                   '                if isinstance(n.op,ast.Sub):return a-c,b-d\n'
+                                   '                if isinstance(n.op,ast.Mult):\n'
+                                   '                    if a and c:raise ValueError("La ecuación no es lineal.")\n'
+                                   '                    return a*d+b*c,b*d\n'
+                                   '                if isinstance(n.op,ast.Div):\n'
+                                   '                    if c or not d:raise ValueError("Divisor con variable o igual a '
+                                   'cero.")\n'
+                                   '                    return a/d,b/d\n'
+                                   '            raise ValueError("Solo x, números, paréntesis y operaciones + - * '
+                                   '/.")\n'
+                                   '        return evaluar(arbol.body)\n'
+                                   '    a,b=lado(expresion.split("=",1)[0]);c,d=lado(expresion.split("=",1)[1])\n'
+                                   '    coef=a-c;rhs=d-b\n'
+                                   '    if not coef:\n'
+                                   '        return "Infinitas soluciones: ambos lados son iguales." if not rhs else '
+                                   '"Sin solución: la igualdad exige una contradicción."\n'
+                                   '    x=rhs/coef\n'
+                                   '    izquierda=a*x+b;derecha=c*x+d\n'
+                                   '    if izquierda!=derecha:raise ArithmeticError("La comprobación de la igualdad no '
+                                   'pasó.")\n'
+                                   '    return f"Resultado exacto: x = {x}\\nComprobación por sustitución: {izquierda} '
+                                   '= {derecha}."\n'
+                                   '\n'
+                                   'def deduccion_local(entrada):\n'
+                                   '    """Encadenamiento hacia delante de reglas positivas explícitas."""\n'
+                                   '    if len(entrada)>1200:raise ValueError("Máximo 1200 caracteres.")\n'
+                                   '    partes={}\n'
+                                   '    for bloque in entrada.split(";"):\n'
+                                   '        nombre,sep,valor=bloque.partition(":")\n'
+                                   '        nombre=nombre.strip().lower()\n'
+                                   '        if not sep or nombre not in {"hechos","reglas","objetivo"} or nombre in '
+                                   'partes:\n'
+                                   '            raise ValueError("Usa hechos: A,B; reglas: A+B -> C; objetivo: C")\n'
+                                   '        partes[nombre]=valor.strip()\n'
+                                   '    if set(partes)!={"hechos","reglas","objetivo"}:raise ValueError("Faltan '
+                                   'hechos, reglas u objetivo.")\n'
+                                   '    def simbolo(s):\n'
+                                   '        s=s.strip().upper()\n'
+                                   '        if not re.fullmatch(r"[A-Z][A-Z0-9_]{0,20}",s):raise ValueError("Usa '
+                                   'símbolos como A, B, C.")\n'
+                                   '        return s\n'
+                                   '    hechos={simbolo(s) for s in partes["hechos"].split(",") if s.strip()}\n'
+                                   '    reglas=[]\n'
+                                   '    for regla in partes["reglas"].split(","):\n'
+                                   '        if not regla.strip():continue\n'
+                                   '        antes,sep,despues=regla.partition("->")\n'
+                                   '        if not sep:raise ValueError("Regla inválida; usa A+B -> C.")\n'
+                                   '        reglas.append(({simbolo(s) for s in antes.split("+")},simbolo(despues)))\n'
+                                   '    if len(hechos)>30 or len(reglas)>30:raise ValueError("Máximo 30 hechos y 30 '
+                                   'reglas.")\n'
+                                   '    objetivo=simbolo(partes["objetivo"])\n'
+                                   '    pasos=[]\n'
+                                   '    while True:\n'
+                                   '        cambio=False\n'
+                                   '        for condiciones,conclusion in reglas:\n'
+                                   '            if condiciones <= hechos and conclusion not in hechos:\n'
+                                   '                hechos.add(conclusion)\n'
+                                   '                pasos.append("+".join(sorted(condiciones))+" -> "+conclusion)\n'
+                                   '                cambio=True\n'
+                                   '        if not cambio:break\n'
+                                   '    estado=f"Demostrado: {objetivo}." if objetivo in hechos else f"No se puede '
+                                   'deducir {objetivo} con los hechos y reglas dados; no significa que sea falso."\n'
+                                   '    return estado+"\\nReglas aplicadas: "+("; ".join(pasos) if pasos else '
+                                   '"ninguna.")\n'
+                                   '\n'
+                                   'def razonar_local(peticion):\n'
+                                   '    texto=str(peticion).strip()\n'
+                                   '    if not texto: return "Usa /razonar ecuacion 2*x+3=11 o /razonar hechos: A,B; '
+                                   'reglas: A+B -> C; objetivo: C. También admite cálculo numérico."\n'
+                                   '    try:\n'
+                                   '        if texto.lower().startswith(("ecuacion ","ecuación ")):\n'
+                                   '            return resolver_ecuacion_lineal(texto.split(maxsplit=1)[1])\n'
+                                   '        if texto.lower().startswith("hechos:"):\n'
+                                   '            return deduccion_local(texto)\n'
+                                   '        return "Cálculo local: "+calcular(texto)\n'
+                                   '    except (ValueError,SyntaxError,ArithmeticError,RecursionError):\n'
+                                   '        return "No pude resolverlo con las reglas locales. Solo cálculo numérico, '
+                                   'ecuaciones lineales y deducción por reglas explícitas. No se llamó a IA '
+                                   'externa."\n')]},
+ 'sabiduria_luna.py': {'base': 'fd2b24c166b63cc8ee6d8fe7a6b5cf220c5a9715b4061d53b108dc244538c26e',
+                       'final': '9861ad9fa2507e1cdeed394390db24cf56326322b522d459e9e52e690225e971',
+                       'ediciones': [(12, 13, 'NUCLEO_VERSION = "8.0.3"\n'),
+                                     (32,
+                                      32,
+                                      '\n'
+                                      'Para problemas complejos, distingue objetivo, datos, restricciones y supuestos; '
+                                      'busca contradicciones y verifica los resultados cuando tengas evidencia. '
+                                      'Presenta una conclusión clara y, cuando sea útil, una explicación breve '
+                                      'comprobable. No afirmes que ejecutaste la calculadora o una prueba si no '
+                                      'recibiste su resultado. Evita repetir conclusiones, encabezados innecesarios o '
+                                      'planes que no se han ejecutado.\n')]},
+ 'telegram_luna.py': {'base': '043206d539cc756c474f9519b710f3c5602b163338d950e5604e6b52ae6e996b',
+                      'final': '71a26f40badf7259a2fddd2284905326c74f064f45ad7020ea8a2183315b1eab',
+                      'ediciones': [(56, 56, 'from luna_agente import razonar_local\n'),
+                                    (1382, 1382, '/razonar — cálculo, ecuaciones lineales y deducción lógica local\n'),
+                                    (1736,
+                                     1736,
+                                     '            if comando == "/razonar":\n'
+                                     '                self.telegram.enviar(chat_id, razonar_local(argumento))\n'
+                                     '                return\n'),
+                                    (1742,
+                                     1743,
+                                     '                self.telegram.enviar(chat_id, "Funciones conectadas: /version, '
+                                     '/estado, /diagnostico, /automejora, /calcular, /razonar, /tarea, /tareas, '
+                                     '/hecho, /recordar, /recuerdos, /buscar_recuerdo, /guardar_foto, /mis_fotos, '
+                                     '/sistema, /error, /buscar y OCR de imágenes con /ocr. El OCR requiere Tesseract '
+                                     'e idiomas; conversación y síntesis usan los proveedores configurados. No se '
+                                     'afirma que todas las APIs funcionen ni que haya navegador JavaScript o acciones '
+                                     'externas autónomas.")\n')]},
+ 'test_luna_razonar_803.py': {'base': None,
+                              'nuevo': 'import unittest\n'
+                                       'from luna_agente import '
+                                       'resolver_ecuacion_lineal,deduccion_local,razonar_local\n'
+                                       'from test_telegram_luna import _aplicacion_falsa\n'
+                                       'class Razonamiento803Tests(unittest.TestCase):\n'
+                                       '    def test_ecuacion_verificada(self):\n'
+                                       '        r=resolver_ecuacion_lineal("2*x+3=11")\n'
+                                       '        self.assertIn("x = 4",r);self.assertIn("11 = 11",r)\n'
+                                       '    def test_fraccion_exacta(self):\n'
+                                       '        self.assertIn("x = 1/3",resolver_ecuacion_lineal("3*x=1"))\n'
+                                       '    def test_contradiccion_y_tautologia(self):\n'
+                                       '        self.assertIn("Sin solución",resolver_ecuacion_lineal("x+1=x+2"))\n'
+                                       '        self.assertIn("Infinitas",resolver_ecuacion_lineal("x+1=1+x"))\n'
+                                       '    def test_no_ejecuta_codigo(self):\n'
+                                       '        for e in '
+                                       '["x*x=4","x/0=1","__import__(\'os\').system(\'true\')=0","x**999999=2"]:\n'
+                                       '            with '
+                                       'self.assertRaises((ValueError,SyntaxError)):resolver_ecuacion_lineal(e)\n'
+                                       '    def test_deduccion_encadenada(self):\n'
+                                       '        r=deduccion_local("hechos: A,B; reglas: C -> D,A+B -> C; objetivo: '
+                                       'D")\n'
+                                       '        self.assertIn("Demostrado: D",r);self.assertIn("A+B -> C",r)\n'
+                                       '    def test_desconocido_no_falso(self):\n'
+                                       '        self.assertIn("no significa que sea falso",deduccion_local("hechos: A; '
+                                       'reglas: B -> C; objetivo: C"))\n'
+                                       '    def test_ciclo_termina(self):\n'
+                                       '        self.assertIn("Demostrado: B",deduccion_local("hechos: A; reglas: A -> '
+                                       'B,B -> A; objetivo: B"))\n'
+                                       '    def test_en_telegram_sin_ia(self):\n'
+                                       '        app=_aplicacion_falsa(object())\n'
+                                       '        app.manejar({"chat":{"id":1,"type":"private"},"text":"/razonar '
+                                       'ecuacion 2*x+3=11"})\n'
+                                       '        self.assertIn("x = 4",app.telegram.enviados[-1][1])\n'
+                                       '    def test_calculo_y_error_honesto(self):\n'
+                                       '        self.assertIn("0.3",razonar_local("0.1+0.2"))\n'
+                                       '        self.assertIn("No se llamó",razonar_local("texto que no se puede '
+                                       'resolver"))\n'}}
+
+def normalizar(texto):
+    return texto.rstrip("\n")+"\n"
+
+def huella(texto):
+    return hashlib.sha256(normalizar(texto).encode()).hexdigest()
+
+def preparar(raiz):
+    nuevos = {}
+    for nombre, desc in PATCHES.items():
+        p = raiz / nombre
+        if p.is_symlink():
+            raise RuntimeError(f"No se modifica enlace: {nombre}")
+        if desc["base"] is None:
+            if p.exists():
+                raise RuntimeError(f"El archivo nuevo ya existe: {nombre}")
+            nuevos[nombre] = desc["nuevo"]
+            continue
+        if not p.is_file():
+            raise RuntimeError(f"Falta {nombre}")
+        texto = normalizar(p.read_text(encoding="utf-8"))
+        if huella(texto) != desc["base"]:
+            raise RuntimeError(f"Revisión diferente de {nombre}. No se instala; envía este mensaje.")
+        lineas = texto.splitlines(keepends=True)
+        for i,j,valor in reversed(desc["ediciones"]):
+            lineas[i:j] = valor.splitlines(keepends=True)
+        nuevo = "".join(lineas)
+        if huella(nuevo) != desc["final"]:
+            raise RuntimeError(f"Huella incorrecta en {nombre}")
+        compile(nuevo,nombre,"exec")
+        nuevos[nombre] = nuevo
+    return nuevos
+
+QA = '''
+import socket,unittest
+def sin_red(*a,**k): raise OSError("Red desactivada durante pruebas")
+socket.socket.connect=sin_red
+socket.socket.connect_ex=sin_red
+socket.create_connection=sin_red
+socket.getaddrinfo=sin_red
+r=unittest.TextTestRunner(verbosity=1).run(unittest.defaultTestLoader.discover("."))
+if r.testsRun < 205 or not r.wasSuccessful():
+    raise SystemExit(1)
+print("QA COMPLETA:",r.testsRun,"pruebas superadas")
+'''
+
+def probar(raiz,nuevos):
+    with tempfile.TemporaryDirectory(prefix="luna-qa-803-") as temporal:
+        d=Path(temporal)
+        for p in list(raiz.glob("*.py"))+list(raiz.glob("*.sh")):
+            if p.is_file() and not p.is_symlink() and not p.name.startswith("."):
+                shutil.copy2(p,d/p.name)
+        for n,s in nuevos.items():
+            (d/n).write_text(s,encoding="utf-8")
+        env={k:os.environ[k] for k in ("PATH","PREFIX","LANG","LC_ALL") if k in os.environ}
+        env.update(HOME=str(d),TMPDIR=str(d),PYTHONDONTWRITEBYTECODE="1")
+        subprocess.run([sys.executable,"-c",QA],cwd=d,env=env,check=True,timeout=240)
+        # Ensaya también el mismo verificador que usa el servicio de mantenimiento.
+        subprocess.run([sys.executable,"-c",
+            "from pathlib import Path; from automejora_luna import SistemaAutomejora; "
+            "ok,detalle=SistemaAutomejora(Path.cwd()).verificar_directorio(Path.cwd()); "
+            "print(detalle); raise SystemExit(not ok)"],cwd=d,env=env,check=True,timeout=240)
+
+def escribir_atomico(p,contenido,modo):
+    fd,tmp=tempfile.mkstemp(dir=p.parent,prefix=".luna-803-")
+    try:
+        with os.fdopen(fd,"wb") as f:
+            f.write(contenido); f.flush(); os.fsync(f.fileno())
+        os.chmod(tmp,modo)
+        os.replace(tmp,p)
+    finally:
+        if os.path.exists(tmp): os.unlink(tmp)
+
+def servicio(*args):
+    return subprocess.run(["sv",*args],capture_output=True,text=True,timeout=20,check=False)
+
+def activo(nombre):
+    r=servicio("status",nombre)
+    return r.returncode==0 and r.stdout.startswith("run:")
+
+def main():
+    verificar="--verificar" in sys.argv
+    raiz=Path.home()/"luna"
+    if verificar and len(sys.argv)>2:
+        raiz=Path(sys.argv[2]).resolve()
+    if not raiz.is_dir() or not (raiz/"telegram_luna.py").is_file():
+        raise RuntimeError("No encontré la instalación ~/luna.")
+    print("Preparando actualización de la misma Luna...",flush=True)
+    nuevos=preparar(raiz)
+    probar(raiz,nuevos)
+    if verificar:
+        print("SOLO VERIFICACIÓN: no se modificó la instalación.")
+        return
+    if not shutil.which("sv") or not activo("luna-telegram") or not activo("luna-automejora"):
+        raise RuntimeError("Los dos servicios deben estar activos antes de instalar.")
+    with open(raiz/".luna_automejora.lock","a+") as lock:
+        fin=time.monotonic()+90
+        while True:
+            try: fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB); break
+            except BlockingIOError:
+                if time.monotonic()>=fin:
+                    raise RuntimeError("Automejora ocupada; no cambié nada. Repite más tarde.")
+                time.sleep(2)
+        # Revalidar después de esperar al servicio, antes de tocar los archivos.
+        if preparar(raiz)!=nuevos:
+            raise RuntimeError("El código cambió mientras se probaba. No se instaló.")
+        backup=Path(tempfile.mkdtemp(prefix="luna-respaldo-803-",dir=Path.home()))
+        for n in nuevos:
+            p=raiz/n
+            if p.exists(): shutil.copy2(p,backup/n)
+        print("Respaldo de código:",backup,flush=True)
+        escritos=[]
+        try:
+            if servicio("down","luna-automejora").returncode:
+                raise RuntimeError("No se pudo pausar el mantenimiento.")
+            for n,s in nuevos.items():
+                p=raiz/n
+                modo=(p.stat().st_mode & 0o777) if p.exists() else 0o600
+                escribir_atomico(p,s.encode(),modo); escritos.append(n)
+            if servicio("restart","luna-telegram").returncode:
+                raise RuntimeError("El bot no se reinició.")
+            time.sleep(3)
+            if not activo("luna-telegram"):
+                raise RuntimeError("El bot no quedó activo.")
+        except Exception:
+            for n in reversed(escritos):
+                anterior=backup/n; p=raiz/n
+                if anterior.exists():
+                    escribir_atomico(p,anterior.read_bytes(),anterior.stat().st_mode & 0o777)
+                elif p.is_file():
+                    p.unlink()  # solo el archivo nuevo creado por este instalador
+            servicio("restart","luna-telegram")
+            raise
+        finally:
+            # Liberar antes de iniciar la nueva versión del mantenimiento.
+            fcntl.flock(lock,fcntl.LOCK_UN)
+            r=servicio("up","luna-automejora")
+            if r.returncode:
+                print("ATENCIÓN: no se pudo iniciar luna-automejora; ejecuta sv up luna-automejora")
+    print("LUNA 8.0.3 INSTALADA; datos y .env intactos.")
+    for nombre in ("luna-telegram","luna-automejora"):
+        print(servicio("status",nombre).stdout.strip())
+
+if __name__=="__main__":
+    try: main()
+    except Exception as e:
+        print("INSTALACIÓN NO COMPLETADA:",str(e),file=sys.stderr)
+        raise SystemExit(1)
