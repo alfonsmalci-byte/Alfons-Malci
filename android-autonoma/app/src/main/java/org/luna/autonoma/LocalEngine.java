@@ -89,7 +89,7 @@ public final class LocalEngine implements AutoCloseable {
                                 null, null, null, MAX_OUTPUT);
                         checkCancelled();
                         String result = answer.toString().trim();
-                        if (result.isEmpty()) throw new IOException("El modelo local no devolvió texto.");
+                        if (result.isEmpty()) throw new LunaBrain.EmptyAnswer();
                         progress.accept(Stage.CLOSING);
                         return result;
                     } finally {
@@ -160,7 +160,7 @@ public final class LocalEngine implements AutoCloseable {
                 answer = BundledGguf.infer(model, prompt, copyThreads, flag);
             }
             checkCancelled();
-            if (answer.isBlank()) throw new IOException("El modelo incluido no devolvió texto.");
+            if (answer.isBlank()) throw new LunaBrain.EmptyAnswer();
             progress.accept(Stage.CLOSING);
             return answer;
         } catch (LinkageError loadFailure) {

@@ -60,6 +60,41 @@ public final class LunaBrainTest {
             LunaBrain.answer("Explica una estrella",recent,input->{throw new InterruptedIOException();},forbidden);
             throw new AssertionError("Cancellation not respected");
         }catch(InterruptedIOException expected){}
+        // A genuine empty native response or blank string can recover once; no
+        // network fallback, no extra retries and no discarded conversation context.
+        for(boolean typedFailure:new boolean[]{false,true}){
+            AtomicInteger emptyCalls=new AtomicInteger();
+            var recovered=LunaBrain.answer("Explica una estrella",recent,input->{
+                check(input.contains("ANTERIOR_PRIVADO"));
+                if(emptyCalls.incrementAndGet()==1){
+                    if(typedFailure)throw new LunaBrain.EmptyAnswer();
+                    return "   ";
+                }
+                return "Una estrella emite luz.";
+            },forbidden);
+            check(emptyCalls.get()==2&&recovered.route==LunaBrain.Route.LOCAL&&recovered.text.equals("Una estrella emite luz."));
+        }
+        AtomicInteger stillEmpty=new AtomicInteger();
+        try {
+            LunaBrain.answer("Explica una estrella",recent,input->{stillEmpty.incrementAndGet();return "";},null);
+            throw new AssertionError("Empty retry must not persist a blank response");
+        } catch(LunaBrain.EmptyAnswer expected){check(stillEmpty.get()==2);}
+        AtomicInteger unsafeRetry=new AtomicInteger();
+        try{
+            LunaBrain.answer("Explica una estrella",recent,input->{unsafeRetry.incrementAndGet();throw new IOException("sin RAM");},null);
+            throw new AssertionError("Resource failure must be reported");
+        }catch(IOException expected){check(unsafeRetry.get()==1&&expected.getMessage().equals("sin RAM"));}
+        AtomicInteger badAfterEmpty=new AtomicInteger();
+        try{
+            LunaBrain.answer("Explica una estrella",recent,input->badAfterEmpty.incrementAndGet()==1?"":"Esta es una respuesta anterior fuera de tema",null);
+            throw new AssertionError("No third attempt");
+        }catch(IOException expected){check(badAfterEmpty.get()==2);}
+        AtomicInteger cancelRetry=new AtomicInteger();
+        try{
+            LunaBrain.answer("Explica una estrella",recent,input->{cancelRetry.incrementAndGet();Thread.currentThread().interrupt();throw new LunaBrain.EmptyAnswer();},forbidden);
+            throw new AssertionError("Cancellation not respected");
+        }catch(InterruptedIOException expected){check(cancelRetry.get()==1);}
+        finally{Thread.interrupted();}
         AtomicInteger calls=new AtomicInteger();
         check(LunaBrain.answer("Otra pregunta",recent,input->calls.incrementAndGet()==1?
             "Esta es una respuesta anterior fuera de tema":"Una respuesta centrada en tu pregunta.",forbidden).route==LunaBrain.Route.LOCAL);

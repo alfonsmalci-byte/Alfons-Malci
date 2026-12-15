@@ -46,6 +46,11 @@ final class LunaBrain {
         "^" + LOOKUP_ACTION + "\\s+(?:un|una)\\s+(?:cancion|video)\\b");
     private static final String NO_WEB_RESULT = "No he hecho esa búsqueda. Para buscar información pública, abre Opciones → Aplicaciones y herramientas → Buscar en Internet sin clave cuando tengas conexión. No te puedo dar un enlace verificado desde este chat.";
     private static final String ASK_FOR_MEDIA = "¿Qué título, artista o frase recuerdas? No he buscado ninguna canción o vídeo todavía.";
+    // Only an empty generation is safe to retry automatically. Other I/O errors
+    // (RAM, heat, model integrity, storage, cancellation) must retain their policy.
+    static final class EmptyAnswer extends IOException {
+        EmptyAnswer(){super("El motor no devolvió texto. Conservé tu borrador.");}
+    }
     private static final class PersistentCopy extends IOException {
         PersistentCopy(){super("El modelo copió tu solicitud. Conservé tu borrador.");}
     }
@@ -64,8 +69,20 @@ final class LunaBrain {
         IOException localFailure=null;
         if(local!=null){
             try{
-                String response=clean(local.respond(LunaContext.prompt(user,recent)));
+                String response;
+                boolean repairedEmpty=false;
+                try {
+                    response=clean(local.respond(LunaContext.prompt(user,recent)));
+                } catch(EmptyAnswer empty) {
+                    if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();
+                    // The engine has already released its native session. Keep the
+                    // original context, and let the next call recheck device limits.
+                    repairedEmpty=true;
+                    response=clean(local.respond(LunaContext.prompt(
+                        "Responde de forma breve y concreta a esta solicitud: "+user,recent)));
+                }
                 if(unresponsive(user,response,recent)){
+                   if(repairedEmpty)throw new IOException("El modelo no respondió a tu pregunta. Conservé tu borrador.");
                    // One corrective attempt at most; no history written until a substantive answer arrives.
                    boolean loop=loopsInside(response);
                    boolean copy=copiesRequest(user,response);
@@ -207,7 +224,7 @@ final class LunaBrain {
     }
 
     private static String clean(String answer)throws IOException{
-        if(answer==null||answer.isBlank())throw new IOException("No llegó una respuesta útil.");
+        if(answer==null||answer.isBlank())throw new EmptyAnswer();
         return answer.strip();
     }
 }
