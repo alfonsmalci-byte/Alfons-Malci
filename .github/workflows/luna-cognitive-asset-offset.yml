@@ -88,7 +88,27 @@ jobs:
           f="$RUNNER_TEMP/descriptor-fixture"
           mkdir -m 700 "$f"
           out=android-autonoma/app/build/outputs/apk
-          "$bt/zipalign" -f -P 16 64 "$out/debug/app-debug.apk" "$f/app-aligned.apk"
+          # Strip only the prior debug signer from this disposable build, then align before v2/v3.
+          python3 - "$out/debug/app-debug.apk" "$f/app-unsigned.apk" <<'PY'
+          import re, shutil, sys, zipfile
+          signature = re.compile(r'^META-INF/(MANIFEST[.]MF|[^/]+[.](SF|RSA|DSA|EC)|SIG-[^/]+)$', re.I)
+          with zipfile.ZipFile(sys.argv[1]) as source, zipfile.ZipFile(sys.argv[2], 'w') as destination:
+              seen = set()
+              for info in source.infolist():
+                  if info.filename in seen:
+                      raise SystemExit('Duplicate fixture ZIP entry')
+                  seen.add(info.filename)
+                  if not signature.fullmatch(info.filename):
+                      with source.open(info) as r, destination.open(info, 'w') as w:
+                          shutil.copyfileobj(r, w, 1024 * 1024)
+          PY
+          if "$bt/apksigner" verify --min-sdk-version 35 --max-sdk-version 35 "$f/app-unsigned.apk" >/dev/null 2>&1; then
+            echo 'Unexpected signature on stripped fixture'; exit 1
+          fi
+          "$bt/zipalign" -f -P 16 64 "$f/app-unsigned.apk" "$f/app-aligned.apk"
+          "$bt/zipalign" -c -P 16 64 "$f/app-aligned.apk"
+          unsigned_offset=$(python3 android-cognitive-asset-qa/apk_zip_slice.py "$f/app-aligned.apk")
+          printf 'debug aligned model offset before signing: %s\n' "$unsigned_offset"
           export LUNA_DESCRIPTOR_QA_PASS=$(openssl rand -hex 24)
           keytool -genkeypair -keystore "$f/qa.p12" -storetype PKCS12 -storepass:env LUNA_DESCRIPTOR_QA_PASS \
             -keyalg RSA -keysize 2048 -validity 2 -alias descriptor -dname 'CN=Luna descriptor QA only'
@@ -104,8 +124,13 @@ jobs:
               | grep -Fx "Signer #1 certificate SHA-256 digest: $cert"
           done
           rm -- "$f/qa.p12"
-          "$bt/zipalign" -c -P 16 64 "$f/App.apk"
           offset=$(python3 android-cognitive-asset-qa/apk_zip_slice.py "$f/App.apk")
+          printf 'debug aligned model offset after signing: %s\n' "$offset"
+          test "$offset" = "$unsigned_offset"
+          if ! "$bt/zipalign" -c -P 16 64 "$f/App.apk"; then
+            "$bt/zipalign" -c -v -P 16 64 "$f/App.apk" 2>&1 | grep -E 'BAD|FAILED|Verification' | head -15 || true
+            exit 1
+          fi
           test "$((offset % 64))" = 0
           "$bt/apksigner" verify --min-sdk-version 35 --max-sdk-version 35 "$f/App.apk"
       - name: Boot a clean Android 15 emulator
