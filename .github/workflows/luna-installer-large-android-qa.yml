@@ -136,16 +136,24 @@ jobs:
             # Verify only disposable QA APKs. This step consumes no production signing material.
             signed_hash=$(sha256sum "$F/Luna.apk" | cut -d' ' -f1)
             expected_cert=$(cat "$F/luna.sha")
+            unsigned=candidate-core/android-autonoma/app/build/outputs/apk/release/app-release-unsigned.apk
+            previous_unsigned=previous-luna/android-autonoma/app/build/outputs/apk/release/app-release-unsigned.apk
+            reviewed_hash=$(sha256sum "$unsigned" | cut -d' ' -f1)
             audit=(python3 android-installer-large-qa/verify_signed_pair.py --tools "$BT"
               --candidate "$F/Luna.apk" --candidate-version 6)
-            "${audit[@]}" --baseline "$F/Previous-QA.apk" --certificate-sha256 "$expected_cert" --candidate-sha256 "$signed_hash"
+            reviewed=(--reviewed-unsigned "$unsigned" --reviewed-unsigned-sha256 "$reviewed_hash")
+            "${audit[@]}" "${reviewed[@]}" --baseline "$F/Previous-QA.apk" --certificate-sha256 "$expected_cert" --candidate-sha256 "$signed_hash"
             read -r _ _ model_hash model_size < "$F/core-real.pin"
             python3 known-core-qa/android-cognitive-qa/bundled_asset.py "$F/Luna.apk" "$model_hash" "$model_size"
             sign installer "$F/Wrong-signer-QA.apk" previous-luna/android-autonoma/app/build/outputs/apk/release/app-release-unsigned.apk
-            if "${audit[@]}" --baseline "$F/Wrong-signer-QA.apk" --certificate-sha256 "$expected_cert" --candidate-sha256 "$signed_hash" 2>"$F/expected-rejection.log"; then exit 1; fi
+            if "${audit[@]}" "${reviewed[@]}" --baseline "$F/Wrong-signer-QA.apk" --certificate-sha256 "$expected_cert" --candidate-sha256 "$signed_hash" 2>"$F/expected-rejection.log"; then exit 1; fi
             grep -Fx 'Luna preflight: Baseline certificate does not match the reviewed certificate' "$F/expected-rejection.log"
-            if "${audit[@]}" --baseline "$F/Previous-QA.apk" --certificate-sha256 "$expected_cert" --candidate-sha256 "$(cat "$F/installer.sha")" 2>"$F/expected-rejection.log"; then exit 1; fi
+            if "${audit[@]}" "${reviewed[@]}" --baseline "$F/Previous-QA.apk" --certificate-sha256 "$expected_cert" --candidate-sha256 "$(cat "$F/installer.sha")" 2>"$F/expected-rejection.log"; then exit 1; fi
             grep -Fx 'Luna preflight: Candidate SHA-256 mismatch' "$F/expected-rejection.log"
+            previous_hash=$(sha256sum "$previous_unsigned" | cut -d' ' -f1)
+            if "${audit[@]}" --baseline "$F/Previous-QA.apk" --certificate-sha256 "$expected_cert" --candidate-sha256 "$signed_hash" \
+              --reviewed-unsigned "$previous_unsigned" --reviewed-unsigned-sha256 "$previous_hash" 2>"$F/expected-rejection.log"; then exit 1; fi
+            grep -Fx 'Luna preflight: Signed APK changes the reviewed entry set' "$F/expected-rejection.log"
           else
             sign luna "$F/Luna.apk" "$F/payload-aligned.apk"
           sed -e 's/versionCode="6"/versionCode="5"/' -e 's/1\.3\.0-qa/1.2.2-qa/' \

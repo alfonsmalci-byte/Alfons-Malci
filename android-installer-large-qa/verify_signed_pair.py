@@ -6,10 +6,13 @@ import pathlib
 import re
 import subprocess
 import sys
+import zipfile
 
 PACKAGE = "org.luna.autonoma"
 ANDROID_API = "35"
 MAX_CANDIDATE = 512 * 1024 * 1024
+MAX_EXPANDED = 1024 * 1024 * 1024
+MAX_ENTRIES = 20000
 DIGEST = re.compile(r"[0-9a-f]{64}\Z")
 
 def sdk(tools, *args):
@@ -40,6 +43,38 @@ def sha256(apk):
     with apk.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
+def entry_index(apk):
+    entries = apk.infolist()
+    if not 0 < len(entries) <= MAX_ENTRIES:
+        raise ValueError("Invalid APK entry count")
+    result = {entry.filename: entry for entry in entries}
+    if len(result) != len(entries):
+        raise ValueError("Duplicate APK entry names")
+    if sum(entry.file_size for entry in entries) > MAX_EXPANDED:
+        raise ValueError("APK expanded content exceeds the preflight limit")
+    if any(entry.flag_bits & 1 for entry in entries):
+        raise ValueError("Unexpected encrypted ZIP entry")
+    return result
+
+def match_reviewed_payload(reviewed, candidate):
+    # v2/v3 adds an APK signing block outside ZIP entries. APK content must not change.
+    with zipfile.ZipFile(reviewed) as before, zipfile.ZipFile(candidate) as after:
+        old, new = entry_index(before), entry_index(after)
+        if old.keys() != new.keys():
+            raise ValueError("Signed APK changes the reviewed entry set")
+        for name, a in old.items():
+            b = new[name]
+            if (a.file_size, a.compress_type) != (b.file_size, b.compress_type):
+                raise ValueError("Signed APK changes reviewed entry metadata")
+            with before.open(a) as first, after.open(b) as second:
+                while True:
+                    left, right = first.read(1024 * 1024), second.read(1024 * 1024)
+                    if left != right:
+                        raise ValueError("Signed APK changes reviewed entry bytes")
+                    if not left:
+                        break
+    return len(old)
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tools", type=pathlib.Path, required=True)
@@ -47,11 +82,15 @@ def main():
     parser.add_argument("--candidate", type=pathlib.Path, required=True)
     parser.add_argument("--certificate-sha256", required=True)
     parser.add_argument("--candidate-sha256", required=True)
+    parser.add_argument("--reviewed-unsigned", type=pathlib.Path, required=True)
+    parser.add_argument("--reviewed-unsigned-sha256", required=True)
     parser.add_argument("--candidate-version", type=int, required=True)
     a = parser.parse_args()
     try:
         tools, baseline, candidate = [p.resolve(strict=True) for p in (a.tools, a.baseline, a.candidate)]
-        if not DIGEST.fullmatch(a.certificate_sha256) or not DIGEST.fullmatch(a.candidate_sha256):
+        reviewed = a.reviewed_unsigned.resolve(strict=True)
+        if not all(DIGEST.fullmatch(d) for d in (a.certificate_sha256, a.candidate_sha256,
+                                                 a.reviewed_unsigned_sha256)):
             raise ValueError("Expected reviewed lowercase SHA-256 values")
         if not baseline.is_file() or not candidate.is_file() or baseline.samefile(candidate):
             raise ValueError("Expected distinct baseline and candidate APK files")
@@ -70,11 +109,17 @@ def main():
         if certificate(tools, candidate) != a.certificate_sha256:
             raise ValueError("Candidate certificate does not match the reviewed certificate")
         sdk(tools, "zipalign", "-c", "-P", "16", "4", candidate)
-    except (ValueError, OSError, subprocess.SubprocessError) as error:
+        if not reviewed.is_file() or reviewed.samefile(candidate) or not 0 < reviewed.stat().st_size <= MAX_CANDIDATE:
+            raise ValueError("Reviewed build must be a distinct, bounded APK file")
+        if sha256(reviewed) != a.reviewed_unsigned_sha256:
+            raise ValueError("Reviewed unsigned APK SHA-256 mismatch")
+        count = match_reviewed_payload(reviewed, candidate)
+    except (ValueError, OSError, subprocess.SubprocessError, zipfile.BadZipFile, RuntimeError) as error:
         print(f"Luna preflight: {error}", file=sys.stderr)
         return 1
     print(f"luna_signed_pair=PASS version={old}->{new} api={ANDROID_API}"
-          f" bytes={candidate.stat().st_size} sha256={a.candidate_sha256}")
+          f" bytes={candidate.stat().st_size} sha256={a.candidate_sha256}"
+          f" reviewed_unsigned_sha256={a.reviewed_unsigned_sha256} unchanged_entries={count}")
     return 0
 
 if __name__ == "__main__":
