@@ -113,6 +113,7 @@ final class BundledGguf {
 
     String inferAssetQa(String prompt, ThreadBudget budget, long flag, Runnable checkCancelled) throws IOException {
         if (!BuildConfig.DEBUG || !available()) throw new IOException("Prueba local no disponible.");
+        final long verifying = android.os.SystemClock.elapsedRealtime();
         try (AssetFileDescriptor model = context.getAssets().openFd(ASSET);
              InputStream slice = model.createInputStream()) {
             if (model.getLength() != MODEL_BYTES || model.getStartOffset() <= 0 ||
@@ -120,10 +121,18 @@ final class BundledGguf {
                 throw new IOException("Entrada del modelo no alineada o no verificada.");
             }
             checkCancelled.run();
+            if (BuildConfig.LUNA_DIRECT_ASSET_QA) android.util.Log.i("LunaAssetQA",
+                "checksum_ms=" + (android.os.SystemClock.elapsedRealtime() - verifying));
             int threads = budget.check();
-            final byte[] out = runAssetQa(model.getParcelFileDescriptor().getFd(), model.getStartOffset(),
-                model.getLength(), prompt.getBytes(StandardCharsets.UTF_8), threads, flag);
-            return new String(out, StandardCharsets.UTF_8).strip();
+            final long generating = android.os.SystemClock.elapsedRealtime();
+            try {
+                final byte[] out = runAssetQa(model.getParcelFileDescriptor().getFd(), model.getStartOffset(),
+                    model.getLength(), prompt.getBytes(StandardCharsets.UTF_8), threads, flag);
+                return new String(out, StandardCharsets.UTF_8).strip();
+            } finally {
+                if (BuildConfig.LUNA_DIRECT_ASSET_QA) android.util.Log.i("LunaAssetQA",
+                    "native_ms=" + (android.os.SystemClock.elapsedRealtime() - generating) + " threads=" + threads);
+            }
         }
     }
 

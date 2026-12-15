@@ -166,13 +166,22 @@ def require_no_model_copy():
         raise RuntimeError("Direct APK inference created a private GGUF cache")
 
 
-def infer(prompt, timeout):
+def infer(prompt, timeout, *, diagnose=False):
     started = send(prompt)
     measured = []
     end = started + timeout
+    stages = ("Procesando en el móvil…", "Preparando el modelo local…",
+              "Generando con el modelo local…", "Liberando el modelo local…", MODEL)
+    prior_stage = None
     while time.monotonic() < end:
         measured.append(pss_kib())
-        visible = {label(n).strip() for n in nodes()}
+        current = nodes()
+        visible = {label(n).strip() for n in current}
+        if diagnose:
+            stage = next((name for name in stages if name in visible), "other")
+            if stage != prior_stage:
+                print(f"luna_chat_elapsed_s={time.monotonic() - started:.2f} ui_stage={stage}", flush=True)
+                prior_stage = stage
         if MODEL in visible and label(edit()).strip() in ("", "Escribe a Luna"):
             rows = read_history()
             if rows and rows[-1][2] == prompt and rows[-1][3].strip():
@@ -182,6 +191,32 @@ def infer(prompt, timeout):
                 print(f"luna_cognitive_neural_saved=true elapsed_observed_s={elapsed} peak_sampled_pss_kib={max(measured)} samples={len(measured)}", flush=True)
                 return rows
         time.sleep(0.35)
+    if diagnose:
+        visible = {label(n).strip() for n in nodes()}
+        try:
+            draft = label(edit()).strip()
+            draft_state = "retained" if draft == prompt else (
+                "empty" if draft in ("", "Escribe a Luna") else "other")
+        except RuntimeError:
+            draft_state = "editor_missing"
+        rows = read_history()
+        errors = {
+            "ram": "ram física disponible insuficiente",
+            "thermal": "demasiado caliente",
+            "thermal_engine": "dispositivo está caliente",
+            "integrity": "no alineada o no verificada",
+            "native": "no se pudo cargar el motor",
+            "generic": "no se pudo responder",
+            "prompt": "mensaje supera el límite",
+        }
+        flags = sorted(key for key, fragment in errors.items()
+                       if any(fragment in text.casefold() for text in visible))
+        print(f"luna_chat_timeout persisted_rows={len(rows)} last_prompt_matches={bool(rows and rows[-1][2] == prompt)} "
+              f"draft={draft_state} route_label_visible={MODEL in visible} "
+              f"ui_errors={flags!r} stages={[name for name in stages if name in visible]!r}", flush=True)
+        for line in adb("logcat", "-d", "-s", "LunaAssetQA:I", "*:S", check=False).splitlines():
+            if re.search(r"LunaAssetQA: (?:checksum_ms=\d+|native_ms=\d+ threads=\d+)$", line):
+                print(line, flush=True)
     raise RuntimeError("Timed out before both the actual local model route and synthetic saved reply")
 
 
@@ -392,7 +427,7 @@ def main():
         raise RuntimeError("Not a clean synthetic sandbox")
     if a.direct_asset:
         require_no_model_copy()
-    first = infer(FIRST, a.turn_timeout)
+    first = infer(FIRST, a.turn_timeout, diagnose=a.direct_asset)
     if len(first) != 1:
         raise RuntimeError("Expected exactly one persisted model turn")
     if a.direct_asset:
@@ -411,7 +446,7 @@ def main():
         raise RuntimeError("First model turn lost after real force-stop/relaunch")
     need((FIRST,), {APP}, timeout=20)
     need((first[0][3],), {APP}, timeout=20)
-    rows = infer(SECOND, a.turn_timeout)
+    rows = infer(SECOND, a.turn_timeout, diagnose=a.direct_asset)
     if len(rows) != 2 or rows[:1] != first:
         raise RuntimeError("Second model reply replaced first recorded turn")
     verdict = semantic(rows)
