@@ -1,12 +1,14 @@
-name: Luna · embedded model offset experiment
+name: Luna · offline chat and private jobs integration
 on:
   push:
-    branches: [luna-cognitive-asset-offset-qa]
+    branches: [luna-cognitive-combined-qa]
     paths:
       - 'android-autonoma/app/src/main/cpp/**'
       - 'android-autonoma/app/src/main/java/org/luna/autonoma/BundledGguf.java'
       - 'android-cognitive-asset-qa/**'
       - 'android-cognitive-qa/**'
+      - 'android-autonoma/app/src/main/java/org/luna/autonoma/**'
+      - 'android-autonoma/tests/**'
       - 'android-installer-qa/ui_rehearsal.py'
       - '.github/workflows/luna-cognitive-asset-offset.yml'
 permissions:
@@ -317,6 +319,21 @@ jobs:
           grep -F 'luna_android_asset_normal_engine_route_cancel_no_copy=PASS' "$f/instrumentation.txt"
           grep -Fx 'INSTRUMENTATION_CODE: -1' "$f/instrumentation.txt"
           check_links
+      - name: Validate encrypted private jobs against existing native chat history
+        if: ${{ !cancelled() && steps.native_chat.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          offline_only() {
+            local links
+            links=$(timeout 12 adb shell su 0 ip -o link show up | tr -d '\r')
+            [[ "$links" =~ ^[0-9]+:[[:space:]]lo:[[:space:]] && "$links" != *$'\n'* ]]
+          }
+          offline_only
+          PYTHONPATH="$PWD/android-cognitive-qa:$PWD/android-installer-qa" \
+            timeout 360 python3 -u android-autonoma/tests/scoped_jobs_emulator.py | tee "$RUNNER_TEMP/luna-combined-private-jobs.txt"
+          grep -Fx 'luna_private_jobs_native_same_title_correction_cancelled_price_restart_private_file=PASS' "$RUNNER_TEMP/luna-combined-private-jobs.txt"
+          offline_only
       - name: Keep bounded native timings even when a test fails
         if: ${{ !cancelled() && steps.fixture_install.outcome == 'success' }}
         shell: bash

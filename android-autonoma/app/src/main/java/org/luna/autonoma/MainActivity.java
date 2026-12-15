@@ -182,19 +182,29 @@ public final class MainActivity extends Activity {
     }
 
     private interface Job { void run() throws Exception; }
-    private void runTask(Job work) {
+    private void runTask(Job work) {runTask(work,null);}
+
+    private void runTask(Job work,Runnable afterSuccess) {
         if(busy) return;
         busy=true;
         send.setEnabled(false); menu.setEnabled(false); dictationButton.setEnabled(false); modelSetup.setEnabled(false);
         WORK.execute(()->{
-            try { work.run(); }
+            boolean succeeded=false;
+            try { work.run(); succeeded=true; }
             catch(Exception|LinkageError failure) {
                 String safe=failure instanceof LocalProblem ? failure.getMessage() :
                     "No se completó la operación. Revisa el archivo, el modelo o los recursos del teléfono.";
                 runOnUiThread(()->{if(!isDestroyed()){status.setText(safe);}});
-            } finally {runOnUiThread(()->{
-                if(!isDestroyed()){busy=false; send.setEnabled(true); menu.setEnabled(true); dictationButton.setEnabled(true); modelSetup.setEnabled(true);}
-            });}
+            } finally {
+                boolean finished=succeeded;
+                runOnUiThread(()->{
+                    if(!isDestroyed()){
+                        busy=false;send.setEnabled(true);menu.setEnabled(true);
+                        dictationButton.setEnabled(true);modelSetup.setEnabled(true);
+                        if(finished&&afterSuccess!=null)afterSuccess.run();
+                    }
+                });
+            }
         });
     }
     private static final class LocalProblem extends IOException {
@@ -308,7 +318,7 @@ public final class MainActivity extends Activity {
 
     private static long asMiB(long bytes) { return (bytes+1048575L)/1048576L; }
     private void options() {
-        CharSequence[] actions={"Modelos", "Aplicaciones y herramientas", "Diagnóstico", "Exportar copia cifrada", "Restaurar copia cifrada", "Probar voz sin conexión", "Datos privados confirmados"};
+        CharSequence[] actions={"Modelos", "Aplicaciones y herramientas", "Diagnóstico", "Exportar copia cifrada", "Restaurar copia cifrada", "Probar voz sin conexión", "Datos privados confirmados", "Encargos privados"};
         new AlertDialog.Builder(this).setTitle("Luna").setItems(actions,(dlg,which)->{
             if(which==0) showModelSetup();
             if(which==1) connectionsMenu();
@@ -328,6 +338,7 @@ public final class MainActivity extends Activity {
             if(which==4) askPassword(RESTORE);
             if(which==5) playVoice("Prueba de voz: siete.",true);
             if(which==6) openConfirmedFacts();
+            if(which==7) openPrivateJobs();
         }).show();
     }
 
@@ -361,6 +372,9 @@ public final class MainActivity extends Activity {
         }
         label.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(ConfirmedFacts.LABEL)});
         data.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(ConfirmedFacts.VALUE)});
+        var sheet=new android.widget.Button(this);
+        sheet.setText("Consultar ficha privada");
+        form.addView(sheet);
         var forget=new android.widget.Button(this);
         forget.setText("Olvidar dato");
         form.addView(forget);
@@ -374,6 +388,7 @@ public final class MainActivity extends Activity {
         var dialog=new AlertDialog.Builder(this).setTitle("Datos privados confirmados")
             .setView(scroll).setNegativeButton("Cerrar",null).setNeutralButton("Consultar",null)
             .setPositiveButton("Guardar",null).create();
+        sheet.setOnClickListener(v->{if(!busy)openConfirmedFactSheet();});
         dialog.setOnShowListener(ignored->{
             var lookup=dialog.getButton(AlertDialog.BUTTON_NEUTRAL);
             var save=dialog.getButton(AlertDialog.BUTTON_POSITIVE);
@@ -486,6 +501,186 @@ public final class MainActivity extends Activity {
                 });
             });
         });
+        showPrivateFactDialog(dialog);
+    }
+
+    private void openConfirmedFactSheet(){
+        if(busy)return;
+        var form=new android.widget.LinearLayout(this);
+        form.setOrientation(android.widget.LinearLayout.VERTICAL);
+        int padding=(int)(20*getResources().getDisplayMetrics().density);
+        form.setPadding(padding,0,padding,padding);
+        var labels=new EditText(this);
+        privateFactInput(labels);
+        labels.setSingleLine(false);
+        labels.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            |InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        labels.setFilters(new android.text.InputFilter[]{
+            // The extra code unit detects an over-limit paste rather than
+            // accepting its silently truncated prefix as a valid query.
+            new android.text.InputFilter.LengthFilter(ConfirmedFactSheet.MAX_INPUT+1)});
+        labels.setHint("Una etiqueta por línea, hasta seis");
+        labels.setMinLines(2);
+        labels.setMaxLines(6);
+        form.addView(labels);
+        var output=new TextView(this);
+        output.setSaveEnabled(false);
+        output.setText("Solo muestra datos confirmados. No los añade al chat ni los envía a un modelo.");
+        output.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        form.addView(output);
+        var scroll=new android.widget.ScrollView(this);
+        scroll.addView(form);
+        var dialog=new AlertDialog.Builder(this).setTitle("Ficha privada")
+            .setView(scroll).setNegativeButton("Cerrar",null).setPositiveButton("Consultar ficha",null).create();
+        dialog.setOnShowListener(ignore->{
+            var go=dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+            go.setOnClickListener(button->{
+                if(busy)return;
+                String input=labels.getText().toString();
+                try{ConfirmedFactSheet.parse(input);}
+                catch(IllegalArgumentException bad){
+                    output.setText("");
+                    labels.setError(bad.getMessage());return;
+                }
+                output.setText("Consultando datos confirmados…");
+                labels.setEnabled(false);go.setEnabled(false);
+                runTask(()->{
+                    String message;
+                    try{message=ConfirmedFactStore.sheet(getApplicationContext(),input);}
+                    catch(Exception failure){message="No se pudo leer el registro privado. No se modificó.";}
+                    String shown=message;
+                    runOnUiThread(()->{
+                        if(!isDestroyed()&&dialog.isShowing()){
+                            output.setText(shown);labels.setEnabled(true);go.setEnabled(true);
+                        }
+                    });
+                });
+            });
+        });
+        dialog.setOnDismissListener(ignore->{labels.setText("");output.setText("");});
+        showPrivateFactDialog(dialog);
+    }
+
+
+    private void privateJobError(String text){
+        if(!isDestroyed())showPrivateFactDialog(new AlertDialog.Builder(this).setTitle("Encargos privados")
+            .setMessage(text).setPositiveButton("Cerrar",null).create());
+    }
+
+    private void openPrivateJobs(){
+        if(busy)return;
+        runTask(()->{
+            try{
+                var jobs=AndroidPrivateJobs.open(getApplicationContext()).list();
+                runOnUiThread(()->{
+                    if(isDestroyed())return;
+                    CharSequence[] rows=new CharSequence[jobs.size()+(jobs.size()<PrivateJobBook.LIMIT?1:0)];
+                    for(int i=0;i<jobs.size();i++)rows[i]="Encargo "+(i+1)+" · "+jobs.get(i).title();
+                    if(rows.length>jobs.size())rows[jobs.size()]="Nuevo encargo";
+                    showPrivateFactDialog(new AlertDialog.Builder(this).setTitle("Encargos privados")
+                        .setItems(rows,(dialog,selected)->{
+                            if(selected==jobs.size())newPrivateJob();
+                            else openPrivateJob(jobs.get(selected).id(),selected+1);
+                        }).setNegativeButton("Cerrar",null).create());
+                });
+            }catch(Exception bad){runOnUiThread(()->privateJobError("No se pudo leer el registro. No se modificó."));}
+        });
+    }
+
+    private void newPrivateJob(){
+        if(busy)return;
+        var title=new EditText(this);
+        privateFactInput(title);
+        title.setFilters(new android.text.InputFilter[]{
+            new android.text.InputFilter.LengthFilter(ConfirmedFacts.LABEL+1)});
+        title.setHint("Nombre del encargo");
+        var dialog=new AlertDialog.Builder(this).setTitle("Nuevo encargo").setView(title)
+            .setNegativeButton("Cancelar",null).setPositiveButton("Crear encargo",null).create();
+        dialog.setOnShowListener(ignore->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+            if(busy)return;
+            String name;
+            try{name=ConfirmedFacts.label(title.getText().toString());}
+            catch(IllegalArgumentException bad){title.setError(bad.getMessage());return;}
+            dialog.dismiss();
+            runTask(()->{
+                try{
+                    AndroidPrivateJobs.open(getApplicationContext()).create(name);
+                }catch(Exception bad){throw new LocalProblem("No se pudo crear el encargo.");}
+            },this::openPrivateJobs);
+        }));
+        dialog.setOnDismissListener(ignore->title.setText(""));
+        showPrivateFactDialog(dialog);
+    }
+
+    private void openPrivateJob(java.util.UUID id,int number){
+        if(busy)return;
+        runTask(()->{
+            try{
+                var job=AndroidPrivateJobs.open(getApplicationContext()).get(id);
+                runOnUiThread(()->{
+                    if(isDestroyed())return;
+                    if(job==null){privateJobError("No se encontró el encargo seleccionado.");return;}
+                    var fields=PrivateJobBook.Field.values();
+                    CharSequence[] values=new CharSequence[fields.length];
+                    for(int i=0;i<fields.length;i++){
+                        String value=job.get(fields[i]);
+                        values[i]=PrivateJobBook.label(fields[i])+": "+(value==null?"Sin confirmar":value);
+                    }
+                    var title="Encargo "+number+" · "+job.title();
+                    showPrivateFactDialog(new AlertDialog.Builder(this).setTitle(title)
+                        .setItems(values,(dialog,selected)->editPrivateJob(job,fields[selected],number))
+                        .setNeutralButton("Ver resumen",(dialog,v)->showPrivateJobSummary(job,number))
+                        .setNegativeButton("Volver",(dialog,v)->openPrivateJobs()).create());
+                });
+            }catch(Exception bad){runOnUiThread(()->privateJobError("No se pudo leer el encargo. No se modificó."));}
+        });
+    }
+
+    private void showPrivateJobSummary(PrivateJobBook.Job job,int number){
+        showPrivateFactDialog(new AlertDialog.Builder(this).setTitle("Resumen del encargo "+number)
+            .setMessage(PrivateJobBook.internalSummary(job))
+            .setPositiveButton("Cerrar resumen",(d,w)->openPrivateJob(job.id(),number)).create());
+    }
+
+    private void editPrivateJob(PrivateJobBook.Job job,PrivateJobBook.Field field,int number){
+        if(busy)return;
+        var editor=new EditText(this);
+        privateFactInput(editor);
+        editor.setFilters(new android.text.InputFilter[]{
+            new android.text.InputFilter.LengthFilter(ConfirmedFacts.VALUE+1)});
+        var label=PrivateJobBook.label(field);
+        if(field==PrivateJobBook.Field.DATE)editor.setHint("AAAA-MM-DD");
+        else if(field==PrivateJobBook.Field.PRICE)editor.setHint("Importe y moneda, por ejemplo 80 EUR");
+        else if(field==PrivateJobBook.Field.STATUS)editor.setHint("Pendiente, En curso o Completado");
+        else editor.setHint(label);
+        String previous=job.get(field);
+        if(previous!=null)editor.setText(previous);
+        var dialog=new AlertDialog.Builder(this).setTitle("Editar "+label).setView(editor)
+            .setNegativeButton("Cancelar",(d,w)->openPrivateJob(job.id(),number))
+            .setPositiveButton("Revisar cambio",null).create();
+        dialog.setOnShowListener(ignored->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+            if(busy)return;
+            String confirmed;
+            try{confirmed=PrivateJobBook.validated(field,editor.getText().toString());}
+            catch(IllegalArgumentException bad){editor.setError(bad.getMessage());return;}
+            dialog.dismiss();
+            var confirmation=new AlertDialog.Builder(this).setTitle("Confirmar dato del encargo")
+                .setMessage("Encargo "+number+" · "+job.title()+"\n\n"+label+": "+
+                    (previous==null?"Sin confirmar":previous)+" → "+confirmed)
+                .setNegativeButton("Cancelar",(d,w)->openPrivateJob(job.id(),number))
+                .setPositiveButton("Confirmar",(d,w)->{
+                    if(busy)return;
+                    runTask(()->{
+                        try{
+                            AndroidPrivateJobs.open(getApplicationContext())
+                                .put(job.id(),job.revision(),field,confirmed);
+                        }catch(Exception bad){throw new LocalProblem(
+                            "No se pudo guardar. Vuelve a abrir el encargo antes de reintentar.");}
+                    },()->openPrivateJob(job.id(),number));
+                }).create();
+            showPrivateFactDialog(confirmation);
+        }));
+        dialog.setOnDismissListener(ignore->editor.setText(""));
         showPrivateFactDialog(dialog);
     }
 
