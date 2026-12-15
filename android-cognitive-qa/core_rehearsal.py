@@ -215,7 +215,7 @@ def infer(prompt, timeout, *, diagnose=False):
               f"draft={draft_state} route_label_visible={MODEL in visible} "
               f"ui_errors={flags!r} stages={[name for name in stages if name in visible]!r}", flush=True)
         for line in adb("logcat", "-d", "-s", "LunaAssetQA:I", "*:S", check=False).splitlines():
-            if re.search(r"LunaAssetQA: (?:checksum_ms=\d+|native_ms=\d+ threads=\d+)$", line):
+            if re.search(r"LunaAssetQA: (?:checksum_ms=\d+|native_ms=\d+ threads=\d+|phase=[a-z_]+ elapsed_ms=\d+ tokens=\d+)$", line):
                 print(line, flush=True)
     raise RuntimeError("Timed out before both the actual local model route and synthetic saved reply")
 

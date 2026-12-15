@@ -31,7 +31,7 @@ target_link_libraries(luna_gguf_core PRIVATE llama)
 
 if(ANDROID)
     add_library(luna_gguf_jni SHARED luna_gguf_jni.cpp)
-    target_link_libraries(luna_gguf_jni PRIVATE luna_gguf_core)
+    target_link_libraries(luna_gguf_jni PRIVATE luna_gguf_core log)
     target_link_options(luna_gguf_jni PRIVATE "-Wl,-z,max-page-size=16384")
 else()
     add_executable(luna_gguf_smoke luna_gguf_smoke.cpp)

@@ -2,6 +2,10 @@
 #include "llama.h"
 #include <algorithm>
 #include <array>
+#include <chrono>
+#ifdef __ANDROID__
+#include <android/log.h>
+#endif
 #include <cstdio>
 #include <sys/stat.h>
 #include <fcntl.h>
@@ -12,6 +16,15 @@
 #include <vector>
 
 namespace {
+using Clock = std::chrono::steady_clock;
+void trace_asset(bool qa, const char *phase, Clock::time_point start, int tokens = 0) {
+#ifdef __ANDROID__
+    if (!qa) return;
+    auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start).count();
+    __android_log_print(ANDROID_LOG_INFO, "LunaAssetQA", "phase=%s elapsed_ms=%lld tokens=%d",
+                        phase, static_cast<long long>(ms), tokens);
+#endif
+}
 constexpr int BATCH = 128;
 constexpr int MAX_TEXT_BYTES = 10000;
 constexpr int MAX_OUTPUT_BYTES = 8192;
@@ -53,7 +66,9 @@ void decode(llama_context *ctx, llama_batch_ext *b, const llama_token *tokens, i
 }
 
 static std::string generate(const std::string &path, FILE * embedded,
-                            const std::string &user_text, int threads, std::atomic_bool &cancelled) {
+                            const std::string &user_text, int threads, std::atomic_bool &cancelled,
+                            bool trace = false) {
+    const auto start = Clock::now();
     if (user_text.empty() || user_text.size() > MAX_TEXT_BYTES)
         throw std::runtime_error("El mensaje supera el límite local.");
     std::lock_guard<std::mutex> one(instance_mutex);
@@ -69,6 +84,7 @@ static std::string generate(const std::string &path, FILE * embedded,
                          : llama_model_load_from_file(path.c_str(), mp), llama_model_free);
     if (aborted(&cancelled)) return {};
     if (!model) throw std::runtime_error("No se pudo abrir el modelo GGUF incluido.");
+    trace_asset(trace, "model_loaded", start);
 
     const llama_vocab *vocab = llama_model_get_vocab(model.get());
     const std::string prompt = wrap_qwen(user_text);
@@ -96,11 +112,14 @@ static std::string generate(const std::string &path, FILE * embedded,
     llama_sampler_chain_add(sampler.get(), llama_sampler_init_penalties(llama_vocab_n_tokens(vocab), 48, 1.08f, 0.0f, 0.0f));
     llama_sampler_chain_add(sampler.get(), llama_sampler_init_greedy());
 
+    trace_asset(trace, "prefill_started", start, count);
     for (int pos = 0; pos < count; pos += BATCH) {
         if (aborted(&cancelled)) return {};
         const int length = std::min(count - pos, BATCH);
         decode(ctx.get(), b.get(), tokens.data() + pos, length, pos, pos + length == count);
     }
+    trace_asset(trace, "prefill_done", start, count);
+    int generated = 0;
     std::string output;
     std::array<char, 1024> piece{};
     for (int i = 0; i < LUNA_OUTPUT_TOKENS; ++i) {
@@ -110,9 +129,12 @@ static std::string generate(const std::string &path, FILE * embedded,
         const int len = llama_token_to_piece(vocab, token, piece.data(), piece.size(), 0, false);
         if (len < 0 || output.size() + static_cast<size_t>(len) > MAX_OUTPUT_BYTES) break;
         output.append(piece.data(), static_cast<size_t>(len));
+        ++generated;
+        if (generated % 16 == 0) trace_asset(trace, "decode", start, generated);
         if (i + 1 < LUNA_OUTPUT_TOKENS)
             decode(ctx.get(), b.get(), &token, 1, count + i, true);
     }
+    trace_asset(trace, "decode_done", start, generated);
     return output;
 }
 
@@ -139,7 +161,7 @@ std::string luna_qa_generate_descriptor(int fd, long long offset, long long leng
     std::unique_ptr<FILE, decltype(closer)> file(stream, closer);
     if (fseeko(file.get(), static_cast<off_t>(offset), SEEK_SET))
         throw std::runtime_error("No se pudo elegir la entrada GGUF.");
-    return generate("", file.get(), user_text, threads, cancelled);
+    return generate("", file.get(), user_text, threads, cancelled, true);
 }
 #else
 // Host experiment only. It accepts a lab fixture with a separately verified pinned asset.
