@@ -132,20 +132,30 @@ public final class LocalEngine implements AutoCloseable {
             if (prompt.codePointCount(0, prompt.length()) > MAX_PROMPT_CHARS) {
                 throw new IOException("El mensaje supera el límite local.");
             }
-            int threads = availableThreads(BundledGguf.MODEL_BYTES);
+            final int initialThreads = availableThreads(BundledGguf.MODEL_BYTES);
             checkCancelled();
             progress.accept(Stage.OPENING);
-            File model = bundled.materialize(this::checkCancelled);
-            // Recheck because first-start preparation may take time and heat the device.
-            threads = Math.min(threads, availableThreads(BundledGguf.MODEL_BYTES));
+            final boolean direct = bundled.alignedAssetQa();
+            final File model = direct ? null : bundled.materialize(this::checkCancelled);
+            final int copyThreads = direct ? 0 : Math.min(initialThreads, availableThreads(BundledGguf.MODEL_BYTES));
             BundledGguf.ensureLibrary();
             long flag;
             synchronized (state) {
                 checkCancelled();
                 activeFlag = flag = BundledGguf.newFlag();
             }
-            progress.accept(Stage.GENERATING);
-            String answer = BundledGguf.infer(model, prompt, threads, flag);
+            final String answer;
+            if (direct) {
+                answer = bundled.inferAssetQa(prompt, () -> {
+                    checkCancelled();
+                    int budget = Math.min(initialThreads, availableThreads(BundledGguf.MODEL_BYTES));
+                    progress.accept(Stage.GENERATING);
+                    return budget;
+                }, flag, this::checkCancelled);
+            } else {
+                progress.accept(Stage.GENERATING);
+                answer = BundledGguf.infer(model, prompt, copyThreads, flag);
+            }
             checkCancelled();
             if (answer.isBlank()) throw new IOException("El modelo incluido no devolvió texto.");
             progress.accept(Stage.CLOSING);

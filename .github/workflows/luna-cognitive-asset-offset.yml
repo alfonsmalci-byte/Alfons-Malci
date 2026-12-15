@@ -81,7 +81,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          gradle -I "$RUNNER_TEMP/luna-maven-repository.init.gradle" --no-daemon --no-build-cache --max-workers=2 -p android-autonoma -PlunaCognitive=true :app:assembleDebug :app:assembleDebugAndroidTest
+          gradle -I "$RUNNER_TEMP/luna-maven-repository.init.gradle" --no-daemon --no-build-cache --max-workers=2 -p android-autonoma -PlunaCognitive=true -PlunaDirectAssetQa=true :app:assembleDebug :app:assembleDebugAndroidTest
           sdk=$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager -print | sort -V | tail -1)
           printf '%s\n' "$(dirname "$sdk")" "$ANDROID_HOME/platform-tools" "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
           bt="$ANDROID_HOME/build-tools/35.0.0"
@@ -204,6 +204,7 @@ jobs:
           timeout 240 adb shell am instrument -w -e assetOnly true org.luna.autonoma.test/org.luna.autonoma.CognitiveStoreInstrumentation \
             | tee "$f/instrumentation.txt"
           grep -F 'luna_android_asset_descriptor_no_copy=PASS' "$f/instrumentation.txt"
+          grep -F 'luna_android_asset_normal_engine_route_cancel_no_copy=PASS' "$f/instrumentation.txt"
           grep -Fx 'INSTRUMENTATION_CODE: -1' "$f/instrumentation.txt"
       - name: Stop isolated emulator
         if: always()

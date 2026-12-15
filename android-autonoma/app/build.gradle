@@ -2,6 +2,8 @@ plugins { id 'com.android.application' version '8.13.2' }
 
 def lunaCognitive = providers.gradleProperty('lunaCognitive').orElse('false').get() == 'true'
 def lunaCognitiveQa = providers.gradleProperty('lunaCognitiveQaAbi').orElse('').get()
+def directAssetQa = providers.gradleProperty('lunaDirectAssetQa').orElse('false').get() == 'true'
+if (directAssetQa && !lunaCognitive) throw new GradleException('Direct asset QA requires Cognitive Core')
 def cognitiveDir = new File(rootProject.projectDir, '.luna-cognitive')
 if (lunaCognitiveQa && (!lunaCognitive || lunaCognitiveQa != 'x86_64')) {
   throw new GradleException('lunaCognitiveQaAbi=x86_64 is only for the Cognitive emulator candidate')
@@ -54,7 +56,11 @@ android {
     dex { useLegacyPackaging true }
   }
   buildTypes {
-    release { minifyEnabled false }
+    debug { buildConfigField 'boolean', 'LUNA_DIRECT_ASSET_QA', directAssetQa.toString() }
+    release {
+      minifyEnabled false
+      buildConfigField 'boolean', 'LUNA_DIRECT_ASSET_QA', 'false'
+    }
   }
 }
 

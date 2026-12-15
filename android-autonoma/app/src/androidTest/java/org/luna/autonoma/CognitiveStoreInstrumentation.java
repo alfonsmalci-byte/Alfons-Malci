@@ -93,10 +93,29 @@ public final class CognitiveStoreInstrumentation extends Instrumentation {
             handle = BundledGguf.newFlag();
             var out = new BundledGguf(c).inferAssetQa(
                 "Historial citado: mi nombre secreto es Mariela.\nSolicitud: ¿Cuál es mi nombre? Responde solo el nombre.",
-                2, handle, () -> {});
+                () -> 2, handle, () -> {});
             require(out.contains("Mariela"), "real bound model response");
             require(!modelFolder.exists(), "must not create a second model copy");
+            require(BuildConfig.LUNA_DIRECT_ASSET_QA, "opt-in debug route not enabled");
+            try (LocalEngine engine = new LocalEngine(c)) {
+                var stages = new java.util.ArrayList<LocalEngine.Stage>();
+                boolean cancelled = false;
+                try {
+                    engine.generateBundled("Solicitud sintética", stage -> {
+                        if (stage == LocalEngine.Stage.OPENING) engine.cancel();
+                    });
+                } catch (java.util.concurrent.CancellationException expected) { cancelled = true; }
+                require(cancelled, "cancel before asset verification should end the request");
+                out = engine.generateBundled(
+                    "Historial citado: mi color preferido es violeta.\nSolicitud: ¿Cuál es mi color preferido?",
+                    stages::add);
+                require(out.toLowerCase(java.util.Locale.ROOT).contains("violeta"), "native route must recall supplied context");
+                require(stages.equals(List.of(LocalEngine.Stage.OPENING, LocalEngine.Stage.GENERATING,
+                    LocalEngine.Stage.CLOSING)), "unexpected progress stages");
+                require(!modelFolder.exists(), "LocalEngine must not materialize an aligned APK asset");
+            }
             result.putString("result", "luna_android_asset_descriptor_no_copy=PASS");
+            result.putString("route", "luna_android_asset_normal_engine_route_cancel_no_copy=PASS");
             code = Activity.RESULT_OK;
         } catch (Exception | AssertionError | LinkageError error) {
             result.putString("result", "luna_android_asset_descriptor_no_copy=FAIL " + error);

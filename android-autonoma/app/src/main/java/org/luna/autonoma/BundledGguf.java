@@ -98,8 +98,20 @@ final class BundledGguf {
         return count == MODEL_BYTES && MessageDigest.isEqual(hash.digest(), SHA256);
     }
 
-    // Instrumentation only: no production routing or persistence changes.
-    String inferAssetQa(String prompt, int threads, long flag, Runnable checkCancelled) throws IOException {
+    /** Cheap structural gate; hash verification is required separately for each inference. */
+    boolean alignedAssetQa() {
+        if (!BuildConfig.DEBUG || !BuildConfig.LUNA_DIRECT_ASSET_QA || !available()) return false;
+        try (AssetFileDescriptor model = context.getAssets().openFd(ASSET)) {
+            long start = model.getStartOffset();
+            return model.getLength() == MODEL_BYTES && start > 0 && start % 64 == 0;
+        } catch (IOException absent) {
+            return false;
+        }
+    }
+
+    interface ThreadBudget { int check() throws IOException; }
+
+    String inferAssetQa(String prompt, ThreadBudget budget, long flag, Runnable checkCancelled) throws IOException {
         if (!BuildConfig.DEBUG || !available()) throw new IOException("Prueba local no disponible.");
         try (AssetFileDescriptor model = context.getAssets().openFd(ASSET);
              InputStream slice = model.createInputStream()) {
@@ -108,6 +120,7 @@ final class BundledGguf {
                 throw new IOException("Entrada del modelo no alineada o no verificada.");
             }
             checkCancelled.run();
+            int threads = budget.check();
             final byte[] out = runAssetQa(model.getParcelFileDescriptor().getFd(), model.getStartOffset(),
                 model.getLength(), prompt.getBytes(StandardCharsets.UTF_8), threads, flag);
             return new String(out, StandardCharsets.UTF_8).strip();
