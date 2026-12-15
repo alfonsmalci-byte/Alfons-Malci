@@ -89,8 +89,21 @@ jobs:
           mkdir -m 700 "$f"
           out=android-autonoma/app/build/outputs/apk
           "$bt/zipalign" -f -P 16 64 "$out/debug/app-debug.apk" "$f/app-aligned.apk"
-          "$bt/apksigner" sign --ks "$HOME/.android/debug.keystore" --ks-key-alias androiddebugkey --ks-pass pass:android \
-            --v1-signing-enabled false --v4-signing-enabled false --out "$f/App.apk" "$f/app-aligned.apk"
+          export LUNA_DESCRIPTOR_QA_PASS=$(openssl rand -hex 24)
+          keytool -genkeypair -keystore "$f/qa.p12" -storetype PKCS12 -storepass:env LUNA_DESCRIPTOR_QA_PASS \
+            -keyalg RSA -keysize 2048 -validity 2 -alias descriptor -dname 'CN=Luna descriptor QA only'
+          keytool -exportcert -keystore "$f/qa.p12" -storetype PKCS12 -storepass:env LUNA_DESCRIPTOR_QA_PASS \
+            -alias descriptor -file "$f/qa.der"
+          cert=$(sha256sum "$f/qa.der" | cut -d' ' -f1)
+          sign=( "$bt/apksigner" sign --ks "$f/qa.p12" --ks-key-alias descriptor --ks-pass env:LUNA_DESCRIPTOR_QA_PASS
+            --v1-signing-enabled false --v4-signing-enabled false )
+          "${sign[@]}" --out "$f/App.apk" "$f/app-aligned.apk"
+          "${sign[@]}" --out "$f/Test.apk" "$out/androidTest/debug/app-debug-androidTest.apk"
+          for signed in "$f/App.apk" "$f/Test.apk"; do
+            "$bt/apksigner" verify --min-sdk-version 35 --max-sdk-version 35 --print-certs "$signed" \
+              | grep -Fx "Signer #1 certificate SHA-256 digest: $cert"
+          done
+          rm -- "$f/qa.p12"
           "$bt/zipalign" -c -P 16 64 "$f/App.apk"
           offset=$(python3 android-cognitive-asset-qa/apk_zip_slice.py "$f/App.apk")
           test "$((offset % 64))" = 0
@@ -160,7 +173,7 @@ jobs:
           done < <(adb shell su 0 ip -o link show | tr -d '\r' | sed -nE 's/^[0-9]+: ([^:@ ]+)(@[^:]+)?:.*/\1/p')
           if adb shell su 0 ip -o link show up | tr -d '\r' | grep -vE '^[0-9]+: lo:' | grep -q .; then exit 1; fi
           adb install --no-incremental "$f/App.apk"
-          adb install --no-incremental android-autonoma/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          adb install --no-incremental "$f/Test.apk"
           timeout 240 adb shell am instrument -w -e assetOnly true org.luna.autonoma.test/org.luna.autonoma.CognitiveStoreInstrumentation \
             | tee "$f/instrumentation.txt"
           grep -F 'luna_android_asset_descriptor_no_copy=PASS' "$f/instrumentation.txt"
