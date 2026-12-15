@@ -84,11 +84,11 @@ jobs:
           diff -u <(grep '^luna_asset_answer=' "$RUNNER_TEMP/luna-standalone.txt") <(grep '^luna_asset_answer=' "$RUNNER_TEMP/luna-actual-apk.txt")
           echo 'luna_apk_asset_host_inference=PASS unsigned actual Android APK read on x86_64 Linux only'
 
-      - name: Align and sign disposable debug fixtures
+      - name: Build native x86_64 Android emulator controls and sign them
         shell: bash
         run: |
           set -euo pipefail
-          gradle -I "$RUNNER_TEMP/luna-maven-repository.init.gradle" --no-daemon --no-build-cache --max-workers=2 -p android-autonoma -PlunaCognitive=true -PlunaDirectAssetQa=true :app:assembleDebug :app:assembleDebugAndroidTest
+          gradle -I "$RUNNER_TEMP/luna-maven-repository.init.gradle" --no-daemon --no-build-cache --max-workers=2 -p android-autonoma -PlunaCognitive=true -PlunaCognitiveQaAbi=x86_64 -PlunaDirectAssetQa=true :app:assembleDebug :app:assembleDebugAndroidTest
           sdk=$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager -print | sort -V | tail -1)
           printf '%s\n' "$(dirname "$sdk")" "$ANDROID_HOME/platform-tools" "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
           bt="$ANDROID_HOME/build-tools/35.0.0"
@@ -133,6 +133,7 @@ jobs:
               | grep -Fx "Signer #1 certificate SHA-256 digest: $cert"
           done
           rm -- "$f/qa.p12"
+          "$bt/aapt" dump badging "$f/App.apk" | grep -Fx "native-code: 'x86_64'"
           offset=$(python3 android-cognitive-asset-qa/apk_zip_slice.py "$f/App.apk")
           printf 'debug aligned model offset after signing: %s\n' "$offset"
           test "$offset" = "$unsigned_offset"
@@ -244,6 +245,9 @@ jobs:
           timeout 150 adb install --no-incremental "$f/App.apk"
           stage=test-install
           timeout 60 adb install --no-incremental "$f/Test.apk"
+          stage=native-abi
+          timeout 12 adb shell dumpsys package org.luna.autonoma | tr -d '\r' | grep -E '^[[:space:]]+primaryCpuAbi=x86_64$'
+          echo 'luna_android_native_x86_control=PASS'
           stage=offline-after-install
           only_loopback_up
       - name: Test native chat and persisted context without a model copy
