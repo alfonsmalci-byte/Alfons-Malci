@@ -639,7 +639,31 @@ public final class MainActivity extends Activity {
     private void showPrivateJobSummary(PrivateJobBook.Job job,int number){
         showPrivateFactDialog(new AlertDialog.Builder(this).setTitle("Resumen del encargo "+number)
             .setMessage(PrivateJobBook.internalSummary(job))
+            .setNeutralButton("Guardar ficha",(d,w)->confirmPrivateJobSheet(job,number))
             .setPositiveButton("Cerrar resumen",(d,w)->openPrivateJob(job.id(),number)).create());
+    }
+
+    private void confirmPrivateJobSheet(PrivateJobBook.Job job,int number){
+        final String preview;
+        try{preview=PrivateJobBook.workSheet(job);}
+        catch(IllegalArgumentException incomplete){privateJobError(incomplete.getMessage());return;}
+        showPrivateFactDialog(new AlertDialog.Builder(this).setTitle("Guardar ficha en Descargas")
+            .setMessage("Se guardará un TXT sin cifrar en Descargas/Luna. Luna no lo subirá ni lo enviará. "
+                +"La ficha no incluye notas privadas.\n\n"+preview)
+            .setNegativeButton("Cancelar",(d,w)->showPrivateJobSummary(job,number))
+            .setPositiveButton("Guardar en el móvil",(d,w)->{
+                runTask(()->{
+                    var current=AndroidPrivateJobs.open(getApplicationContext()).get(job.id());
+                    if(current==null||current.revision()!=job.revision()||!preview.equals(PrivateJobBook.workSheet(current)))
+                        throw new LocalProblem("El encargo cambió. Abre otra vez el resumen antes de guardar.");
+                    String name=PrivateJobSheetFile.write(getContentResolver(),preview);
+                    runOnUiThread(()->{
+                        if(!isDestroyed())showPrivateFactDialog(new AlertDialog.Builder(this).setTitle("Ficha guardada")
+                            .setMessage("Descargas/Luna/"+name)
+                            .setPositiveButton("Volver al resumen",(dialog,which)->showPrivateJobSummary(job,number)).create());
+                    });
+                });
+            }).create());
     }
 
     private void editPrivateJob(PrivateJobBook.Job job,PrivateJobBook.Field field,int number){

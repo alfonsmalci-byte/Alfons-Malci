@@ -108,6 +108,32 @@ def main():
     need(("Resumen del encargo 1",), {APP})
     verify_summary("Encargo: Trabajo QA\nFecha: 2027-01-08\nPrecio: 80 EUR\n\n"
           "Sin confirmar: Cantidad, Estado, Notas\n\nResumen privado. No se ha enviado.")
+    # Select a confirmed note as a canary that must never appear in the export.
+    click(("Cerrar resumen",), {APP})
+    edit("Notas: Sin confirmar", "Notas", "QA-DO-NOT-EXPORT")
+    need(("Notas: QA-DO-NOT-EXPORT",), {APP})
+    click(("Ver resumen",), {APP})
+    before=qa_root("if test -d /sdcard/Download/Luna; then ls -1 /sdcard/Download/Luna; fi")
+    click(("Guardar ficha",), {APP})
+    need(("Guardar ficha en Descargas",), {APP})
+    click(("Cancelar",), {APP})
+    need(("Resumen del encargo 1",), {APP})
+    if qa_root("if test -d /sdcard/Download/Luna; then ls -1 /sdcard/Download/Luna; fi")!=before:
+        raise RuntimeError("Cancel left a public work export")
+    click(("Guardar ficha",), {APP})
+    click(("Guardar en el móvil",), {APP})
+    need(("Ficha guardada",), {APP})
+    names=qa_root("ls -1 /sdcard/Download/Luna").splitlines()
+    new=[name for name in names if name not in before.splitlines()]
+    import re
+    if len(new)!=1 or not re.fullmatch(r"Luna-Encargo-[0-9a-f-]{36}[.]txt",new[0]):
+        raise RuntimeError("Expected one new non-personal filename")
+    raw=subprocess.run(("adb","exec-out","su","0","cat","/sdcard/Download/Luna/"+new[0]),
+                       capture_output=True,timeout=10,check=True).stdout
+    if raw!="Ficha de encargo\nEncargo: Trabajo QA\nFecha: 2027-01-08\nPrecio: 80 EUR\n".encode("utf-8"):
+        raise RuntimeError("Export includes stale, unconfirmed, or unselected fields")
+    print("luna_private_job_native_artifact_confirm_cancel_exact=PASS",flush=True)
+    click(("Volver al resumen",), {APP})
     click(("Cerrar resumen",), {APP})
     click(("Volver",), {APP})
     click((B,), {APP})

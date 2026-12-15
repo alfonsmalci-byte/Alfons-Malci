@@ -47,6 +47,20 @@ final class PrivateJobBook {
         SecretKey open(UUID id)throws IOException,GeneralSecurityException;
         SecretKey create(UUID id)throws IOException,GeneralSecurityException;
     }
+    static String workSheet(Job job){
+        var text=new StringBuilder("Ficha de encargo\nEncargo: ").append(job.title()).append('\n');
+        int facts=0;
+        for(var field : new Field[]{Field.DATE, Field.PRICE, Field.QUANTITY, Field.STATUS}){
+            String value=job.get(field);
+            if(value!=null){
+                text.append(label(field)).append(": ").append(value).append('\n');
+                facts++;
+            }
+        }
+        if(facts==0)throw new IllegalArgumentException("Confirma al menos un dato antes de guardar una ficha.");
+        return text.toString();
+    }
+
     private record State(UUID id,Map<UUID,Job> jobs){}
     private final Path file;
     private final Keys keys;
