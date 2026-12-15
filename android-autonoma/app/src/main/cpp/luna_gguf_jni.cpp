@@ -33,7 +33,7 @@ Java_org_luna_autonoma_BundledGguf_releaseFlag(JNIEnv *, jclass, jlong ptr) {
 
 extern "C" JNIEXPORT jbyteArray JNICALL
 Java_org_luna_autonoma_BundledGguf_run(JNIEnv *env, jclass, jstring location, jbyteArray input,
-                                     jint threads, jlong ptr) {
+                                     jint threads, jlong ptr, jboolean traceQa) {
     if (!ptr || !location || !input || env->GetArrayLength(input) > 10000) {
         fail(env, "Entrada GGUF no valida."); return nullptr;
     }
@@ -47,7 +47,7 @@ Java_org_luna_autonoma_BundledGguf_run(JNIEnv *env, jclass, jstring location, jb
         env->GetByteArrayRegion(input, 0, static_cast<jsize>(prompt.size()),
                                 reinterpret_cast<jbyte *>(prompt.data()));
         if (env->ExceptionCheck()) return nullptr;
-        const auto out = luna_generate(path, prompt, threads, *flag(ptr));
+        const auto out = luna_generate(path, prompt, threads, *flag(ptr), traceQa == JNI_TRUE);
         auto bytes = env->NewByteArray(static_cast<jsize>(out.size()));
         if (bytes && !out.empty()) env->SetByteArrayRegion(bytes, 0, static_cast<jsize>(out.size()),
                                                            reinterpret_cast<const jbyte *>(out.data()));

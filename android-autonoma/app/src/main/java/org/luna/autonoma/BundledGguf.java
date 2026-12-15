@@ -142,12 +142,22 @@ final class BundledGguf {
     static void ensureLibrary() { System.loadLibrary("luna_gguf_jni"); }
 
     static String infer(File model, String prompt, int threads, long flag) throws IOException {
-        byte[] answer = run(model.getAbsolutePath(), prompt.getBytes(StandardCharsets.UTF_8), threads, flag);
+        return inferFile(model, prompt, threads, flag, false);
+    }
+
+    static String inferCopiedQa(File model, String prompt, int threads, long flag) throws IOException {
+        if (!BuildConfig.DEBUG || !BuildConfig.LUNA_DIRECT_ASSET_QA || model.length() != MODEL_BYTES)
+            throw new IOException("Prueba de copia no disponible.");
+        return inferFile(model, prompt, threads, flag, true);
+    }
+
+    private static String inferFile(File model, String prompt, int threads, long flag, boolean traceQa) throws IOException {
+        byte[] answer = run(model.getAbsolutePath(), prompt.getBytes(StandardCharsets.UTF_8), threads, flag, traceQa);
         return new String(answer, StandardCharsets.UTF_8).strip();
     }
 
     static native long newFlag() throws IOException;
     static native void stopFlag(long flag);
     static native void releaseFlag(long flag);
-    private static native byte[] run(String file, byte[] prompt, int threads, long flag) throws IOException;
+    private static native byte[] run(String file, byte[] prompt, int threads, long flag, boolean traceQa) throws IOException;
 }

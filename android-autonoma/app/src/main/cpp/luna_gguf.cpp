@@ -139,8 +139,8 @@ static std::string generate(const std::string &path, FILE * embedded,
 }
 
 std::string luna_generate(const std::string &path, const std::string &user_text,
-                          int threads, std::atomic_bool &cancelled) {
-    return generate(path, nullptr, user_text, threads, cancelled);
+                          int threads, std::atomic_bool &cancelled, bool trace) {
+    return generate(path, nullptr, user_text, threads, cancelled, trace);
 }
 
 #ifdef __ANDROID__

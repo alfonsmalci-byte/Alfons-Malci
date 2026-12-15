@@ -18,14 +18,16 @@ public final class CognitiveStoreInstrumentation extends Instrumentation {
         if (!value) throw new AssertionError(test);
     }
 
-    private boolean assetOnly;
+    private boolean assetOnly, compareAsset;
     @Override public void onCreate(Bundle args) {
         super.onCreate(args);
         assetOnly = args != null && "true".equals(args.getString("assetOnly"));
+        compareAsset = args != null && "true".equals(args.getString("compareAsset"));
         start();
     }
 
     @Override public void onStart() {
+        if (compareAsset) { compareAssets(); return; }
         if (assetOnly) { testEmbeddedAsset(); return; }
         Bundle result = new Bundle();
         int code = Activity.RESULT_CANCELED;
@@ -81,6 +83,54 @@ public final class CognitiveStoreInstrumentation extends Instrumentation {
         }
         finish(code, result);
     }
+    private void compareAssets() {
+        Bundle result = new Bundle();
+        int code = Activity.RESULT_CANCELED;
+        java.io.File copied = null;
+        long handle = 0;
+        try {
+            Context c = getTargetContext().getApplicationContext();
+            var folder = new java.io.File(c.getFilesDir(), "luna-gguf");
+            require(BuildConfig.DEBUG && BuildConfig.LUNA_DIRECT_ASSET_QA && !folder.exists(),
+                "comparison requires a disposable no-cache fixture");
+            var asset = new BundledGguf(c);
+            BundledGguf.ensureLibrary();
+            handle = BundledGguf.newFlag();
+            long start = android.os.SystemClock.elapsedRealtime();
+            copied = asset.materialize(() -> {});
+            require(copied.length() == BundledGguf.MODEL_BYTES, "verified fixture copy");
+            android.util.Log.i("LunaAssetQA", "copy_fixture_ms=" + (android.os.SystemClock.elapsedRealtime() - start));
+            final String prompt =
+                "Historial citado: mi nombre secreto es Mariela.\nSolicitud: ¿Cuál es mi nombre? Responde solo el nombre.";
+            String reference = null;
+            boolean[] direct = {true, false, false, true};
+            for (int i = 0; i < direct.length; i++) {
+                android.util.Log.i("LunaAssetQA", "sample=" + (i + 1) + " mode=" + (direct[i] ? "direct" : "copied"));
+                String reply = direct[i] ? asset.inferAssetQa(prompt, () -> 2, handle, () -> {})
+                    : BundledGguf.inferCopiedQa(copied, prompt, 2, handle);
+                require(reply.matches("(?i)Mariela\\.?"), "both routes must recover the synthetic name");
+                if (reference == null) reference = reply;
+                require(reply.equals(reference), "routes must produce byte-identical answers");
+            }
+            result.putString("result", "luna_android_asset_abba_same_reply=PASS");
+            code = Activity.RESULT_OK;
+        } catch (Exception | AssertionError | LinkageError error) {
+            result.putString("result", "luna_android_asset_abba_same_reply=FAIL " + error);
+        } finally {
+            if (handle != 0) BundledGguf.releaseFlag(handle);
+            if (copied != null) {
+                try {
+                    java.nio.file.Files.delete(copied.toPath());
+                    java.nio.file.Files.delete(copied.getParentFile().toPath());
+                } catch (java.io.IOException error) {
+                    result.putString("cleanup", "QA fixture cleanup failed");
+                    code = Activity.RESULT_CANCELED;
+                }
+            }
+        }
+        finish(code, result);
+    }
+
     private void testEmbeddedAsset() {
         Bundle result = new Bundle();
         int code = Activity.RESULT_CANCELED;

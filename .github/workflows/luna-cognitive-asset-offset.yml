@@ -290,12 +290,26 @@ jobs:
           grep -F 'luna_android_asset_normal_engine_route_cancel_no_copy=PASS' "$f/instrumentation.txt"
           grep -Fx 'INSTRUMENTATION_CODE: -1' "$f/instrumentation.txt"
           check_links
+      - name: Compare verified APK model and copied model on the same ABI
+        if: ${{ !cancelled() && steps.native_descriptor.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          links=$(timeout 12 adb shell su 0 ip -o link show up | tr -d '\r')
+          [[ "$links" =~ ^[0-9]+:[[:space:]]lo:[[:space:]] && "$links" != *$'\n'* ]]
+          timeout 12 adb shell am force-stop org.luna.autonoma
+          timeout 360 adb shell am instrument -w -e compareAsset true org.luna.autonoma.test/org.luna.autonoma.CognitiveStoreInstrumentation \
+            | tee "$RUNNER_TEMP/luna-asset-abba.txt"
+          grep -F 'luna_android_asset_abba_same_reply=PASS' "$RUNNER_TEMP/luna-asset-abba.txt"
+          grep -Fx 'INSTRUMENTATION_CODE: -1' "$RUNNER_TEMP/luna-asset-abba.txt"
+          links=$(timeout 12 adb shell su 0 ip -o link show up | tr -d '\r')
+          [[ "$links" =~ ^[0-9]+:[[:space:]]lo:[[:space:]] && "$links" != *$'\n'* ]]
       - name: Keep bounded native timings even when a test fails
         if: ${{ !cancelled() && steps.fixture_install.outcome == 'success' }}
         shell: bash
         run: |
           timeout 12 adb logcat -d -s 'LunaAssetQA:I' '*:S' \
-            | grep -E 'LunaAssetQA: (checksum_ms=[0-9]+|native_ms=[0-9]+ threads=[0-9]+|phase=[a-z_]+ elapsed_ms=[0-9]+ tokens=[0-9]+)$' \
+            | grep -E 'LunaAssetQA: (checksum_ms=[0-9]+|native_ms=[0-9]+ threads=[0-9]+|phase=[a-z_]+ elapsed_ms=[0-9]+ tokens=[0-9]+|copy_fixture_ms=[0-9]+|sample=[1-4] mode=(direct|copied))$' \
             | tail -90 || true
       - name: Stop isolated emulator
         if: always()
