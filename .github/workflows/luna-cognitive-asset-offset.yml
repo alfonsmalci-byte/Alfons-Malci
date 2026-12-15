@@ -8,7 +8,7 @@ permissions:
 jobs:
   compare:
     runs-on: ubuntu-24.04
-    timeout-minutes: 18
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
@@ -33,3 +33,46 @@ jobs:
           done
           grep -Ex 'luna_asset_answer=Mariela[.]?' "$RUNNER_TEMP/luna-standalone.txt"
           diff -u <(grep '^luna_asset_answer=' "$RUNNER_TEMP/luna-standalone.txt") <(grep '^luna_asset_answer=' "$RUNNER_TEMP/luna-embedded.txt")
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+          cache-disabled: true
+          dependency-graph: disabled
+      - name: Locate and align the verified GGUF in the actual Android release APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk=$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager -print | sort -V | tail -1)
+          "$sdk" 'build-tools;35.0.0' 'platforms;android-35' 'ndk;28.2.13676358' 'cmake;3.22.1'
+          cat >"$RUNNER_TEMP/luna-maven-repository.init.gradle" <<'GROOVY'
+          import org.gradle.api.artifacts.repositories.MavenArtifactRepository
+          gradle.settingsEvaluated { settings ->
+              [settings.pluginManagement.repositories, settings.dependencyResolutionManagement.repositories].each { repositories ->
+                  repositories.withType(MavenArtifactRepository).configureEach { repo ->
+                      if (repo.url.host in ['repo.maven.apache.org', 'repo1.maven.org']) {
+                          repo.setUrl('https://maven-central.storage-download.googleapis.com/maven2/')
+                      }
+                  }
+              }
+          }
+          GROOVY
+          gradle -I "$RUNNER_TEMP/luna-maven-repository.init.gradle" --no-daemon --no-build-cache --max-workers=2 -p android-autonoma -PlunaCognitive=true :app:assembleRelease
+          raw=android-autonoma/app/build/outputs/apk/release/app-release-unsigned.apk
+          aligned="$RUNNER_TEMP/luna-offset-unsigned.apk"
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          "$bt/zipalign" -f -P 16 64 "$raw" "$aligned"
+          "$bt/zipalign" -c -P 16 64 "$aligned"
+          "$bt/aapt" dump badging "$aligned" | grep -Fx "native-code: 'arm64-v8a'"
+          baseline_offset=$(python3 android-cognitive-asset-qa/apk_zip_slice.py "$raw")
+          offset=$(python3 android-cognitive-asset-qa/apk_zip_slice.py "$aligned")
+          test "$((offset % 64))" = 0
+          printf 'APK model start raw=%s raw_mod64=%s aligned=%s aligned_mod64=%s\n' "$baseline_offset" "$((baseline_offset % 64))" "$offset" "$((offset % 64))"
+          model="$PWD/android-autonoma/.luna-cognitive/assets/luna-cognitive/qwen2.5-0.5b-instruct-q4_k_m.gguf"
+          timeout 120 "$RUNNER_TEMP/luna-offset/luna_gguf_smoke" "$model" "$aligned" "$offset" embedded | tee "$RUNNER_TEMP/luna-actual-apk.txt"
+          diff -u <(grep '^luna_asset_answer=' "$RUNNER_TEMP/luna-standalone.txt") <(grep '^luna_asset_answer=' "$RUNNER_TEMP/luna-actual-apk.txt")
+          echo 'luna_apk_asset_host_inference=PASS unsigned actual Android APK read on x86_64 Linux only'
