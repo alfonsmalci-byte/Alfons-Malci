@@ -256,16 +256,7 @@ jobs:
             local links
             links=$(timeout 12 adb shell su 0 ip -o link show up | tr -d '\r')
             printf 'Up guest interfaces:\n%s\n' "$links"
-            [[ "$links" =~ ^[0-9]+:[[:space:]]lo:[[:space:]] && "$links" != *
-        if: always()
-        shell: bash
-        run: |
-          if sudo ip netns list | grep -q '^luna-qa\b'; then
-            "$RUNNER_TEMP/luna-netns-bin/adb" emu kill || true
-            "$RUNNER_TEMP/luna-netns-bin/adb" kill-server || true
-            sudo ip netns delete luna-qa
-          fi
-\n'* ]]
+            [[ "$links" =~ ^[0-9]+:[[:space:]]lo:[[:space:]] && "$links" != *$'\n'* ]]
           }
           check_links
           timeout 510 python3 -u android-cognitive-qa/core_rehearsal.py --direct-asset \
