@@ -1,0 +1,35 @@
+name: Luna · embedded model offset experiment
+on:
+  push:
+    branches: [luna-cognitive-asset-offset-qa]
+    paths: ['android-autonoma/app/src/main/cpp/**', 'android-cognitive-asset-qa/**', '.github/workflows/luna-cognitive-asset-offset.yml']
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: bash android-autonoma/release/prepare-cognitive-engine.sh
+      - name: Compare standalone and aligned embedded GGUF with sockets blocked
+        shell: bash
+        run: |
+          set -euo pipefail
+          app="$PWD/android-autonoma"
+          src="$app/app/src/main/cpp"
+          build="$RUNNER_TEMP/luna-offset"
+          model="$app/.luna-cognitive/assets/luna-cognitive/qwen2.5-0.5b-instruct-q4_k_m.gguf"
+          archive="$RUNNER_TEMP/model-fixture.zip"
+          cp android-cognitive-asset-qa/offset_probe.cpp "$src/luna_gguf_smoke.cpp"
+          offset=$(python3 android-cognitive-asset-qa/fixture.py "$model" "$archive")
+          cmake -S "$src" -B "$build" -DCMAKE_BUILD_TYPE=Release -DLUNA_LLAMA_SRC="$app/.luna-cognitive/llama"
+          cmake --build "$build" --target luna_gguf_smoke --parallel 3
+          for run in standalone embedded; do
+            timeout 120 "$build/luna_gguf_smoke" "$model" "$archive" "$offset" "$run" | tee "$RUNNER_TEMP/luna-$run.txt"
+            grep -Fx 'luna_asset_answer=Mariela' "$RUNNER_TEMP/luna-$run.txt"
+            grep -E '^luna_asset_measure .* sockets=blocked$' "$RUNNER_TEMP/luna-$run.txt"
+          done
+          diff -u <(grep '^luna_asset_answer=' "$RUNNER_TEMP/luna-standalone.txt") <(grep '^luna_asset_answer=' "$RUNNER_TEMP/luna-embedded.txt")

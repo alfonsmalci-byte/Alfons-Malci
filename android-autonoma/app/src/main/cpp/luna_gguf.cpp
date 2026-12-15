@@ -2,6 +2,8 @@
 #include "llama.h"
 #include <algorithm>
 #include <array>
+#include <cstdio>
+#include <sys/stat.h>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
@@ -48,8 +50,8 @@ void decode(llama_context *ctx, llama_batch_ext *b, const llama_token *tokens, i
 }
 }
 
-std::string luna_generate(const std::string &path, const std::string &user_text,
-                          int threads, std::atomic_bool &cancelled) {
+static std::string generate(const std::string &path, FILE * embedded,
+                            const std::string &user_text, int threads, std::atomic_bool &cancelled) {
     if (user_text.empty() || user_text.size() > MAX_TEXT_BYTES)
         throw std::runtime_error("El mensaje supera el límite local.");
     std::lock_guard<std::mutex> one(instance_mutex);
@@ -61,7 +63,8 @@ std::string luna_generate(const std::string &path, const std::string &user_text,
     mp.progress_callback = [](float, void *state) { return !aborted(state); };
     mp.progress_callback_user_data = &cancelled;
     using Model = std::unique_ptr<llama_model, decltype(&llama_model_free)>;
-    Model model(llama_model_load_from_file(path.c_str(), mp), llama_model_free);
+    Model model(embedded ? llama_model_load_from_file_ptr(embedded, mp)
+                         : llama_model_load_from_file(path.c_str(), mp), llama_model_free);
     if (aborted(&cancelled)) return {};
     if (!model) throw std::runtime_error("No se pudo abrir el modelo GGUF incluido.");
 
@@ -110,3 +113,27 @@ std::string luna_generate(const std::string &path, const std::string &user_text,
     }
     return output;
 }
+
+std::string luna_generate(const std::string &path, const std::string &user_text,
+                          int threads, std::atomic_bool &cancelled) {
+    return generate(path, nullptr, user_text, threads, cancelled);
+}
+
+#ifndef __ANDROID__
+// Host experiment only. It accepts a lab fixture with a separately verified pinned asset.
+std::string luna_qa_generate_embedded(const std::string &path, long long offset,
+                                    const std::string &user_text, int threads, std::atomic_bool &cancelled) {
+    if (cancelled.load()) return {};
+    constexpr long long size = 491400032;
+    if (offset <= 0 || offset % 32 != 0) throw std::runtime_error("unaligned model slice");
+    using File = std::unique_ptr<FILE, decltype(&fclose)>;
+    File file(fopen(path.c_str(), "rb"), fclose);
+    struct stat status{};
+    if (!file || fstat(fileno(file.get()), &status) || !S_ISREG(status.st_mode) ||
+        status.st_size < size || offset > status.st_size - size)
+        throw std::runtime_error("model slice outside fixture");
+    if (fseeko(file.get(), static_cast<off_t>(offset), SEEK_SET))
+        throw std::runtime_error("could not select model slice");
+    return generate(path, file.get(), user_text, threads, cancelled);
+}
+#endif
