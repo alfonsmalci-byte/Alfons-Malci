@@ -84,17 +84,12 @@ jobs:
           diff -u <(grep '^luna_asset_answer=' "$RUNNER_TEMP/luna-standalone.txt") <(grep '^luna_asset_answer=' "$RUNNER_TEMP/luna-actual-apk.txt")
           echo 'luna_apk_asset_host_inference=PASS unsigned actual Android APK read on x86_64 Linux only'
 
-      - name: Build native x86_64 Android emulator controls and sign them
+      - name: Configure native QA and check effective optimization flags
         shell: bash
         run: |
           set -euo pipefail
-          gradle -I "$RUNNER_TEMP/luna-maven-repository.init.gradle" --no-daemon --no-build-cache --max-workers=2 -p android-autonoma -PlunaCognitive=true -PlunaCognitiveQaAbi=x86_64 -PlunaDirectAssetQa=true -PlunaOptimizedNativeQa=true :app:assembleDebug :app:assembleDebugAndroidTest
-          sdk=$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager -print | sort -V | tail -1)
-          printf '%s\n' "$(dirname "$sdk")" "$ANDROID_HOME/platform-tools" "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
-          bt="$ANDROID_HOME/build-tools/35.0.0"
-          f="$RUNNER_TEMP/descriptor-fixture"
-          mkdir -m 700 "$f"
-          out=android-autonoma/app/build/outputs/apk
+          gradle -I "$RUNNER_TEMP/luna-maven-repository.init.gradle" --no-daemon --no-build-cache --max-workers=2 -p android-autonoma \
+            -PlunaCognitive=true -PlunaCognitiveQaAbi=x86_64 -PlunaDirectAssetQa=true -PlunaOptimizedNativeQa=true ':app:configureCMakeDebug[x86_64]'
           python3 - <<'PY'
           import json, pathlib, re, shlex
           root = pathlib.Path('android-autonoma/app/.cxx/Debug')
@@ -116,6 +111,17 @@ jobs:
                       raise SystemExit(f'Unexpected effective optimization for {source}: {opts}')
                   print(f'luna_native_optimized_qa {source} {opts[-1]}')
           PY
+      - name: Build native x86_64 Android emulator controls and sign them
+        shell: bash
+        run: |
+          set -euo pipefail
+          gradle -I "$RUNNER_TEMP/luna-maven-repository.init.gradle" --no-daemon --no-build-cache --max-workers=2 -p android-autonoma -PlunaCognitive=true -PlunaCognitiveQaAbi=x86_64 -PlunaDirectAssetQa=true -PlunaOptimizedNativeQa=true :app:assembleDebug :app:assembleDebugAndroidTest
+          sdk=$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager -print | sort -V | tail -1)
+          printf '%s\n' "$(dirname "$sdk")" "$ANDROID_HOME/platform-tools" "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          f="$RUNNER_TEMP/descriptor-fixture"
+          mkdir -m 700 "$f"
+          out=android-autonoma/app/build/outputs/apk
           # Strip only the prior debug signer from this disposable build, then align before v2/v3.
           python3 - "$out/debug/app-debug.apk" "$f/app-unsigned.apk" <<'PY'
           import re, shutil, sys, zipfile
