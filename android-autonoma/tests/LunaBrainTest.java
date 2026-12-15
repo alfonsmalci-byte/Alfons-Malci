@@ -130,6 +130,9 @@ public final class LunaBrainTest {
         for(String wording:List.of("Luna, ¿me buscas la canción Río de prueba en YouTube?",
                 "En YouTube búscame la canción Río de prueba", "Por favor, pásame el enlace de YouTube",
                 "¿Podrías consultar los horarios en la web?",
+                "Busca apartamento casa cerca de Erba para cuatro personas",
+                "Busca chalet disponible del 23 diciembre al 2 enero",
+                "Encuentra una casa de alquiler cerca de Como",
                 "Pásame un vídeo de YouTube sobre cambiar una rueda",
                 "¿Hay algún vídeo en YouTube sobre cambiar una rueda?",
                 "Envíame el enlace en YouTube", "¿Existe algún tutorial en YouTube sobre arreglar una rueda?")){
@@ -151,7 +154,7 @@ public final class LunaBrainTest {
         check(LunaBrain.answer("Pásame el enlace",staleLookup,forbidden,forbidden).text.startsWith("¿De qué"));
         for(String wording:List.of("Dame ideas sin usar internet", "No busques en YouTube",
                 "Busca la palabra YouTube en este texto", "Luna, traduce: busca un vídeo en YouTube",
-                "¿Qué es YouTube?", "Explica qué es YouTube", "¿Hay formas de explicar YouTube?",
+                "¿Qué es YouTube?", "Explica cómo alquilar un apartamento", "Explica qué es YouTube", "¿Hay formas de explicar YouTube?",
                 "No me pases un vídeo de YouTube", "Traduce: Pásame un vídeo de YouTube")){
             check(LunaBrain.answer(wording,recent,input->"Respuesta específica de prueba.",forbidden)
                 .route==LunaBrain.Route.LOCAL);

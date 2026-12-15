@@ -1,0 +1,26 @@
+name: Luna · chat search routing QA
+on:
+  push:
+    branches: [luna-chat-public-search-qa]
+    paths:
+      - '.github/workflows/luna-chat-public-search-qa.yml'
+      - 'android-autonoma/**'
+permissions:
+  contents: read
+jobs:
+  exact-route-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Run existing and new honest-search route tests without network
+        shell: bash
+        run: |
+          set -euo pipefail
+          classes=$(mktemp -d)
+          javac -encoding UTF-8 -d "$classes" android-autonoma/app/src/main/java/org/luna/autonoma/{LocalTools,LunaContext,LunaBrain}.java android-autonoma/tests/{LocalToolsTest,LunaContextTest,LunaBrainTest}.java
+          for unit in LocalToolsTest LunaContextTest LunaBrainTest; do
+            java -cp "$classes" "org.luna.autonoma.$unit"
+          done

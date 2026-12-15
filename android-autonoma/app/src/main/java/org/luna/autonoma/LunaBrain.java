@@ -40,6 +40,10 @@ final class LunaBrain {
         + "|" + SHARE_LINK + ".*\\b(?:de|a|en) " + WEB_SITE + "\\b"
         + "|" + SHARE_ACTION + "(?:(?:el|la|un|una|algun|alguna)\\s+)?" + EXACT_MEDIA_SITE
         + "|(?:hay|existe(?:n)?)\\s+(?:(?:un|una|algun|alguna)\\s+)?" + EXACT_MEDIA_SITE + ")");
+    // Real-world lodging requests require current evidence; the local model cannot verify dates or price.
+    private static final Pattern LODGING_LOOKUP = Pattern.compile(
+        "^" + LOOKUP_ACTION + "\\s+(?:(?:un|una|algun|alguna|unos|unas)\\s+)?(?:apartamentos?|casas?|chalets?|chales?|alojamientos?|hoteles?|villas?)\\b"
+        + ".*\\b(?:alquiler|alquilar|disponibilidad|disponibles?|precios?|euros?|noches?|cerca|desde|enero|diciembre|airbnb|booking|personas)\\b");
     private static final Pattern LINK_FOLLOW_UP = Pattern.compile(
         "^(?:y )?(?:" + SHARE_LINK + "|(?:el|un)\\s+(?:link|enlace|url))[\\p{P}\\s]*$");
     private static final Pattern FIND_MEDIA = Pattern.compile(
@@ -119,7 +123,7 @@ final class LunaBrain {
     private static String publicSearchGuidance(String user,List<String[]> recent){
         if(user==null||user.length()>4096)return null;
         String request=searchRequest(user);
-        if(PUBLIC_WEB_REQUEST.matcher(request).find())return NO_WEB_RESULT;
+        if(PUBLIC_WEB_REQUEST.matcher(request).find()||LODGING_LOOKUP.matcher(request).find())return NO_WEB_RESULT;
         if(FIND_MEDIA.matcher(request).find())return ASK_FOR_MEDIA;
         if(!LINK_FOLLOW_UP.matcher(request).matches())return null;
         // Only the immediate turn qualifies. Exact expected replies avoid treating older,
@@ -128,7 +132,7 @@ final class LunaBrain {
             String[] last=recent.get(recent.size()-1);
             if(last!=null&&last.length>=2&&last[0]!=null&&last[0].length()<=4096){
                 String prior=searchRequest(last[0]);
-                if(NO_WEB_RESULT.equals(last[1])&&PUBLIC_WEB_REQUEST.matcher(prior).find())
+                if(NO_WEB_RESULT.equals(last[1])&&(PUBLIC_WEB_REQUEST.matcher(prior).find()||LODGING_LOOKUP.matcher(prior).find()))
                     return "No tengo un enlace verificado: no he hecho la búsqueda.";
                 if(ASK_FOR_MEDIA.equals(last[1])&&FIND_MEDIA.matcher(prior).find())
                     return ASK_FOR_MEDIA;

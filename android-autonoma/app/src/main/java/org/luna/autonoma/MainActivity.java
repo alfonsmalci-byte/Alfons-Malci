@@ -230,6 +230,21 @@ public final class MainActivity extends Activity {
         String text=prompt.getText().toString().strip();
         if(text.isEmpty()) return;
         dictation.stop();
+        // An explicit chat command opens the existing public-search confirmation flow.
+        // Never send a draft containing attachment text, and never submit automatically.
+        if(text.equalsIgnoreCase("/buscar")||text.regionMatches(true,0,"/buscar ",0,8)){
+            if(draftHasAttachment){
+                status.setText("Escribe una consulta pública sin adjuntos en Aplicaciones y herramientas.");
+                return;
+            }
+            String query=text.length()>7?text.substring(8).strip():"";
+            if(!query.isEmpty()){
+                try{query=TavilySearch.preview(query);}
+                catch(IllegalArgumentException ex){status.setText(ex.getMessage());return;}
+            }
+            askSearch(query);
+            return;
+        }
         status.setText("Procesando en el móvil…");
         final boolean containsAttachment=draftHasAttachment;
         final boolean allowExternal=!bundledModel&&FREE_ACCOUNT_POLICY_VERIFIED&&!containsAttachment&&pref().getBoolean(FREE_OPT_IN,false)
@@ -708,7 +723,9 @@ public final class MainActivity extends Activity {
             .setNegativeButton("Cerrar",null).show();
     }
 
-    private void askSearch(){
+    private void askSearch(){askSearch("");}
+
+    private void askSearch(String initialQuery){
         EditText query=new EditText(this);
         query.setSingleLine(true);
         query.setInputType(InputType.TYPE_CLASS_TEXT);
@@ -716,6 +733,7 @@ public final class MainActivity extends Activity {
         query.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
         query.setSaveEnabled(false);
         query.setHint("Consulta pública");
+        query.setText(initialQuery);
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Buscar en Internet sin clave")
             .setMessage("Tavily solo recibirá lo que escribas aquí. No incluyas datos privados.")
             .setView(query).setNegativeButton("Cancelar",null).setPositiveButton("Revisar",null).create();
