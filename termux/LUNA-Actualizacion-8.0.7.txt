@@ -1,0 +1,550 @@
+#!/usr/bin/env python3
+"""Actualización local de la Luna existente (8.0.7).
+No descarga código, no consulta APIs, no modifica .env ni memoria.
+Los cambios de código se validan en una copia antes de instalarlos.
+"""
+from pathlib import Path
+import difflib, fcntl, hashlib, os, shutil, subprocess, sys, tempfile, time
+
+PATCHES = {'luna_navegacion.py': {'base': None,
+                        'nuevo': '"""Lector HTTP público con conexión a la IP validada y TLS verificado."""\n'
+                                 'import http.client\n'
+                                 'import ipaddress\n'
+                                 'import re\n'
+                                 'import socket\n'
+                                 'import ssl\n'
+                                 'import time\n'
+                                 'from urllib.parse import urlsplit, urljoin, parse_qsl, quote\n'
+                                 '\n'
+                                 'class NavegacionError(ValueError):\n'
+                                 '    pass\n'
+                                 '\n'
+                                 'MAX_BYTES=2*1024*1024\n'
+                                 '\n'
+                                 'def destino(url):\n'
+                                 '    if not isinstance(url,str) or len(url)>2500 or '
+                                 're.search(r"[\\x00-\\x20\\\\]",url):\n'
+                                 '        raise NavegacionError("URL inválida.")\n'
+                                 '    try:\n'
+                                 '        p=urlsplit(url)\n'
+                                 '        puerto=p.port if p.port is not None else (443 if p.scheme=="https" else 80)\n'
+                                 '    except ValueError:\n'
+                                 '        raise NavegacionError("URL inválida.") from None\n'
+                                 '    if p.scheme not in ("http","https") or not p.hostname or p.username is not None '
+                                 'or p.password is not None or puerto not in (80,443):\n'
+                                 '        raise NavegacionError("Solo páginas públicas HTTP/HTTPS, sin credenciales ni '
+                                 'puertos especiales.")\n'
+                                 '    if any(re.search(r"token|password|secret|api.?key|auth|signature|session", '
+                                 'k,re.I) for k,_ in parse_qsl(p.query)):\n'
+                                 '        raise NavegacionError("No se admiten URLs con parámetros de acceso '
+                                 'privado.")\n'
+                                 '    try:\n'
+                                 '        host=p.hostname.encode("idna").decode("ascii")\n'
+                                 '        filas=socket.getaddrinfo(host,puerto,type=socket.SOCK_STREAM)\n'
+                                 '        ips=[ipaddress.ip_address(f[4][0]) for f in filas]\n'
+                                 '    except (OSError,ValueError,UnicodeError):\n'
+                                 '        raise NavegacionError("No pude resolver el dominio público.") from None\n'
+                                 '    if not ips or any(not ip.is_global or ip.is_multicast or ip.is_reserved for ip '
+                                 'in ips):\n'
+                                 '        raise NavegacionError("Dirección privada, local o reservada; lectura '
+                                 'bloqueada.")\n'
+                                 '    return p,host,puerto,filas\n'
+                                 '\n'
+                                 'def _peticion(url,solicitar=None):\n'
+                                 '    p,host,puerto,filas=destino(url)\n'
+                                 '    if solicitar is not None:\n'
+                                 '        return solicitar(p,host,puerto,filas)\n'
+                                 '    objetivo=quote(p.path or "/",safe="/%:@!$&\'()*+,;=-._~")\n'
+                                 '    if p.query:\n'
+                                 '        objetivo+="?"+quote(p.query,safe="/%?&=:@!$\'()*+,;~-._")\n'
+                                 '    conn=http.client.HTTPConnection(host,puerto,timeout=8)\n'
+                                 '    sock=None\n'
+                                 '    try:\n'
+                                 '        for familia,tipo,proto,_,addr in filas[:3]:\n'
+                                 '            sock=socket.socket(familia,tipo,proto)\n'
+                                 '            try:\n'
+                                 '                sock.settimeout(8)\n'
+                                 '                # Usa exactamente la dirección previamente examinada, sin otra '
+                                 'resolución DNS.\n'
+                                 '                sock.connect(addr)\n'
+                                 '                break\n'
+                                 '            except OSError:\n'
+                                 '                sock.close();sock=None\n'
+                                 '        if sock is None:\n'
+                                 '            raise NavegacionError("No pude conectar con la página pública.")\n'
+                                 '        if p.scheme=="https":\n'
+                                 '            '
+                                 'sock=ssl.create_default_context().wrap_socket(sock,server_hostname=host)\n'
+                                 '        conn.sock=sock\n'
+                                 '        '
+                                 'conn.request("GET",objetivo,headers={"User-Agent":"LunaReader/12","Accept":"text/html,text/plain,application/json","Accept-Encoding":"identity","Connection":"close"})\n'
+                                 '        r=conn.getresponse()\n'
+                                 '        headers={k.lower():v for k,v in r.getheaders()}\n'
+                                 '        if r.status in (301,302,303,307,308):\n'
+                                 '            return r.status,headers,b""\n'
+                                 '        if r.status!=200:\n'
+                                 '            raise NavegacionError(f"Lectura no disponible: HTTP {r.status}.")\n'
+                                 '        if not any(k in headers.get("content-type","").lower() for k in '
+                                 '("text/","html","json")):\n'
+                                 '            raise NavegacionError("El sitio no devolvió texto o HTML.")\n'
+                                 '        if headers.get("content-encoding","identity").lower() not in '
+                                 '("identity",""):\n'
+                                 '            raise NavegacionError("El sitio devolvió compresión no admitida.")\n'
+                                 '        if headers.get("content-length","").isdigit() and '
+                                 'int(headers["content-length"])>MAX_BYTES:\n'
+                                 '            raise NavegacionError("Página superior al límite de 2 MB.")\n'
+                                 '        fin=time.monotonic()+15\n'
+                                 '        datos=bytearray()\n'
+                                 '        while True:\n'
+                                 '            if time.monotonic()>fin:\n'
+                                 '                raise NavegacionError("El sitio tardó demasiado en entregar la '
+                                 'página.")\n'
+                                 '            bloque=r.read1(16384)\n'
+                                 '            if not bloque:break\n'
+                                 '            datos.extend(bloque)\n'
+                                 '            if len(datos)>MAX_BYTES:\n'
+                                 '                raise NavegacionError("Página superior al límite de 2 MB.")\n'
+                                 '        return r.status,headers,bytes(datos)\n'
+                                 '    except (OSError,http.client.HTTPException) as exc:\n'
+                                 '        raise NavegacionError(f"No se completó la conexión: {type(exc).__name__}.") '
+                                 'from None\n'
+                                 '    finally:\n'
+                                 '        conn.close()\n'
+                                 '        if sock is not None:sock.close()\n'
+                                 '\n'
+                                 'def descargar_publico(url,solicitar=None):\n'
+                                 '    for _ in range(5):\n'
+                                 '        status,headers,raw=_peticion(url,solicitar)\n'
+                                 '        if status in (301,302,303,307,308):\n'
+                                 '            if not headers.get("location"):\n'
+                                 '                raise NavegacionError("Redirección sin destino.")\n'
+                                 '            destino_nuevo=urljoin(url,headers["location"])\n'
+                                 '            if urlsplit(url).scheme=="https" and '
+                                 'urlsplit(destino_nuevo).scheme!="https":\n'
+                                 '                raise NavegacionError("Redirección HTTPS insegura.")\n'
+                                 '            url=destino_nuevo\n'
+                                 '            continue\n'
+                                 '        if status!=200:\n'
+                                 '            raise NavegacionError(f"Lectura no disponible: HTTP {status}.")\n'
+                                 '        if len(raw)>MAX_BYTES:\n'
+                                 '            raise NavegacionError("Página superior al límite de 2 MB.")\n'
+                                 '        tipo=headers.get("content-type","")\n'
+                                 '        if not any(k in tipo.lower() for k in ("text/","html","json")):\n'
+                                 '            raise NavegacionError("El sitio no devolvió texto o HTML.")\n'
+                                 '        charset=re.search(r"charset\\s*=\\s*[\'\\"]?([a-zA-Z0-9_-]+)",tipo,re.I)\n'
+                                 '        try:\n'
+                                 '            texto=raw.decode(charset.group(1) if charset else '
+                                 '"utf-8",errors="replace")\n'
+                                 '        except LookupError:\n'
+                                 '            texto=raw.decode("utf-8",errors="replace")\n'
+                                 '        return url,texto\n'
+                                 '    raise NavegacionError("Demasiadas redirecciones.")\n'},
+ 'luna_web_real.py': {'base': '4c42942fccb09620e3d91987d2e5b7e866d60f7613f09b198bd3c5666aea2461',
+                      'final': '641d84d60d711d5ac7557edb4a7b9f77a148d20bc221d2ce718b7883f7f559fb',
+                      'ediciones': [(91,
+                                     91,
+                                     '        from luna_navegacion import descargar_publico, NavegacionError\n'),
+                                    (92,
+                                     98,
+                                     '            current,raw=descargar_publico(url)\n'
+                                     '        except NavegacionError as exc:\n'
+                                     '            raise WebError(str(exc)) from None\n'
+                                     '        return _procesar_pagina(raw,current,pregunta)\n'
+                                     '    get=solicitante\n'),
+                                    (113, 124, '        return _procesar_pagina(raw,current,pregunta)\n'),
+                                    (125,
+                                     125,
+                                     '\n'
+                                     'def _datos_estructurados(raw):\n'
+                                     '    from html.parser import HTMLParser\n'
+                                     '    class Extraer(HTMLParser):\n'
+                                     '        def __init__(self):\n'
+                                     '            super().__init__()\n'
+                                     '            self.actual=None\n'
+                                     '            self.bloques=[]\n'
+                                     '        def handle_starttag(self,tag,attrs):\n'
+                                     '            if tag=="script" and '
+                                     'dict(attrs).get("type","").lower()=="application/ld+json" and '
+                                     'len(self.bloques)<10:\n'
+                                     '                self.actual=[]\n'
+                                     '        def handle_data(self,data):\n'
+                                     '            if self.actual is not None:\n'
+                                     '                self.actual.append(data)\n'
+                                     '        def handle_endtag(self,tag):\n'
+                                     '            if tag=="script" and self.actual is not None:\n'
+                                     '                self.bloques.append("".join(self.actual))\n'
+                                     '                self.actual=None\n'
+                                     '    parser=Extraer();parser.feed(raw);parser.close()\n'
+                                     '    lineas=[]\n'
+                                     '    '
+                                     'campos={"@type","name","headline","description","price","priceCurrency","availability","datePublished","dateModified","startDate","endDate"}\n'
+                                     '    def visitar(obj,prof=0):\n'
+                                     '        if prof>8 or len(lineas)>=60:return\n'
+                                     '        if isinstance(obj,dict):\n'
+                                     '            for k,v in obj.items():\n'
+                                     '                if len(lineas)>=60:break\n'
+                                     '                if k in campos and type(v) in (str,int,float):\n'
+                                     '                    lineas.append(f"{k}: {str(v)[:400]}")\n'
+                                     '                elif isinstance(v,(dict,list)):\n'
+                                     '                    visitar(v,prof+1)\n'
+                                     '        elif isinstance(obj,list):\n'
+                                     '            for v in obj[:40]:\n'
+                                     '                visitar(v,prof+1)\n'
+                                     '    for bloque in parser.bloques:\n'
+                                     '        if len(bloque)>100000:continue\n'
+                                     '        try:visitar(json.loads(bloque))\n'
+                                     '        except (ValueError,RecursionError):continue\n'
+                                     '    return "\\n".join(lineas)[:2500]\n'
+                                     '\n'
+                                     'def _procesar_pagina(raw,current,pregunta):\n'
+                                     '    title,text=extraer_html(raw,current)\n'
+                                     "    if re.search(r'(?i)(verify you are human|enable javascript and "
+                                     "cookies|checking your browser)',text[:2000]):\n"
+                                     "        raise WebError('El sitio exige verificación o JavaScript; no lo he "
+                                     "leído.')\n"
+                                     '    estructurados=_datos_estructurados(raw)\n'
+                                     '    if len(text)<80 and not estructurados:\n'
+                                     "        raise WebError('Página sin suficiente texto extraíble; puede requerir "
+                                     "JavaScript o acceso.')\n"
+                                     '    total=len(text)\n'
+                                     "    terms=set(re.findall(r'\\w{4,}',normalizar(pregunta)))\n"
+                                     '    if total>8000:\n'
+                                     '        blocks=[text[i:i+1400] for i in range(0,total,1400)]\n'
+                                     '        selected={0}\n'
+                                     '        order=sorted(range(1,len(blocks)),key=lambda '
+                                     'i:-sum(normalizar(blocks[i]).count(t) for t in terms))\n'
+                                     '        selected.update(order[:4])\n'
+                                     "        text='\\n\\n'.join(f'[Bloque {i+1}]\\n{blocks[i]}' for i in "
+                                     'sorted(selected))\n'
+                                     '    return '
+                                     "{'url':current,'title':title[:250],'texto':text,'datos_estructurados':estructurados,\n"
+                                     '            '
+                                     "'caracteres_extraidos':total,'lectura_parcial':total>8000,'leida_utc':time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime()),\n"
+                                     "            'javascript_ejecutado':False}\n"
+                                     '\n'
+                                     'def presentar_pagina(page):\n'
+                                     '    modo="extracto seleccionado" if page["lectura_parcial"] else "texto HTML '
+                                     'extraído"\n'
+                                     '    salida=f"Página descargada: {page[\'title\']}\\n{page[\'url\']}\\nHora UTC: '
+                                     '{page[\'leida_utc\']}\\nLectura: {modo}; JavaScript no ejecutado.\\n\\n"\n'
+                                     '    salida+=page["texto"] or "(sin texto visible extraído)"\n'
+                                     '    if page.get("datos_estructurados"):\n'
+                                     '        salida+="\\n\\nDatos JSON-LD publicados por el sitio (no verificados '
+                                     'independientemente):\\n"+page["datos_estructurados"]\n'
+                                     '    from luna_herramientas_v10 import proteger_secretos\n'
+                                     '    return proteger_secretos(salida)\n')]},
+ 'sabiduria_luna.py': {'base': '807b3e316a204975127871a98ef2a294bca4fb478790b28279efdb82ce18ac49',
+                       'final': 'd6193ed799f0dd12e0e9cd67137dab1435f16d13fcbc7fffbb40ff4b3313331b',
+                       'ediciones': [(12, 13, 'NUCLEO_VERSION = "8.0.7"\n')]},
+ 'telegram_luna.py': {'base': 'f1b3adc3b286b813d492780a6447c7dcea461c2e50a313b2985ef4948325c89e',
+                      'final': 'bf335a477f2c51584bd7b7a35a6334f1f9d7f801c87949b8f7cbd866661099e2',
+                      'ediciones': [(55,
+                                     56,
+                                     'from luna_web_real import pregunta_capacidad, leer_pagina, presentar_pagina, '
+                                     'buscar_real, resultados_directos, preparar_consulta, WebError, '
+                                     'categoria_error\n'),
+                                    (1426,
+                                     1426,
+                                     '/leer_web URL | tema — lectura pública HTTP/HTML\n'
+                                     '/investigar tema — búsqueda pública y lectura de hasta tres páginas sin '
+                                     'claves\n'),
+                                    (1781,
+                                     1781,
+                                     '            if comando in {"/leer_web", "/investigar"}:\n'
+                                     '                self.telegram.escribiendo(chat_id)\n'
+                                     '                try:\n'
+                                     '                    if comando == "/leer_web":\n'
+                                     '                        url, _, tema = argumento.partition("|")\n'
+                                     '                        page = leer_pagina(url.strip(), tema.strip())\n'
+                                     '                        salida = presentar_pagina(page)\n'
+                                     '                    else:\n'
+                                     '                        consulta = preparar_consulta(argumento)\n'
+                                     '                        filas, errores = buscar_real(consulta, limit=5, '
+                                     'leer=True, solo_gratis=True)\n'
+                                     '                        salida = resultados_directos(consulta, filas, errores)\n'
+                                     '                        salida += "\\n\\nPáginas descargadas: " + '
+                                     'str(sum(bool(f.get("pagina")) for f in filas)) + ". Sin ejecución JavaScript ni '
+                                     'llamada a un modelo."\n'
+                                     '                except (WebError, OSError, ValueError) as exc:\n'
+                                     '                    salida = "Navegación no completada: " + '
+                                     'categoria_error(exc)\n'
+                                     '                self.telegram.enviar(chat_id, proteger_secretos(salida))\n'
+                                     '                return\n'),
+                                    (1807,
+                                     1808,
+                                     '                self.telegram.enviar(chat_id, "Funciones conectadas: /version, '
+                                     '/estado, /diagnostico, /automejora, /calcular, /razonar, /verificar, '
+                                     '/prueba_respuesta, /continuar, /leer_web, /investigar, /tarea, /tareas, /hecho, '
+                                     '/recordar, /recuerdos, /buscar_recuerdo, /aprender, /consultar_recuerdo, '
+                                     '/aprendizajes, /historial_aprendizaje, /guardar_foto, /mis_fotos, /sistema, '
+                                     '/error, /buscar y OCR de imágenes con /ocr. El OCR requiere Tesseract e idiomas; '
+                                     'conversación y síntesis usan los proveedores configurados. No se afirma que '
+                                     'todas las APIs funcionen ni que haya navegador JavaScript o acciones externas '
+                                     'autónomas.")\n')]},
+ 'test_luna_navegacion_807.py': {'base': None,
+                                 'nuevo': 'import socket\n'
+                                          'import tempfile\n'
+                                          'import unittest\n'
+                                          'from pathlib import Path\n'
+                                          'from unittest.mock import Mock, patch\n'
+                                          'from luna_navegacion import destino, descargar_publico, NavegacionError, '
+                                          '_peticion\n'
+                                          'from luna_web_real import leer_pagina, presentar_pagina, WebError\n'
+                                          'from test_telegram_luna import _aplicacion_falsa\n'
+                                          '\n'
+                                          'PUBLICA=[(socket.AF_INET,socket.SOCK_STREAM,6,"",("93.184.216.34",443))]\n'
+                                          'PRIVADA=[(socket.AF_INET,socket.SOCK_STREAM,6,"",("127.0.0.1",443))]\n'
+                                          'HTML="<html><title>Documento</title><main>"+("La prueba de lectura de '
+                                          'páginas públicas contiene información útil. "*4)+"</main></html>"\n'
+                                          '\n'
+                                          'class NavegacionTests(unittest.TestCase):\n'
+                                          '    def test_dns_publico(self):\n'
+                                          '        with '
+                                          'patch("luna_navegacion.socket.getaddrinfo",return_value=PUBLICA):\n'
+                                          '            _,host,puerto,filas=destino("https://example.com/")\n'
+                                          '        self.assertEqual((host,puerto,filas),("example.com",443,PUBLICA))\n'
+                                          '    def test_privado_y_mezcla(self):\n'
+                                          '        for filas in (PRIVADA,PUBLICA+PRIVADA):\n'
+                                          '            with '
+                                          'patch("luna_navegacion.socket.getaddrinfo",return_value=filas):\n'
+                                          '                with '
+                                          'self.assertRaises(NavegacionError):destino("https://example.com/")\n'
+                                          '    def test_urls_invalidas(self):\n'
+                                          '        for url in '
+                                          '("file:///etc/passwd","https://u:p@example.com","https://@example.com","https://example.com:0","https://example.com:8080","https://example.com/?api_key=abc","https://example.com/\\n"):\n'
+                                          '            with self.assertRaises(NavegacionError):destino(url)\n'
+                                          '    def test_redireccion_privada(self):\n'
+                                          '        '
+                                          'llamada=Mock(return_value=(302,{"location":"https://localhost/"},b""))\n'
+                                          '        with '
+                                          'patch("luna_navegacion.socket.getaddrinfo",side_effect=[PUBLICA,PRIVADA]):\n'
+                                          '            with '
+                                          'self.assertRaises(NavegacionError):descargar_publico("https://example.com/",llamada)\n'
+                                          '        llamada.assert_called_once()\n'
+                                          '    def test_redireccion_insegura(self):\n'
+                                          '        with '
+                                          'patch("luna_navegacion.socket.getaddrinfo",return_value=PUBLICA):\n'
+                                          '            with self.assertRaises(NavegacionError):\n'
+                                          '                descargar_publico("https://example.com/",lambda '
+                                          '*a:(302,{"location":"http://example.com/"},b""))\n'
+                                          '    def test_descarga_y_charset(self):\n'
+                                          '        with '
+                                          'patch("luna_navegacion.socket.getaddrinfo",return_value=PUBLICA):\n'
+                                          '            url,html=descargar_publico("https://example.com/",lambda '
+                                          '*a:(200,{"content-type":"text/plain; '
+                                          'charset=iso-8859-1"},"información".encode("latin-1")))\n'
+                                          '        self.assertEqual(html,"información")\n'
+                                          '    def test_conexion_ip_fijada_tls(self):\n'
+                                          '        sock=Mock();conn=Mock();ctx=Mock()\n'
+                                          '        contexto=Mock();contexto.wrap_socket.return_value=sock\n'
+                                          '        respuesta=conn.getresponse.return_value\n'
+                                          '        respuesta.status=200\n'
+                                          '        respuesta.getheaders.return_value=[("Content-Type","text/html")]\n'
+                                          '        respuesta.read1.side_effect=[b"texto",b""]\n'
+                                          '        with '
+                                          'patch("luna_navegacion.socket.getaddrinfo",return_value=PUBLICA) as '
+                                          'dns,patch("luna_navegacion.socket.socket",return_value=sock),patch("luna_navegacion.ssl.create_default_context",return_value=contexto),patch("luna_navegacion.http.client.HTTPConnection",return_value=conn):\n'
+                                          '            status,headers,raw=_peticion("https://example.com/")\n'
+                                          '        dns.assert_called_once()\n'
+                                          '        sock.connect.assert_called_once_with(("93.184.216.34",443))\n'
+                                          '        '
+                                          'contexto.wrap_socket.assert_called_once_with(sock,server_hostname="example.com")\n'
+                                          '        self.assertEqual(raw,b"texto")\n'
+                                          '    def test_lectura_estructurada_sin_ejecucion(self):\n'
+                                          '        '
+                                          "raw='<html><title>Producto</title><script>NO_EJECUTAR()</script><script "
+                                          'type="application/ld+json">{"@type":"Product","name":"Cuaderno","offers":{"price":12,"priceCurrency":"EUR"}}</script></html>\'\n'
+                                          '        with '
+                                          'patch("luna_navegacion.descargar_publico",return_value=("https://example.com/",raw)):\n'
+                                          '            page=leer_pagina("https://example.com/")\n'
+                                          '        self.assertIn("price: 12",page["datos_estructurados"])\n'
+                                          '        self.assertIn("priceCurrency: EUR",page["datos_estructurados"])\n'
+                                          '        self.assertNotIn("NO_EJECUTAR",presentar_pagina(page))\n'
+                                          '        self.assertFalse(page["javascript_ejecutado"])\n'
+                                          '    def test_reconoce_bloqueo(self):\n'
+                                          '        raw="<main>Verify you are human. "+("x"*100)+"</main>"\n'
+                                          '        with '
+                                          'patch("luna_navegacion.descargar_publico",return_value=("https://example.com/",raw)):\n'
+                                          '            with '
+                                          'self.assertRaises(WebError):leer_pagina("https://example.com/")\n'
+                                          '    def test_tema_selecciona_fragmentos(self):\n'
+                                          '        raw="<main>"+"a"*12000+" Palabra especial TORNILLO. '
+                                          '"+("b"*300)+"</main>"\n'
+                                          '        with '
+                                          'patch("luna_navegacion.descargar_publico",return_value=("https://example.com/",raw)):\n'
+                                          '            page=leer_pagina("https://example.com/","tornillo")\n'
+                                          '        self.assertIn("TORNILLO",page["texto"])\n'
+                                          '        self.assertTrue(page["lectura_parcial"])\n'
+                                          '        self.assertNotIn(r"\\n",page["texto"])\n'
+                                          '    def test_bot_lectura_sin_modelo(self):\n'
+                                          '        motor=Mock();app=_aplicacion_falsa(motor)\n'
+                                          '        with '
+                                          'patch("luna_navegacion.descargar_publico",return_value=("https://example.com/",HTML)) '
+                                          'as red:\n'
+                                          '            app.manejar({"chat":{"id":1,"type":"private"},"text":"/leer_web '
+                                          'https://example.com/"})\n'
+                                          '        self.assertIn("Página descargada: '
+                                          'Documento",app.telegram.enviados[-1][1])\n'
+                                          '        self.assertIn("JavaScript no '
+                                          'ejecutado",app.telegram.enviados[-1][1])\n'
+                                          '        motor.responder.assert_not_called();red.assert_called_once()\n'
+                                          '    def test_bot_investigacion_gratuita(self):\n'
+                                          '        motor=Mock();app=_aplicacion_falsa(motor)\n'
+                                          '        with '
+                                          'patch("telegram_luna.buscar_real",return_value=([{"url":"https://example.com","title":"Fuente","snippet":"Texto"}],[])) '
+                                          'as buscar:\n'
+                                          '            '
+                                          'app.manejar({"chat":{"id":1,"type":"private"},"text":"/investigar Termux '
+                                          'documentación"})\n'
+                                          '        self.assertTrue(buscar.call_args.kwargs["solo_gratis"])\n'
+                                          '        self.assertIn("Páginas descargadas: '
+                                          '0",app.telegram.enviados[-1][1])\n'
+                                          '        motor.responder.assert_not_called()\n'}}
+
+def normalizar(texto):
+    return texto.rstrip("\n")+"\n"
+
+def huella(texto):
+    return hashlib.sha256(normalizar(texto).encode()).hexdigest()
+
+def preparar(raiz):
+    nuevos = {}
+    for nombre, desc in PATCHES.items():
+        p = raiz / nombre
+        if p.is_symlink():
+            raise RuntimeError(f"No se modifica enlace: {nombre}")
+        if desc["base"] is None:
+            if p.exists():
+                raise RuntimeError(f"El archivo nuevo ya existe: {nombre}")
+            nuevos[nombre] = desc["nuevo"]
+            continue
+        if not p.is_file():
+            raise RuntimeError(f"Falta {nombre}")
+        texto = normalizar(p.read_text(encoding="utf-8"))
+        if huella(texto) != desc["base"]:
+            raise RuntimeError(f"Revisión diferente de {nombre}. No se instala; envía este mensaje.")
+        lineas = texto.splitlines(keepends=True)
+        for i,j,valor in reversed(desc["ediciones"]):
+            lineas[i:j] = valor.splitlines(keepends=True)
+        nuevo = "".join(lineas)
+        if huella(nuevo) != desc["final"]:
+            raise RuntimeError(f"Huella incorrecta en {nombre}")
+        compile(nuevo,nombre,"exec")
+        nuevos[nombre] = nuevo
+    return nuevos
+
+QA = '''
+import socket,unittest
+def sin_red(*a,**k): raise OSError("Red desactivada durante pruebas")
+socket.socket.connect=sin_red
+socket.socket.connect_ex=sin_red
+socket.create_connection=sin_red
+socket.getaddrinfo=sin_red
+r=unittest.TextTestRunner(verbosity=1).run(unittest.defaultTestLoader.discover("."))
+if r.testsRun < 248 or not r.wasSuccessful():
+    raise SystemExit(1)
+print("QA COMPLETA:",r.testsRun,"pruebas superadas")
+'''
+
+def probar(raiz,nuevos):
+    with tempfile.TemporaryDirectory(prefix="luna-qa-807-") as temporal:
+        d=Path(temporal)
+        for p in list(raiz.glob("*.py"))+list(raiz.glob("*.sh")):
+            if p.is_file() and not p.is_symlink() and not p.name.startswith("."):
+                shutil.copy2(p,d/p.name)
+        for n,s in nuevos.items():
+            (d/n).write_text(s,encoding="utf-8")
+        env={k:os.environ[k] for k in ("PATH","PREFIX","LANG","LC_ALL") if k in os.environ}
+        env.update(HOME=str(d),TMPDIR=str(d),PYTHONDONTWRITEBYTECODE="1")
+        subprocess.run([sys.executable,"-c",QA],cwd=d,env=env,check=True,timeout=240)
+        # Ensaya también el mismo verificador que usa el servicio de mantenimiento.
+        subprocess.run([sys.executable,"-c",
+            "from pathlib import Path; from automejora_luna import SistemaAutomejora; "
+            "ok,detalle=SistemaAutomejora(Path.cwd()).verificar_directorio(Path.cwd()); "
+            "print(detalle); raise SystemExit(not ok)"],cwd=d,env=env,check=True,timeout=240)
+
+def escribir_atomico(p,contenido,modo):
+    fd,tmp=tempfile.mkstemp(dir=p.parent,prefix=".luna-807-")
+    try:
+        with os.fdopen(fd,"wb") as f:
+            f.write(contenido); f.flush(); os.fsync(f.fileno())
+        os.chmod(tmp,modo)
+        os.replace(tmp,p)
+    finally:
+        if os.path.exists(tmp): os.unlink(tmp)
+
+def servicio(*args):
+    return subprocess.run(["sv",*args],capture_output=True,text=True,timeout=20,check=False)
+
+def activo(nombre):
+    r=servicio("status",nombre)
+    return r.returncode==0 and r.stdout.startswith("run:")
+
+def main():
+    verificar="--verificar" in sys.argv
+    raiz=Path.home()/"luna"
+    if verificar and len(sys.argv)>2:
+        raiz=Path(sys.argv[2]).resolve()
+    if not raiz.is_dir() or not (raiz/"telegram_luna.py").is_file():
+        raise RuntimeError("No encontré la instalación ~/luna.")
+    print("Preparando actualización de la misma Luna...",flush=True)
+    nuevos=preparar(raiz)
+    probar(raiz,nuevos)
+    if verificar:
+        print("SOLO VERIFICACIÓN: no se modificó la instalación.")
+        return
+    if not shutil.which("sv") or not activo("luna-telegram") or not activo("luna-automejora"):
+        raise RuntimeError("Los dos servicios deben estar activos antes de instalar.")
+    with open(raiz/".luna_automejora.lock","a+") as lock:
+        fin=time.monotonic()+90
+        while True:
+            try: fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB); break
+            except BlockingIOError:
+                if time.monotonic()>=fin:
+                    raise RuntimeError("Automejora ocupada; no cambié nada. Repite más tarde.")
+                time.sleep(2)
+        # Revalidar después de esperar al servicio, antes de tocar los archivos.
+        if preparar(raiz)!=nuevos:
+            raise RuntimeError("El código cambió mientras se probaba. No se instaló.")
+        backup=Path(tempfile.mkdtemp(prefix="luna-respaldo-807-",dir=Path.home()))
+        for n in nuevos:
+            p=raiz/n
+            if p.exists(): shutil.copy2(p,backup/n)
+        print("Respaldo de código:",backup,flush=True)
+        escritos=[]
+        try:
+            if servicio("down","luna-automejora").returncode:
+                raise RuntimeError("No se pudo pausar el mantenimiento.")
+            for n,s in nuevos.items():
+                p=raiz/n
+                modo=(p.stat().st_mode & 0o777) if p.exists() else 0o600
+                escribir_atomico(p,s.encode(),modo); escritos.append(n)
+            if servicio("restart","luna-telegram").returncode:
+                raise RuntimeError("El bot no se reinició.")
+            time.sleep(3)
+            if not activo("luna-telegram"):
+                raise RuntimeError("El bot no quedó activo.")
+        except Exception:
+            for n in reversed(escritos):
+                anterior=backup/n; p=raiz/n
+                if anterior.exists():
+                    escribir_atomico(p,anterior.read_bytes(),anterior.stat().st_mode & 0o777)
+                elif p.is_file():
+                    p.unlink()  # solo el archivo nuevo creado por este instalador
+            servicio("restart","luna-telegram")
+            raise
+        finally:
+            # Liberar antes de iniciar la nueva versión del mantenimiento.
+            fcntl.flock(lock,fcntl.LOCK_UN)
+            r=servicio("up","luna-automejora")
+            if r.returncode:
+                print("ATENCIÓN: no se pudo iniciar luna-automejora; ejecuta sv up luna-automejora")
+    print("LUNA 8.0.7 INSTALADA; datos y .env intactos.")
+    for nombre in ("luna-telegram","luna-automejora"):
+        print(servicio("status",nombre).stdout.strip())
+
+if __name__=="__main__":
+    try: main()
+    except Exception as e:
+        print("INSTALACIÓN NO COMPLETADA:",str(e),file=sys.stderr)
+        raise SystemExit(1)
