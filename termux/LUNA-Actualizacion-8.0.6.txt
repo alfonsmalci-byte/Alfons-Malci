@@ -1,0 +1,394 @@
+#!/usr/bin/env python3
+"""Actualización local de la Luna existente (8.0.6).
+No descarga código, no consulta APIs, no modifica .env ni memoria.
+Los cambios de código se validan en una copia antes de instalarlos.
+"""
+from pathlib import Path
+import difflib, fcntl, hashlib, os, shutil, subprocess, sys, tempfile, time
+
+PATCHES = {'luna_agente.py': {'base': '883d8dea798da28d35be59c6bd361be0bda38fc5f43c1a617cbe6ecf1899bc4a',
+                    'final': 'ad264a196bc9b013cad7eefa0182630a2b4a4b0cdc116d1be1c9b5323f2860e1',
+                    'ediciones': [(43, 44, "        return texto+'\\n\\nFuentes de esta búsqueda:\\n'+fuentes\n")]},
+ 'sabiduria_luna.py': {'base': 'e6ab08dbd151083f37b8f50a6ffb78c8877b85726682da40805035737d6410ac',
+                       'final': '807b3e316a204975127871a98ef2a294bca4fb478790b28279efdb82ce18ac49',
+                       'ediciones': [(12, 13, 'NUCLEO_VERSION = "8.0.6"\n')]},
+ 'telegram_luna.py': {'base': 'dba15f854b037f9af7763cf71ce780d42eb5e5004cc1a8ccf4bbaa0e02b64a1a',
+                      'final': 'f1b3adc3b286b813d492780a6447c7dcea461c2e50a313b2985ef4948325c89e',
+                      'ediciones': [(74,
+                                     74,
+                                     'AVISO_CORTE = "⚠️ El proveedor alcanzó su límite de salida. La respuesta está '
+                                     'incompleta. Usa /continuar para solicitar otro tramo."\n'),
+                                    (634,
+                                     634,
+                                     '        opciones = respuesta.get("choices")\n'
+                                     '        primera = opciones[0] if isinstance(opciones, list) and opciones and '
+                                     'isinstance(opciones[0], dict) else {}\n'
+                                     '        motivo = str(primera.get("finish_reason") or "").lower()\n'
+                                     '        if motivo in {"content_filter", "safety", "blocked"}:\n'
+                                     '            return "El proveedor bloqueó la respuesta por sus filtros. No se '
+                                     'recibió una respuesta completa."\n'
+                                     '        if motivo in {"tool_calls", "function_call"}:\n'
+                                     '            return "El modelo solicitó una herramienta no ejecutada. No se '
+                                     'recibió una respuesta completa."\n'
+                                     '        if motivo in {"length", "max_tokens", "max_output_tokens"}:\n'
+                                     '            try:\n'
+                                     '                texto = _extraer_texto(respuesta)\n'
+                                     '            except LunaError:\n'
+                                     '                texto = ""\n'
+                                     '            return (texto + "\\n\\n" if texto else "") + AVISO_CORTE\n'),
+                                    (997, 997, '        self._envio_lock = threading.RLock()\n'),
+                                    (1050,
+                                     1052,
+                                     '        partes = dividir_texto(texto)\n'
+                                     '        total = len(partes)\n'
+                                     '        if total > 1:\n'
+                                     '            # Reserva espacio para la numeración sin perder texto original.\n'
+                                     '            partes = dividir_texto(texto, TELEGRAM_TEXT_LIMIT - 40)\n'
+                                     '            total = len(partes)\n'
+                                     '        with self._envio_lock:\n'
+                                     '            for i, parte in enumerate(partes, 1):\n'
+                                     '                mensaje = (f"[Parte {i}/{total}]\\n" + parte) if total > 1 else '
+                                     'parte\n'
+                                     '                try:\n'
+                                     '                    self.llamar("sendMessage", {"chat_id": chat_id, "text": '
+                                     'mensaje})\n'
+                                     '                except LunaError as exc:\n'
+                                     '                    raise LunaError(f"Envío incompleto: {i-1}/{total} partes '
+                                     'confirmadas. {exc}") from exc\n'),
+                                    (1158,
+                                     1170,
+                                     '    """Conserva el contenido y mide UTF-16 para no exceder el límite de '
+                                     'Telegram."""\n'
+                                     '    if limite < 2:\n'
+                                     '        raise ValueError("Límite demasiado pequeño")\n'
+                                     '    if not texto.strip():\n'
+                                     '        texto = "(respuesta vacía)"\n'
+                                     '    partes = []\n'
+                                     '    inicio = 0\n'
+                                     '    while inicio < len(texto):\n'
+                                     '        fin = inicio\n'
+                                     '        usados = 0\n'
+                                     '        while fin < len(texto):\n'
+                                     '            unidades = 2 if ord(texto[fin]) > 0xFFFF else 1\n'
+                                     '            if usados + unidades > limite:\n'
+                                     '                break\n'
+                                     '            usados += unidades\n'
+                                     '            fin += 1\n'
+                                     '        if fin < len(texto):\n'
+                                     '            corte = texto.rfind("\\n", inicio, fin) + 1\n'
+                                     '            if corte <= inicio + (fin - inicio) // 2:\n'
+                                     '                corte = texto.rfind(" ", inicio, fin) + 1\n'
+                                     '            if corte > inicio + (fin - inicio) // 2:\n'
+                                     '                fin = corte\n'
+                                     '        partes.append(texto[inicio:fin])\n'
+                                     '        inicio = fin\n'),
+                                    (1386,
+                                     1386,
+                                     '/prueba_respuesta — prueba de entrega larga local\n'
+                                     '/continuar — solicita otro tramo si la última respuesta quedó incompleta\n'),
+                                    (1741,
+                                     1741,
+                                     '            if comando == "/prueba_respuesta":\n'
+                                     '                prueba = "\\n".join(f"Línea {i:03d}/080 — prueba local de '
+                                     'entrega: Luna conserva todo el texto. 🌙" for i in range(1,81))\n'
+                                     '                self.telegram.enviar(chat_id, "INICIO DE PRUEBA\\n" + prueba + '
+                                     '"\\nFIN DE PRUEBA: 80 líneas.")\n'
+                                     '                return\n'
+                                     '            if comando == "/continuar":\n'
+                                     '                historial = self.memoria_chat.obtener(chat_id)\n'
+                                     '                if not historial or historial[-1].get("role") != "assistant" or '
+                                     'AVISO_CORTE not in str(historial[-1].get("content", "")):\n'
+                                     '                    self.telegram.enviar(chat_id, "No hay una respuesta marcada '
+                                     'como incompleta en el historial inmediato.")\n'
+                                     '                    return\n'
+                                     '                # Una sola petición nueva, únicamente por orden explícita.\n'
+                                     '                mensaje = dict(mensaje)\n'
+                                     '                texto_comando = "Continúa la respuesta anterior desde el punto '
+                                     'donde quedó, sin repetir lo ya escrito."\n'
+                                     '                mensaje["text"] = texto_comando\n'
+                                     '                comando = ""\n'),
+                                    (1753,
+                                     1754,
+                                     '                self.telegram.enviar(chat_id, "Funciones conectadas: /version, '
+                                     '/estado, /diagnostico, /automejora, /calcular, /razonar, /verificar, '
+                                     '/prueba_respuesta, /continuar, /tarea, /tareas, /hecho, /recordar, /recuerdos, '
+                                     '/buscar_recuerdo, /aprender, /consultar_recuerdo, /aprendizajes, '
+                                     '/historial_aprendizaje, /guardar_foto, /mis_fotos, /sistema, /error, /buscar y '
+                                     'OCR de imágenes con /ocr. El OCR requiere Tesseract e idiomas; conversación y '
+                                     'síntesis usan los proveedores configurados. No se afirma que todas las APIs '
+                                     'funcionen ni que haya navegador JavaScript o acciones externas autónomas.")\n'),
+                                    (1788, 1789, '                self.telegram.enviar(chat_id, salida)\n'),
+                                    (2023, 2023, '        self.telegram.enviar(chat_id, respuesta)\n'),
+                                    (2024, 2025, '')]},
+ 'test_luna_respuesta_806.py': {'base': None,
+                                'nuevo': 'import re\n'
+                                         'import tempfile\n'
+                                         'import unittest\n'
+                                         'from pathlib import Path\n'
+                                         'from unittest.mock import Mock, patch\n'
+                                         'from telegram_luna import TelegramBot, MotorIA, LunaError, dividir_texto, '
+                                         'AVISO_CORTE\n'
+                                         'from test_telegram_luna import _RendimientoFalso, _aplicacion_falsa\n'
+                                         '\n'
+                                         'class RespuestaTests(unittest.TestCase):\n'
+                                         '    def test_texto_intacto(self):\n'
+                                         '        texto="  principio\\n\\n"+(" texto 🌙🙂 con espacios \\n"*500)+" fin  '
+                                         '"\n'
+                                         '        partes=dividir_texto(texto, 250)\n'
+                                         '        self.assertEqual("".join(partes),texto)\n'
+                                         '        self.assertTrue(all(len(p.encode("utf-16-le"))//2<=250 for p in '
+                                         'partes))\n'
+                                         '\n'
+                                         '    def test_emoji_sin_separadores(self):\n'
+                                         '        texto="🌙"*5000\n'
+                                         '        self.assertEqual("".join(dividir_texto(texto)),texto)\n'
+                                         '        self.assertTrue(all(len(p.encode("utf-16-le"))//2<=3900 for p in '
+                                         'dividir_texto(texto)))\n'
+                                         '\n'
+                                         '    def test_envio_numerado(self):\n'
+                                         '        api=Mock(return_value={"ok":True})\n'
+                                         '        bot=TelegramBot("123:prueba",solicitante=api)\n'
+                                         '        texto="Línea con espacios 🌙\\n"*400+"FIN"\n'
+                                         '        bot.enviar(12,texto)\n'
+                                         '        mensajes=[c.kwargs["cuerpo"]["text"] for c in api.call_args_list]\n'
+                                         '        self.assertGreater(len(mensajes),1)\n'
+                                         '        self.assertEqual("".join(m.split("\\n",1)[1] for m in '
+                                         'mensajes),texto)\n'
+                                         '        self.assertTrue(all(len(m.encode("utf-16-le"))//2<=3900 for m in '
+                                         'mensajes))\n'
+                                         '        for i,m in enumerate(mensajes,1):\n'
+                                         '            self.assertTrue(m.startswith(f"[Parte {i}/{len(mensajes)}]"))\n'
+                                         '\n'
+                                         '    def test_envio_fallo_parcial(self):\n'
+                                         '        api=Mock(side_effect=[{"ok":True},{"ok":False,"description":"fallo '
+                                         'simulado"}])\n'
+                                         '        bot=TelegramBot("123:prueba",solicitante=api)\n'
+                                         '        with self.assertRaisesRegex(LunaError,"1/3 partes confirmadas"):\n'
+                                         '            bot.enviar(12,"a"*9000)\n'
+                                         '        self.assertEqual(api.call_count,2)\n'
+                                         '\n'
+                                         '    def test_corte_proveedor_sin_reintentos(self):\n'
+                                         '        '
+                                         'api=Mock(return_value={"choices":[{"finish_reason":"length","message":{"content":"texto '
+                                         'parcial"}}]})\n'
+                                         '        '
+                                         'motor=MotorIA({"GROQ_API_KEY":"prueba","LUNA_PROVIDERS":"groq","GROQ_MODEL":"prueba"},solicitante=api,rendimiento=_RendimientoFalso())\n'
+                                         '        texto,_,_=motor.responder([{"role":"user","content":"hola"}])\n'
+                                         '        self.assertIn("texto parcial",texto)\n'
+                                         '        self.assertIn(AVISO_CORTE,texto)\n'
+                                         '        self.assertEqual(api.call_count,1)\n'
+                                         '        '
+                                         'self.assertEqual(api.call_args.kwargs["cuerpo"]["max_completion_tokens"],700)\n'
+                                         '\n'
+                                         '    def test_corte_vacio(self):\n'
+                                         '        '
+                                         'api=Mock(return_value={"choices":[{"finish_reason":"length","message":{"content":None}}]})\n'
+                                         '        '
+                                         'motor=MotorIA({"GROQ_API_KEY":"prueba","LUNA_PROVIDERS":"groq","GROQ_MODEL":"prueba"},solicitante=api,rendimiento=_RendimientoFalso())\n'
+                                         '        '
+                                         'self.assertEqual(motor.responder([{"role":"user","content":"hola"}])[0],AVISO_CORTE)\n'
+                                         '        self.assertEqual(api.call_count,1)\n'
+                                         '\n'
+                                         '    def test_filtro_no_reintenta(self):\n'
+                                         '        '
+                                         'api=Mock(return_value={"choices":[{"finish_reason":"content_filter","message":{"content":None}}]})\n'
+                                         '        '
+                                         'motor=MotorIA({"GROQ_API_KEY":"prueba","LUNA_PROVIDERS":"groq","GROQ_MODEL":"prueba"},solicitante=api,rendimiento=_RendimientoFalso())\n'
+                                         '        '
+                                         'self.assertIn("bloqueó",motor.responder([{"role":"user","content":"hola"}])[0])\n'
+                                         '        self.assertEqual(api.call_count,1)\n'
+                                         '\n'
+                                         '    def test_prueba_local(self):\n'
+                                         '        motor=Mock()\n'
+                                         '        app=_aplicacion_falsa(motor)\n'
+                                         '        with tempfile.TemporaryDirectory() as '
+                                         't,patch("telegram_luna.ROOT",Path(t)):\n'
+                                         '            '
+                                         'app.manejar({"chat":{"id":1,"type":"private"},"text":"/prueba_respuesta"})\n'
+                                         '        texto=app.telegram.enviados[-1][1]\n'
+                                         '        self.assertEqual(re.findall(r"Línea (\\d+)/080",texto),[f"{i:03d}" '
+                                         'for i in range(1,81)])\n'
+                                         '        self.assertIn("FIN DE PRUEBA",texto)\n'
+                                         '        motor.responder.assert_not_called()\n'
+                                         '\n'
+                                         '    def test_continuar_sin_corte(self):\n'
+                                         '        motor=Mock()\n'
+                                         '        app=_aplicacion_falsa(motor)\n'
+                                         '        app.manejar({"chat":{"id":1,"type":"private"},"text":"/continuar"})\n'
+                                         '        self.assertIn("No hay una respuesta",app.telegram.enviados[-1][1])\n'
+                                         '        motor.responder.assert_not_called()\n'
+                                         '\n'
+                                         '    def test_continuar_solo_por_orden_explicita(self):\n'
+                                         '        motor=Mock()\n'
+                                         '        motor.responder.return_value=("Segundo tramo.","p","m")\n'
+                                         '        app=_aplicacion_falsa(motor)\n'
+                                         '        app.memoria_chat=Mock()\n'
+                                         '        '
+                                         'app.memoria_chat.obtener.return_value=[{"role":"user","content":"Explica '
+                                         'algo"},{"role":"assistant","content":"Primera parte.\\n"+AVISO_CORTE}]\n'
+                                         '        with tempfile.TemporaryDirectory() as '
+                                         't,patch("telegram_luna.ROOT",Path(t)):\n'
+                                         '            '
+                                         'app.manejar({"chat":{"id":1,"type":"private"},"text":"/continuar"})\n'
+                                         '        self.assertEqual(app.telegram.enviados[-1][1],"Segundo tramo.")\n'
+                                         '        motor.responder.assert_called_once()\n'
+                                         '        '
+                                         'self.assertIn("Continúa",motor.responder.call_args.args[0][-1]["content"])\n'
+                                         '\n'
+                                         '    def test_respuesta_con_stop(self):\n'
+                                         '        '
+                                         'api=Mock(return_value={"choices":[{"finish_reason":"stop","message":{"content":"Respuesta '
+                                         'completa"}}]})\n'
+                                         '        '
+                                         'motor=MotorIA({"GROQ_API_KEY":"prueba","LUNA_PROVIDERS":"groq","GROQ_MODEL":"prueba"},solicitante=api,rendimiento=_RendimientoFalso())\n'
+                                         '        '
+                                         'self.assertEqual(motor.responder([{"role":"user","content":"hola"}])[0],"Respuesta '
+                                         'completa")\n'}}
+
+def normalizar(texto):
+    return texto.rstrip("\n")+"\n"
+
+def huella(texto):
+    return hashlib.sha256(normalizar(texto).encode()).hexdigest()
+
+def preparar(raiz):
+    nuevos = {}
+    for nombre, desc in PATCHES.items():
+        p = raiz / nombre
+        if p.is_symlink():
+            raise RuntimeError(f"No se modifica enlace: {nombre}")
+        if desc["base"] is None:
+            if p.exists():
+                raise RuntimeError(f"El archivo nuevo ya existe: {nombre}")
+            nuevos[nombre] = desc["nuevo"]
+            continue
+        if not p.is_file():
+            raise RuntimeError(f"Falta {nombre}")
+        texto = normalizar(p.read_text(encoding="utf-8"))
+        if huella(texto) != desc["base"]:
+            raise RuntimeError(f"Revisión diferente de {nombre}. No se instala; envía este mensaje.")
+        lineas = texto.splitlines(keepends=True)
+        for i,j,valor in reversed(desc["ediciones"]):
+            lineas[i:j] = valor.splitlines(keepends=True)
+        nuevo = "".join(lineas)
+        if huella(nuevo) != desc["final"]:
+            raise RuntimeError(f"Huella incorrecta en {nombre}")
+        compile(nuevo,nombre,"exec")
+        nuevos[nombre] = nuevo
+    return nuevos
+
+QA = '''
+import socket,unittest
+def sin_red(*a,**k): raise OSError("Red desactivada durante pruebas")
+socket.socket.connect=sin_red
+socket.socket.connect_ex=sin_red
+socket.create_connection=sin_red
+socket.getaddrinfo=sin_red
+r=unittest.TextTestRunner(verbosity=1).run(unittest.defaultTestLoader.discover("."))
+if r.testsRun < 236 or not r.wasSuccessful():
+    raise SystemExit(1)
+print("QA COMPLETA:",r.testsRun,"pruebas superadas")
+'''
+
+def probar(raiz,nuevos):
+    with tempfile.TemporaryDirectory(prefix="luna-qa-806-") as temporal:
+        d=Path(temporal)
+        for p in list(raiz.glob("*.py"))+list(raiz.glob("*.sh")):
+            if p.is_file() and not p.is_symlink() and not p.name.startswith("."):
+                shutil.copy2(p,d/p.name)
+        for n,s in nuevos.items():
+            (d/n).write_text(s,encoding="utf-8")
+        env={k:os.environ[k] for k in ("PATH","PREFIX","LANG","LC_ALL") if k in os.environ}
+        env.update(HOME=str(d),TMPDIR=str(d),PYTHONDONTWRITEBYTECODE="1")
+        subprocess.run([sys.executable,"-c",QA],cwd=d,env=env,check=True,timeout=240)
+        # Ensaya también el mismo verificador que usa el servicio de mantenimiento.
+        subprocess.run([sys.executable,"-c",
+            "from pathlib import Path; from automejora_luna import SistemaAutomejora; "
+            "ok,detalle=SistemaAutomejora(Path.cwd()).verificar_directorio(Path.cwd()); "
+            "print(detalle); raise SystemExit(not ok)"],cwd=d,env=env,check=True,timeout=240)
+
+def escribir_atomico(p,contenido,modo):
+    fd,tmp=tempfile.mkstemp(dir=p.parent,prefix=".luna-806-")
+    try:
+        with os.fdopen(fd,"wb") as f:
+            f.write(contenido); f.flush(); os.fsync(f.fileno())
+        os.chmod(tmp,modo)
+        os.replace(tmp,p)
+    finally:
+        if os.path.exists(tmp): os.unlink(tmp)
+
+def servicio(*args):
+    return subprocess.run(["sv",*args],capture_output=True,text=True,timeout=20,check=False)
+
+def activo(nombre):
+    r=servicio("status",nombre)
+    return r.returncode==0 and r.stdout.startswith("run:")
+
+def main():
+    verificar="--verificar" in sys.argv
+    raiz=Path.home()/"luna"
+    if verificar and len(sys.argv)>2:
+        raiz=Path(sys.argv[2]).resolve()
+    if not raiz.is_dir() or not (raiz/"telegram_luna.py").is_file():
+        raise RuntimeError("No encontré la instalación ~/luna.")
+    print("Preparando actualización de la misma Luna...",flush=True)
+    nuevos=preparar(raiz)
+    probar(raiz,nuevos)
+    if verificar:
+        print("SOLO VERIFICACIÓN: no se modificó la instalación.")
+        return
+    if not shutil.which("sv") or not activo("luna-telegram") or not activo("luna-automejora"):
+        raise RuntimeError("Los dos servicios deben estar activos antes de instalar.")
+    with open(raiz/".luna_automejora.lock","a+") as lock:
+        fin=time.monotonic()+90
+        while True:
+            try: fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB); break
+            except BlockingIOError:
+                if time.monotonic()>=fin:
+                    raise RuntimeError("Automejora ocupada; no cambié nada. Repite más tarde.")
+                time.sleep(2)
+        # Revalidar después de esperar al servicio, antes de tocar los archivos.
+        if preparar(raiz)!=nuevos:
+            raise RuntimeError("El código cambió mientras se probaba. No se instaló.")
+        backup=Path(tempfile.mkdtemp(prefix="luna-respaldo-806-",dir=Path.home()))
+        for n in nuevos:
+            p=raiz/n
+            if p.exists(): shutil.copy2(p,backup/n)
+        print("Respaldo de código:",backup,flush=True)
+        escritos=[]
+        try:
+            if servicio("down","luna-automejora").returncode:
+                raise RuntimeError("No se pudo pausar el mantenimiento.")
+            for n,s in nuevos.items():
+                p=raiz/n
+                modo=(p.stat().st_mode & 0o777) if p.exists() else 0o600
+                escribir_atomico(p,s.encode(),modo); escritos.append(n)
+            if servicio("restart","luna-telegram").returncode:
+                raise RuntimeError("El bot no se reinició.")
+            time.sleep(3)
+            if not activo("luna-telegram"):
+                raise RuntimeError("El bot no quedó activo.")
+        except Exception:
+            for n in reversed(escritos):
+                anterior=backup/n; p=raiz/n
+                if anterior.exists():
+                    escribir_atomico(p,anterior.read_bytes(),anterior.stat().st_mode & 0o777)
+                elif p.is_file():
+                    p.unlink()  # solo el archivo nuevo creado por este instalador
+            servicio("restart","luna-telegram")
+            raise
+        finally:
+            # Liberar antes de iniciar la nueva versión del mantenimiento.
+            fcntl.flock(lock,fcntl.LOCK_UN)
+            r=servicio("up","luna-automejora")
+            if r.returncode:
+                print("ATENCIÓN: no se pudo iniciar luna-automejora; ejecuta sv up luna-automejora")
+    print("LUNA 8.0.6 INSTALADA; datos y .env intactos.")
+    for nombre in ("luna-telegram","luna-automejora"):
+        print(servicio("status",nombre).stdout.strip())
+
+if __name__=="__main__":
+    try: main()
+    except Exception as e:
+        print("INSTALACIÓN NO COMPLETADA:",str(e),file=sys.stderr)
+        raise SystemExit(1)
