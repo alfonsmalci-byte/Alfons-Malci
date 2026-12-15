@@ -117,7 +117,9 @@ jobs:
           cert=$(sha256sum "$f/qa.der" | cut -d' ' -f1)
           sign=( "$bt/apksigner" sign --ks "$f/qa.p12" --ks-key-alias descriptor --ks-pass env:LUNA_DESCRIPTOR_QA_PASS
             --v1-signing-enabled false --v4-signing-enabled false )
-          "${sign[@]}" --out "$f/App.apk" "$f/app-aligned.apk"
+          signing_help=$("$bt/apksigner" sign --help)
+          grep -F -- '--alignment-preserved' <<<"$signing_help"
+          "${sign[@]}" --alignment-preserved true --out "$f/App.apk" "$f/app-aligned.apk"
           "${sign[@]}" --out "$f/Test.apk" "$out/androidTest/debug/app-debug-androidTest.apk"
           for signed in "$f/App.apk" "$f/Test.apk"; do
             "$bt/apksigner" verify --min-sdk-version 35 --max-sdk-version 35 --print-certs "$signed" \
