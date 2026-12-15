@@ -1,0 +1,48 @@
+name: Luna · verify current published catalog read-only
+on:
+  push:
+    branches: [luna-installer-bootstrap-qa]
+    paths:
+      - '.github/workflows/luna-catalog-public-readonly-qa.yml'
+      - 'android-installer-bootstrap-qa/check_public_catalog.py'
+permissions:
+  contents: read
+jobs:
+  public-feed:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Fetch public release bytes and authenticate against shipped Installer
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          dir=$(mktemp -d)
+          base=https://github.com/alfonsmalci-byte/Alfons-Malci/releases/download
+          grab() {
+            curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+              --retry 2 --retry-max-time 65 --connect-timeout 8 --max-time 25 --max-filesize "$3" --output "$2" "$base/$1"
+          }
+          grab luna-catalog-v3/luna-catalog-v3.json "$dir/feed.json" 32768
+          grab luna-catalog-v3/luna-catalog-v3.sig "$dir/feed.sig" 1024
+          grab luna-installer-v1.1.2/LUNA-Installer.apk "$dir/Installer.apk" 25000000
+          printf '%s  %s\n' 47ebee1add6a001e869cda691fe60d9536faaf486c99fc40f1f494192f6a0d11 "$dir/Installer.apk" | sha256sum -c -
+          printf '%s  %s\n' 52b725dcd9adb8fee2db89dc5a7e555b604159e05c7fe0d761ed8d7419006492 "$dir/feed.json" | sha256sum -c -
+          printf '%s  %s\n' 2c08f04fb1e63ab06e0e8f74cdaafb0e579d5d55551ca77190a3d4d691bb2b1e "$dir/feed.sig" | sha256sum -c -
+          sdk=$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager -print | sort -V | tail -1)
+          "$sdk" 'build-tools;35.0.0'
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          "$bt/apksigner" verify --min-sdk-version 35 --max-sdk-version 35 --print-certs "$dir/Installer.apk" > "$dir/cert.txt"
+          grep -Fx 'Signer #1 certificate SHA-256 digest: b4583044dc7372b2adfa504ac1ce87b6c03dfa0741628cbeb93a2ae369baf9e0' "$dir/cert.txt"
+          test "$(grep -Ec '^Signer #[0-9]+ certificate SHA-256 digest:' "$dir/cert.txt")" -eq 1
+          "$bt/aapt" dump badging "$dir/Installer.apk" > "$dir/badging.txt"
+          grep -E "^package: name='org.luna.installer' versionCode='4' versionName='1.1.2'" "$dir/badging.txt"
+          "$(dirname "$sdk")/apkanalyzer" dex code --class org.luna.installer.BuildConfig "$dir/Installer.apk" > "$dir/config.smali"
+          python3 android-installer-bootstrap-qa/check_public_catalog.py "$dir"
