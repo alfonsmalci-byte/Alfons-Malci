@@ -1,5 +1,14 @@
 cmake_minimum_required(VERSION 3.22)
+# Only the Android test build opts in. Keep APK debuggability and signing policy unchanged.
+if(LUNA_NATIVE_RELWITHDEBINFO_QA)
+    if(NOT ANDROID)
+        message(FATAL_ERROR "Android QA build required")
+    endif()
+    set(CMAKE_BUILD_TYPE RelWithDebInfo CACHE STRING "Match production native optimization for emulator QA" FORCE)
+    set(CMAKE_EXPORT_COMPILE_COMMANDS ON CACHE BOOL "Verify native compiler flags in QA" FORCE)
+endif()
 project(luna_gguf LANGUAGES C CXX)
+message(STATUS "Luna native build type: ${CMAKE_BUILD_TYPE}")
 
 if(NOT EXISTS "${LUNA_LLAMA_SRC}/include/llama.h")
     message(FATAL_ERROR "Prepare pinned llama.cpp sources with release/prepare-cognitive-engine.sh")

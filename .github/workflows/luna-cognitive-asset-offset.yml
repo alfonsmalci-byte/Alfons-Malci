@@ -88,13 +88,34 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          gradle -I "$RUNNER_TEMP/luna-maven-repository.init.gradle" --no-daemon --no-build-cache --max-workers=2 -p android-autonoma -PlunaCognitive=true -PlunaCognitiveQaAbi=x86_64 -PlunaDirectAssetQa=true :app:assembleDebug :app:assembleDebugAndroidTest
+          gradle -I "$RUNNER_TEMP/luna-maven-repository.init.gradle" --no-daemon --no-build-cache --max-workers=2 -p android-autonoma -PlunaCognitive=true -PlunaCognitiveQaAbi=x86_64 -PlunaDirectAssetQa=true -PlunaOptimizedNativeQa=true :app:assembleDebug :app:assembleDebugAndroidTest
           sdk=$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager -print | sort -V | tail -1)
           printf '%s\n' "$(dirname "$sdk")" "$ANDROID_HOME/platform-tools" "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
           bt="$ANDROID_HOME/build-tools/35.0.0"
           f="$RUNNER_TEMP/descriptor-fixture"
           mkdir -m 700 "$f"
           out=android-autonoma/app/build/outputs/apk
+          python3 - <<'PY'
+          import json, pathlib, re, shlex
+          root = pathlib.Path('android-autonoma/app/.cxx/Debug')
+          files = sorted(root.glob('*/x86_64/compile_commands.json'))
+          if len(files) != 1:
+              raise SystemExit(f'Expected exactly one x86_64 QA compile database, got {len(files)}')
+          cache = (files[0].parent / 'CMakeCache.txt').read_text()
+          if 'CMAKE_BUILD_TYPE:STRING=RelWithDebInfo' not in cache.splitlines():
+              raise SystemExit('Native Android QA build is not RelWithDebInfo')
+          commands = json.loads(files[0].read_text())
+          for source in ('luna_gguf.cpp', 'llama-model.cpp', 'ggml-cpu.c'):
+              matched = [row for row in commands if pathlib.Path(row['file']).name == source]
+              if not matched:
+                  raise SystemExit(f'No compilation command for {source}')
+              for row in matched:
+                  flags = row.get('arguments') or shlex.split(row['command'])
+                  opts = [s for s in flags if re.fullmatch(r'-O(?:[0-3sgz]|fast)', s)]
+                  if not opts or opts[-1] not in ('-O2', '-O3'):
+                      raise SystemExit(f'Unexpected effective optimization for {source}: {opts}')
+                  print(f'luna_native_optimized_qa {source} {opts[-1]}')
+          PY
           # Strip only the prior debug signer from this disposable build, then align before v2/v3.
           python3 - "$out/debug/app-debug.apk" "$f/app-unsigned.apk" <<'PY'
           import re, shutil, sys, zipfile
