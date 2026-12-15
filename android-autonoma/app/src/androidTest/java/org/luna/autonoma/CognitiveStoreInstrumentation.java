@@ -18,12 +18,15 @@ public final class CognitiveStoreInstrumentation extends Instrumentation {
         if (!value) throw new AssertionError(test);
     }
 
+    private boolean assetOnly;
     @Override public void onCreate(Bundle args) {
         super.onCreate(args);
+        assetOnly = args != null && "true".equals(args.getString("assetOnly"));
         start();
     }
 
     @Override public void onStart() {
+        if (assetOnly) { testEmbeddedAsset(); return; }
         Bundle result = new Bundle();
         int code = Activity.RESULT_CANCELED;
         Context context = getTargetContext().getApplicationContext();
@@ -78,4 +81,29 @@ public final class CognitiveStoreInstrumentation extends Instrumentation {
         }
         finish(code, result);
     }
+    private void testEmbeddedAsset() {
+        Bundle result = new Bundle();
+        int code = Activity.RESULT_CANCELED;
+        long handle = 0;
+        try {
+            Context c = getTargetContext().getApplicationContext();
+            var modelFolder = new java.io.File(c.getFilesDir(), "luna-gguf");
+            require(!modelFolder.exists(), "use a fresh local fixture");
+            BundledGguf.ensureLibrary();
+            handle = BundledGguf.newFlag();
+            var out = new BundledGguf(c).inferAssetQa(
+                "Historial citado: mi nombre secreto es Mariela.\nSolicitud: ¿Cuál es mi nombre? Responde solo el nombre.",
+                2, handle, () -> {});
+            require(out.contains("Mariela"), "real bound model response");
+            require(!modelFolder.exists(), "must not create a second model copy");
+            result.putString("result", "luna_android_asset_descriptor_no_copy=PASS");
+            code = Activity.RESULT_OK;
+        } catch (Exception | AssertionError | LinkageError error) {
+            result.putString("result", "luna_android_asset_descriptor_no_copy=FAIL " + error);
+        } finally {
+            if (handle != 0) BundledGguf.releaseFlag(handle);
+            finish(code, result);
+        }
+    }
+
 }

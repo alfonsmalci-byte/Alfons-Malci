@@ -98,6 +98,25 @@ final class BundledGguf {
         return count == MODEL_BYTES && MessageDigest.isEqual(hash.digest(), SHA256);
     }
 
+    // Instrumentation only: no production routing or persistence changes.
+    String inferAssetQa(String prompt, int threads, long flag, Runnable checkCancelled) throws IOException {
+        if (!BuildConfig.DEBUG || !available()) throw new IOException("Prueba local no disponible.");
+        try (AssetFileDescriptor model = context.getAssets().openFd(ASSET);
+             InputStream slice = model.createInputStream()) {
+            if (model.getLength() != MODEL_BYTES || model.getStartOffset() <= 0 ||
+                model.getStartOffset() % 64 != 0 || !transfer(slice, null, checkCancelled)) {
+                throw new IOException("Entrada del modelo no alineada o no verificada.");
+            }
+            checkCancelled.run();
+            final byte[] out = runAssetQa(model.getParcelFileDescriptor().getFd(), model.getStartOffset(),
+                model.getLength(), prompt.getBytes(StandardCharsets.UTF_8), threads, flag);
+            return new String(out, StandardCharsets.UTF_8).strip();
+        }
+    }
+
+    private static native byte[] runAssetQa(int fd, long start, long size, byte[] prompt,
+                                            int threads, long flag) throws IOException;
+
     static void ensureLibrary() { System.loadLibrary("luna_gguf_jni"); }
 
     static String infer(File model, String prompt, int threads, long flag) throws IOException {

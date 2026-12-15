@@ -4,6 +4,8 @@
 #include <array>
 #include <cstdio>
 #include <sys/stat.h>
+#include <fcntl.h>
+#include <unistd.h>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
@@ -119,7 +121,27 @@ std::string luna_generate(const std::string &path, const std::string &user_text,
     return generate(path, nullptr, user_text, threads, cancelled);
 }
 
-#ifndef __ANDROID__
+#ifdef __ANDROID__
+std::string luna_qa_generate_descriptor(int fd, long long offset, long long length,
+                                      const std::string &user_text, int threads, std::atomic_bool &cancelled) {
+    if (cancelled.load()) return {};
+    constexpr long long size = 491400032;
+    struct stat status{};
+    if (fd < 0 || length != size || offset <= 0 || offset % 64 != 0 ||
+        fstat(fd, &status) || !S_ISREG(status.st_mode) ||
+        status.st_size < size || offset > status.st_size - size)
+        throw std::runtime_error("Descriptor GGUF no valido para la prueba.");
+    const int owned = fcntl(fd, F_DUPFD_CLOEXEC, 0);
+    if (owned < 0) throw std::runtime_error("No se pudo duplicar el descriptor GGUF.");
+    FILE *stream = fdopen(owned, "rb");
+    if (!stream) { close(owned); throw std::runtime_error("No se pudo abrir el descriptor GGUF."); }
+    const auto closer = [](FILE *in) { fclose(in); };
+    std::unique_ptr<FILE, decltype(closer)> file(stream, closer);
+    if (fseeko(file.get(), static_cast<off_t>(offset), SEEK_SET))
+        throw std::runtime_error("No se pudo elegir la entrada GGUF.");
+    return generate("", file.get(), user_text, threads, cancelled);
+}
+#else
 // Host experiment only. It accepts a lab fixture with a separately verified pinned asset.
 std::string luna_qa_generate_embedded(const std::string &path, long long offset,
                                     const std::string &user_text, int threads, std::atomic_bool &cancelled) {
