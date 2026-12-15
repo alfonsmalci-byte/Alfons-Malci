@@ -1,0 +1,27 @@
+name: Luna · honest offline search intent
+on:
+  push:
+    branches: [luna-search-intent-qa]
+    paths:
+      - '.github/workflows/luna-search-intent-qa.yml'
+      - 'android-autonoma/**'
+permissions:
+  contents: read
+jobs:
+  exact-route-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Run Java route tests without invoking any model or web provider
+        shell: bash
+        run: |
+          set -euo pipefail
+          classes=$(mktemp -d)
+          javac -encoding UTF-8 -d "$classes" android-autonoma/app/src/main/java/org/luna/autonoma/{LocalTools,LunaContext,LunaBrain}.java android-autonoma/tests/{LocalToolsTest,LunaContextTest,LunaBrainTest}.java
+          for unit in LocalToolsTest LunaContextTest LunaBrainTest; do
+            java -cp "$classes" "org.luna.autonoma.$unit"
+          done
+          echo 'luna_web_intent_no_claim_without_lookup=PASS'

@@ -27,13 +27,21 @@ final class LunaBrain {
     private static final String LOOKUP_ACTION =
         "(?:(?:me )?(?:puedes?|podrias)\\s+|me (?=buscas\\b))?(?:buscar|busca(?:lo|la|me|nos|s)?|"
         + "encuentra(?:me)?|encontrar|consulta(?:r)?)\\b";
+    private static final String SHARE_ACTION =
+        "(?:dame|pasame|mandame|enviame|comparte(?:me)?)\\s+";
     private static final String SHARE_LINK =
-        "(?:dame|pasame|mandame|enviame|comparte(?:me)?)\\s+(?:(?:el|un)\\s+)?(?:link|enlace|url)\\b";
+        SHARE_ACTION + "(?:(?:el|un)\\s+)?(?:link|enlace|url)\\b";
+    private static final String WEB_MEDIA = "(?:videos?|canciones?|cancion|tutorial(?:es)?)";
+    private static final String EXACT_MEDIA_SITE =
+        WEB_MEDIA + "\\s+(?:de|en) " + WEB_SITE + "\\b";
     private static final Pattern PUBLIC_WEB_REQUEST = Pattern.compile(
         "^(?:" + LOOKUP_ACTION + ".*\\ben " + WEB_SITE + "\\b"
         + "|en " + WEB_SITE + "\\b[\\s,;:]+(?:" + LOOKUP_ACTION + "|" + SHARE_LINK + ")"
-        + "|" + SHARE_LINK + ".*\\b(?:de|a) " + WEB_SITE + "\\b)");
-    private static final Pattern LINK_FOLLOW_UP = Pattern.compile("^(?:y )?" + SHARE_LINK + "[\\p{P}\\s]*$");
+        + "|" + SHARE_LINK + ".*\\b(?:de|a|en) " + WEB_SITE + "\\b"
+        + "|" + SHARE_ACTION + "(?:(?:el|la|un|una|algun|alguna)\\s+)?" + EXACT_MEDIA_SITE
+        + "|(?:hay|existe(?:n)?)\\s+(?:(?:un|una|algun|alguna)\\s+)?" + EXACT_MEDIA_SITE + ")");
+    private static final Pattern LINK_FOLLOW_UP = Pattern.compile(
+        "^(?:y )?(?:" + SHARE_LINK + "|(?:el|un)\\s+(?:link|enlace|url))[\\p{P}\\s]*$");
     private static final Pattern FIND_MEDIA = Pattern.compile(
         "^" + LOOKUP_ACTION + "\\s+(?:un|una)\\s+(?:cancion|video)\\b");
     private static final String NO_WEB_RESULT = "No he hecho esa búsqueda. Para buscar información pública, abre Opciones → Aplicaciones y herramientas → Buscar en Internet sin clave cuando tengas conexión. No te puedo dar un enlace verificado desde este chat.";
