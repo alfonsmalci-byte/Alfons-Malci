@@ -129,7 +129,10 @@ public final class LunaBrainTest {
         check(!lookup.text.contains("https://"));
         for(String wording:List.of("Luna, ¿me buscas la canción Río de prueba en YouTube?",
                 "En YouTube búscame la canción Río de prueba", "Por favor, pásame el enlace de YouTube",
-                "¿Podrías consultar los horarios en la web?")){
+                "¿Podrías consultar los horarios en la web?",
+                "Pásame un vídeo de YouTube sobre cambiar una rueda",
+                "¿Hay algún vídeo en YouTube sobre cambiar una rueda?",
+                "Envíame el enlace en YouTube", "¿Existe algún tutorial en YouTube sobre arreglar una rueda?")){
             var actual=LunaBrain.answer(wording,recent,forbidden,forbidden);
             check(actual.route==LunaBrain.Route.TOOL && actual.text.startsWith("No he hecho esa búsqueda"));
             check(!actual.text.contains("https://"));
@@ -138,11 +141,18 @@ public final class LunaBrainTest {
             new String[]{"Busca en YouTube una canción de prueba",lookup.text});
         check(LunaBrain.answer("Y pásame el enlace",lookupHistory,forbidden,forbidden)
             .text.startsWith("No tengo un enlace verificado"));
+        var video = LunaBrain.answer("Pásame un vídeo de YouTube sobre cambiar una rueda", List.of(), forbidden, forbidden);
+        List<String[]> videoHistory=Collections.singletonList(
+            new String[]{"Pásame un vídeo de YouTube sobre cambiar una rueda",video.text});
+        check(LunaBrain.answer("¿Y el enlace?",videoHistory,forbidden,forbidden)
+            .text.startsWith("No tengo un enlace verificado"));
+        check(LunaBrain.answer("¿Y el enlace?",List.of(),forbidden,forbidden).text.startsWith("¿De qué"));
         List<String[]> staleLookup=List.of(lookupHistory.get(0),recent.get(0));
         check(LunaBrain.answer("Pásame el enlace",staleLookup,forbidden,forbidden).text.startsWith("¿De qué"));
         for(String wording:List.of("Dame ideas sin usar internet", "No busques en YouTube",
                 "Busca la palabra YouTube en este texto", "Luna, traduce: busca un vídeo en YouTube",
-                "¿Qué es YouTube?")){
+                "¿Qué es YouTube?", "Explica qué es YouTube", "¿Hay formas de explicar YouTube?",
+                "No me pases un vídeo de YouTube", "Traduce: Pásame un vídeo de YouTube")){
             check(LunaBrain.answer(wording,recent,input->"Respuesta específica de prueba.",forbidden)
                 .route==LunaBrain.Route.LOCAL);
         }

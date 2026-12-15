@@ -245,6 +245,12 @@ jobs:
           timeout 300 python3 -u android-cognitive-qa/chat_archive_picker.py | tee "$RUNNER_TEMP/luna-chat-archive.txt"
           grep -Fx 'luna_chat_v1_picker_wrong_password_no_write=PASS' "$RUNNER_TEMP/luna-chat-archive.txt"
           grep -Fx 'luna_chat_v1_native_picker_merge_restart_idempotent=PASS' "$RUNNER_TEMP/luna-chat-archive.txt"
+      - name: Verify native chat does not invent YouTube results
+        shell: bash
+        run: |
+          set -euo pipefail
+          timeout 300 python3 -u android-cognitive-qa/search_rehearsal.py | tee "$RUNNER_TEMP/luna-search-intent.txt"
+          grep -Fx 'luna_signed_release_web_intents_no_fabricated_link=PASS' "$RUNNER_TEMP/luna-search-intent.txt"
       - name: Stop isolated emulator
         if: always()
         shell: bash
