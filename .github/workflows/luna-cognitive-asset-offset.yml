@@ -186,26 +186,67 @@ jobs:
       - name: Exercise the APK descriptor without releasing an APK
         shell: bash
         run: |
-          set -euo pipefail
+          set -Eeuo pipefail
+          stage=identity
+          trap 'printf "Android descriptor QA failed at %s (line %s)\n" "$stage" "$LINENO" >&2' ERR
           f="$RUNNER_TEMP/descriptor-fixture"
-          test "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" = 1
-          test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = 35
-          adb shell cmd connectivity airplane-mode enable
-          adb shell svc wifi disable
-          adb shell svc data disable
-          while read -r iface; do
-            if [[ "$iface" == lo ]]; then continue; fi
-            [[ "$iface" =~ ^[a-zA-Z0-9._-]+$ ]]
-            adb shell su 0 ip link set dev "$iface" down
-          done < <(adb shell su 0 ip -o link show | tr -d '\r' | sed -nE 's/^[0-9]+: ([^:@ ]+)(@[^:]+)?:.*/\1/p')
-          if adb shell su 0 ip -o link show up | tr -d '\r' | grep -vE '^[0-9]+: lo:' | grep -q .; then exit 1; fi
-          adb install --no-incremental "$f/App.apk"
-          adb install --no-incremental "$f/Test.apk"
+          shell() { timeout 12 adb shell "$@"; }
+          qemu=$(shell getprop ro.kernel.qemu | tr -d '\r')
+          sdk=$(shell getprop ro.build.version.sdk | tr -d '\r')
+          printf 'Descriptor guest: qemu=%s SDK=%s\n' "$qemu" "$sdk"
+          test "$qemu" = 1
+          test "$sdk" = 35
+          stage=guest-network
+          guest_links() { shell su 0 ip -o link show "$@" | tr -d '\r'; }
+          only_loopback_up() {
+            local links
+            links=$(guest_links up) || return 1
+            printf 'Up guest interfaces:\n%s\n' "$links"
+            [[ "$links" =~ ^[0-9]+:[[:space:]]lo:[[:space:]] && "$links" != *$'\n'* ]]
+          }
+          isolate_guest() {
+            local links iface line
+            shell cmd connectivity airplane-mode enable || return 1
+            shell svc wifi disable || return 1
+            shell svc data disable || return 1
+            links=$(guest_links) || return 1
+            printf 'Guest interfaces before shutdown:\n%s\n' "$links"
+            [[ -n "$links" ]] || return 1
+            while IFS= read -r line; do
+              if [[ "$line" =~ ^[0-9]+:[[:space:]]([a-zA-Z0-9._-]+)(@[^[:space:]]+)?:[[:space:]] ]]; then
+                iface=${BASH_REMATCH[1]}
+              else
+                printf 'Unrecognized interface row: %s\n' "$line" >&2; return 1
+              fi
+              [[ "$iface" == lo ]] && continue
+              printf 'Bringing down %s\n' "$iface"
+              shell su 0 ip link set dev "$iface" down || return 1
+            done <<<"$links"
+            only_loopback_up
+          }
+          offline=0
+          for attempt in 1 2 3; do
+            printf 'Guest isolation attempt %s/3\n' "$attempt"
+            if isolate_guest && { sleep 2; only_loopback_up; }; then offline=1; break; fi
+            sleep 2
+          done
+          test "$offline" = 1
+          echo 'luna_guest_only_loopback_up=PASS'
+          stage=app-install
+          timeout 150 adb install --no-incremental "$f/App.apk"
+          stage=test-install
+          timeout 60 adb install --no-incremental "$f/Test.apk"
+          stage=offline-before-instrumentation
+          only_loopback_up
+          stage=instrumentation
           timeout 240 adb shell am instrument -w -e assetOnly true org.luna.autonoma.test/org.luna.autonoma.CognitiveStoreInstrumentation \
             | tee "$f/instrumentation.txt"
+          stage=assertions
           grep -F 'luna_android_asset_descriptor_no_copy=PASS' "$f/instrumentation.txt"
           grep -F 'luna_android_asset_normal_engine_route_cancel_no_copy=PASS' "$f/instrumentation.txt"
           grep -Fx 'INSTRUMENTATION_CODE: -1' "$f/instrumentation.txt"
+          stage=offline-after-instrumentation
+          only_loopback_up
       - name: Stop isolated emulator
         if: always()
         shell: bash
