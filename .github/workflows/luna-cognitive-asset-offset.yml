@@ -190,7 +190,8 @@ jobs:
           done
           tail -80 "$RUNNER_TEMP/emulator.log"
           exit 1
-      - name: Exercise the APK descriptor without releasing an APK
+      - name: Isolate Android and install the two QA fixtures
+        id: fixture_install
         shell: bash
         run: |
           set -Eeuo pipefail
@@ -243,18 +244,10 @@ jobs:
           timeout 150 adb install --no-incremental "$f/App.apk"
           stage=test-install
           timeout 60 adb install --no-incremental "$f/Test.apk"
-          stage=offline-before-instrumentation
-          only_loopback_up
-          stage=instrumentation
-          timeout 240 adb shell am instrument -w -e assetOnly true org.luna.autonoma.test/org.luna.autonoma.CognitiveStoreInstrumentation \
-            | tee "$f/instrumentation.txt"
-          stage=assertions
-          grep -F 'luna_android_asset_descriptor_no_copy=PASS' "$f/instrumentation.txt"
-          grep -F 'luna_android_asset_normal_engine_route_cancel_no_copy=PASS' "$f/instrumentation.txt"
-          grep -Fx 'INSTRUMENTATION_CODE: -1' "$f/instrumentation.txt"
-          stage=offline-after-instrumentation
+          stage=offline-after-install
           only_loopback_up
       - name: Test native chat and persisted context without a model copy
+        id: native_chat
         shell: bash
         run: |
           set -euo pipefail
@@ -270,6 +263,36 @@ jobs:
             --model-size 491400032 | tee "$RUNNER_TEMP/luna-descriptor-chat.txt"
           grep -Fx 'luna_android_asset_chat_two_turns_restarted_no_copy=PASS' "$RUNNER_TEMP/luna-descriptor-chat.txt"
           check_links
+      - name: Exercise the APK descriptor independently of chat
+        if: ${{ !cancelled() && steps.fixture_install.outcome == 'success' }}
+        id: native_descriptor
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          f="$RUNNER_TEMP/descriptor-fixture"
+          check_links() {
+            local links
+            links=$(timeout 12 adb shell su 0 ip -o link show up | tr -d '\r')
+            printf 'Up guest interfaces:\n%s\n' "$links"
+            [[ "$links" =~ ^[0-9]+:[[:space:]]lo:[[:space:]] && "$links" != *$'\n'* ]]
+          }
+          check_links
+          timeout 12 adb shell am force-stop org.luna.autonoma
+          timeout 12 adb shell am force-stop org.luna.autonoma.test
+          check_links
+          timeout 240 adb shell am instrument -w -e assetOnly true org.luna.autonoma.test/org.luna.autonoma.CognitiveStoreInstrumentation \
+            | tee "$f/instrumentation.txt"
+          grep -F 'luna_android_asset_descriptor_no_copy=PASS' "$f/instrumentation.txt"
+          grep -F 'luna_android_asset_normal_engine_route_cancel_no_copy=PASS' "$f/instrumentation.txt"
+          grep -Fx 'INSTRUMENTATION_CODE: -1' "$f/instrumentation.txt"
+          check_links
+      - name: Keep bounded native timings even when a test fails
+        if: ${{ !cancelled() && steps.fixture_install.outcome == 'success' }}
+        shell: bash
+        run: |
+          timeout 12 adb logcat -d -s 'LunaAssetQA:I' '*:S' \
+            | grep -E 'LunaAssetQA: (checksum_ms=[0-9]+|native_ms=[0-9]+ threads=[0-9]+|phase=[a-z_]+ elapsed_ms=[0-9]+ tokens=[0-9]+)$' \
+            | tail -90 || true
       - name: Stop isolated emulator
         if: always()
         shell: bash
