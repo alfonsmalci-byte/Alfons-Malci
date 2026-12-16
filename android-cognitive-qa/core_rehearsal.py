@@ -167,6 +167,49 @@ def require_no_model_copy():
         raise RuntimeError("Direct APK inference created a private GGUF cache")
 
 
+def replace_synthetic_editor(expected, replacement, phase):
+    # The prompt can wrap on screen. Select the whole editor instead of relying
+    # on MOVE_END, which may move only to the end of one visual line.
+    field = edit()
+    if label(field).strip() != expected:
+        raise RuntimeError(f"Synthetic editor did not contain expected pre-edit text ({phase})")
+    tap(field)
+    focused = edit()
+    if focused.get("focused") != "true" or focused.get("enabled") != "true":
+        raise RuntimeError(f"Synthetic editor lacks focus after tap ({phase}) "
+                           f"focused={focused.get('focused')} enabled={focused.get('enabled')}")
+    adb("shell", "input keycombination KEYCODE_CTRL_LEFT KEYCODE_A", timeout=10)
+    if replacement:
+        adb("shell", "input text " + shlex.quote(replacement.replace(" ", "%s")), timeout=10)
+    else:
+        adb("shell", "input keyevent KEYCODE_DEL", timeout=10)
+    after = nodes()
+    editors = [n for n in after if n.get("class") == "android.widget.EditText"]
+    result = label(editors[0]).strip() if len(editors) == 1 else "<missing-or-multiple>"
+    print(f"luna_chat_editor_probe phase={phase} focused_before={focused.get('focused')} "
+          f"focused_after={(editors[0].get('focused') if len(editors) == 1 else None)} "
+          f"expected_len={len(replacement)} observed_len={len(result)} actual={result!r}", flush=True)
+    if result != replacement and not (not replacement and result == "Escribe a Luna"):
+        raise RuntimeError(f"Synthetic editor did not apply exact replacement ({phase})")
+    return after
+
+
+def calibrate_live_editor(activity):
+    # Calibrate on the same APK, keyboard and wrapped text without starting inference.
+    box = edit()
+    if label(box).strip() not in ("", "Escribe a Luna"):
+        raise RuntimeError("Editor is not initially empty for input calibration")
+    tap(box)
+    adb("shell", "input text " + shlex.quote(FIRST.replace(" ", "%s")), timeout=10)
+    base = read_history()
+    replace_synthetic_editor(FIRST, FIRST + "BORRADORQA", "idle")
+    replace_synthetic_editor(FIRST + "BORRADORQA", "", "reset")
+    if read_history() != base:
+        raise RuntimeError("Idle editor calibration changed persisted history")
+    restart(activity)
+    print("luna_chat_idle_editor_calibration=PASS", flush=True)
+
+
 def infer(prompt, timeout, *, diagnose=False, check_live_edit=False):
     started = send(prompt)
     measured = []
@@ -187,16 +230,7 @@ def infer(prompt, timeout, *, diagnose=False, check_live_edit=False):
                 prior_stage = stage
         if check_live_edit and not live_edit_checked and stages[2] in visible:
             start_edit = time.monotonic()
-            field = edit()
-            if label(field).strip() != prompt:
-                raise RuntimeError("Unexpected editor value while model is generating")
-            tap(field)
-            adb("shell", "input keyevent KEYCODE_MOVE_END")
-            adb("shell", "input text BORRADORQA")
-            snapshot_after_typing = nodes()
-            editors = [n for n in snapshot_after_typing if n.get("class") == "android.widget.EditText"]
-            if len(editors) != 1 or label(editors[0]).strip() != expected_draft:
-                raise RuntimeError("Android did not apply exact draft edit during inference")
+            snapshot_after_typing = replace_synthetic_editor(prompt, expected_draft, "generating")
             if stages[2] not in {label(n).strip() for n in snapshot_after_typing}:
                 raise RuntimeError("Live editor probe did not overlap native generation")
             live_edit_checked = True
@@ -458,6 +492,8 @@ def main():
         print("luna_signed_release_legacy_rows_preserved_before_inference=PASS", flush=True)
     if a.direct_asset:
         require_no_model_copy()
+    if a.check_live_edit:
+        calibrate_live_editor(activity)
     first = infer(FIRST, a.turn_timeout, diagnose=a.direct_asset, check_live_edit=a.check_live_edit)
     if len(first) != len(prior) + 1 or first[:-1] != prior:
         raise RuntimeError("Expected exactly one new persisted model turn")
