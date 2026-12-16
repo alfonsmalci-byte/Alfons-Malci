@@ -1,0 +1,46 @@
+--- a/luna_resolver.py
++++ b/luna_resolver.py
+@@ -22,10 +22,15 @@
+ MEMORIA=re.compile(rf"(?:tengo|presupuesto de)\s+({N})\s*{MON}\s*[,;]?\s*(?:y\s+)?(?:quiero comprar|compro)\s+(\d{{1,9}})\s+{UN}\s+(?:al precio (?:de|en) mi memoria|usando el precio guardado)\s*:\s*(.{{1,180}})",re.I)
+ PLAN=re.compile(r"planific(?:a|ar)\s+(investigar\s+.+|diagn[oó]stico|revisar luna|mejorar rendimiento)",re.I)
+ CADENA=re.compile(rf"(?:calcula|calcular)\s+([0-9.,()+*/\s-]{{1,100}})\s+y\s+(?:despu[eé]s|luego)\s+(suma|resta|multiplica por|divide entre)\s+({N})",re.I)
+-MONEY=re.compile(rf"({N})(?:\s*{MON})?",re.I)
++MONEY=re.compile(rf"(?:({N})\s*{MON}|{MON}\s*({N}))",re.I)
+ 
+ def _num(t):
+     return Fraction(t.replace(",","."))
++
++def _euros(t):
++    if not re.fullmatch(r"[0-9]{1,9}(?:[.,][0-9]{1,2})?",t):
++        raise ValueError("Importe ambiguo. Escribe euros sin separador de miles, con hasta dos decimales (p. ej., 1200 EUR o 2,35 EUR).")
++    return _num(t)
+ 
+ def _decimal(q):
+     """Forma exacta para precios y resultados decimales finitos."""
+@@ -42,7 +47,7 @@
+     return r
+ 
+ def _presupuesto(presupuesto,cantidad,precio):
+-    p,n,c=_num(presupuesto),int(cantidad),_num(precio)
++    p,n,c=_euros(presupuesto),int(cantidad),_euros(precio)
+     if n<=0:raise ValueError("La cantidad debe ser positiva.")
+     coste=n*c; saldo=p-coste
+     _verificar(f"{n}*({c})",coste)
+@@ -61,7 +66,7 @@
+             "Cálculos comprobados con aritmética exacta. No incluye gastos no indicados.")
+ 
+ def _comparar(n1,p1,n2,p2):
+-    a,b=int(n1),int(n2);x,y=_num(p1),_num(p2)
++    a,b=int(n1),int(n2);x,y=_euros(p1),_euros(p2)
+     if min(a,b)<=0:raise ValueError("Ambas cantidades deben ser positivas.")
+     u,v=x/a,y/b
+     _verificar(f"({x})/{a}",u);_verificar(f"({y})/{b}",v)
+@@ -106,7 +111,7 @@
+             m=MONEY.fullmatch(hallazgo[0]["respuesta"].strip())
+             if not m:
+                 estado="error";return "El recuerdo no contiene un precio inequívoco en euros. Confírmalo antes de calcular."
+-            return _presupuesto(p,n,m[1])+"\nPrecio procedente de tu memoria enseñada; no verificado externamente."
++            return _presupuesto(p,n,m[1] or m[2])+"\nPrecio procedente de tu memoria enseñada; no verificado externamente."
+         if plan:
+             # Objetivo en borrador: no inicia tareas ni búsquedas.
+             return Objetivos(raiz).crear(plan[1])
