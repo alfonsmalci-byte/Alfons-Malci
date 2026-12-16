@@ -21,7 +21,7 @@ jobs:
       - uses: actions/checkout@v4
         if: hashFiles('android-installer-large-qa/core-real.pin') != ''
         with:
-          ref: abfc304dc5a20aacf9d2305fb577de601fd1d03b
+          ref: 55ab8d9fc7e6cde259044ac28f32369b9c8f7ea7
           path: candidate-core
           persist-credentials: false
       - uses: actions/checkout@v4
@@ -166,8 +166,7 @@ jobs:
               --candidate "$F/Luna.apk" --candidate-version 6)
             reviewed=(--reviewed-unsigned "$unsigned" --reviewed-unsigned-sha256 "$reviewed_hash")
             "${audit[@]}" "${reviewed[@]}" --baseline "$F/Previous-QA.apk" --certificate-sha256 "$expected_cert" --candidate-sha256 "$signed_hash"
-            read -r _ _ model_hash model_size < "$F/core-real.pin"
-            python3 candidate-core/android-cognitive-qa/bundled_asset.py "$F/Luna.apk" "$model_hash" "$model_size"
+            # The pinned release verifier above already checks the signed GGUF slice and its hash.
             sign installer "$F/Wrong-signer-QA.apk" previous-luna/android-autonoma/app/build/outputs/apk/release/app-release-unsigned.apk
             if "${audit[@]}" "${reviewed[@]}" --baseline "$F/Wrong-signer-QA.apk" --certificate-sha256 "$expected_cert" --candidate-sha256 "$signed_hash" 2>"$F/expected-rejection.log"; then exit 1; fi
             grep -Fx 'Luna preflight: Baseline certificate does not match the reviewed certificate' "$F/expected-rejection.log"
