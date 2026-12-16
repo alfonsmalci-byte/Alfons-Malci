@@ -8,6 +8,7 @@ on:
       - 'android-autonoma/app/src/main/java/org/luna/autonoma/PrivateJobSheetFile.java'
       - 'android-autonoma/app/src/main/java/org/luna/autonoma/LunaBrain.java'
       - 'android-autonoma/app/src/main/java/org/luna/autonoma/LocalEngine.java'
+      - 'release/verify-luna-signed-pair.py'
 permissions:
   contents: read
   actions: read
@@ -132,23 +133,32 @@ jobs:
           badge=$("$bt/aapt" dump badging "$f/ReleaseSignerQa.apk")
           [[ "$badge" != *application-debuggable* ]]
           "$bt/zipalign" -c -P 16 64 "$f/ReleaseSignerQa.apk"
-          python3 - "$raw" "$f/ReleaseSignerQa.apk" <<'PY'
-          import hashlib, sys, zipfile
-          def payload(apk):
-              entries = {}
-              with zipfile.ZipFile(apk) as z:
-                  for info in z.infolist():
-                      if info.filename in entries:
-                          raise SystemExit("Duplicate ZIP entry")
-                      with z.open(info) as reader:
-                          entries[info.filename] = (info.file_size, hashlib.file_digest(reader, "sha256").hexdigest())
-              return entries
-          a, b = map(payload, sys.argv[1:])
-          if not a or a != b:
-              raise SystemExit("Signing changed release ZIP entries")
-          print(f"luna_signed_release_payload_identical=PASS entries={len(a)}")
-          PY
-          sha256sum "$f/ReleaseSignerQa.apk" | cut -d" " -f1 > "$f/release.sha256"
+          signed_sha=$(sha256sum "$f/ReleaseSignerQa.apk" | cut -d' ' -f1)
+          readarray -t pair_args <<ARGS
+          --tools
+          $bt
+          --baseline
+          $f/LegacyQa.apk
+          --candidate
+          $f/ReleaseSignerQa.apk
+          --candidate-sha256
+          $signed_sha
+          --reviewed-unsigned
+          $raw
+          --reviewed-unsigned-sha256
+          $release_sha
+          --candidate-version
+          6
+          ARGS
+          # Refuse the same payload if its signing identity isn't the reviewed one.
+          luna_owner_cert=32e93418e0026ebf80b5a80dced3cb7a165d47b91a1e19b4b99f38697ae5bc88
+          if python3 release/verify-luna-signed-pair.py "${pair_args[@]}" --certificate-sha256 "$luna_owner_cert" >"$f/owner-reject.log" 2>&1; then
+            echo 'Lab-signed APK accepted as the original signer'; exit 1
+          fi
+          grep -Fx 'Luna preflight: Baseline certificate does not match the reviewed certificate' "$f/owner-reject.log"
+          echo 'luna_preflight_refused_disposable_as_original=PASS'
+          python3 release/verify-luna-signed-pair.py "${pair_args[@]}" --certificate-sha256 "$cert"
+          printf '%s\n' "$signed_sha" > "$f/release.sha256"
       - name: Boot a clean Android 15 emulator
         shell: bash
         run: |
