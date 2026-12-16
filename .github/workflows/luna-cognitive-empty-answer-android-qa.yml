@@ -99,7 +99,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          shell() { timeout 12 adb shell "$@"; }
+          # adb must never consume the loop's remaining interface rows via its stdin.
+          shell() { timeout 12 adb shell -n "$@" </dev/null; }
           test "$(shell getprop ro.kernel.qemu | tr -d '\r')" = 1
           test "$(shell getprop ro.build.version.sdk | tr -d '\r')" = 35
           guest_links() { shell su 0 ip -o link show "$@" | tr -d '\r'; }
@@ -114,7 +115,7 @@ jobs:
             shell cmd connectivity airplane-mode enable || return 1
             shell svc wifi disable || return 1
             shell svc data disable || return 1
-            links=$(guest_links) || return 1
+            links=$(guest_links up) || return 1
             printf 'Guest interfaces before shutdown:\n%s\n' "$links"
             [[ -n "$links" ]] || return 1
             while IFS= read -r line; do

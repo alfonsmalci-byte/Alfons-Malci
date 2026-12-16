@@ -205,7 +205,8 @@ jobs:
           stage=identity
           trap 'printf "Android descriptor QA failed at %s (line %s)\n" "$stage" "$LINENO" >&2' ERR
           f="$RUNNER_TEMP/descriptor-fixture"
-          shell() { timeout 12 adb shell "$@"; }
+          # adb must never consume the loop's remaining interface rows via its stdin.
+          shell() { timeout 12 adb shell -n "$@" </dev/null; }
           qemu=$(shell getprop ro.kernel.qemu | tr -d '\r')
           sdk=$(shell getprop ro.build.version.sdk | tr -d '\r')
           printf 'Descriptor guest: qemu=%s SDK=%s\n' "$qemu" "$sdk"
@@ -224,7 +225,7 @@ jobs:
             shell cmd connectivity airplane-mode enable || return 1
             shell svc wifi disable || return 1
             shell svc data disable || return 1
-            links=$(guest_links) || return 1
+            links=$(guest_links up) || return 1
             printf 'Guest interfaces before shutdown:\n%s\n' "$links"
             [[ -n "$links" ]] || return 1
             while IFS= read -r line; do
