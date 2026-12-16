@@ -19,3 +19,11 @@ Paquete commit 46d08448507b12daf10ad7030e832ea7468093ed, SHA256 fbff9f34f6ba22b2
 Fuente reproducible actualizada 8.0.38 (reemplaza la base de desarrollo anterior para próxima versión):
 https://raw.githubusercontent.com/alfonsmalci-byte/Alfons-Malci/46c73bddffd484dabd40577013e6f55638b1f66f/termux/desarrollo/fuente-8.0.38.tar.gz.b64
 SHA-256 tar.gz: 9803ef5f752211247ed8e9787efb1c526a95d551ea246b954e8478b59e9a153e. Siguiente tarea: esperar informe funcional del móvil; corregir causas raíz de fallos concretos con pruebas incrementales. No instalar nuevas versiones a ciegas si falta evidencia de incidencia. Mantener separación Proyecto 2.
+
+## Orden permanente de Alfons y entrega 8.0.39 (17 diciembre)
+Auditar todas las capacidades y subsistemas, reparar causa raíz, completar pendientes, integrar y verificar resultados reales. Mantener revisión continua sin esperar otra orden y sin mezclar Proyecto 2. Luna realiza mantenimiento permitido y auditorías automáticas, con cola persistente basada en evidencia, prioridades, versión y acción próxima. /mejoras muestra el estado. Auditoría diaria, o tras 6 horas si hay fallo/pendiente de red, modelo local o dispositivo; limitación de lanzamientos a 15 minutos. No hay generación de código ejecutable ni entrenamiento autónomo. Las mejoras de código se desarrollan y validan en el canal autorizado. La tarea horaria existente fue actualizada para mantener esta orden.
+521 pruebas offline superadas, verificador correcto (105 archivos), instalación autónoma completa en copia con runit simulado y datos sintéticos intactos. **No confirma instalación 8.0.38 ni 8.0.39 en el teléfono**, ni capacidades de modelos externos, pesos entrenados, firma independiente o estabilidad prolongada. Próxima prioridad: evidencia /capacidades y /mejoras, corregir fallos reales.
+Paquete commit c3f6d35e935d1fe369ebcca1030badfac179a377, SHA256 72d33e6fa2ef8b19efc5bd143a041093073e9eee4451d3b7c28ee4b72863c631.
+Fuente reproducible actualizada 8.0.39:
+https://raw.githubusercontent.com/alfonsmalci-byte/Alfons-Malci/d8a28b7eae9593cda57e1e217fee8eb2db74229d/termux/desarrollo/fuente-8.0.39.tar.gz.b64
+SHA-256 tar.gz: ffd15cd18c7b6317ed2624cdc2f1521276d1f9405db37735bdd540cfdce0f38d.
