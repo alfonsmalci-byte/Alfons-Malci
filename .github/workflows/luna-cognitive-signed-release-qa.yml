@@ -8,6 +8,7 @@ on:
       - 'android-autonoma/app/src/main/java/org/luna/autonoma/PrivateJobSheetFile.java'
       - 'android-autonoma/app/src/main/java/org/luna/autonoma/LunaBrain.java'
       - 'android-autonoma/app/src/main/java/org/luna/autonoma/LocalEngine.java'
+      - 'android-autonoma/app/src/main/cpp/CMakeLists.txt'
       - 'release/verify-luna-signed-pair.py'
 permissions:
   contents: read
@@ -101,20 +102,20 @@ jobs:
           export LUNA_RELEASE_NETWORK_POLICY=reviewed-hybrid
           release_unsigned="$raw"
           release_sha=$(sha256sum "$release_unsigned" | cut -d' ' -f1)
-          # This known app tree is the byte-reviewed handoff candidate. Later
-          # implementation changes are separate candidates, not substitutes for it.
+          # Earlier bytes remain a different, reviewed candidate; this app tree
+          # must earn its own fixture review without repinning the old digest.
           if [[ "$(git rev-parse HEAD:android-autonoma)" = 7d8779ce0b73a616a7576b7b8a8d33eb5ed2c4ef ]]; then
-            reviewed_pin=801c311c023ae915565617308a527ad10392c0bcabb6b250061141f3b3c97124
-            if [[ "$release_sha" != "$reviewed_pin" ]]; then
-              printf 'luna_reviewed_unsigned_mismatch expected=%s actual=%s\n' "$reviewed_pin" "$release_sha"
-              tmp_build=$(mktemp -d "$RUNNER_TEMP/luna-rebuild.XXXXXX")
-              git archive HEAD android-autonoma | tar -xf - -C "$tmp_build"
-              ln -s "$PWD/android-autonoma/.luna-cognitive" "$tmp_build/android-autonoma/.luna-cognitive"
-              gradle -I "$RUNNER_TEMP/luna-maven-repository.init.gradle" --no-daemon --no-build-cache --max-workers=2 -p "$tmp_build/android-autonoma" -PlunaCognitive=true -PlunaDirectAssetReleaseCandidate=true :app:assembleRelease
-              rebuilt="$tmp_build/android-autonoma/app/build/outputs/apk/release/app-release-unsigned.apk"
-              printf 'luna_second_unsigned_sha256='
-              sha256sum "$rebuilt" | cut -d' ' -f1
-              python3 - "$release_unsigned" "$rebuilt" <<'PYDIFF'
+            test "$release_sha" = "801c311c023ae915565617308a527ad10392c0bcabb6b250061141f3b3c97124"
+          fi
+          if [[ "$GITHUB_REF_NAME" = luna-cognitive-empty-repair-qa ]]; then
+            tmp_build=$(mktemp -d "$RUNNER_TEMP/luna-rebuild.XXXXXX")
+            git archive HEAD android-autonoma | tar -xf - -C "$tmp_build"
+            ln -s "$PWD/android-autonoma/.luna-cognitive" "$tmp_build/android-autonoma/.luna-cognitive"
+            gradle -I "$RUNNER_TEMP/luna-maven-repository.init.gradle" --no-daemon --no-build-cache --max-workers=2 -p "$tmp_build/android-autonoma" -PlunaCognitive=true -PlunaDirectAssetReleaseCandidate=true :app:assembleRelease
+            rebuilt="$tmp_build/android-autonoma/app/build/outputs/apk/release/app-release-unsigned.apk"
+            printf 'luna_second_unsigned_sha256='
+            sha256sum "$rebuilt" | cut -d' ' -f1
+            python3 - "$release_unsigned" "$rebuilt" <<'PYDIFF'
           import hashlib, sys, zipfile
 
           def entries(name):
@@ -141,10 +142,11 @@ jobs:
               for name in names[:24]:
                   print(f"{label} {name!r} first={a.get(name)} second={b.get(name)}")
           PYDIFF
-              echo 'Different bytes are not authorized for signing. No APK uploaded.'
+            if [[ "$(sha256sum "$rebuilt" | cut -d' ' -f1)" != "$release_sha" ]]; then
+              echo 'Different workspace bytes are not eligible for signing.'
               exit 1
             fi
-            echo 'luna_reviewed_unsigned_release_reproduced=PASS'
+            echo "luna_cross_workspace_unsigned_exact=PASS sha256=$release_sha"
           fi
           bash -n release/luna-autonoma-sign.sh
           if bash release/luna-autonoma-sign.sh "$release_unsigned" "$(printf '%064d' 0)" "$f/qa.p12" descriptor "$cert" "$f/reject.apk"; then

@@ -34,7 +34,26 @@ set(GGML_BACKEND_DL OFF CACHE BOOL "" FORCE)
 if(ANDROID)
     set(GGML_CPU_ARM_ARCH "armv8-a" CACHE STRING "" FORCE)
 endif()
+if(ANDROID)
+    # The verified vendor tarball has no .git. Do not let its build infer a
+    # commit from whatever checkout happens to contain the extracted source.
+    file(REAL_PATH "${LUNA_LLAMA_SRC}" luna_vendor_real)
+    get_filename_component(luna_vendor_parent "${luna_vendor_real}" DIRECTORY)
+    get_filename_component(luna_vendor_lexical_parent "${LUNA_LLAMA_SRC}" DIRECTORY)
+    set(luna_original_git_ceiling "$ENV{GIT_CEILING_DIRECTORIES}")
+    set(ENV{GIT_CEILING_DIRECTORIES} "${luna_vendor_parent}:${luna_vendor_lexical_parent}")
+    set(LLAMA_BUILD_NUMBER 0)
+    set(LLAMA_BUILD_COMMIT "1579b02545274244eb159d204218d8dfab37baf0")
+    add_compile_options(
+        "-ffile-prefix-map=${LUNA_LLAMA_SRC}=/luna/vendor/llama"
+        "-ffile-prefix-map=${luna_vendor_real}=/luna/vendor/llama"
+        "-ffile-prefix-map=${CMAKE_CURRENT_SOURCE_DIR}=/luna/jni"
+        "-ffile-prefix-map=${CMAKE_BINARY_DIR}=/luna/obj")
+endif()
 add_subdirectory("${LUNA_LLAMA_SRC}" llama EXCLUDE_FROM_ALL)
+if(ANDROID)
+    set(ENV{GIT_CEILING_DIRECTORIES} "${luna_original_git_ceiling}")
+endif()
 add_library(luna_gguf_core STATIC luna_gguf.cpp)
 target_link_libraries(luna_gguf_core PRIVATE llama)
 
