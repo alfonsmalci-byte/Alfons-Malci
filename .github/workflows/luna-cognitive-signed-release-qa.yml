@@ -107,6 +107,14 @@ jobs:
           if [[ "$(git rev-parse HEAD:android-autonoma)" = 7d8779ce0b73a616a7576b7b8a8d33eb5ed2c4ef ]]; then
             test "$release_sha" = "801c311c023ae915565617308a527ad10392c0bcabb6b250061141f3b3c97124"
           fi
+          # Independent runner gate for the newly reviewed app tree (job 153241046071).
+          if [[ "$(git rev-parse HEAD:android-autonoma)" = 312d08bc5d903fdabeb72555669d9873258152ad ]]; then
+            if [[ "$release_sha" != "b08230cce5ff6fc8647d633ee1e4248a6b2a3d0ca002fd8fa4b0b852efa4e422" ]]; then
+              echo "Reviewed reproducible candidate mismatch: $release_sha"
+              exit 1
+            fi
+            echo "luna_independent_reviewed_unsigned_exact=PASS sha256=$release_sha"
+          fi
           if [[ "$GITHUB_REF_NAME" = luna-cognitive-empty-repair-qa ]]; then
             tmp_build=$(mktemp -d "$RUNNER_TEMP/luna-rebuild.XXXXXX")
             git archive HEAD android-autonoma | tar -xf - -C "$tmp_build"
