@@ -1,0 +1,203 @@
+#!/usr/bin/env python3
+"""Actualización local de la Luna existente (8.0.31).
+No descarga código, no consulta APIs, no modifica .env ni memoria.
+Los cambios de código se validan en una copia antes de instalarlos.
+"""
+from pathlib import Path
+import difflib, fcntl, hashlib, json, os, shutil, subprocess, sys, tempfile, time
+
+BASES = {'f6ca8bd56187e090570843019236b71bc7f767df715cb350305eb7a7d3677758': {'telegram_luna.py': {'base': 'fbaf3885cb4b13a4f42f33a2fb0f4d203138b77acdffb503ccad05a2e8278162', 'final': '716ffd9bdca5394666c666a412ca1bf5055182993a8c6f7b355a3af64d9f8fb1', 'ediciones': [(70, 70, 'from luna_soluciones import soluciones\n'), (1546, 1546, '/soluciones objetivo | euros | minutos | nombre; euros; minutos; utilidad — explora combinaciones locales.\n'), (2133, 2133, '            if comando == "/soluciones":\n                self.telegram.enviar(chat_id,soluciones(ROOT,argumento))\n                return\n'), (2169, 2170, '                self.telegram.enviar(chat_id, "Funciones conectadas: /soluciones, /predecir, /predicciones, /resultado_prediccion, /predecir_rutas, /relacionar, /confirmar_relacion, /cancelar_relacion, /aprender_relacion, /optimizacion, /reparacion, /integracion, /integrar, /memoria_semantica, /conflictos_memoria, /ideas, /resolver, /objetivo, /objetivos, /autorizar_objetivo, /estado_objetivo, /pausar_objetivo, /reanudar_objetivo, /cancelar_objetivo, /avance_objetivo, /autonomia, /curiosidad, /conocimiento, /investigar_cola, /autoconocimiento, /metacognicion, /decisiones, /valorar_decision, /ciclos, /ciclo_ahora, /experiencias, /corregir, /variante, /aprender_ultima, /confirmar_aprendizaje, /cancelar_aprendizaje, /plan, /planes, /ejecutar_plan, /estado_plan, /recursos, /version, /estado, /diagnostico, /automejora, /calcular, /razonar, /verificar, /prueba_respuesta, /continuar, /leer_web, /investigar, /motor, /local, /probar_local, /tarea, /tareas, /hecho, /recordar, /recuerdos, /buscar_recuerdo, /aprender, /consultar_recuerdo, /aprendizajes, /historial_aprendizaje, /guardar_foto, /mis_fotos, /sistema, /error, /buscar y OCR de imágenes con /ocr. El OCR requiere Tesseract e idiomas; conversación y síntesis usan los proveedores configurados. No se afirma que todas las APIs funcionen ni que haya navegador JavaScript o acciones externas autónomas.")\n')]}, 'sabiduria_luna.py': {'base': 'f6ca8bd56187e090570843019236b71bc7f767df715cb350305eb7a7d3677758', 'final': '9ff6d1ae9659056fd13debed937d76f863562ffaacfd7cf7b034a2d2652184ea', 'ediciones': [(12, 13, 'NUCLEO_VERSION = "8.0.31"\n')]}, 'luna_soluciones.py': {'base': None, 'nuevo': '"""Exploración combinatoria acotada de soluciones con restricciones verificables."""\nfrom dataclasses import dataclass\nfrom fractions import Fraction\nimport re\nimport time\nfrom luna_recursos import exigir_ram\nfrom luna_herramientas_v10 import proteger_secretos\nfrom luna_experiencia import Experiencia\n\nNUM=re.compile(r"\\d{1,7}(?:[.,]\\d{1,2})?")\nMAX_OPCIONES=10\nMAX_COMBINACIONES=1<<MAX_OPCIONES\n\n@dataclass(frozen=True)\nclass Opcion:\n    nombre:str\n    coste:Fraction\n    minutos:int\n    utilidad:int\n    requiere:tuple=()\n    grupo:str=""\n\n@dataclass(frozen=True)\nclass Variante:\n    ids:tuple\n    coste:Fraction\n    minutos:int\n    utilidad:int\n\ndef importe(t):\n    if not NUM.fullmatch(t):raise ValueError("Coste no válido: usa hasta dos decimales y valores no negativos.")\n    return Fraction(t.replace(",","."))\n\ndef entero(t):\n    if not re.fullmatch(r"\\d{1,7}",t):raise ValueError("Minutos y utilidad deben ser enteros no negativos.")\n    return int(t)\n\ndef euros(q):\n    centimos=q*100\n    if centimos.denominator!=1:raise ArithmeticError("Coste no expresable en céntimos.")\n    return f"{centimos.numerator//100}.{centimos.numerator%100:02d}"\n\ndef leer(texto):\n    if len(texto)>1500 or proteger_secretos(texto)!=texto:\n        raise ValueError("Máximo 1500 caracteres; no incluyas secretos.")\n    partes=[p.strip() for p in texto.split("|")]\n    if not 4<=len(partes)<=3+MAX_OPCIONES or not 0<len(partes[0])<=120:\n        raise ValueError("Formato: /soluciones objetivo | euros disponibles | minutos disponibles | nombre; euros; minutos; utilidad [; requisitos por número; grupo excluyente]. Hasta 10 opciones.")\n    tema=partes[0];presupuesto=importe(partes[1]);tiempo=entero(partes[2]);opciones=[]\n    for i,parte in enumerate(partes[3:],1):\n        campos=[p.strip() for p in parte.split(";")]\n        if not 4<=len(campos)<=6 or not 0<len(campos[0])<=60:\n            raise ValueError("Cada opción necesita nombre; euros; minutos; utilidad.")\n        n,c,t,u=campos[:4];req=()\n        if len(campos)>=5 and campos[4]:\n            if not re.fullmatch(r"\\d{1,2}(?:,\\d{1,2}){0,8}",campos[4]):raise ValueError("Requisitos por número separados por comas.")\n            req=tuple(sorted(set(map(int,campos[4].split(",")))))\n            if any(j<1 or j>=i for j in req):raise ValueError("Los requisitos deben ser opciones anteriores, por número.")\n        grupo=campos[5].casefold() if len(campos)==6 else ""\n        if grupo and not re.fullmatch(r"[a-z0-9_-]{1,20}",grupo):raise ValueError("Grupo excluyente: letras, números, guion o subrayado.")\n        opciones.append(Opcion(n,importe(c),entero(t),entero(u),req,grupo))\n    if len({o.nombre.casefold() for o in opciones})!=len(opciones):\n        raise ValueError("Los nombres de las opciones deben ser distintos.")\n    return tema,presupuesto,tiempo,opciones\n\ndef explorar(presupuesto,tiempo,opciones):\n    if not 1<=len(opciones)<=MAX_OPCIONES:raise ValueError("Límite de alternativas.")\n    # Enumeración exhaustiva: CPU y RAM acotadas por 2**10.\n    factibles=[]\n    for mask in range(1,1<<len(opciones)):\n        ids=tuple(i+1 for i in range(len(opciones)) if mask&(1<<i))\n        elegidas=[opciones[i-1] for i in ids]\n        if any(j not in ids for o in elegidas for j in o.requiere):continue\n        grupos=[o.grupo for o in elegidas if o.grupo]\n        if len(grupos)!=len(set(grupos)):continue\n        coste=sum((o.coste for o in elegidas),Fraction(0));minutos=sum(o.minutos for o in elegidas)\n        if coste>presupuesto or minutos>tiempo:continue\n        utilidad=sum(o.utilidad for o in elegidas)\n        factibles.append(Variante(ids,coste,minutos,utilidad))\n    return factibles\n\ndef comprobar(v,opciones,presupuesto,tiempo):\n    elegidas=[opciones[i-1] for i in v.ids]\n    grupos=[o.grupo for o in elegidas if o.grupo]\n    if (len(v.ids)!=len(set(v.ids)) or any(j not in v.ids for o in elegidas for j in o.requiere)\n        or len(grupos)!=len(set(grupos)) or v.coste>presupuesto or v.minutos>tiempo\n        or v.coste!=sum((o.coste for o in elegidas),Fraction(0))\n        or v.minutos!=sum(o.minutos for o in elegidas)\n        or v.utilidad!=sum(o.utilidad for o in elegidas)):\n        raise ArithmeticError("La alternativa no supera la comprobación de restricciones.")\n\ndef soluciones(raiz,texto):\n    inicio=time.monotonic();estado="ok"\n    try:\n        try:exigir_ram(256,"exploración de soluciones")\n        except ValueError as exc:\n            estado="aplazado";return str(exc)\n        tema,presupuesto,tiempo,opciones=leer(texto)\n        variantes=explorar(presupuesto,tiempo,opciones)\n        if not variantes:\n            estado="sin_resultado"\n            return "Sin solución factible con estas condiciones: ninguna combinación no vacía respeta presupuesto, tiempo y dependencias. Revisa las restricciones o añade una opción; no se ejecutó nada."\n        ordenes=[("Máxima utilidad",lambda v:(-v.utilidad,v.coste,v.minutos,v.ids)),\n                 ("Menor coste",lambda v:(v.coste,-v.utilidad,v.minutos,v.ids)),\n                 ("Menor tiempo",lambda v:(v.minutos,-v.utilidad,v.coste,v.ids))]\n        lineas=[f"Soluciones para {tema}: {len(variantes)} combinaciones factibles de {(1<<len(opciones))-1} examinadas.",\n                f"Restricciones: {euros(presupuesto)} €; {tiempo} minutos."]\n        usadas=set()\n        for etiqueta,orden in ordenes:\n            v=min(variantes,key=orden)\n            comprobar(v,opciones,presupuesto,tiempo)\n            if v.ids in usadas:\n                lineas.append(f"{etiqueta}: coincide con una opción anterior.");continue\n            usadas.add(v.ids)\n            nombres=" + ".join(opciones[i-1].nombre for i in v.ids)\n            lineas.append(f"{etiqueta}: {nombres}. Coste {euros(v.coste)} €, {v.minutos} min, utilidad {v.utilidad}; quedan {euros(presupuesto-v.coste)} € y {tiempo-v.minutos} min.")\n        lineas.extend(["Comprobación de cada alternativa: coste, tiempo, requisitos y exclusiones satisfechos.",\n                       "La utilidad suma tus puntuaciones; supone beneficios aditivos y tiempos secuenciales. No son resultados observados ni garantiza calidad real.",\n                       "Propuesta exclusivamente local. No se ejecutó ninguna acción."])\n        return "\\n".join(lineas)\n    except (ValueError,ArithmeticError,OSError) as exc:\n        estado="error";return "No pude resolver las alternativas: "+proteger_secretos(str(exc))[:220]\n    finally:\n        Experiencia(raiz).registrar("soluciones",estado,inicio)\n'}, 'luna_resolver.py': {'base': '57f5cda9b90af797ee8d32cdc26f7ab10b268a3b57c5428ec15248b3dc3a4853', 'final': 'f47f932894cfce8d67b147f2ff7e736b3ade5971098a003d3b1c27c4e3b8d0e2', 'ediciones': [(15, 15, 'from luna_soluciones import soluciones\n'), (85, 85, '    original=texto.strip()\n    if original.lower().startswith("optimiza opciones "):\n        return soluciones(raiz,original[len("optimiza opciones "):])\n')]}, 'luna_experiencia.py': {'base': 'ca25fea7581a2d8bc52fdf705d6e6011acd35b71849275cb882b5ca694d30eb8', 'final': '60cc8d521d1a464945b6fdc3b6497e4e5dab70848a61f0bd541672e6a9e5c12f', 'ediciones': [(9, 10, '                "plan_calcular", "plan_razonar", "plan_verificar", "plan_memoria", "web", "resolver", "ideas", "soluciones", "ruta_documental", "ruta_aprendizaje", "ruta_resolver", "ruta_calculo", "ruta_memoria", "ruta_local", "ruta_integrada", "ruta_conversacion"}\n')]}, 'test_luna_soluciones_831.py': {'base': None, 'nuevo': 'import tempfile\nimport unittest\nfrom pathlib import Path\nfrom unittest.mock import patch,Mock\nfrom fractions import Fraction\nfrom luna_soluciones import leer,explorar,soluciones,comprobar,Variante,MAX_COMBINACIONES\nfrom luna_resolver import resolver_integrado\nfrom luna_experiencia import Experiencia\nfrom test_telegram_luna import _aplicacion_falsa\n\nEJEMPLO="Compra | 50 | 60 | A;20;20;5 | B;30;35;8 | C;40;40;10"\n\nclass Soluciones831(unittest.TestCase):\n    def setUp(self):\n        t=tempfile.TemporaryDirectory();self.addCleanup(t.cleanup)\n        self.root=Path(t.name)\n        p=patch("luna_soluciones.exigir_ram");p.start();self.addCleanup(p.stop)\n\n    def test_combinacion_supera_individual(self):\n        s=soluciones(self.root,EJEMPLO)\n        self.assertIn("Máxima utilidad: A + B",s);self.assertIn("utilidad 13",s)\n        self.assertIn("4 combinaciones factibles de 7",s)\n        self.assertIn("Menor coste: A",s);self.assertIn("No se ejecutó",s)\n        self.assertIn("soluciones: ok",Experiencia(self.root).resumen())\n\n    def test_dependencias_y_exclusiones(self):\n        _,p,t,o=leer("Proyecto | 100 | 100 | A;5;2;1;;g | B;5;2;2;;g | C;5;2;100;1")\n        variantes=explorar(p,t,o)\n        self.assertEqual({v.ids for v in variantes},{(1,),(2,),(1,3)})\n        self.assertIn("A + C",soluciones(self.root,"Proyecto | 100 | 100 | A;5;2;1;;g | B;5;2;2;;g | C;5;2;100;1"))\n\n    def test_presupuesto_decimal_exacto(self):\n        s=soluciones(self.root,"Compra | 0,30 | 4 | A;0,10;2;1 | B;0,20;2;1")\n        self.assertIn("A + B",s);self.assertIn("Coste 0.30 €",s);self.assertIn("quedan 0.00 €",s)\n\n    def test_sin_factibles(self):\n        s=soluciones(self.root,"Compra | 1 | 1 | A;2;2;10")\n        self.assertIn("Sin solución factible",s)\n        self.assertIn("soluciones: sin_resultado",Experiencia(self.root).resumen())\n\n    def test_limites_y_formato(self):\n        for s in ("T | 5 | 5 | A;-1;1;2","T | 5 | 5 | A;1;1;2;2","T | 5 | 5 | A;1;1;2 | A;1;1;2","T | 5 | 5 | A;1;1;2;;!"):\n            self.assertIn("No pude",soluciones(self.root,s))\n        s="T | 20 | 20 | "+" | ".join(f"A{i};1;1;1" for i in range(10))\n        _,p,t,o=leer(s)\n        self.assertEqual(len(explorar(p,t,o)),MAX_COMBINACIONES-1)\n        self.assertIn("No pude",soluciones(self.root,s+" | X;1;1;1"))\n\n    def test_verificador_no_acepta_resultados_falsos(self):\n        _,p,t,o=leer(EJEMPLO)\n        with self.assertRaises(ArithmeticError):comprobar(Variante((1,2),Fraction(40),55,13),o,p,t)\n\n    def test_ram(self):\n        with patch("luna_soluciones.exigir_ram",side_effect=ValueError("Protección de RAM")):\n            self.assertIn("Protección de RAM",soluciones(self.root,EJEMPLO))\n\n    def test_integracion_sin_proveedor(self):\n        app=_aplicacion_falsa(Mock())\n        with patch("telegram_luna.ROOT",self.root):\n            for c in ("/soluciones "+EJEMPLO,"/resolver optimiza opciones "+EJEMPLO,"optimiza opciones "+EJEMPLO):\n                app.manejar({"chat":{"id":1,"type":"private"},"text":c})\n                self.assertIn("A + B",app.telegram.enviados[-1][1])\n        app.motor.responder.assert_not_called()\n        self.assertIsNone(resolver_integrado(self.root,"cómo puedo optimizar un proyecto"))\n'}}}
+
+def normalizar(texto):
+    return texto.rstrip("\n")+"\n"
+
+def huella(texto):
+    return hashlib.sha256(normalizar(texto).encode()).hexdigest()
+
+def preparar(raiz):
+    nuevos = {}
+    base = huella((raiz / "sabiduria_luna.py").read_text(encoding="utf-8"))
+    if base not in BASES:
+        raise RuntimeError("Esta actualización requiere Luna 8.0.30; no se modificó nada.")
+    for nombre, desc in BASES[base].items():
+        p = raiz / nombre
+        if p.is_symlink():
+            raise RuntimeError(f"No se modifica enlace: {nombre}")
+        if desc["base"] is None:
+            if p.exists() and (not p.is_file() or normalizar(p.read_text(encoding="utf-8")) != normalizar(desc["nuevo"])):
+                raise RuntimeError(f"El archivo nuevo ya existe con otro contenido: {nombre}")
+            nuevos[nombre] = desc["nuevo"]
+            continue
+        if not p.is_file():
+            raise RuntimeError(f"Falta {nombre}")
+        texto = normalizar(p.read_text(encoding="utf-8"))
+        if huella(texto) != desc["base"]:
+            raise RuntimeError(f"Revisión diferente de {nombre}. No se instala; envía este mensaje.")
+        lineas = texto.splitlines(keepends=True)
+        for i,j,valor in reversed(desc["ediciones"]):
+            lineas[i:j] = valor.splitlines(keepends=True)
+        nuevo = "".join(lineas)
+        if huella(nuevo) != desc["final"]:
+            raise RuntimeError(f"Huella incorrecta en {nombre}")
+        compile(nuevo,nombre,"exec")
+        nuevos[nombre] = nuevo
+    return nuevos
+
+QA = '''
+import socket,unittest
+def sin_red(*a,**k): raise OSError("Red desactivada durante pruebas")
+socket.socket.connect=sin_red
+socket.socket.connect_ex=sin_red
+socket.create_connection=sin_red
+socket.getaddrinfo=sin_red
+r=unittest.TextTestRunner(verbosity=1).run(unittest.defaultTestLoader.discover("."))
+if r.testsRun < 457 or not r.wasSuccessful():
+    raise SystemExit(1)
+print("QA COMPLETA:",r.testsRun,"pruebas superadas")
+'''
+
+def probar(raiz,nuevos):
+    with tempfile.TemporaryDirectory(prefix="luna-qa-831-") as temporal:
+        d=Path(temporal)
+        for p in list(raiz.glob("*.py"))+list(raiz.glob("*.sh")):
+            if p.is_file() and not p.is_symlink() and not p.name.startswith("."):
+                shutil.copy2(p,d/p.name)
+        for n,s in nuevos.items():
+            (d/n).write_text(s,encoding="utf-8")
+        env={k:os.environ[k] for k in ("PATH","PREFIX","LANG","LC_ALL") if k in os.environ}
+        env.update(HOME=str(d),TMPDIR=str(d),PYTHONDONTWRITEBYTECODE="1")
+        subprocess.run([sys.executable,"-c",QA],cwd=d,env=env,check=True,timeout=240)
+        # Ensaya también el mismo verificador que usa el servicio de mantenimiento.
+        subprocess.run([sys.executable,"-c",
+            "from pathlib import Path; from automejora_luna import SistemaAutomejora; "
+            "ok,detalle=SistemaAutomejora(Path.cwd()).verificar_directorio(Path.cwd()); "
+            "print(detalle); raise SystemExit(not ok)"],cwd=d,env=env,check=True,timeout=240)
+
+def escribir_atomico(p,contenido,modo):
+    fd,tmp=tempfile.mkstemp(dir=p.parent,prefix=".luna-831-")
+    try:
+        with os.fdopen(fd,"wb") as f:
+            f.write(contenido); f.flush(); os.fsync(f.fileno())
+        os.chmod(tmp,modo)
+        os.replace(tmp,p)
+    finally:
+        if os.path.exists(tmp): os.unlink(tmp)
+
+def servicio(*args):
+    return subprocess.run(["sv",*args],capture_output=True,text=True,timeout=20,check=False)
+
+def activo(nombre):
+    r=servicio("status",nombre)
+    return r.returncode==0 and r.stdout.startswith("run:")
+
+def main():
+    verificar="--verificar" in sys.argv
+    raiz=Path.home()/"luna"
+    if verificar and len(sys.argv)>2:
+        raiz=Path(sys.argv[2]).resolve()
+    if not raiz.is_dir() or not (raiz/"telegram_luna.py").is_file():
+        raise RuntimeError("No encontré la instalación ~/luna.")
+    print("Preparando actualización de la misma Luna...",flush=True)
+    nuevos=preparar(raiz)
+    probar(raiz,nuevos)
+    if verificar:
+        print("SOLO VERIFICACIÓN: no se modificó la instalación.")
+        return
+    if not shutil.which("sv"):
+        raise RuntimeError("No encontré termux-services.")
+    for nombre in ("luna-telegram","luna-automejora"):
+        estado=servicio("status",nombre)
+        if not estado.stdout.startswith(("run:","down:")):
+            raise RuntimeError(f"No encontré el servicio {nombre}. No se modificó nada.")
+    with open(raiz/".luna_automejora.lock","a+") as lock:
+        fin=time.monotonic()+90
+        while True:
+            try: fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB); break
+            except BlockingIOError:
+                if time.monotonic()>=fin:
+                    raise RuntimeError("Automejora ocupada; no cambié nada. Repite más tarde.")
+                time.sleep(2)
+        if preparar(raiz)!=nuevos:
+            raise RuntimeError("El código cambió mientras se probaba. No se instaló.")
+        backup=Path(tempfile.mkdtemp(prefix="luna-respaldo-831-",dir=Path.home()))
+        for n in nuevos:
+            p=raiz/n
+            if p.exists(): shutil.copy2(p,backup/n)
+        estados_base=(".luna_last_good",".luna_last_good.previous")
+        for nombre in estados_base:
+            ruta=raiz/nombre
+            if ruta.is_symlink() or (ruta.exists() and not ruta.is_dir()):
+                raise RuntimeError(f"Respaldo de seguridad inesperado: {nombre}")
+        print("Respaldo de código:",backup,flush=True)
+        escritos=[]
+        bases_movidas=[]
+        intento_sellado=False
+        try:
+            if servicio("down","luna-automejora").returncode:
+                raise RuntimeError("No se pudo pausar el mantenimiento.")
+            if servicio("down","luna-telegram").returncode:
+                raise RuntimeError("No se pudo pausar Telegram.")
+            for n,s in nuevos.items():
+                p=raiz/n
+                modo=(p.stat().st_mode & 0o777) if p.exists() else 0o600
+                escribir_atomico(p,s.encode(),modo); escritos.append(n)
+            # Guardar las dos copias anteriores sin borrarlas. Sellar el código
+            # autorizado antes de que el servicio de mantenimiento vuelva a actuar.
+            for nombre in estados_base:
+                p=raiz/nombre
+                if p.exists():
+                    os.replace(p,backup/nombre); bases_movidas.append(nombre)
+            intento_sellado=True
+            env={k:os.environ[k] for k in ("PATH","PREFIX","LANG","LC_ALL","HOME","TMPDIR") if k in os.environ}
+            env["PYTHONDONTWRITEBYTECODE"]="1"
+            subprocess.run([sys.executable,"-c",
+                "from pathlib import Path; from automejora_luna import SistemaAutomejora; "
+                "ok,detalle=SistemaAutomejora(Path.cwd()).sellar_version_buena(); "
+                "print(detalle); raise SystemExit(not ok)"],
+                cwd=raiz,env=env,check=True,timeout=240)
+            manifiesto=json.loads((raiz/".luna_last_good"/"manifest.json").read_text())
+            for n in nuevos:
+                p=raiz/n
+                copia=raiz/".luna_last_good"/n
+                h=hashlib.sha256(p.read_bytes()).hexdigest()
+                if manifiesto.get("files",{}).get(n)!=h or not copia.is_file() or hashlib.sha256(copia.read_bytes()).hexdigest()!=h:
+                    raise RuntimeError(f"No quedó sellado correctamente: {n}")
+            if servicio("up","luna-telegram").returncode:
+                raise RuntimeError("No se pudo iniciar Telegram.")
+            for _ in range(3):
+                time.sleep(2)
+                if not activo("luna-telegram"):
+                    raise RuntimeError("Telegram no permaneció activo.")
+        except Exception:
+            servicio("down","luna-telegram")
+            # Recuperar el código y las copias anteriores; conservar cualquier
+            # copia nueva fallida dentro del respaldo para su diagnóstico.
+            for n in reversed(escritos):
+                anterior=backup/n; p=raiz/n
+                if anterior.exists():
+                    escribir_atomico(p,anterior.read_bytes(),anterior.stat().st_mode & 0o777)
+                elif p.is_file():
+                    p.unlink()  # solo archivo creado por este instalador
+            if intento_sellado:
+                for nombre in estados_base:
+                    p=raiz/nombre
+                    if p.exists():
+                        os.replace(p,backup/(nombre+".intento"))
+            for nombre in bases_movidas:
+                os.replace(backup/nombre,raiz/nombre)
+            servicio("up","luna-telegram")
+            raise
+        finally:
+            fcntl.flock(lock,fcntl.LOCK_UN)
+            r=servicio("up","luna-automejora")
+            if r.returncode:
+                print("ATENCIÓN: no se pudo iniciar luna-automejora; ejecuta sv up luna-automejora")
+    print("LUNA 8.0.31 INSTALADA Y SELLADA; datos, GGUF y .env intactos.")
+    for nombre in ("luna-telegram","luna-automejora"):
+        print(servicio("status",nombre).stdout.strip())
+
+if __name__=="__main__":
+    try: main()
+    except Exception as e:
+        print("INSTALACIÓN NO COMPLETADA:",str(e),file=sys.stderr)
+        raise SystemExit(1)
