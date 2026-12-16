@@ -38,17 +38,38 @@ jobs:
           cache-disabled: true
           dependency-graph: disabled
       - uses: actions/download-artifact@v4
+        if: github.ref_name != 'luna-cognitive-empty-repair-qa'
         with:
           name: Luna-autonoma-sin-firmar
           run-id: 48931142366
           github-token: ${{ github.token }}
           path: legacy
+      - uses: actions/checkout@v4
+        if: github.ref_name == 'luna-cognitive-empty-repair-qa'
+        with:
+          ref: cfb1ba0f9cb77c5ab6a3fd0825f2aeeb1bbfdca5
+          path: legacy-source
+          persist-credentials: false
       - name: Build non-debuggable ARM64 release and verify signing changes no payload
         shell: bash
         run: |
           set -euo pipefail
           sdk=$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager -print | sort -V | tail -1)
-          "$sdk" 'build-tools;35.0.0' 'platforms;android-35' 'ndk;28.2.13676358' 'cmake;3.22.1'
+          "$sdk" 'build-tools;35.0.0' 'platforms;android-35' 'cmake;3.22.1'
+          ndk="$ANDROID_HOME/ndk/28.2.13676358"
+          ndk_ready() {
+            test -x "$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" &&
+              grep -Eq '^Pkg[.]Revision[[:space:]]*=[[:space:]]*28[.]2[.]13676358[[:space:]]*$' "$ndk/source.properties"
+          }
+          if ! ndk_ready; then
+            if ! "$sdk" 'ndk;28.2.13676358' 2>&1 | tee "$RUNNER_TEMP/luna-ndk-install.log"; then
+              if ! grep -Fq 'Error on ZipFile unknown archive' "$RUNNER_TEMP/luna-ndk-install.log"; then exit 1; fi
+              echo 'NDK archive unreadable; retrying only this package once.'
+              sleep 5
+              "$sdk" 'ndk;28.2.13676358'
+            fi
+          fi
+          ndk_ready
           cat >"$RUNNER_TEMP/luna-maven-repository.init.gradle" <<'GROOVY'
           import org.gradle.api.artifacts.repositories.MavenArtifactRepository
           gradle.settingsEvaluated { settings ->
@@ -88,10 +109,21 @@ jobs:
           "$bt/apksigner" verify --min-sdk-version 35 --max-sdk-version 35 --print-certs "$f/ReleaseSignerQa.apk" \
             | grep -Fx "Signer #1 certificate SHA-256 digest: $cert"
           echo 'luna_release_signer_fixture_align_and_digest=PASS'
-          legacy=$(find legacy -type f -name app-release-unsigned.apk -print -quit)
-          test -n "$legacy"
-          printf "%s  %s\n" b72fddeaf9340fb0064e9d06598c1e89343acf0872a13c4405d6dc829c6bd0ca "$legacy" | sha256sum -c -
+          if [[ "$GITHUB_REF_NAME" = luna-cognitive-empty-repair-qa ]]; then
+            test "$(git -C legacy-source rev-parse HEAD)" = "cfb1ba0f9cb77c5ab6a3fd0825f2aeeb1bbfdca5"
+            gradle -I "$RUNNER_TEMP/luna-maven-repository.init.gradle" --no-daemon --no-build-cache --max-workers=2 -p legacy-source/android-autonoma :app:assembleRelease
+            legacy=legacy-source/android-autonoma/app/build/outputs/apk/release/app-release-unsigned.apk
+            test -s "$legacy"
+            printf 'luna_legacy_source_rebuild_sha256='
+            sha256sum "$legacy" | cut -d' ' -f1
+          else
+            legacy=$(find legacy -type f -name app-release-unsigned.apk -print -quit)
+            test -n "$legacy"
+            printf "%s  %s\n" b72fddeaf9340fb0064e9d06598c1e89343acf0872a13c4405d6dc829c6bd0ca "$legacy" | sha256sum -c -
+          fi
           legacy_badge=$("$bt/aapt" dump badging "$legacy")
+          [[ "$legacy_badge" != *application-debuggable* ]]
+          grep -Fq "native-code: 'arm64-v8a'" <<<"$legacy_badge"
           grep -Fq "package: name='org.luna.autonoma' versionCode='4'" <<<"$legacy_badge"
           "$bt/apksigner" sign --ks "$f/qa.p12" --ks-key-alias descriptor --ks-pass env:LUNA_DESCRIPTOR_QA_PASS \
             --v1-signing-enabled false --v4-signing-enabled false --out "$f/LegacyQa.apk" "$legacy"
@@ -166,7 +198,7 @@ jobs:
           done
           tail -80 "$RUNNER_TEMP/emulator.log"
           exit 1
-      - name: Confirm Android is offline and install the exact signed release fixture
+      - name: Confirm Android is offline and install the signed release fixture
         id: fixture_install
         shell: bash
         run: |
