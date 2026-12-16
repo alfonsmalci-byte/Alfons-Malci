@@ -1,0 +1,203 @@
+#!/usr/bin/env python3
+"""Actualización local de la Luna existente (8.0.26).
+No descarga código, no consulta APIs, no modifica .env ni memoria.
+Los cambios de código se validan en una copia antes de instalarlos.
+"""
+from pathlib import Path
+import difflib, fcntl, hashlib, json, os, shutil, subprocess, sys, tempfile, time
+
+BASES = {'68b47e16c9978cac493205570419f860d521ecd9cc159c29f84da27ebee733af': {'luna_reparacion_segura.py': {'base': None, 'nuevo': '"""Reparación local con copias conservadas, revisión de bases y bloqueo por inode."""\nimport fcntl\nimport os\nimport shutil\nimport sqlite3\nimport tempfile\nimport time\nfrom pathlib import Path\nfrom contextlib import closing\n\nBASES=("ciclos_luna.sqlite3","experiencia_luna.sqlite3","decisiones_luna.sqlite3",\n       "metacognicion_luna.sqlite3","curiosidad_luna.sqlite3","objetivos_luna.sqlite3",\n       "herramientas_luna.sqlite3")\n\ndef ruta_segura(raiz,nombre):\n    raiz=Path(raiz).resolve();ruta=raiz/Path(nombre)\n    if Path(nombre).is_absolute() or ".." in Path(nombre).parts:\n        raise ValueError("ruta no permitida")\n    for p in (ruta,*ruta.parents):\n        if p==raiz:break\n        if p.is_symlink():raise ValueError("enlace simbólico no permitido")\n    if not ruta.resolve().is_relative_to(raiz):raise ValueError("ruta fuera de Luna")\n    return ruta\n\ndef lock_obsoleto(ruta,*,limpiar=False):\n    """El PID es orientativo: flock decide. Nunca se elimina el inode."""\n    try:\n        fd=os.open(ruta,os.O_RDWR|os.O_NOFOLLOW)\n    except FileNotFoundError:return False,"sin lock"\n    except OSError:return False,"lock no accesible"\n    try:\n        with os.fdopen(fd,"r+") as f:\n            try:fcntl.flock(f.fileno(),fcntl.LOCK_EX|fcntl.LOCK_NB)\n            except BlockingIOError:return False,"lock en uso"\n            if not f.read(128).strip():return False,"lock libre"\n            if limpiar:\n                f.seek(0);f.truncate();f.flush()\n            return True,"lock libre; registro de PID limpiado" if limpiar else "lock libre con PID antiguo"\n    except OSError:return False,"no se pudo comprobar el lock"\n\ndef revisar_sqlite(ruta):\n    """Lectura acotada, distingue corrupción de ocupación o límite. Nunca restaura automáticamente."""\n    try:\n        if ruta.is_symlink():return "aplazado","enlace no permitido"\n        if ruta.stat().st_size>8*1024*1024:return "aplazado","base mayor de 8 MB"\n        fin=time.monotonic()+.35\n        with closing(sqlite3.connect(ruta.resolve().as_uri()+"?mode=ro",uri=True,timeout=.1)) as db:\n            db.set_progress_handler(lambda:int(time.monotonic()>fin),1000)\n            fila=db.execute("PRAGMA quick_check(1)").fetchone()\n        return ("ok","quick_check correcto") if fila==("ok",) else ("corrupto","comprobación de integridad no superada")\n    except sqlite3.DatabaseError as exc:\n        codigo=getattr(exc,"sqlite_errorcode",0)&255\n        if codigo in (sqlite3.SQLITE_CORRUPT,sqlite3.SQLITE_NOTADB):return "corrupto","SQLite informa de corrupción"\n        return "aplazado","SQLite ocupado o comprobación no disponible"\n    except OSError:return "aplazado","archivo no disponible"\n\ndef aplicar_restauracion(raiz,baseline,nombres,backups,verificar):\n    """Copia originales antes de tocar nada. Si falla la verificación viva, revierte."""\n    pares=[]\n    for nombre in nombres:\n        origen=ruta_segura(baseline,nombre);destino=ruta_segura(raiz,nombre)\n        if not origen.is_file() or (destino.exists() and not destino.is_file()):\n            raise ValueError("archivo no regular")\n        if destino.is_file() and origen.read_bytes()==destino.read_bytes():continue\n        pares.append((nombre,origen,destino))\n    if not pares:\n        ok,detalle=verificar()\n        return ok,"sin diferencias reparables; "+detalle\n    backups.mkdir(mode=0o700,parents=True,exist_ok=True)\n    copia=Path(tempfile.mkdtemp(prefix="antes-reparacion-",dir=backups))\n    cambios=[]\n    def atomico(origen,destino):\n        destino.parent.mkdir(parents=True,exist_ok=True)\n        fd,nombre=tempfile.mkstemp(prefix=".luna-reparar-",dir=destino.parent)\n        os.close(fd);tmp=Path(nombre)\n        try:\n            shutil.copy2(origen,tmp);os.replace(tmp,destino)\n        finally:tmp.unlink(missing_ok=True)\n    try:\n        for nombre,_,destino in pares:\n            if destino.exists():\n                guardado=copia/"original"/nombre\n                guardado.parent.mkdir(parents=True,mode=0o700,exist_ok=True)\n                shutil.copy2(destino,guardado)\n        for nombre,origen,destino in pares:\n            atomico(origen,destino);cambios.append((nombre,destino))\n        ok,detalle=verificar()\n        if ok:return True,f"restaurados {len(cambios)} archivos; originales conservados en {copia.name}; {detalle}"\n    except Exception as exc:\n        detalle=type(exc).__name__\n    errores=0\n    for nombre,destino in reversed(cambios):\n        try:\n            anterior=copia/"original"/nombre\n            if anterior.is_file():atomico(anterior,destino)\n            elif destino.exists():\n                preservado=copia/"revertido"/nombre\n                preservado.parent.mkdir(parents=True,mode=0o700,exist_ok=True)\n                os.replace(destino,preservado)\n        except OSError:errores+=1\n    return False,("reversión incompleta; " if errores else "reparación revertida; ")+f"copias conservadas en {copia.name}; {detalle}"\n'}, 'telegram_luna.py': {'base': '84be2bc91e04e012e1f6e20bdf5083028900da82a815cbe97b8d1c302b075423', 'final': '12e05d66983031c7306dc7b8179a974c8fe94e916c4856b7c27a2a467db0d914', 'ediciones': [(1218, 1218, '        # El primer muestreo es una referencia silenciosa; /vigilar muestra el estado.\n'), (1219, 1231, ''), (2098, 2099, '                self.telegram.enviar(chat_id, "Funciones conectadas: /reparacion, /integracion, /integrar, /memoria_semantica, /conflictos_memoria, /ideas, /resolver, /objetivo, /objetivos, /autorizar_objetivo, /estado_objetivo, /pausar_objetivo, /reanudar_objetivo, /cancelar_objetivo, /avance_objetivo, /autonomia, /curiosidad, /conocimiento, /investigar_cola, /autoconocimiento, /metacognicion, /decisiones, /valorar_decision, /ciclos, /ciclo_ahora, /experiencias, /corregir, /variante, /aprender_ultima, /confirmar_aprendizaje, /cancelar_aprendizaje, /plan, /planes, /ejecutar_plan, /estado_plan, /recursos, /version, /estado, /diagnostico, /automejora, /calcular, /razonar, /verificar, /prueba_respuesta, /continuar, /leer_web, /investigar, /motor, /local, /probar_local, /tarea, /tareas, /hecho, /recordar, /recuerdos, /buscar_recuerdo, /aprender, /consultar_recuerdo, /aprendizajes, /historial_aprendizaje, /guardar_foto, /mis_fotos, /sistema, /error, /buscar y OCR de imágenes con /ocr. El OCR requiere Tesseract e idiomas; conversación y síntesis usan los proveedores configurados. No se afirma que todas las APIs funcionen ni que haya navegador JavaScript o acciones externas autónomas.")\n'), (2186, 2187, '        if comando in {"/automejora","/reparacion"}:\n'), (2486, 2495, ''), (2505, 2506, '                    if time.monotonic()-fallo_telegram_desde>=300 and aplicacion.propietario.chat_id is not None:\n')]}, 'automejora_luna.py': {'base': '4c83c5f522f55a7311b1479fa60c2f60d8797774e1c9e58d6b2d726b6da05922', 'final': '5eebea8f110e280344bfd9824506558139d53ec3544fbca15f0441ec5f47948b', 'ediciones': [(38, 38, 'from luna_reparacion_segura import BASES,revisar_sqlite,lock_obsoleto,aplicar_restauracion,ruta_segura\n'), (40, 41, 'AUTOMEJORA_VERSION = "8.0.26"\n'), (321, 322, '                    "raise SystemExit(not r.wasSuccessful() or r.testsRun == 0)"\n'), (443, 444, '            try:ruta=ruta_segura(self.baseline,nombre)\n            except ValueError:return False\n'), (465, 466, '                shutil.copy2(ruta_segura(self.baseline,nombre), destino)\n'), (470, 484, '        nombres=[n for n in manifiesto["files"] if self._solo_codigo(n) and not Path(n).name.startswith("test_")]\n        try:\n            ok,detalle=aplicar_restauracion(self.root,self.baseline,nombres,self.backups,\n                lambda:self.verificar_directorio(self.root,con_pruebas=True))\n        except (OSError,ValueError) as exc:\n            ok,detalle=False,"restauración rechazada: "+type(exc).__name__\n'), (485, 486, '        return ok,detalle\n'), (493, 496, '        if not self._relativa_segura(nombre) or not self._solo_codigo(nombre):\n            return False, "ruta o tipo no autorizado; no se movió"\n        try:origen=ruta_segura(self.root,nombre)\n        except ValueError:return False,"ruta no segura; no se movió"\n'), (528, 528, '        if nombre not in JSON_PRIVATE_FILES:return False,"archivo no autorizado"\n        if (self.root/nombre).is_symlink():return False,"enlace no permitido"\n        try:\n            json.loads((self.root/nombre).read_text(encoding="utf-8"))\n            return True,"archivo ya válido; no se sustituyó"\n        except (OSError,UnicodeError,json.JSONDecodeError):pass\n'), (687, 697, '        libre_lock,_=lock_obsoleto(self.root/".luna_telegram.lock")\n        if libre_lock:\n            hallazgos.append(Hallazgo("lock_obsoleto","medio",".luna_telegram.lock","borrar_lock"))\n        for nombre in BASES:\n            ruta=self.root/nombre\n            if not ruta.exists():continue\n            if not ruta.is_symlink() and stat.S_IMODE(ruta.stat().st_mode)&0o077:\n                hallazgos.append(Hallazgo("permisos_privados","alto",nombre,"proteger_permisos"))\n            estado,detalle=revisar_sqlite(ruta)\n            if estado=="corrupto":\n                hallazgos.append(Hallazgo("sqlite_corrupto","alto",nombre+": "+detalle+"; se conserva intacta"))\n            elif estado=="aplazado":\n                hallazgos.append(Hallazgo("sqlite_aplazada","info",nombre+": "+detalle))\n'), (749, 749, '        restauracion_intentada = False\n'), (753, 753, '                    if hallazgo.detalle not in (*PRIVATE_FILES,*BASES) or ruta.is_symlink():raise OSError("ruta no autorizada")\n'), (759, 761, '                    ok,detalle=lock_obsoleto(self.root/".luna_telegram.lock",limpiar=True)\n                    resultado = ResultadoReparacion(hallazgo.codigo,ok,detalle)\n'), (772, 773, '            elif hallazgo.reparacion == "restaurar_codigo" and not restauracion_intentada:\n                restauracion_intentada=True\n'), (789, 808, '                self.estado["ultimo_intento_pypdf"]=time.time()\n                resultado=ResultadoReparacion(hallazgo.codigo,False,"pypdf ausente: instalación de dependencia requiere autorización; no se descargó nada")\n'), (809, 810, '                if codigo_roto and (not codigo_restaurado or not self.verificar_directorio(self.root,con_pruebas=True)[0]):\n'), (815, 815, '                elif time.time()-float(self.estado.get("ultimo_reinicio_reparacion",0) or 0)<300:\n                    resultado=ResultadoReparacion(hallazgo.codigo,False,"reinicio aplazado: intervalo de seguridad de 5 minutos")\n'), (816, 816, '                    self.estado["ultimo_reinicio_reparacion"]=time.time()\n'), (1108, 1108, '    for item in estado.get("pendientes",[])[:6]:\n        if isinstance(item,dict):lineas.append("Pendiente: "+limpiar_secreto(item.get("codigo",""))+" — "+limpiar_secreto(item.get("detalle",""))[:160])\n')]}, 'sabiduria_luna.py': {'base': '68b47e16c9978cac493205570419f860d521ecd9cc159c29f84da27ebee733af', 'final': 'da8a32b59ebf78330f144c5290e3cefb9ba7538b6db5c0e11cb45839be17e6a5', 'ediciones': [(12, 13, 'NUCLEO_VERSION = "8.0.26"\n')]}, 'test_luna_reparacion_826.py': {'base': None, 'nuevo': 'import fcntl\nimport os\nimport sqlite3\nimport tempfile\nimport unittest\nfrom pathlib import Path\nfrom unittest.mock import patch,Mock\nfrom luna_reparacion_segura import aplicar_restauracion,revisar_sqlite,lock_obsoleto\nfrom automejora_luna import SistemaAutomejora,Hallazgo\nfrom test_automejora_luna import _crear_raiz,_NotificadorFalso\n\nclass Reparacion826(unittest.TestCase):\n    def setUp(self):\n        t=tempfile.TemporaryDirectory();self.addCleanup(t.cleanup)\n        self.root=Path(t.name);self.base=self.root/"baseline";self.base.mkdir()\n        self.vivo=self.root/"live";self.vivo.mkdir();self.copias=self.root/"copias"\n\n    def test_rollback_conserva_originales_y_ausencias(self):\n        (self.base/"a.py").write_text("bueno")\n        (self.base/"b.py").write_text("nuevo")\n        (self.vivo/"a.py").write_text("original")\n        def fallo():\n            self.assertEqual((self.vivo/"a.py").read_text(),"bueno")\n            return False,"prueba fallida"\n        ok,r=aplicar_restauracion(self.vivo,self.base,["a.py","b.py"],self.copias,fallo)\n        self.assertFalse(ok);self.assertIn("revertida",r)\n        self.assertEqual((self.vivo/"a.py").read_text(),"original")\n        self.assertFalse((self.vivo/"b.py").exists())\n        self.assertEqual(next(self.copias.glob("*/revertido/b.py")).read_text(),"nuevo")\n        self.assertEqual(next(self.copias.glob("*/original/a.py")).read_text(),"original")\n\n    def test_reparacion_correcta_y_respaldo(self):\n        (self.base/"a.py").write_text("bueno");(self.vivo/"a.py").write_text("original")\n        (self.vivo/"recuerdos_luna.json").write_text(\'{"recuerdos":["Alfons"]}\')\n        ok,_=aplicar_restauracion(self.vivo,self.base,["a.py"],self.copias,lambda:(True,"ok"))\n        self.assertTrue(ok)\n        self.assertEqual((self.vivo/"a.py").read_text(),"bueno")\n        self.assertIn("Alfons",(self.vivo/"recuerdos_luna.json").read_text())\n        self.assertEqual(next(self.copias.glob("*/original/a.py")).read_text(),"original")\n\n    def test_no_sigue_enlaces(self):\n        (self.base/"a.py").write_text("bueno");externo=self.root/"fuera.py";externo.write_text("privado")\n        (self.vivo/"a.py").symlink_to(externo)\n        with self.assertRaises(ValueError):aplicar_restauracion(self.vivo,self.base,["a.py"],self.copias,lambda:(True,"ok"))\n        self.assertEqual(externo.read_text(),"privado")\n\n    def test_lock_activo_no_se_toca(self):\n        ruta=self.vivo/".luna_telegram.lock";ruta.write_text("123")\n        inode=ruta.stat().st_ino\n        with ruta.open("r+") as f:\n            fcntl.flock(f.fileno(),fcntl.LOCK_EX|fcntl.LOCK_NB)\n            self.assertFalse(lock_obsoleto(ruta,limpiar=True)[0])\n            self.assertEqual(ruta.read_text(),"123")\n        self.assertTrue(lock_obsoleto(ruta,limpiar=True)[0])\n        self.assertEqual(ruta.stat().st_ino,inode);self.assertEqual(ruta.read_text(),"")\n\n    def test_sqlite_real_y_corrupta(self):\n        db=self.vivo/"objetivos_luna.sqlite3"\n        with sqlite3.connect(db) as c:\n            c.execute("CREATE TABLE a(x)");c.execute("INSERT INTO a VALUES(1)")\n        self.assertEqual(revisar_sqlite(db)[0],"ok")\n        db.write_bytes(b"X"*4096);antes=db.read_bytes()\n        self.assertEqual(revisar_sqlite(db)[0],"corrupto")\n        self.assertEqual(db.read_bytes(),antes)\n\n    def test_diagnostico_sqlite_no_borra(self):\n        _crear_raiz(self.vivo)\n        db=self.vivo/"objetivos_luna.sqlite3";db.write_bytes(b"X"*4096)\n        s=SistemaAutomejora(self.vivo,prefix=self.root/"prefix",notificador=_NotificadorFalso())\n        with patch("automejora_luna.shutil.which",return_value=None),patch("automejora_luna.importlib.util.find_spec",return_value=object()):\n            h=s.inspeccionar()\n            self.assertTrue(any(x.codigo=="sqlite_corrupto" for x in h))\n            s.reparar(h)\n        self.assertEqual(db.read_bytes(),b"X"*4096)\n\n    def test_no_descarga_dependencia_ni_repite_reinicio(self):\n        s=SistemaAutomejora(self.vivo,notificador=_NotificadorFalso())\n        with patch.object(s,"_ejecutar") as e,patch.object(s,"_reiniciar_servicio",return_value=(False,"fallo")) as r:\n            resultado=s.reparar([Hallazgo("dependencia_pdf","medio","pypdf","instalar_pypdf")])\n            self.assertFalse(resultado[0].ok);e.assert_not_called()\n            for _ in range(2):s.reparar([Hallazgo("servicio_caido","critico","caido","reiniciar_servicio")])\n            r.assert_called_once()\n\n    def test_json_nuevo_no_se_mueve(self):\n        s=SistemaAutomejora(self.vivo,notificador=_NotificadorFalso())\n        p=self.vivo/"datos.json";p.write_text("{roto")\n        self.assertFalse(s._cuarentenar_codigo("datos.json")[0])\n        self.assertEqual(p.read_text(),"{roto")\n\n    def test_restauracion_fallida_no_se_repite(self):\n        s=SistemaAutomejora(self.vivo,notificador=_NotificadorFalso())\n        with patch.object(s,"restaurar_codigo",return_value=(False,"fallo")) as r:\n            h=[Hallazgo("codigo_invalido","critico","a.py","restaurar_codigo"),Hallazgo("codigo_faltante","critico","b.py","restaurar_codigo")]\n            self.assertTrue(all(not x.ok for x in s.reparar(h)))\n            r.assert_called_once()\n'}, 'test_automejora_luna.py': {'base': 'c18c7d81c80644eca568768a53edf751e366128cbb72c7596c3283022ff64845', 'final': '5ce1a9e2e01ac030c1da23e3d3788c3f2bf7c8d9d8ddb520ed944752198c4722', 'ediciones': [(153, 155, '            nuevo = raiz / "nuevo.sql"\n            nuevo.write_text("SELECT (", encoding="utf-8")\n'), (160, 161, '            self.assertTrue(list(sistema.backups.glob("cuarentena-*/nuevo.sql")))\n'), (181, 182, '    def test_protege_permisos_y_limpia_lock_obsoleto(self):\n'), (195, 196, '            self.assertEqual((raiz / ".luna_telegram.lock").read_text(),"")\n')]}, 'test_telegram_luna.py': {'base': 'b5649c3d93e9240a93eaf7ab77b772e2702d9bbc8fe017e97f5c8b7c1ad6b543', 'final': '081c55ca4c2c11aa7f0809995f0508e62c8731a9a068e63d6dcfbbc7dd1a032c', 'ediciones': [(656, 657, '        self.assertFalse(any("Autenticación:" in texto for texto in textos))\n')]}}}
+
+def normalizar(texto):
+    return texto.rstrip("\n")+"\n"
+
+def huella(texto):
+    return hashlib.sha256(normalizar(texto).encode()).hexdigest()
+
+def preparar(raiz):
+    nuevos = {}
+    base = huella((raiz / "sabiduria_luna.py").read_text(encoding="utf-8"))
+    if base not in BASES:
+        raise RuntimeError("Esta actualización requiere Luna 8.0.25; no se modificó nada.")
+    for nombre, desc in BASES[base].items():
+        p = raiz / nombre
+        if p.is_symlink():
+            raise RuntimeError(f"No se modifica enlace: {nombre}")
+        if desc["base"] is None:
+            if p.exists() and (not p.is_file() or normalizar(p.read_text(encoding="utf-8")) != normalizar(desc["nuevo"])):
+                raise RuntimeError(f"El archivo nuevo ya existe con otro contenido: {nombre}")
+            nuevos[nombre] = desc["nuevo"]
+            continue
+        if not p.is_file():
+            raise RuntimeError(f"Falta {nombre}")
+        texto = normalizar(p.read_text(encoding="utf-8"))
+        if huella(texto) != desc["base"]:
+            raise RuntimeError(f"Revisión diferente de {nombre}. No se instala; envía este mensaje.")
+        lineas = texto.splitlines(keepends=True)
+        for i,j,valor in reversed(desc["ediciones"]):
+            lineas[i:j] = valor.splitlines(keepends=True)
+        nuevo = "".join(lineas)
+        if huella(nuevo) != desc["final"]:
+            raise RuntimeError(f"Huella incorrecta en {nombre}")
+        compile(nuevo,nombre,"exec")
+        nuevos[nombre] = nuevo
+    return nuevos
+
+QA = '''
+import socket,unittest
+def sin_red(*a,**k): raise OSError("Red desactivada durante pruebas")
+socket.socket.connect=sin_red
+socket.socket.connect_ex=sin_red
+socket.create_connection=sin_red
+socket.getaddrinfo=sin_red
+r=unittest.TextTestRunner(verbosity=1).run(unittest.defaultTestLoader.discover("."))
+if r.testsRun < 418 or not r.wasSuccessful():
+    raise SystemExit(1)
+print("QA COMPLETA:",r.testsRun,"pruebas superadas")
+'''
+
+def probar(raiz,nuevos):
+    with tempfile.TemporaryDirectory(prefix="luna-qa-826-") as temporal:
+        d=Path(temporal)
+        for p in list(raiz.glob("*.py"))+list(raiz.glob("*.sh")):
+            if p.is_file() and not p.is_symlink() and not p.name.startswith("."):
+                shutil.copy2(p,d/p.name)
+        for n,s in nuevos.items():
+            (d/n).write_text(s,encoding="utf-8")
+        env={k:os.environ[k] for k in ("PATH","PREFIX","LANG","LC_ALL") if k in os.environ}
+        env.update(HOME=str(d),TMPDIR=str(d),PYTHONDONTWRITEBYTECODE="1")
+        subprocess.run([sys.executable,"-c",QA],cwd=d,env=env,check=True,timeout=240)
+        # Ensaya también el mismo verificador que usa el servicio de mantenimiento.
+        subprocess.run([sys.executable,"-c",
+            "from pathlib import Path; from automejora_luna import SistemaAutomejora; "
+            "ok,detalle=SistemaAutomejora(Path.cwd()).verificar_directorio(Path.cwd()); "
+            "print(detalle); raise SystemExit(not ok)"],cwd=d,env=env,check=True,timeout=240)
+
+def escribir_atomico(p,contenido,modo):
+    fd,tmp=tempfile.mkstemp(dir=p.parent,prefix=".luna-826-")
+    try:
+        with os.fdopen(fd,"wb") as f:
+            f.write(contenido); f.flush(); os.fsync(f.fileno())
+        os.chmod(tmp,modo)
+        os.replace(tmp,p)
+    finally:
+        if os.path.exists(tmp): os.unlink(tmp)
+
+def servicio(*args):
+    return subprocess.run(["sv",*args],capture_output=True,text=True,timeout=20,check=False)
+
+def activo(nombre):
+    r=servicio("status",nombre)
+    return r.returncode==0 and r.stdout.startswith("run:")
+
+def main():
+    verificar="--verificar" in sys.argv
+    raiz=Path.home()/"luna"
+    if verificar and len(sys.argv)>2:
+        raiz=Path(sys.argv[2]).resolve()
+    if not raiz.is_dir() or not (raiz/"telegram_luna.py").is_file():
+        raise RuntimeError("No encontré la instalación ~/luna.")
+    print("Preparando actualización de la misma Luna...",flush=True)
+    nuevos=preparar(raiz)
+    probar(raiz,nuevos)
+    if verificar:
+        print("SOLO VERIFICACIÓN: no se modificó la instalación.")
+        return
+    if not shutil.which("sv"):
+        raise RuntimeError("No encontré termux-services.")
+    for nombre in ("luna-telegram","luna-automejora"):
+        estado=servicio("status",nombre)
+        if not estado.stdout.startswith(("run:","down:")):
+            raise RuntimeError(f"No encontré el servicio {nombre}. No se modificó nada.")
+    with open(raiz/".luna_automejora.lock","a+") as lock:
+        fin=time.monotonic()+90
+        while True:
+            try: fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB); break
+            except BlockingIOError:
+                if time.monotonic()>=fin:
+                    raise RuntimeError("Automejora ocupada; no cambié nada. Repite más tarde.")
+                time.sleep(2)
+        if preparar(raiz)!=nuevos:
+            raise RuntimeError("El código cambió mientras se probaba. No se instaló.")
+        backup=Path(tempfile.mkdtemp(prefix="luna-respaldo-826-",dir=Path.home()))
+        for n in nuevos:
+            p=raiz/n
+            if p.exists(): shutil.copy2(p,backup/n)
+        estados_base=(".luna_last_good",".luna_last_good.previous")
+        for nombre in estados_base:
+            ruta=raiz/nombre
+            if ruta.is_symlink() or (ruta.exists() and not ruta.is_dir()):
+                raise RuntimeError(f"Respaldo de seguridad inesperado: {nombre}")
+        print("Respaldo de código:",backup,flush=True)
+        escritos=[]
+        bases_movidas=[]
+        intento_sellado=False
+        try:
+            if servicio("down","luna-automejora").returncode:
+                raise RuntimeError("No se pudo pausar el mantenimiento.")
+            if servicio("down","luna-telegram").returncode:
+                raise RuntimeError("No se pudo pausar Telegram.")
+            for n,s in nuevos.items():
+                p=raiz/n
+                modo=(p.stat().st_mode & 0o777) if p.exists() else 0o600
+                escribir_atomico(p,s.encode(),modo); escritos.append(n)
+            # Guardar las dos copias anteriores sin borrarlas. Sellar el código
+            # autorizado antes de que el servicio de mantenimiento vuelva a actuar.
+            for nombre in estados_base:
+                p=raiz/nombre
+                if p.exists():
+                    os.replace(p,backup/nombre); bases_movidas.append(nombre)
+            intento_sellado=True
+            env={k:os.environ[k] for k in ("PATH","PREFIX","LANG","LC_ALL","HOME","TMPDIR") if k in os.environ}
+            env["PYTHONDONTWRITEBYTECODE"]="1"
+            subprocess.run([sys.executable,"-c",
+                "from pathlib import Path; from automejora_luna import SistemaAutomejora; "
+                "ok,detalle=SistemaAutomejora(Path.cwd()).sellar_version_buena(); "
+                "print(detalle); raise SystemExit(not ok)"],
+                cwd=raiz,env=env,check=True,timeout=240)
+            manifiesto=json.loads((raiz/".luna_last_good"/"manifest.json").read_text())
+            for n in nuevos:
+                p=raiz/n
+                copia=raiz/".luna_last_good"/n
+                h=hashlib.sha256(p.read_bytes()).hexdigest()
+                if manifiesto.get("files",{}).get(n)!=h or not copia.is_file() or hashlib.sha256(copia.read_bytes()).hexdigest()!=h:
+                    raise RuntimeError(f"No quedó sellado correctamente: {n}")
+            if servicio("up","luna-telegram").returncode:
+                raise RuntimeError("No se pudo iniciar Telegram.")
+            for _ in range(3):
+                time.sleep(2)
+                if not activo("luna-telegram"):
+                    raise RuntimeError("Telegram no permaneció activo.")
+        except Exception:
+            servicio("down","luna-telegram")
+            # Recuperar el código y las copias anteriores; conservar cualquier
+            # copia nueva fallida dentro del respaldo para su diagnóstico.
+            for n in reversed(escritos):
+                anterior=backup/n; p=raiz/n
+                if anterior.exists():
+                    escribir_atomico(p,anterior.read_bytes(),anterior.stat().st_mode & 0o777)
+                elif p.is_file():
+                    p.unlink()  # solo archivo creado por este instalador
+            if intento_sellado:
+                for nombre in estados_base:
+                    p=raiz/nombre
+                    if p.exists():
+                        os.replace(p,backup/(nombre+".intento"))
+            for nombre in bases_movidas:
+                os.replace(backup/nombre,raiz/nombre)
+            servicio("up","luna-telegram")
+            raise
+        finally:
+            fcntl.flock(lock,fcntl.LOCK_UN)
+            r=servicio("up","luna-automejora")
+            if r.returncode:
+                print("ATENCIÓN: no se pudo iniciar luna-automejora; ejecuta sv up luna-automejora")
+    print("LUNA 8.0.26 INSTALADA Y SELLADA; datos, GGUF y .env intactos.")
+    for nombre in ("luna-telegram","luna-automejora"):
+        print(servicio("status",nombre).stdout.strip())
+
+if __name__=="__main__":
+    try: main()
+    except Exception as e:
+        print("INSTALACIÓN NO COMPLETADA:",str(e),file=sys.stderr)
+        raise SystemExit(1)
