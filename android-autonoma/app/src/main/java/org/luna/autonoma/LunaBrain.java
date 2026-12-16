@@ -44,11 +44,19 @@ final class LunaBrain {
     private static final Pattern LODGING_LOOKUP = Pattern.compile(
         "^" + LOOKUP_ACTION + "\\s+(?:(?:un|una|algun|alguna|unos|unas)\\s+)?(?:apartamentos?|casas?|chalets?|chales?|alojamientos?|hoteles?|villas?)\\b"
         + ".*\\b(?:alquiler|alquilar|disponibilidad|disponibles?|precios?|euros?|noches?|cerca|desde|enero|diciembre|airbnb|booking|personas)\\b");
+    private static final Pattern SHORT_CHALET_LOOKUP = Pattern.compile(
+        "^" + LOOKUP_ACTION + "\\s+(?:(?:un|algun)\\s+)?(?:chales?|chalets?)\\b[\\p{P}\\s]*$");
+    private static final String LODGING_DETAIL =
+        "(?:(?:el|la|los|las|un|una)\\s+)?(?:precio(?: total| final)?|fotos?|fotografias?|telefono|contacto)";
+    private static final Pattern LODGING_FOLLOW_UP = Pattern.compile(
+        "^(?:y\\s+)?(?:(?:dime|dame|pasame|mandame|enviame)\\s+)?"
+        + LODGING_DETAIL + "(?:\\s+y\\s+" + LODGING_DETAIL + "){0,2}[\\p{P}\\s]*$");
     private static final Pattern LINK_FOLLOW_UP = Pattern.compile(
         "^(?:y )?(?:" + SHARE_LINK + "|(?:el|un)\\s+(?:link|enlace|url))[\\p{P}\\s]*$");
     private static final Pattern FIND_MEDIA = Pattern.compile(
         "^" + LOOKUP_ACTION + "\\s+(?:un|una)\\s+(?:cancion|video)\\b");
     private static final String NO_WEB_RESULT = "No he hecho esa búsqueda. Para buscar información pública, abre Opciones → Aplicaciones y herramientas → Buscar en Internet sin clave cuando tengas conexión. No te puedo dar un enlace verificado desde este chat.";
+    private static final String NO_LODGING_DETAILS = "No he hecho esa búsqueda. No tengo un precio, fotos ni contacto verificados.";
     private static final String ASK_FOR_MEDIA = "¿Qué título, artista o frase recuerdas? No he buscado ninguna canción o vídeo todavía.";
     private static final class PersistentCopy extends IOException {
         PersistentCopy(){super("El modelo copió tu solicitud. Conservé tu borrador.");}
@@ -120,23 +128,41 @@ final class LunaBrain {
             .replaceFirst("^[\\p{P}\\s]*(?:(?:luna|por favor)[\\s,;:]+[\\p{P}\\s]*){0,2}","");
     }
 
+    private static boolean lodgingLookup(String request) {
+        return LODGING_LOOKUP.matcher(request).find() || SHORT_CHALET_LOOKUP.matcher(request).matches();
+    }
+
+    private static String[] recentPair(List<String[]> recent,int back) {
+        if(recent==null||recent.size()<=back)return null;
+        String[] turn=recent.get(recent.size()-1-back);
+        return turn!=null&&turn.length>=2&&turn[0]!=null&&turn[0].length()<=4096 ? turn : null;
+    }
+
+    private static boolean unsearchedLodging(String[] turn) {
+        return turn!=null&&NO_WEB_RESULT.equals(turn[1])&&lodgingLookup(searchRequest(turn[0]));
+    }
+
     private static String publicSearchGuidance(String user,List<String[]> recent){
         if(user==null||user.length()>4096)return null;
         String request=searchRequest(user);
-        if(PUBLIC_WEB_REQUEST.matcher(request).find()||LODGING_LOOKUP.matcher(request).find())return NO_WEB_RESULT;
+        if(PUBLIC_WEB_REQUEST.matcher(request).find()||lodgingLookup(request))return NO_WEB_RESULT;
         if(FIND_MEDIA.matcher(request).find())return ASK_FOR_MEDIA;
+        String[] last=recentPair(recent,0);
+        if(LODGING_FOLLOW_UP.matcher(request).matches()) {
+            if(unsearchedLodging(last))return NO_LODGING_DETAILS;
+            if(last!=null&&NO_LODGING_DETAILS.equals(last[1])
+                &&LODGING_FOLLOW_UP.matcher(searchRequest(last[0])).matches()
+                &&unsearchedLodging(recentPair(recent,1)))return NO_LODGING_DETAILS;
+        }
         if(!LINK_FOLLOW_UP.matcher(request).matches())return null;
         // Only the immediate turn qualifies. Exact expected replies avoid treating older,
         // unrelated messages or a model's unverified link as a completed lookup.
-        if(recent!=null&&!recent.isEmpty()){
-            String[] last=recent.get(recent.size()-1);
-            if(last!=null&&last.length>=2&&last[0]!=null&&last[0].length()<=4096){
-                String prior=searchRequest(last[0]);
-                if(NO_WEB_RESULT.equals(last[1])&&(PUBLIC_WEB_REQUEST.matcher(prior).find()||LODGING_LOOKUP.matcher(prior).find()))
-                    return "No tengo un enlace verificado: no he hecho la búsqueda.";
-                if(ASK_FOR_MEDIA.equals(last[1])&&FIND_MEDIA.matcher(prior).find())
-                    return ASK_FOR_MEDIA;
-            }
+        if(last!=null){
+            String prior=searchRequest(last[0]);
+            if(NO_WEB_RESULT.equals(last[1])&&(PUBLIC_WEB_REQUEST.matcher(prior).find()||lodgingLookup(prior)))
+                return "No tengo un enlace verificado: no he hecho la búsqueda.";
+            if(ASK_FOR_MEDIA.equals(last[1])&&FIND_MEDIA.matcher(prior).find())
+                return ASK_FOR_MEDIA;
         }
         return "¿De qué página, vídeo o canción quieres el enlace?";
     }

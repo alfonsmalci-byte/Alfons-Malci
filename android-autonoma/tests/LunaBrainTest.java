@@ -159,6 +159,28 @@ public final class LunaBrainTest {
             check(LunaBrain.answer(wording,recent,input->"Respuesta específica de prueba.",forbidden)
                 .route==LunaBrain.Route.LOCAL);
         }
+        for(String wording:List.of("Busca chale", "Luna, ¿me buscas un chalé?", "Encuentra chalets")){
+            var lodging=LunaBrain.answer(wording,List.of(),forbidden,forbidden);
+            check(lodging.route==LunaBrain.Route.TOOL && lodging.text.startsWith("No he hecho esa búsqueda"));
+            check(!lodging.text.contains("https://"));
+            List<String[]> lodgingHistory=Collections.singletonList(new String[]{wording,lodging.text});
+            String price="Dime el precio total";
+            String photos="Y las fotos y el teléfono";
+            var priceResult=LunaBrain.answer(price,lodgingHistory,forbidden,forbidden);
+            check(priceResult.route==LunaBrain.Route.TOOL && priceResult.text.contains("ni contacto verificados"));
+            check(LunaBrain.answer(photos,lodgingHistory,forbidden,forbidden).text.equals(priceResult.text));
+            List<String[]> continued=List.of(lodgingHistory.get(0),new String[]{price,priceResult.text});
+            check(LunaBrain.answer(photos,continued,forbidden,forbidden).text.equals(priceResult.text));
+            check(LunaBrain.answer(price,List.of(lodgingHistory.get(0),reloaded.get(0)),
+                input->"Se trata de un cálculo local.",forbidden).route==LunaBrain.Route.LOCAL);
+            check(LunaBrain.answer(photos,Collections.singletonList(new String[]{price,priceResult.text}),
+                input->"Aclara de qué fotos hablamos.",forbidden).route==LunaBrain.Route.LOCAL);
+        }
+        check(LunaBrain.answer("No busques chalets en Internet",List.of(),
+            input->"No haré ninguna búsqueda.",forbidden).route==LunaBrain.Route.LOCAL);
+        check(LunaBrain.answer("Busca chalet en este texto",List.of(),
+            input->"Revisaré el texto local.",forbidden).route==LunaBrain.Route.LOCAL);
+        System.out.println("LUNA_LODGING_NO_UNVERIFIED_QUOTES_PASS");
         var song=LunaBrain.answer("¿Me puedes buscar una canción?",recent,forbidden,forbidden);
         check(song.route==LunaBrain.Route.TOOL && song.text.contains("título"));
         check(LunaBrain.answer("Traduce al albanés: Busca una canción en YouTube",recent,
