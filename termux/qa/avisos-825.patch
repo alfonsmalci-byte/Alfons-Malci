@@ -1,0 +1,48 @@
+--- a/telegram_luna.py
++++ b/telegram_luna.py
+@@ -1217,17 +1217,12 @@
+             return nuevos
+ 
+         if not anteriores:
+-            activos = [nombre for nombre, (ok, _) in nuevos.items() if ok]
+             caidos = [nombre for nombre, (ok, _) in nuevos.items() if not ok]
+             if caidos:
+                 self._avisar(
+                     "⚠️ Vigilancia de autenticación iniciada. No autentican: "
+                     + ", ".join(caidos)
+                     + ". Luna intentará otro proveedor al responder."
+-                )
+-            else:
+-                self._avisar(
+-                    f"🟢 Autenticación: {len(activos)}/{len(nuevos)} APIs responden al catálogo de modelos. No se generó texto."
+                 )
+             return nuevos
+ 
+@@ -2484,15 +2479,6 @@
+     print("✅ Luna Telegram iniciada")
+     print("📩 Esperando mensajes... Pulsa CTRL+C para cerrar.")
+ 
+-    if aplicacion.propietario.chat_id is not None:
+-        try:
+-            telegram.enviar(
+-                aplicacion.propietario.chat_id,
+-                "♻️ Luna está ejecutándose como servicio. La vigilancia comprueba autenticación; una respuesta completa solo se confirma cuando la recibo.",
+-            )
+-        except LunaError:
+-            pass
+-
+     offset = cargar_offset()
+     espera = 2
+     fallo_telegram_desde: float | None = None
+--- a/test_telegram_luna.py
++++ b/test_telegram_luna.py
+@@ -654,7 +654,8 @@
+         vigilante.revisar()
+         vigilante.revisar()
+         textos = [texto for _, texto in telegram.enviados]
+-        self.assertTrue(any("Autenticación" in texto for texto in textos))
++        self.assertEqual(len(textos), 2)
++        self.assertFalse(any("Autenticación:" in texto for texto in textos))
+         self.assertTrue(any("dejó de autenticar" in texto for texto in textos))
+         self.assertTrue(any("volvió a autenticar" in texto for texto in textos))
+ 

@@ -1,0 +1,5 @@
+# QA: avisos automáticos al iniciar Telegram (Termux 8.0.25)
+
+`python3 termux/qa/verificar_avisos_825.py` recompone el archivo efectivo mediante las huellas de todos los actualizadores históricos. Base comprobada: `84be2bc91e04e012e1f6e20bdf5083028900da82a815cbe97b8d1c302b075423`. El código anterior envía dos avisos por arranque sano (servicio iniciado y autenticación sana). Con el parche de QA no emite esos avisos en dos arranques sanos ni en uno sin proveedores; conserva el resultado de `/vigilar`, el aviso de caída y el de recuperación, sin repetirlos en comprobaciones sucesivas sin cambios. Al iniciar con un proveedor caído aún se emite un aviso de fallo; no se guarda un estado persistente entre reinicios. No se alteran el sondeo, los proveedores ni la memoria.
+
+Se ejecutaron los cuerpos reales de preparación de Telegram, el comprobador y la rama de diagnóstico con dobles de red y Telegram, sin invocar el servicio. No prueba el estado del teléfono ni la causa de los avisos vistos en él. Parche pendiente de revisión y suite completa antes de una eventual actualización compatible; no se cambió ningún actualizador publicado.
