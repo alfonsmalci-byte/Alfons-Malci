@@ -1,0 +1,203 @@
+#!/usr/bin/env python3
+"""Actualización local de la Luna existente (8.0.33).
+No descarga código, no consulta APIs, no modifica .env ni memoria.
+Los cambios de código se validan en una copia antes de instalarlos.
+"""
+from pathlib import Path
+import difflib, fcntl, hashlib, json, os, shutil, subprocess, sys, tempfile, time
+
+BASES = {'59840a1d3bd984b571081e988ecff01282d853817bf09994d3679a916a1d4d68': {'sabiduria_luna.py': {'base': '59840a1d3bd984b571081e988ecff01282d853817bf09994d3679a916a1d4d68', 'final': '2113e968e173c06cae851822305242f9c4d30214430b62b65b866e122f886418', 'ediciones': [(12, 13, 'NUCLEO_VERSION = "8.0.33"\n')]}, 'luna_web_real.py': {'base': 'f3c4c56e0dcb41967da95f0c95734ad81dc84de3af8dafba49d5d3cc24d20565', 'final': 'dedb2bbf80a2ef8d660d9495a2201f3ac72547f3d10e987d92506ace3bb040f3', 'ediciones': [(8, 8, 'from luna_texto_web import parrafos_html, seleccionar, texto_protegido, frases_completas\n'), (163, 164, '    bloques=parrafos_html(raw)\n    # Cuando no hay párrafos semánticos, solo se admiten frases completas recuperables.\n    prosa=seleccionar(bloques or text.splitlines(),pregunta,12)\n'), (165, 170, '        unidades=bloques or text.splitlines()\n        text=texto_protegido(unidades,pregunta)\n        if not text:\n            # Una página de un único bloque enorme sigue siendo legible mediante frases enteras.\n            text="\\n\\n".join(prosa)\n            if not text:\n                frases=[]\n                for frase in frases_completas("\\n".join(unidades)):\n                    if sum(map(len,frases))+len(frase)+2*len(frases)>8000:break\n                    frases.append(frase)\n                text="\\n\\n".join(frases)\n            if not text:\n                # Lectura directa de texto no estructurado: conserva un fragmento señalado.\n                # Nunca pasa a la síntesis, que usa exclusivamente la lista prosa.\n                terms=set(re.findall(r"\\w{3,}",normalizar(pregunta)))\n                bloques_raw=[u for u in unidades if u] or [text]\n                ventanas=[u[i:i+1400] for u in bloques_raw for i in range(0,len(u),1400)]\n                ventanas.sort(key=lambda u:-len(terms&set(re.findall(r"\\w{3,}",normalizar(u)))))\n                text="\\n\\n".join("[Fragmento parcial] "+u for u in ventanas[:4])\n'), (171, 172, "            'prosa':prosa,'caracteres_extraidos':total,'lectura_parcial':total>8000,'leida_utc':time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime()),\n")]}, 'luna_web_avanzada.py': {'base': 'c7c68c06e67a376ffeb1225e7bedc261998f985fa59be08d41376328d3fe7bb9', 'final': 'f0d4c0f4580a6145e908a407f2e753d915b64df6f2fcf43505a334f6f7869444', 'ediciones': [(17, 17, 'from luna_texto_web import seleccionar\n'), (83, 92, '    if "prosa" in page:\n        return page["prosa"][:3]\n    return seleccionar(page.get("texto","").splitlines(),tema,3)\n'), (139, 140, '    return {"tema":tema,"fuentes":fuentes,"coincidencias":coincidencias,"errores":errores,"modo":modo,"fecha":int(time.time()),"calidad_extractos":"prosa_completa"}\n'), (189, 189, '    if d.get("calidad_extractos")=="prosa_completa":\n        conclusiones=[(i,f["extractos"][0]) for i,f in enumerate(d["fuentes"],1) if f["extractos"]]\n        if conclusiones:\n            lineas.append("Síntesis extractiva (texto de las fuentes, no inferencias):")\n            lineas.extend(f"[{i}] {s}" for i,s in conclusiones)\n'), (191, 192, '        extras=f["extractos"][1:] if d.get("calidad_extractos")=="prosa_completa" else f["extractos"]\n        lineas.extend("- "+s for s in extras)\n')]}, 'luna_curiosidad.py': {'base': '6727f525cec20ff24c541a35888c2b7607fa9dad80da667c2bcdaeaa8d2250a5', 'final': 'f59f035d2ede714ab67a7791c49a563b43875acd0634212cf9e04a36fd8e8cb9', 'ediciones': [(16, 16, 'from luna_texto_web import seleccionar\n'), (53, 63, '    return {clave(s):s for s in seleccionar(texto[:8000].splitlines(),tema,24)}\n'), (76, 77, '            relevantes={clave(s):s for s in p["prosa"]} if "prosa" in p else _frases(texto,tema)\n')]}, 'luna_texto_web.py': {'base': None, 'nuevo': '"""Selección extractiva de prosa visible: conserva bloques y evita cortes artificiales."""\nfrom html.parser import HTMLParser\nimport re\nimport unicodedata\nfrom luna_herramientas_v10 import proteger_secretos\n\nOMITIR={"script","style","nav","footer","header","form","noscript","svg","pre","textarea","aside","button"}\nBLOQUES={"p","li","dd","dt","blockquote","td","th","figcaption","main","article"}\nSTOP={"sobre","para","como","esta","este","the","with","that","from","which","when","what","documentacion"}\nCMD=re.compile(r"^(?:[$#>]|https?://|(?:sudo|wget|curl|tar|pip3?|pkg|apt(?:-get)?|git|cd|make|python3?|npm|chmod|export|SELECT|CREATE|INSERT|DELETE|UPDATE)\\s)")\nABREV=re.compile(r"(?:\\b(?:e\\.g|i\\.e|etc|vs|dr|mr|mrs|ms|sr|sra|p\\.ej|fig|no|approx|cf)|\\b[A-Z])\\.$",re.I)\n\ndef normalizar(s):\n    return "".join(c for c in unicodedata.normalize("NFKD",s.casefold()) if not unicodedata.combining(c))\n\ndef claves(s):\n    return set(re.findall(r"\\w{3,}",normalizar(s)))-STOP\n\nclass Prosa(HTMLParser):\n    def __init__(self):\n        super().__init__(convert_charrefs=True)\n        self.omitidos=[];self.activo=None;self.piezas=[];self.textos=[];self.total=0\n    def volcar(self):\n        if self.activo is not None:\n            t=" ".join("".join(self.piezas).split())\n            if t and len(self.textos)<2500 and self.total+len(t)<=500000:\n                self.textos.append(t);self.total+=len(t)\n        self.activo=None;self.piezas=[]\n    def handle_starttag(self,tag,attrs):\n        if self.omitidos:\n            if tag in OMITIR or tag==self.omitidos[-1]:self.omitidos.append(tag)\n            return\n        d=dict(attrs);clases=(d.get("class") or "")+" "+(d.get("id") or "")\n        if tag in OMITIR or (tag in {"div","section"} and re.search(r"(?:^|[\\s_-])(?:sidebar|navigation|breadcrumb|sphinxsidebar)(?:$|[\\s_-])",clases,re.I)):\n            self.volcar();self.omitidos.append(tag);return\n        if tag in BLOQUES:\n            self.volcar();self.activo=tag\n        elif tag=="br" and self.activo:self.piezas.append(" ")\n    def handle_endtag(self,tag):\n        if self.omitidos:\n            if tag==self.omitidos[-1]:self.omitidos.pop()\n            return\n        if tag==self.activo:self.volcar()\n    def handle_data(self,data):\n        if not self.omitidos and self.activo and len(self.piezas)<4000:\n            self.piezas.append(data)\n    def close(self):\n        super().close();self.volcar()\n\ndef parrafos_html(raw):\n    p=Prosa();p.feed(raw);p.close()\n    return p.textos\n\ndef frases_completas(bloque):\n    """No corta por longitud; separa en finales de oración y descarta trozos ambiguos."""\n    t=" ".join(bloque.split())\n    if not t or CMD.match(t):return\n    inicio=0\n    for m in re.finditer(r\'[.!?](?:["”’»)]*)(?=\\s+|$)\',t):\n        final=m.end();segmento=t[inicio:final].strip()\n        if ABREV.search(segmento.rstrip(\'"”’»)\')):continue\n        # Un punto seguido de minúscula suele ser abreviatura, no cierre.\n        resto=t[final:].lstrip()\n        if resto and resto[0].islower():continue\n        inicio=final\n        if (35<=len(segmento)<=650 and segmento[0].isalpha() and segmento[0].isupper()\n            and len(re.findall(r"\\w+",segmento))>=6 and not CMD.match(segmento)\n            and proteger_secretos(segmento)==segmento):\n            yield segmento\n    # El texto que no termina en puntuación se descarta, no se completa artificialmente.\n\ndef seleccionar(bloques,tema,limite=12):\n    palabras=claves(tema);r=[];vistos=set()\n    if not palabras:return []\n    for pos,b in enumerate(bloques):\n        for orden,s in enumerate(frases_completas(b)):\n            k=normalizar(s);n=len(palabras&claves(s))\n            if not n or k in vistos:continue\n            vistos.add(k)\n            r.append((-n,0 if len(s)<=350 else 1,pos,orden,s))\n    return [x[4] for x in sorted(r)[:limite]]\n\ndef texto_protegido(bloques,tema,tope=8000):\n    """Construye extracto general por bloques intactos, no ventanas de caracteres."""\n    palabras=claves(tema)\n    orden=sorted(range(len(bloques)),key=lambda i:(-len(palabras&claves(bloques[i])),i))\n    elegidos=[];total=0\n    for i in orden:\n        b=bloques[i]\n        if len(b)>tope-total:continue\n        elegidos.append(i);total+=len(b)+2\n        if total>=tope-2:break\n    return "\\n\\n".join(bloques[i] for i in sorted(elegidos))\n'}, 'test_luna_comprension_web_833.py': {'base': None, 'nuevo': 'import unittest\nfrom unittest.mock import patch\nfrom luna_texto_web import parrafos_html,seleccionar,frases_completas\nfrom luna_web_real import _procesar_pagina\nfrom luna_web_avanzada import explorar,presentar\nfrom luna_curiosidad import _frases\n\nFRASE="SQLite ofrece una biblioteca de bases de datos que permite guardar información sin un servidor independiente."\nFRASE2="La interfaz de Python permite consultar las tablas de SQLite mediante instrucciones SQL."\nHTML=f\'\'\'<html><title>SQLite</title><nav><p>SQLite permite acceder a configuraciones personales del usuario.</p></nav>\n<main><pre>$ wget https://sqlite.org/src/tarball/SQLite.tgz\n$ tar -xzf SQLite.tgz</pre><h2>Building SQLite</h2><p><strong>SQLite</strong> ofrece una biblioteca de bases de datos que permite guardar información sin un servidor independiente.</p>\n<p>La interfaz de <code>Python</code> permite consultar las tablas de SQLite mediante instrucciones SQL.</p><p>, if the underlying SQLite library</p></main></html>\'\'\'\n\nclass Comprension833(unittest.TestCase):\n    def test_inline_conserva_oracion(self):\n        p=parrafos_html(HTML)\n        self.assertIn(FRASE,p);self.assertIn(FRASE2,p)\n        self.assertNotIn("wget"," ".join(p));self.assertNotIn("configuraciones"," ".join(p))\n\n    def test_descarta_fragmentos_y_comandos(self):\n        bloques=["$ wget -c SQLite data archive.","SQLite no tiene final"," , if the underlying SQLite library.",": In this mode, SQLite can be safely used by multiple",FRASE,FRASE2]\n        self.assertEqual(seleccionar(bloques,"SQLite"),[FRASE,FRASE2])\n\n    def test_no_corta_en_abreviaturas(self):\n        s="SQLite supports several useful types, e.g. integers and strings, in ordinary databases."\n        self.assertEqual(list(frases_completas(s)),[s])\n        self.assertEqual(list(frases_completas("SQLite lets users store lots of data without")),[])\n\n    def test_pagina_larga_conserva_prosa(self):\n        raw="<html><title>SQLite</title><article>"+"<p>Texto secundario de documentación general que no es relevante para la consulta solicitada.</p>"*200+"<p>"+FRASE+"</p></article></html>"\n        page=_procesar_pagina(raw,"https://sqlite.org/test","SQLite")\n        self.assertTrue(page["lectura_parcial"]);self.assertIn(FRASE,page["prosa"])\n        self.assertIn(FRASE,page["texto"]);self.assertLessEqual(len(page["texto"]),8000)\n        self.assertNotIn("[Bloque",page["texto"])\n\n    def test_lectura_larga_sin_tema(self):\n        raw="<html><main>"+(FRASE+" ")*100+"</main></html>"\n        page=_procesar_pagina(raw,"https://sqlite.org/test","")\n        self.assertTrue(page["lectura_parcial"]);self.assertIn(FRASE,page["texto"])\n\n    def test_sintesis_con_fuentes_no_duplica(self):\n        with patch("luna_web_avanzada.exigir_ram"),patch("luna_web_avanzada.descargar_publico",side_effect=lambda u,**k:(u,HTML)):\n            d=explorar("contrastar","SQLite | https://a.org/docs | https://b.org/docs")\n        s=presentar(d,1)\n        self.assertIn("Síntesis extractiva",s);self.assertIn("[1] "+FRASE,s)\n        self.assertIn("[2] "+FRASE,s);self.assertIn(FRASE2,s)\n        self.assertNotIn("wget",s);self.assertNotIn("if the underlying",s)\n        self.assertIn("https://a.org/docs",s)\n\n    def test_investigacion_automatica_completa(self):\n        self.assertEqual(list(_frases(FRASE+"\\n$ wget SQLite test.\\nSQLite sin final","SQLite").values()),[FRASE])\n\n    def test_informe_anterior_no_reinterpreta(self):\n        d={"tema":"SQLite","fuentes":[{"titulo":"old","url":"https://a.org","fecha":"2026","parcial":True,"extractos":["SQLite fragmento antiguo"]}],"coincidencias":[],"errores":[]}\n        s=presentar(d,1)\n        self.assertIn("SQLite fragmento antiguo",s);self.assertNotIn("Síntesis extractiva",s)\n'}}}
+
+def normalizar(texto):
+    return texto.rstrip("\n")+"\n"
+
+def huella(texto):
+    return hashlib.sha256(normalizar(texto).encode()).hexdigest()
+
+def preparar(raiz):
+    nuevos = {}
+    base = huella((raiz / "sabiduria_luna.py").read_text(encoding="utf-8"))
+    if base not in BASES:
+        raise RuntimeError("Esta actualización requiere Luna 8.0.32; no se modificó nada.")
+    for nombre, desc in BASES[base].items():
+        p = raiz / nombre
+        if p.is_symlink():
+            raise RuntimeError(f"No se modifica enlace: {nombre}")
+        if desc["base"] is None:
+            if p.exists() and (not p.is_file() or normalizar(p.read_text(encoding="utf-8")) != normalizar(desc["nuevo"])):
+                raise RuntimeError(f"El archivo nuevo ya existe con otro contenido: {nombre}")
+            nuevos[nombre] = desc["nuevo"]
+            continue
+        if not p.is_file():
+            raise RuntimeError(f"Falta {nombre}")
+        texto = normalizar(p.read_text(encoding="utf-8"))
+        if huella(texto) != desc["base"]:
+            raise RuntimeError(f"Revisión diferente de {nombre}. No se instala; envía este mensaje.")
+        lineas = texto.splitlines(keepends=True)
+        for i,j,valor in reversed(desc["ediciones"]):
+            lineas[i:j] = valor.splitlines(keepends=True)
+        nuevo = "".join(lineas)
+        if huella(nuevo) != desc["final"]:
+            raise RuntimeError(f"Huella incorrecta en {nombre}")
+        compile(nuevo,nombre,"exec")
+        nuevos[nombre] = nuevo
+    return nuevos
+
+QA = '''
+import socket,unittest
+def sin_red(*a,**k): raise OSError("Red desactivada durante pruebas")
+socket.socket.connect=sin_red
+socket.socket.connect_ex=sin_red
+socket.create_connection=sin_red
+socket.getaddrinfo=sin_red
+r=unittest.TextTestRunner(verbosity=1).run(unittest.defaultTestLoader.discover("."))
+if r.testsRun < 474 or not r.wasSuccessful():
+    raise SystemExit(1)
+print("QA COMPLETA:",r.testsRun,"pruebas superadas")
+'''
+
+def probar(raiz,nuevos):
+    with tempfile.TemporaryDirectory(prefix="luna-qa-833-") as temporal:
+        d=Path(temporal)
+        for p in list(raiz.glob("*.py"))+list(raiz.glob("*.sh")):
+            if p.is_file() and not p.is_symlink() and not p.name.startswith("."):
+                shutil.copy2(p,d/p.name)
+        for n,s in nuevos.items():
+            (d/n).write_text(s,encoding="utf-8")
+        env={k:os.environ[k] for k in ("PATH","PREFIX","LANG","LC_ALL") if k in os.environ}
+        env.update(HOME=str(d),TMPDIR=str(d),PYTHONDONTWRITEBYTECODE="1")
+        subprocess.run([sys.executable,"-c",QA],cwd=d,env=env,check=True,timeout=240)
+        # Ensaya también el mismo verificador que usa el servicio de mantenimiento.
+        subprocess.run([sys.executable,"-c",
+            "from pathlib import Path; from automejora_luna import SistemaAutomejora; "
+            "ok,detalle=SistemaAutomejora(Path.cwd()).verificar_directorio(Path.cwd()); "
+            "print(detalle); raise SystemExit(not ok)"],cwd=d,env=env,check=True,timeout=240)
+
+def escribir_atomico(p,contenido,modo):
+    fd,tmp=tempfile.mkstemp(dir=p.parent,prefix=".luna-833-")
+    try:
+        with os.fdopen(fd,"wb") as f:
+            f.write(contenido); f.flush(); os.fsync(f.fileno())
+        os.chmod(tmp,modo)
+        os.replace(tmp,p)
+    finally:
+        if os.path.exists(tmp): os.unlink(tmp)
+
+def servicio(*args):
+    return subprocess.run(["sv",*args],capture_output=True,text=True,timeout=20,check=False)
+
+def activo(nombre):
+    r=servicio("status",nombre)
+    return r.returncode==0 and r.stdout.startswith("run:")
+
+def main():
+    verificar="--verificar" in sys.argv
+    raiz=Path.home()/"luna"
+    if verificar and len(sys.argv)>2:
+        raiz=Path(sys.argv[2]).resolve()
+    if not raiz.is_dir() or not (raiz/"telegram_luna.py").is_file():
+        raise RuntimeError("No encontré la instalación ~/luna.")
+    print("Preparando actualización de la misma Luna...",flush=True)
+    nuevos=preparar(raiz)
+    probar(raiz,nuevos)
+    if verificar:
+        print("SOLO VERIFICACIÓN: no se modificó la instalación.")
+        return
+    if not shutil.which("sv"):
+        raise RuntimeError("No encontré termux-services.")
+    for nombre in ("luna-telegram","luna-automejora"):
+        estado=servicio("status",nombre)
+        if not estado.stdout.startswith(("run:","down:")):
+            raise RuntimeError(f"No encontré el servicio {nombre}. No se modificó nada.")
+    with open(raiz/".luna_automejora.lock","a+") as lock:
+        fin=time.monotonic()+90
+        while True:
+            try: fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB); break
+            except BlockingIOError:
+                if time.monotonic()>=fin:
+                    raise RuntimeError("Automejora ocupada; no cambié nada. Repite más tarde.")
+                time.sleep(2)
+        if preparar(raiz)!=nuevos:
+            raise RuntimeError("El código cambió mientras se probaba. No se instaló.")
+        backup=Path(tempfile.mkdtemp(prefix="luna-respaldo-833-",dir=Path.home()))
+        for n in nuevos:
+            p=raiz/n
+            if p.exists(): shutil.copy2(p,backup/n)
+        estados_base=(".luna_last_good",".luna_last_good.previous")
+        for nombre in estados_base:
+            ruta=raiz/nombre
+            if ruta.is_symlink() or (ruta.exists() and not ruta.is_dir()):
+                raise RuntimeError(f"Respaldo de seguridad inesperado: {nombre}")
+        print("Respaldo de código:",backup,flush=True)
+        escritos=[]
+        bases_movidas=[]
+        intento_sellado=False
+        try:
+            if servicio("down","luna-automejora").returncode:
+                raise RuntimeError("No se pudo pausar el mantenimiento.")
+            if servicio("down","luna-telegram").returncode:
+                raise RuntimeError("No se pudo pausar Telegram.")
+            for n,s in nuevos.items():
+                p=raiz/n
+                modo=(p.stat().st_mode & 0o777) if p.exists() else 0o600
+                escribir_atomico(p,s.encode(),modo); escritos.append(n)
+            # Guardar las dos copias anteriores sin borrarlas. Sellar el código
+            # autorizado antes de que el servicio de mantenimiento vuelva a actuar.
+            for nombre in estados_base:
+                p=raiz/nombre
+                if p.exists():
+                    os.replace(p,backup/nombre); bases_movidas.append(nombre)
+            intento_sellado=True
+            env={k:os.environ[k] for k in ("PATH","PREFIX","LANG","LC_ALL","HOME","TMPDIR") if k in os.environ}
+            env["PYTHONDONTWRITEBYTECODE"]="1"
+            subprocess.run([sys.executable,"-c",
+                "from pathlib import Path; from automejora_luna import SistemaAutomejora; "
+                "ok,detalle=SistemaAutomejora(Path.cwd()).sellar_version_buena(); "
+                "print(detalle); raise SystemExit(not ok)"],
+                cwd=raiz,env=env,check=True,timeout=240)
+            manifiesto=json.loads((raiz/".luna_last_good"/"manifest.json").read_text())
+            for n in nuevos:
+                p=raiz/n
+                copia=raiz/".luna_last_good"/n
+                h=hashlib.sha256(p.read_bytes()).hexdigest()
+                if manifiesto.get("files",{}).get(n)!=h or not copia.is_file() or hashlib.sha256(copia.read_bytes()).hexdigest()!=h:
+                    raise RuntimeError(f"No quedó sellado correctamente: {n}")
+            if servicio("up","luna-telegram").returncode:
+                raise RuntimeError("No se pudo iniciar Telegram.")
+            for _ in range(3):
+                time.sleep(2)
+                if not activo("luna-telegram"):
+                    raise RuntimeError("Telegram no permaneció activo.")
+        except Exception:
+            servicio("down","luna-telegram")
+            # Recuperar el código y las copias anteriores; conservar cualquier
+            # copia nueva fallida dentro del respaldo para su diagnóstico.
+            for n in reversed(escritos):
+                anterior=backup/n; p=raiz/n
+                if anterior.exists():
+                    escribir_atomico(p,anterior.read_bytes(),anterior.stat().st_mode & 0o777)
+                elif p.is_file():
+                    p.unlink()  # solo archivo creado por este instalador
+            if intento_sellado:
+                for nombre in estados_base:
+                    p=raiz/nombre
+                    if p.exists():
+                        os.replace(p,backup/(nombre+".intento"))
+            for nombre in bases_movidas:
+                os.replace(backup/nombre,raiz/nombre)
+            servicio("up","luna-telegram")
+            raise
+        finally:
+            fcntl.flock(lock,fcntl.LOCK_UN)
+            r=servicio("up","luna-automejora")
+            if r.returncode:
+                print("ATENCIÓN: no se pudo iniciar luna-automejora; ejecuta sv up luna-automejora")
+    print("LUNA 8.0.33 INSTALADA Y SELLADA; datos, GGUF y .env intactos.")
+    for nombre in ("luna-telegram","luna-automejora"):
+        print(servicio("status",nombre).stdout.strip())
+
+if __name__=="__main__":
+    try: main()
+    except Exception as e:
+        print("INSTALACIÓN NO COMPLETADA:",str(e),file=sys.stderr)
+        raise SystemExit(1)
