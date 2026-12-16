@@ -1,0 +1,203 @@
+#!/usr/bin/env python3
+"""Actualización local de la Luna existente (8.0.11).
+No descarga código, no consulta APIs, no modifica .env ni memoria.
+Los cambios de código se validan en una copia antes de instalarlos.
+"""
+from pathlib import Path
+import difflib, fcntl, hashlib, json, os, shutil, subprocess, sys, tempfile, time
+
+BASES = {'9f23fafa61cf535d16c6404403b2d6ea4c5f7291f40eb6c3fa3850bb10eec167': {'luna_cerebro_local.py': {'base': '198276a341be47340af46e951f8c151df1b16b98a9eb70d04f7b2721cffe118a', 'final': 'f526580df4ad112118be2e04b931a1563004573b0afcc243e1c2a910f11f15e5', 'ediciones': [(10, 10, 'import sys\nimport threading\nimport fcntl\n'), (136, 136, '            "Modo protegido: el motor se inicia y libera bajo demanda si hay RAM suficiente.\\n"\n'), (163, 163, '\ndef memoria_disponible_kb():\n    try:\n        for linea in Path("/proc/meminfo").read_text().splitlines():\n            if linea.startswith("MemAvailable:"):\n                return int(linea.split()[1])\n    except (OSError,ValueError,IndexError):\n        pass\n    raise CerebroError("No puedo medir la RAM; no iniciaré el modelo.")\n\ndef margen_requerido_kb(modelo):\n    # Peso del GGUF más margen conservador para buffers, contexto y Android.\n    return (modelo.stat().st_size+1023)//1024 + 640*1024\n\ndef comprobar_margen(modelo):\n    disponible=memoria_disponible_kb()\n    necesario=margen_requerido_kb(modelo)\n    if disponible<necesario:\n        raise CerebroError(f"Protección de RAM: disponibles {disponible//1024} MB; "\n                           f"necesarios al menos {necesario//1024} MB para iniciar Qwen. "\n                           "No inicié el modelo ni envié la pregunta a la nube.")\n    return disponible\n\ndef _detener_propio(proceso):\n    if proceso.poll() is None:\n        proceso.terminate()\n        try: proceso.wait(timeout=8)\n        except subprocess.TimeoutExpired:\n            proceso.kill()\n            proceso.wait(timeout=5)\n\ndef responder_protegido(mensajes,max_tokens=350):\n    """Generación bajo demanda; el proceso pertenece exclusivamente a esta petición."""\n    d=_directorio()\n    modelo=d/MODELOS[seleccion()]\n    if not modelo.is_file() or modelo.is_symlink():\n        raise CerebroError("Falta el modelo GGUF de Luna.")\n    if sum(len(str(m.get("content",""))) for m in mensajes)>2000 and seleccion()=="4b":\n        raise CerebroError("Modo protegido: pregunta demasiado larga para el contexto reducido.")\n    lock_path=d/"generacion.lock"\n    fd=os.open(lock_path,os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)\n    with os.fdopen(fd,"a+") as lock:\n        try: fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)\n        except BlockingIOError:\n            raise CerebroError("Motor local ocupado. Espera a que termine.") from None\n        # No matar ni reutilizar procesos manuales: no controlamos sus recursos.\n        import socket\n        with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as prueba:\n            prueba.settimeout(1)\n            if prueba.connect_ex((HOST,PUERTO))==0:\n                raise CerebroError("Hay un servidor local manual. Detenlo antes de usar el modo protegido.")\n        comprobar_margen(modelo)\n        env=dict(os.environ,LUNA_LOCAL_ECO="1",LUNA_LOCAL_THREADS="2")\n        proceso=subprocess.Popen([sys.executable,str(Path(__file__).resolve()),"--servir","--modelo",seleccion()],\n                                 env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,start_new_session=True)\n        fin=threading.Event()\n        alarma=threading.Event()\n        def vigilar():\n            while not fin.wait(1):\n                try:\n                    if memoria_disponible_kb()>=384*1024:continue\n                except CerebroError:pass\n                alarma.set()\n                if proceso.poll() is None:proceso.terminate()\n                return\n        monitor=threading.Thread(target=vigilar,daemon=True)\n        monitor.start()\n        try:\n            limite=time.monotonic()+120\n            while time.monotonic()<limite:\n                if alarma.is_set():raise CerebroError("Motor detenido por falta de RAM.")\n                if proceso.poll() is not None:raise CerebroError("El motor no pudo arrancar.")\n                if estado()["servidor"]:break\n                if fin.wait(1):break\n            else:raise CerebroError("El motor tardó demasiado al arrancar.")\n            try:\n                salida=responder(mensajes,min(128,max_tokens))\n            except CerebroError:\n                if alarma.is_set():raise CerebroError("Motor detenido por falta de RAM.") from None\n                raise\n            if alarma.is_set():raise CerebroError("Motor detenido por falta de RAM.")\n            return salida\n        finally:\n            fin.set()\n            monitor.join(timeout=3)\n            _detener_propio(proceso)\n\ndef probar_protegido():\n    return responder_protegido([{"role":"system","content":"Responde brevemente en español."},\n                               {"role":"user","content":"Escribe una frase corta de saludo."}],32)\n'), (204, 204, '    if os.getenv("LUNA_LOCAL_ECO")=="1":\n        args[args.index("-c")+1]="1024" if nombre=="4b" else "2048"\n        try: os.nice(10)\n        except OSError:pass\n'), (217, 218, '            print("Generación local recibida:",probar_protegido())\n')]}, 'telegram_luna.py': {'base': '1e9bdb005ae35c90513f73924c6de5ada78cc905c76af23e597b69ab5768a40f', 'final': '1b3d85c55764c3b241db19cafbefd8b3a83cdd0d4058cd0d4089c389ea47e124', 'ediciones': [(720, 721, '                texto = cerebro.responder_protegido(limitados, self.max_tokens)\n'), (1827, 1829, '                                if not cerebro.estado().get("modelo_archivo"):\n                                    raise cerebro.CerebroError("Falta el modelo local; conservé el modo anterior.")\n'), (1832, 1833, '                            salida += "\\nSi el motor local no tiene margen de RAM o falla, puede usar los proveedores existentes."\n'), (1835, 1836, '                        salida = "Generación local recibida (sin proveedor externo):\\n" + cerebro.probar_protegido()\n'), (1840, 1841, '                        salida = "Motor local (sin proveedor externo):\\n" + cerebro.responder_protegido([\n')]}, 'sabiduria_luna.py': {'base': '9f23fafa61cf535d16c6404403b2d6ea4c5f7291f40eb6c3fa3850bb10eec167', 'final': 'ec59bed06bee95b90f18a87d7bd8a1550fcd354ac2bc003fed4766911bc78a2c', 'ediciones': [(12, 13, 'NUCLEO_VERSION = "8.0.11"\n')]}, 'test_luna_cerebro_808.py': {'base': '03ac870eb13c91ca31dec04b409b7f757c300a9bb601827d2e5426599d6f6260', 'final': '0e8868f0ee3440cb46a2d5efa10e4f807f84de7377ee143b045429bd063f0914', 'ediciones': [(51, 52, '        with patch("luna_cerebro_local.responder_protegido",return_value="local"):\n'), (56, 57, '        with patch("luna_cerebro_local.responder_protegido",side_effect=c.CerebroError("sin servidor")):\n'), (61, 62, '        with patch("luna_cerebro_local.responder_protegido",side_effect=c.CerebroError("sin servidor")),patch.object(m,"_responder_con",return_value=("remoto","groq","modelo")) as nube:\n'), (66, 67, '        with patch("luna_cerebro_local.responder_protegido") as local,patch.object(m,"_responder_con",return_value=("remoto","groq","modelo")):\n'), (76, 77, '        with patch("luna_cerebro_local.responder_protegido",return_value="Hola Alfons"):\n')]}, 'test_luna_modelos_809.py': {'base': 'acbd3757e2e6c1811f8e8ab2acd6a4d5f29ee2e3e77713efd4e1aba6a9abc744', 'final': '2f842ea8e299b13a324b64f1e73c8c72edaaabd4e5785b6d3ec5c58fcdedff38', 'ediciones': [(57, 58, '        with patch("luna_cerebro_local.responder_protegido",return_value="hola"):\n')]}, 'test_luna_eco_811.py': {'base': None, 'nuevo': 'import tempfile\nimport unittest\nfrom pathlib import Path\nfrom unittest.mock import patch,Mock\nimport luna_cerebro_local as c\nMSG=[{"role":"user","content":"hola"}]\nclass Eco811(unittest.TestCase):\n    def setUp(self):\n        self.temp=tempfile.TemporaryDirectory()\n        self.addCleanup(self.temp.cleanup)\n        self.d=Path(self.temp.name)\n        p=patch.object(c,"carpeta",return_value=self.d)\n        p.start();self.addCleanup(p.stop)\n        c._seleccionar("4b")\n        (self.d/c.MODELOS["4b"]).write_bytes(b"GGUF")\n        sock=Mock();sock.__enter__=Mock(return_value=sock);sock.__exit__=Mock(return_value=False)\n        sock.connect_ex.return_value=111\n        p=patch("socket.socket",return_value=sock);p.start();self.addCleanup(p.stop)\n    def test_poca_ram_no_arranca(self):\n        with patch.object(c,"memoria_disponible_kb",return_value=100),patch.object(c.subprocess,"Popen") as popen:\n            with self.assertRaisesRegex(c.CerebroError,"Protección de RAM"):c.responder_protegido(MSG)\n        popen.assert_not_called()\n    def test_finaliza_propio_y_limita_tokens(self):\n        p=Mock();p.poll.return_value=None\n        with patch.object(c,"memoria_disponible_kb",return_value=4000000),patch.object(c.subprocess,"Popen",return_value=p) as popen,patch.object(c,"estado",return_value={"servidor":True}),patch.object(c,"responder",return_value="hola") as responder:\n            self.assertEqual(c.responder_protegido(MSG,500),"hola")\n        self.assertEqual(popen.call_args.kwargs["env"]["LUNA_LOCAL_THREADS"],"2")\n        responder.assert_called_once_with(MSG,128)\n        p.terminate.assert_called_once()\n    def test_finaliza_ante_error(self):\n        p=Mock();p.poll.return_value=None\n        with patch.object(c,"memoria_disponible_kb",return_value=4000000),patch.object(c.subprocess,"Popen",return_value=p),patch.object(c,"estado",return_value={"servidor":True}),patch.object(c,"responder",side_effect=c.CerebroError("error")):\n            with self.assertRaisesRegex(c.CerebroError,"error"):c.responder_protegido(MSG)\n        p.terminate.assert_called_once()\n    def test_contexto_acotado_antes_de_arrancar(self):\n        with patch.object(c.subprocess,"Popen") as p:\n            with self.assertRaisesRegex(c.CerebroError,"pregunta demasiado larga"):c.responder_protegido([{"role":"user","content":"a"*2001}])\n        p.assert_not_called()\n    def test_monitor_detiene_si_cae_ram(self):\n        import threading\n        cortado=threading.Event()\n        p=Mock();p.poll.return_value=None;p.terminate.side_effect=cortado.set\n        def generar(*a):\n            if not cortado.wait(4):raise AssertionError("El monitor no detuvo el proceso")\n            raise c.CerebroError("conexión cerrada")\n        with patch.object(c,"memoria_disponible_kb",side_effect=[4000000,100]),patch.object(c.subprocess,"Popen",return_value=p),patch.object(c,"estado",return_value={"servidor":True}),patch.object(c,"responder",side_effect=generar):\n            with self.assertRaisesRegex(c.CerebroError,"falta de RAM"):c.responder_protegido(MSG)\n        self.assertTrue(cortado.is_set())\n'}}}
+
+def normalizar(texto):
+    return texto.rstrip("\n")+"\n"
+
+def huella(texto):
+    return hashlib.sha256(normalizar(texto).encode()).hexdigest()
+
+def preparar(raiz):
+    nuevos = {}
+    base = huella((raiz / "sabiduria_luna.py").read_text(encoding="utf-8"))
+    if base not in BASES:
+        raise RuntimeError("Esta actualización requiere Luna 8.0.10; no se modificó nada.")
+    for nombre, desc in BASES[base].items():
+        p = raiz / nombre
+        if p.is_symlink():
+            raise RuntimeError(f"No se modifica enlace: {nombre}")
+        if desc["base"] is None:
+            if p.exists() and (not p.is_file() or normalizar(p.read_text(encoding="utf-8")) != normalizar(desc["nuevo"])):
+                raise RuntimeError(f"El archivo nuevo ya existe con otro contenido: {nombre}")
+            nuevos[nombre] = desc["nuevo"]
+            continue
+        if not p.is_file():
+            raise RuntimeError(f"Falta {nombre}")
+        texto = normalizar(p.read_text(encoding="utf-8"))
+        if huella(texto) != desc["base"]:
+            raise RuntimeError(f"Revisión diferente de {nombre}. No se instala; envía este mensaje.")
+        lineas = texto.splitlines(keepends=True)
+        for i,j,valor in reversed(desc["ediciones"]):
+            lineas[i:j] = valor.splitlines(keepends=True)
+        nuevo = "".join(lineas)
+        if huella(nuevo) != desc["final"]:
+            raise RuntimeError(f"Huella incorrecta en {nombre}")
+        compile(nuevo,nombre,"exec")
+        nuevos[nombre] = nuevo
+    return nuevos
+
+QA = '''
+import socket,unittest
+def sin_red(*a,**k): raise OSError("Red desactivada durante pruebas")
+socket.socket.connect=sin_red
+socket.socket.connect_ex=sin_red
+socket.create_connection=sin_red
+socket.getaddrinfo=sin_red
+r=unittest.TextTestRunner(verbosity=1).run(unittest.defaultTestLoader.discover("."))
+if r.testsRun < 278 or not r.wasSuccessful():
+    raise SystemExit(1)
+print("QA COMPLETA:",r.testsRun,"pruebas superadas")
+'''
+
+def probar(raiz,nuevos):
+    with tempfile.TemporaryDirectory(prefix="luna-qa-811-") as temporal:
+        d=Path(temporal)
+        for p in list(raiz.glob("*.py"))+list(raiz.glob("*.sh")):
+            if p.is_file() and not p.is_symlink() and not p.name.startswith("."):
+                shutil.copy2(p,d/p.name)
+        for n,s in nuevos.items():
+            (d/n).write_text(s,encoding="utf-8")
+        env={k:os.environ[k] for k in ("PATH","PREFIX","LANG","LC_ALL") if k in os.environ}
+        env.update(HOME=str(d),TMPDIR=str(d),PYTHONDONTWRITEBYTECODE="1")
+        subprocess.run([sys.executable,"-c",QA],cwd=d,env=env,check=True,timeout=240)
+        # Ensaya también el mismo verificador que usa el servicio de mantenimiento.
+        subprocess.run([sys.executable,"-c",
+            "from pathlib import Path; from automejora_luna import SistemaAutomejora; "
+            "ok,detalle=SistemaAutomejora(Path.cwd()).verificar_directorio(Path.cwd()); "
+            "print(detalle); raise SystemExit(not ok)"],cwd=d,env=env,check=True,timeout=240)
+
+def escribir_atomico(p,contenido,modo):
+    fd,tmp=tempfile.mkstemp(dir=p.parent,prefix=".luna-811-")
+    try:
+        with os.fdopen(fd,"wb") as f:
+            f.write(contenido); f.flush(); os.fsync(f.fileno())
+        os.chmod(tmp,modo)
+        os.replace(tmp,p)
+    finally:
+        if os.path.exists(tmp): os.unlink(tmp)
+
+def servicio(*args):
+    return subprocess.run(["sv",*args],capture_output=True,text=True,timeout=20,check=False)
+
+def activo(nombre):
+    r=servicio("status",nombre)
+    return r.returncode==0 and r.stdout.startswith("run:")
+
+def main():
+    verificar="--verificar" in sys.argv
+    raiz=Path.home()/"luna"
+    if verificar and len(sys.argv)>2:
+        raiz=Path(sys.argv[2]).resolve()
+    if not raiz.is_dir() or not (raiz/"telegram_luna.py").is_file():
+        raise RuntimeError("No encontré la instalación ~/luna.")
+    print("Preparando actualización de la misma Luna...",flush=True)
+    nuevos=preparar(raiz)
+    probar(raiz,nuevos)
+    if verificar:
+        print("SOLO VERIFICACIÓN: no se modificó la instalación.")
+        return
+    if not shutil.which("sv"):
+        raise RuntimeError("No encontré termux-services.")
+    for nombre in ("luna-telegram","luna-automejora"):
+        estado=servicio("status",nombre)
+        if not estado.stdout.startswith(("run:","down:")):
+            raise RuntimeError(f"No encontré el servicio {nombre}. No se modificó nada.")
+    with open(raiz/".luna_automejora.lock","a+") as lock:
+        fin=time.monotonic()+90
+        while True:
+            try: fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB); break
+            except BlockingIOError:
+                if time.monotonic()>=fin:
+                    raise RuntimeError("Automejora ocupada; no cambié nada. Repite más tarde.")
+                time.sleep(2)
+        if preparar(raiz)!=nuevos:
+            raise RuntimeError("El código cambió mientras se probaba. No se instaló.")
+        backup=Path(tempfile.mkdtemp(prefix="luna-respaldo-811-",dir=Path.home()))
+        for n in nuevos:
+            p=raiz/n
+            if p.exists(): shutil.copy2(p,backup/n)
+        estados_base=(".luna_last_good",".luna_last_good.previous")
+        for nombre in estados_base:
+            ruta=raiz/nombre
+            if ruta.is_symlink() or (ruta.exists() and not ruta.is_dir()):
+                raise RuntimeError(f"Respaldo de seguridad inesperado: {nombre}")
+        print("Respaldo de código:",backup,flush=True)
+        escritos=[]
+        bases_movidas=[]
+        intento_sellado=False
+        try:
+            if servicio("down","luna-automejora").returncode:
+                raise RuntimeError("No se pudo pausar el mantenimiento.")
+            if servicio("down","luna-telegram").returncode:
+                raise RuntimeError("No se pudo pausar Telegram.")
+            for n,s in nuevos.items():
+                p=raiz/n
+                modo=(p.stat().st_mode & 0o777) if p.exists() else 0o600
+                escribir_atomico(p,s.encode(),modo); escritos.append(n)
+            # Guardar las dos copias anteriores sin borrarlas. Sellar el código
+            # autorizado antes de que el servicio de mantenimiento vuelva a actuar.
+            for nombre in estados_base:
+                p=raiz/nombre
+                if p.exists():
+                    os.replace(p,backup/nombre); bases_movidas.append(nombre)
+            intento_sellado=True
+            env={k:os.environ[k] for k in ("PATH","PREFIX","LANG","LC_ALL","HOME","TMPDIR") if k in os.environ}
+            env["PYTHONDONTWRITEBYTECODE"]="1"
+            subprocess.run([sys.executable,"-c",
+                "from pathlib import Path; from automejora_luna import SistemaAutomejora; "
+                "ok,detalle=SistemaAutomejora(Path.cwd()).sellar_version_buena(); "
+                "print(detalle); raise SystemExit(not ok)"],
+                cwd=raiz,env=env,check=True,timeout=240)
+            manifiesto=json.loads((raiz/".luna_last_good"/"manifest.json").read_text())
+            for n in nuevos:
+                p=raiz/n
+                copia=raiz/".luna_last_good"/n
+                h=hashlib.sha256(p.read_bytes()).hexdigest()
+                if manifiesto.get("files",{}).get(n)!=h or not copia.is_file() or hashlib.sha256(copia.read_bytes()).hexdigest()!=h:
+                    raise RuntimeError(f"No quedó sellado correctamente: {n}")
+            if servicio("up","luna-telegram").returncode:
+                raise RuntimeError("No se pudo iniciar Telegram.")
+            for _ in range(3):
+                time.sleep(2)
+                if not activo("luna-telegram"):
+                    raise RuntimeError("Telegram no permaneció activo.")
+        except Exception:
+            servicio("down","luna-telegram")
+            # Recuperar el código y las copias anteriores; conservar cualquier
+            # copia nueva fallida dentro del respaldo para su diagnóstico.
+            for n in reversed(escritos):
+                anterior=backup/n; p=raiz/n
+                if anterior.exists():
+                    escribir_atomico(p,anterior.read_bytes(),anterior.stat().st_mode & 0o777)
+                elif p.is_file():
+                    p.unlink()  # solo archivo creado por este instalador
+            if intento_sellado:
+                for nombre in estados_base:
+                    p=raiz/nombre
+                    if p.exists():
+                        os.replace(p,backup/(nombre+".intento"))
+            for nombre in bases_movidas:
+                os.replace(backup/nombre,raiz/nombre)
+            servicio("up","luna-telegram")
+            raise
+        finally:
+            fcntl.flock(lock,fcntl.LOCK_UN)
+            r=servicio("up","luna-automejora")
+            if r.returncode:
+                print("ATENCIÓN: no se pudo iniciar luna-automejora; ejecuta sv up luna-automejora")
+    print("LUNA 8.0.11 INSTALADA Y SELLADA; datos, GGUF y .env intactos.")
+    for nombre in ("luna-telegram","luna-automejora"):
+        print(servicio("status",nombre).stdout.strip())
+
+if __name__=="__main__":
+    try: main()
+    except Exception as e:
+        print("INSTALACIÓN NO COMPLETADA:",str(e),file=sys.stderr)
+        raise SystemExit(1)
