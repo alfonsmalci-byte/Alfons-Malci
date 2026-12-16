@@ -1,0 +1,212 @@
+#!/usr/bin/env python3
+"""Actualización local de la Luna existente (8.0.36).
+No descarga código, no consulta APIs, no modifica .env ni memoria.
+Los cambios de código se validan en una copia antes de instalarlos.
+"""
+from pathlib import Path
+import difflib, fcntl, hashlib, json, os, shutil, subprocess, sys, tempfile, time
+
+BASES = {'e4b15219637dc263b87d8dc92fe32c669f9a06effeb34a9b4e776f986a701224': {'automejora_luna.py': {'base': '473d7373e3125d3164698da49afffddbff888aab290bf54dba71cfba559ab28f', 'final': 'd41f3d63db46d2d157002fe1e1e776ab0c37c4d126c5a519f7f9aff8de0b22b1', 'ediciones': [(874, 944, '        # El instalador separado es el único escritor de nuevas versiones.\n        from luna_canal_entrega import estado\n        datos=estado(self.root)\n        if (self.root/".luna_pausar_actualizaciones").exists():\n            return "pausada", "pausa local activa"\n        return datos.get("estado","automática; esperando primera revisión"), datos.get("detalle","canal exclusivo de Termux")\n')]}, 'luna_actualizador_motor.py': {'base': None, 'final': '2dca2696ba3b7abc3b6809c680befa12b8cf2cd718d073cf690e9f8f6e277c7e', 'nuevo': '"""Motor de aplicación local. Nunca ejecuta la lógica del instalador remoto."""\nfrom pathlib import Path\nimport ast, difflib, fcntl, hashlib, json, os, re, shutil, subprocess, sys, tempfile, time\n\nBASES = {}\n\ndef normalizar(texto):\n    return texto.rstrip("\\n")+"\\n"\n\ndef huella(texto):\n    return hashlib.sha256(normalizar(texto).encode()).hexdigest()\n\ndef preparar(raiz):\n    nuevos = {}\n    base = huella((raiz / "sabiduria_luna.py").read_text(encoding="utf-8"))\n    if base not in BASES:\n        raise RuntimeError("La base no coincide; no se modificó nada.")\n    for nombre, desc in BASES[base].items():\n        if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*\\.py",nombre) or nombre in {"luna_actualizador_motor.py","luna_canal_entrega.py"}:\n            raise RuntimeError("Nombre de archivo no autorizado")\n        p = raiz / nombre\n        if p.is_symlink():\n            raise RuntimeError(f"No se modifica enlace: {nombre}")\n        if desc["base"] is None:\n            if p.exists() and (not p.is_file() or normalizar(p.read_text(encoding="utf-8")) != normalizar(desc["nuevo"])):\n                raise RuntimeError(f"El archivo nuevo ya existe con otro contenido: {nombre}")\n            nuevo=normalizar(desc["nuevo"])\n            if huella(nuevo)!=desc["final"]: raise RuntimeError("Huella incorrecta en archivo nuevo")\n            compile(nuevo,nombre,"exec"); nuevos[nombre]=nuevo\n            continue\n        if not p.is_file():\n            raise RuntimeError(f"Falta {nombre}")\n        texto = normalizar(p.read_text(encoding="utf-8"))\n        if huella(texto) != desc["base"]:\n            raise RuntimeError(f"Revisión diferente de {nombre}. No se instala; envía este mensaje.")\n        lineas = texto.splitlines(keepends=True)\n        for i,j,valor in reversed(desc["ediciones"]):\n            lineas[i:j] = valor.splitlines(keepends=True)\n        nuevo = "".join(lineas)\n        if huella(nuevo) != desc["final"]:\n            raise RuntimeError(f"Huella incorrecta en {nombre}")\n        compile(nuevo,nombre,"exec")\n        nuevos[nombre] = nuevo\n    return nuevos\n\nQA = \'\'\'\nimport socket,unittest\ndef sin_red(*a,**k): raise OSError("Red desactivada durante pruebas")\nsocket.socket.connect=sin_red\nsocket.socket.connect_ex=sin_red\nsocket.create_connection=sin_red\nsocket.getaddrinfo=sin_red\nr=unittest.TextTestRunner(verbosity=1).run(unittest.defaultTestLoader.discover("."))\nif r.testsRun < 506 or not r.wasSuccessful():\n    raise SystemExit(1)\nprint("QA COMPLETA:",r.testsRun,"pruebas superadas")\n\'\'\'\n\ndef probar(raiz,nuevos):\n    with tempfile.TemporaryDirectory(prefix="luna-qa-canal-") as temporal:\n        d=Path(temporal)\n        for p in list(raiz.glob("*.py"))+list(raiz.glob("*.sh")):\n            if p.is_file() and not p.is_symlink() and not p.name.startswith("."):\n                shutil.copy2(p,d/p.name)\n        for n,s in nuevos.items():\n            (d/n).write_text(s,encoding="utf-8")\n        env={k:os.environ[k] for k in ("PATH","PREFIX","LANG","LC_ALL") if k in os.environ}\n        env.update(HOME=str(d),TMPDIR=str(d),PYTHONDONTWRITEBYTECODE="1")\n        subprocess.run([sys.executable,"-c",QA],cwd=d,env=env,check=True,timeout=240)\n        # Ensaya también el mismo verificador que usa el servicio de mantenimiento.\n        subprocess.run([sys.executable,"-c",\n            "from pathlib import Path; from automejora_luna import SistemaAutomejora; "\n            "ok,detalle=SistemaAutomejora(Path.cwd()).verificar_directorio(Path.cwd()); "\n            "print(detalle); raise SystemExit(not ok)"],cwd=d,env=env,check=True,timeout=240)\n\ndef escribir_atomico(p,contenido,modo):\n    fd,tmp=tempfile.mkstemp(dir=p.parent,prefix=".luna-auto-")\n    try:\n        with os.fdopen(fd,"wb") as f:\n            f.write(contenido); f.flush(); os.fsync(f.fileno())\n        os.chmod(tmp,modo)\n        os.replace(tmp,p)\n    finally:\n        if os.path.exists(tmp): os.unlink(tmp)\n\ndef servicio(*args):\n    return subprocess.run(["sv",*args],capture_output=True,text=True,timeout=20,check=False)\n\ndef activo(nombre):\n    r=servicio("status",nombre)\n    return r.returncode==0 and r.stdout.startswith("run:")\n\ndef aplicar(raiz, paquete, objetivo, verificar=False):\n    global BASES\n    arbol=ast.parse(paquete)\n    asignaciones=[n for n in arbol.body if isinstance(n,ast.Assign) and len(n.targets)==1 and isinstance(n.targets[0],ast.Name) and n.targets[0].id=="BASES"]\n    if len(asignaciones)!=1: raise RuntimeError("Paquete sin BASES única")\n    BASES=ast.literal_eval(asignaciones[0].value)\n    if not isinstance(BASES,dict) or not BASES: raise RuntimeError("Paquete inválido")\n    raiz=Path(raiz).resolve()\n    if not raiz.is_dir() or not (raiz/"telegram_luna.py").is_file():\n        raise RuntimeError("No encontré la instalación ~/luna.")\n    print("Preparando actualización de la misma Luna...",flush=True)\n    nuevos=preparar(raiz)\n    version=nuevos.get("sabiduria_luna.py","")\n    if not re.search(r"(?m)^NUCLEO_VERSION = \\"" + re.escape(objetivo) + r"\\"",version): raise RuntimeError("Versión de destino no coincide")\n    probar(raiz,nuevos)\n    if verificar:\n        print("SOLO VERIFICACIÓN: no se modificó la instalación.")\n        return\n    if not shutil.which("sv"):\n        raise RuntimeError("No encontré termux-services.")\n    for nombre in ("luna-telegram","luna-automejora"):\n        estado=servicio("status",nombre)\n        if not estado.stdout.startswith(("run:","down:")):\n            raise RuntimeError(f"No encontré el servicio {nombre}. No se modificó nada.")\n    with open(raiz/".luna_automejora.lock","a+") as lock:\n        fin=time.monotonic()+90\n        while True:\n            try: fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB); break\n            except BlockingIOError:\n                if time.monotonic()>=fin:\n                    raise RuntimeError("Automejora ocupada; no cambié nada. Repite más tarde.")\n                time.sleep(2)\n        if preparar(raiz)!=nuevos:\n            raise RuntimeError("El código cambió mientras se probaba. No se instaló.")\n        backup=Path(tempfile.mkdtemp(prefix="luna-respaldo-auto-",dir=Path.home()))\n        for n in nuevos:\n            p=raiz/n\n            if p.exists(): shutil.copy2(p,backup/n)\n        estados_base=(".luna_last_good",".luna_last_good.previous")\n        for nombre in estados_base:\n            ruta=raiz/nombre\n            if ruta.is_symlink() or (ruta.exists() and not ruta.is_dir()):\n                raise RuntimeError(f"Respaldo de seguridad inesperado: {nombre}")\n            if ruta.exists(): shutil.copytree(ruta,backup/nombre)\n        diario=raiz/".luna_transaccion_actualizacion.json"\n        if diario.exists(): raise RuntimeError("Hay una transacción pendiente de recuperación")\n        registro={"backup":str(backup),"archivos":list(nuevos),"objetivo":objetivo}\n        escribir_atomico(diario,json.dumps(registro).encode(),0o600)\n        print("Respaldo de código:",backup,flush=True)\n        try:\n            detener()\n            for n,s in nuevos.items():\n                p=raiz/n\n                modo=(p.stat().st_mode & 0o777) if p.exists() else 0o600\n                escribir_atomico(p,s.encode(),modo)\n            # Guardar las versiones anteriores, sin borrar copias.\n            for nombre in estados_base:\n                p=raiz/nombre\n                if p.exists(): os.replace(p,backup/(nombre+".previa"))\n            env={k:os.environ[k] for k in ("PATH","PREFIX","LANG","LC_ALL","HOME","TMPDIR") if k in os.environ}\n            env["PYTHONDONTWRITEBYTECODE"]="1"\n            subprocess.run([sys.executable,"-c",\n                "from pathlib import Path; from automejora_luna import SistemaAutomejora; "\n                "ok,detalle=SistemaAutomejora(Path.cwd()).sellar_version_buena(); "\n                "print(detalle); raise SystemExit(not ok)"],\n                cwd=raiz,env=env,check=True,timeout=240)\n            manifiesto=json.loads((raiz/".luna_last_good"/"manifest.json").read_text())\n            for n in nuevos:\n                p=raiz/n\n                copia=raiz/".luna_last_good"/n\n                h=hashlib.sha256(p.read_bytes()).hexdigest()\n                if manifiesto.get("files",{}).get(n)!=h or not copia.is_file() or hashlib.sha256(copia.read_bytes()).hexdigest()!=h:\n                    raise RuntimeError(f"No quedó sellado correctamente: {n}")\n            iniciar()\n            diario.unlink()\n        except BaseException:\n            restaurar(raiz,registro)\n            diario.unlink()\n            raise\n    print(f"LUNA {objetivo} INSTALADA Y SELLADA; datos, GGUF y .env intactos.")\n\ndef detener():\n    for nombre in ("luna-automejora","luna-telegram"):\n        if servicio("down",nombre).returncode: raise RuntimeError("No se pudo pausar "+nombre)\n\ndef iniciar():\n    for nombre in ("luna-telegram","luna-automejora"):\n        if servicio("up",nombre).returncode: raise RuntimeError("No se pudo iniciar "+nombre)\n    for _ in range(3):\n        time.sleep(2)\n        if not all(activo(n) for n in ("luna-telegram","luna-automejora")):\n            raise RuntimeError("Un servicio no permaneció activo")\n\ndef restaurar(raiz,registro):\n    backup=Path(registro["backup"])\n    if backup.is_symlink() or backup.parent.resolve()!=Path.home().resolve() or not backup.name.startswith("luna-respaldo-auto-") or not backup.is_dir():\n        raise RuntimeError("Respaldo no válido")\n    archivos=registro["archivos"]\n    if not isinstance(archivos,list) or not archivos or any(not isinstance(n,str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*\\.py",n) or n in {"luna_actualizador_motor.py","luna_canal_entrega.py"} for n in archivos):\n        raise RuntimeError("Registro de recuperación inválido")\n    detener()\n    fallida=Path(tempfile.mkdtemp(prefix="intento-",dir=backup))\n    for n in archivos:\n        p=raiz/n; anterior=backup/n\n        if p.is_symlink() or anterior.is_symlink(): raise RuntimeError("Enlace inesperado")\n        if p.exists(): shutil.copy2(p,fallida/n)\n        if anterior.is_file(): escribir_atomico(p,anterior.read_bytes(),anterior.stat().st_mode&0o777)\n        elif p.exists(): p.unlink() # solo código nuevo de la transacción\n    for n in (".luna_last_good",".luna_last_good.previous"):\n        p=raiz/n; anterior=backup/n\n        if p.is_symlink() or anterior.is_symlink(): raise RuntimeError("Enlace inesperado")\n        if p.exists(): os.replace(p,fallida/n)\n        if anterior.exists(): shutil.copytree(anterior,p)\n    iniciar()\n\ndef recuperar_pendiente(raiz):\n    diario=raiz/".luna_transaccion_actualizacion.json"\n    if not diario.exists(): return False\n    if diario.is_symlink(): raise RuntimeError("Registro inesperado")\n    with open(raiz/".luna_automejora.lock","a+") as lock:\n        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)\n        registro=json.loads(diario.read_text())\n        restaurar(raiz,registro)\n        diario.unlink()\n    return True\n'}, 'luna_canal_entrega.py': {'base': None, 'final': '000730f9b7a8ffe000b5add5a1fe154e9fdd26aed523ee1cfa38161c7e4a2b31', 'nuevo': '"""Canal 1: versión sucesiva, commit fijo, digest SHA-256, motor local de parches."""\nfrom __future__ import annotations\nimport fcntl\nimport hashlib\nimport json\nimport os\nimport re\nimport sys\nimport time\nimport urllib.request\nfrom pathlib import Path\nfrom luna_actualizador_motor import aplicar, escribir_atomico, recuperar_pendiente\nfrom luna_recursos import mantenimiento_disponible\n\nORIGEN="https://raw.githubusercontent.com/alfonsmalci-byte/Alfons-Malci/"\nRAMA="luna-termux-801-entrega"\nCATALOGO=ORIGEN+RAMA+"/termux/canal-luna-termux.json"\nESTADO="estado_actualizaciones.json"\nINTERVALO=900\nVERSION=re.compile(r"8\\.0\\.[0-9]{1,5}")\nMAX_PAQUETE=1024*1024\n\nclass SinRedirecciones(urllib.request.HTTPRedirectHandler):\n    def redirect_request(self,*args,**kwargs): return None\n\ndef descargar(url,limite):\n    if not url.startswith(ORIGEN): raise ValueError("origen no autorizado")\n    opener=urllib.request.build_opener(SinRedirecciones())\n    req=urllib.request.Request(url,headers={"User-Agent":"LunaTermuxUpdate/1","Cache-Control":"no-cache"})\n    with opener.open(req,timeout=15) as r:\n        raw=r.read(limite+1)\n    if len(raw)>limite: raise ValueError("límite de descarga")\n    return raw\n\ndef version_local(raiz):\n    m=re.search(r\'(?m)^NUCLEO_VERSION = "([0-9.]+)"\', (raiz/"sabiduria_luna.py").read_text())\n    if not m or not VERSION.fullmatch(m[1]): raise ValueError("versión no admitida")\n    return m[1]\n\ndef seleccionar(raw,local):\n    catalogo=json.loads(raw)\n    if not isinstance(catalogo,dict) or catalogo.get("canal")!="luna-termux-1" or catalogo.get("schema")!=1: raise ValueError("canal inválido")\n    entradas=catalogo.get("versiones")\n    if not isinstance(entradas,list) or len(entradas)>1000: raise ValueError("catálogo inválido")\n    vistos=set(); siguiente=None\n    for e in entradas:\n        if not isinstance(e,dict) or set(e)!={"desde","version","commit","sha256"}: raise ValueError("entrada inválida")\n        a,b,c,h=(e[k] for k in ("desde","version","commit","sha256"))\n        if not all(isinstance(v,str) for v in (a,b,c,h)) or not VERSION.fullmatch(a) or not VERSION.fullmatch(b) or int(b.split(".")[-1])!=int(a.split(".")[-1])+1 or not re.fullmatch(r"[0-9a-f]{40}",c) or not re.fullmatch(r"[0-9a-f]{64}",h) or a in vistos:\n            raise ValueError("versión, commit o huella no válida")\n        vistos.add(a)\n        if a==local: siguiente=e\n    return siguiente\n\ndef estado(raiz):\n    try:\n        d=json.loads((raiz/ESTADO).read_text())\n        return d if isinstance(d,dict) else {}\n    except (OSError,ValueError):return {}\n\ndef resumen(raiz):\n    d=estado(raiz)\n    return ("Canal automático Luna Termux (cada 15 min si hay recursos).\\n"\n            f"Estado: {\'pausado\' if (raiz/\'.luna_pausar_actualizaciones\').exists() else d.get(\'estado\',\'esperando primera revisión\')}.\\n"\n            f"Versión: {d.get(\'version\',\'sin revisar\')}; última revisión UTC: {d.get(\'utc\',\'sin fecha\')}.\\n"\n            f"Último resultado: {d.get(\'detalle\',\'sin resultado\')}.\\n"\n            "Origen: rama de entrega exclusiva; commit y SHA-256 comprobados. No es una firma digital independiente.")\n\ndef notificar(raiz,texto):\n    from automejora_luna import NotificadorTelegram\n    try:return NotificadorTelegram(raiz).enviar(texto)\n    except (OSError,ValueError):return False\n\ndef revisar(raiz,leer=descargar,instalar=aplicar,avisar=notificar,recursos=mantenimiento_disponible):\n    raiz=Path(raiz)\n    with open(raiz/".luna_canal.lock","a+") as lock:\n        try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)\n        except BlockingIOError:return "ocupado"\n        previo=estado(raiz)\n        bloqueado=previo.get("bloqueado","")\n        pendiente=previo.get("aviso_pendiente","")\n        local="desconocida"; detalle=""; resultado="error"\n        try:\n            if recuperar_pendiente(raiz):\n                pendiente="⚠️ Luna recuperó el código anterior después de una actualización interrumpida."\n            local=version_local(raiz)\n            if (raiz/".luna_pausar_actualizaciones").exists():\n                resultado,detalle="pausado","pausa local activa"\n            elif not recursos()[0]:\n                resultado,detalle="aplazado","recursos insuficientes"\n            else:\n                e=seleccionar(leer(CATALOGO,131072),local)\n                if e is None:\n                    resultado,detalle="actual","no hay versión sucesiva publicada"\n                elif bloqueado==e["sha256"]:\n                    resultado,detalle="bloqueado","paquete rechazado antes; espera una corrección publicada"\n                else:\n                    url=ORIGEN+e["commit"]+"/termux/LUNA-Actualizacion-"+e["version"]+".txt"\n                    raw=leer(url,MAX_PAQUETE)\n                    if hashlib.sha256(raw).hexdigest()!=e["sha256"]:raise ValueError("SHA-256 incorrecto")\n                    try:\n                        instalar(raiz,raw.decode("utf-8"),e["version"])\n                        if version_local(raiz)!=e["version"]:raise RuntimeError("versión final no coincide")\n                        resultado,detalle="instalada",local+" → "+e["version"]\n                        local=e["version"];bloqueado=""\n                        pendiente="✅ Luna Termux actualizada automáticamente: "+detalle+". Pruebas y servicios comprobados localmente."\n                    except Exception as exc:\n                        # No martillear un paquete inválido; otra huella permite reintentar.\n                        # Una contención de lock o cambio concurrente se reintenta más tarde.\n                        if isinstance(exc,RuntimeError) and any(x in str(exc) for x in ("ocupada","cambió mientras")):\n                            resultado,detalle="aplazado","mantenimiento ocupado"\n                        else:\n                            bloqueado=e["sha256"];resultado,detalle="rechazada",type(exc).__name__+"; revisión requerida"\n                            pendiente="⚠️ Luna rechazó la actualización "+e["version"]+". No se confirma instalación; revisa /actualizaciones."\n        except (OSError,ValueError,RuntimeError,KeyError,TypeError) as exc:\n            resultado,detalle="error",type(exc).__name__+"; se volverá a revisar"\n        if pendiente:\n            try:\n                if avisar(raiz,pendiente):pendiente=""\n            except Exception:pass\n        escribir_atomico(raiz/ESTADO,json.dumps({"estado":resultado,"detalle":detalle,"version":local,"utc":time.strftime("%Y-%m-%dT%H:%M:%SZ",time.gmtime()),"bloqueado":bloqueado,"aviso_pendiente":pendiente},ensure_ascii=False).encode(),0o600)\n        return resultado\n\ndef main():\n    raiz=Path(__file__).resolve().parent\n    if "--estado" in sys.argv:print(resumen(raiz));return\n    while True:\n        try:revisar(raiz)\n        except Exception as exc:print("Revisión aplazada: "+type(exc).__name__,flush=True)\n        if "--daemon" not in sys.argv:return\n        time.sleep(INTERVALO)\nif __name__=="__main__":main()\n\ndef instalar_servicio(raiz):\n    """Solo desde el instalador inicial, después de la validación del núcleo."""\n    import shlex,shutil,subprocess,tempfile\n    prefijo=Path(os.environ["PREFIX"])\n    servicios=prefijo/"var/service"\n    if not servicios.is_dir() or not shutil.which("sv"):\n        raise RuntimeError("termux-services no disponible")\n    destino=servicios/"luna-actualizaciones"\n    script="#!"+str(prefijo/"bin/sh")+"\\nexec "+shlex.quote(sys.executable)+" "+shlex.quote(str(raiz/"luna_canal_entrega.py"))+" --daemon >/dev/null 2>&1\\n"\n    if destino.exists():\n        if destino.is_symlink() or not (destino/"run").is_file() or (destino/"run").read_text()!=script:\n            raise RuntimeError("Servicio preexistente diferente: no se sobrescribe")\n    else:\n        with tempfile.TemporaryDirectory(dir=servicios.parent,prefix="luna-servicio-") as tmp:\n            d=Path(tmp)/"luna-actualizaciones";d.mkdir()\n            escribir_atomico(d/"run",script.encode(),0o700)\n            os.replace(d,destino)\n    for _ in range(12):\n        r=subprocess.run(["sv","up",str(destino)],capture_output=True,timeout=10)\n        if r.returncode==0:\n            time.sleep(2)\n            r=subprocess.run(["sv","status",str(destino)],capture_output=True,timeout=10)\n            if r.stdout.startswith(b"run:"):return\n        time.sleep(2)\n    raise RuntimeError("Servicio de actualizaciones aún no activo")\n'}, 'sabiduria_luna.py': {'base': 'e4b15219637dc263b87d8dc92fe32c669f9a06effeb34a9b4e776f986a701224', 'final': '1ac353267d4f33c0bddc76260454a8d11166a59b1161b8c44776c944bb95025f', 'ediciones': [(12, 13, 'NUCLEO_VERSION = "8.0.36"\n')]}, 'telegram_luna.py': {'base': '62268c0f679d4d328758cd058eb105e2e312717d2b2ae3f9d1c1bfcb20a5280b', 'final': '4af6431d773ea1a21d960d9bdcbbc583c265880680a12e6f38b01e83e67892d7', 'ediciones': [(1559, 1559, '/actualizaciones — estado del canal automático de Termux.\n'), (2303, 2306, '        if comando in {"/actualizar","/actualizaciones"}:\n            from luna_canal_entrega import resumen\n            self.telegram.enviar(chat_id,resumen(ROOT))\n')]}, 'test_automejora_luna.py': {'base': '5ce1a9e2e01ac030c1da23e3d3788c3f2bf7c8d9d8ddb520ed944752198c4722', 'final': 'b9206cda6139f11c718bb3a5c7162593d28ff6eb18ab70856992e565ba4c8a00', 'ediciones': [(244, 245, '    def test_no_instala_desde_main_ni_descarga_codigo_en_mantenimiento(self):\n'), (249, 254, '            with patch.dict(os.environ, {"LUNA_AUTO_UPDATE": "1"}), patch.object(sistema,"_http_bytes",side_effect=AssertionError("no descargar desde main")) as http:\n'), (255, 257, '            self.assertIn("automática",estado)\n            self.assertIn("Termux",detalle)\n            http.assert_not_called()\n')]}, 'test_luna_canal_836.py': {'base': None, 'final': '9a2c535661e2fa6c5bc3c1c5da435a67c505c51d72b6ef4934b4d421ad7dd571', 'nuevo': 'import hashlib,json,tempfile,unittest\nfrom pathlib import Path\nfrom unittest.mock import Mock,patch\nimport luna_canal_entrega as canal\nimport luna_actualizador_motor as motor\n\nRAW=b"paquete de prueba"\nHASH=hashlib.sha256(RAW).hexdigest()\nITEM={"desde":"8.0.36","version":"8.0.37","commit":"a"*40,"sha256":HASH}\ndef catalogo(*items):return json.dumps({"schema":1,"canal":"luna-termux-1","versiones":list(items)}).encode()\n\nclass CanalTests(unittest.TestCase):\n    def setUp(self):\n        self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup)\n        self.root=Path(self.tmp.name)\n        self.version("8.0.36")\n        self.aviso=Mock(return_value=True)\n        self.recursos=lambda:(True,"ok")\n    def version(self,v):(self.root/"sabiduria_luna.py").write_text(f\'NUCLEO_VERSION = "{v}"\\n\')\n    def revisar(self,leer,instalar):\n        return canal.revisar(self.root,leer,instalar,self.aviso,self.recursos)\n    def test_sucesiva(self):\n        self.assertEqual(canal.seleccionar(catalogo(ITEM),"8.0.36"),ITEM)\n        self.assertIsNone(canal.seleccionar(catalogo(ITEM),"8.0.37"))\n        self.assertIsNone(canal.seleccionar(catalogo(ITEM),"8.0.35"))\n    def test_rechaza_salto_o_duplicado(self):\n        for raw in (catalogo(dict(ITEM,version="8.0.38")),catalogo(ITEM,ITEM),catalogo(dict(ITEM,commit="../main"))):\n            with self.assertRaises(ValueError):canal.seleccionar(raw,"8.0.36")\n    def test_instala_solo_hash_correcto(self):\n        leer=Mock(side_effect=[catalogo(ITEM),RAW])\n        instalar=Mock(side_effect=lambda *a:self.version("8.0.37"))\n        self.assertEqual(self.revisar(leer,instalar),"instalada")\n        instalar.assert_called_once_with(self.root,RAW.decode(),"8.0.37")\n        self.assertEqual(leer.call_args.args[0],canal.ORIGEN+ITEM["commit"]+"/termux/LUNA-Actualizacion-8.0.37.txt")\n        self.aviso.assert_called_once()\n    def test_rechaza_integridad(self):\n        instalar=Mock()\n        self.assertEqual(self.revisar(Mock(side_effect=[catalogo(ITEM),b"alterado"]),instalar),"error")\n        instalar.assert_not_called()\n    def test_rechazo_no_repite(self):\n        instalar=Mock(side_effect=RuntimeError("fallaron pruebas"))\n        self.assertEqual(self.revisar(Mock(side_effect=[catalogo(ITEM),RAW]),instalar),"rechazada")\n        self.assertEqual(self.revisar(Mock(return_value=catalogo(ITEM)),instalar),"bloqueado")\n        instalar.assert_called_once()\n    def test_pausa(self):\n        (self.root/".luna_pausar_actualizaciones").touch()\n        leer=Mock();instalar=Mock()\n        self.assertEqual(self.revisar(leer,instalar),"pausado")\n        leer.assert_not_called();instalar.assert_not_called()\n    def test_sin_recursos(self):\n        self.recursos=lambda:(False,"RAM")\n        leer=Mock();instalar=Mock()\n        self.assertEqual(self.revisar(leer,instalar),"aplazado")\n        leer.assert_not_called()\n    def test_reintenta_sin_red(self):\n        self.assertEqual(self.revisar(Mock(side_effect=OSError()),Mock()),"error")\n        self.assertEqual(self.revisar(Mock(return_value=catalogo()),Mock()),"actual")\n    def test_recupera_antes_de_pausa(self):\n        (self.root/".luna_pausar_actualizaciones").touch()\n        with patch("luna_canal_entrega.recuperar_pendiente",return_value=True) as recuperar:\n            self.assertEqual(self.revisar(Mock(),Mock()),"pausado")\n        recuperar.assert_called_once()\n        self.aviso.assert_called_once()\n    def test_no_ejecuta_instalador_remoto(self):\n        (self.root/"telegram_luna.py").write_text("pass\\n")\n        old=(self.root/"sabiduria_luna.py").read_text()\n        new=old.replace("8.0.36","8.0.37")\n        packet={"base":motor.huella(old),"final":motor.huella(new),"ediciones":[(0,1,new)]}\n        bases={motor.huella(old):{"sabiduria_luna.py":packet}}\n        fake=\'raise AssertionError("no ejecutar")\\nBASES = \'+repr(bases)\n        with patch.object(motor,"probar") as probar:\n            motor.aplicar(self.root,fake,"8.0.37",verificar=True)\n        probar.assert_called_once()\n        self.assertEqual(canal.version_local(self.root),"8.0.36")\n    def test_traversal(self):\n        old=(self.root/"sabiduria_luna.py").read_text()\n        with patch.object(motor,"BASES",{motor.huella(old):{"../.env":{}}}):\n            with self.assertRaises(RuntimeError):motor.preparar(self.root)\n    def test_recuperacion_preserva_datos(self):\n        backup=Path(self.tmp.name)/"luna-respaldo-auto-test";backup.mkdir()\n        (backup/"sabiduria_luna.py").write_text(\'NUCLEO_VERSION = "8.0.36"\\n\')\n        self.version("8.0.37")\n        (self.root/".env").write_text("INTOCABLE")\n        with patch.object(motor.Path,"home",return_value=self.root),patch.object(motor,"detener"),patch.object(motor,"iniciar"):\n            motor.restaurar(self.root,{"backup":str(backup),"archivos":["sabiduria_luna.py"]})\n        self.assertEqual(canal.version_local(self.root),"8.0.36")\n        self.assertEqual((self.root/".env").read_text(),"INTOCABLE")\n'}}}
+
+def normalizar(texto):
+    return texto.rstrip("\n")+"\n"
+
+def huella(texto):
+    return hashlib.sha256(normalizar(texto).encode()).hexdigest()
+
+def preparar(raiz):
+    nuevos = {}
+    base = huella((raiz / "sabiduria_luna.py").read_text(encoding="utf-8"))
+    if base not in BASES:
+        raise RuntimeError("Esta actualización requiere Luna 8.0.35; no se modificó nada.")
+    for nombre, desc in BASES[base].items():
+        p = raiz / nombre
+        if p.is_symlink():
+            raise RuntimeError(f"No se modifica enlace: {nombre}")
+        if desc["base"] is None:
+            if p.exists() and (not p.is_file() or normalizar(p.read_text(encoding="utf-8")) != normalizar(desc["nuevo"])):
+                raise RuntimeError(f"El archivo nuevo ya existe con otro contenido: {nombre}")
+            nuevos[nombre] = desc["nuevo"]
+            continue
+        if not p.is_file():
+            raise RuntimeError(f"Falta {nombre}")
+        texto = normalizar(p.read_text(encoding="utf-8"))
+        if huella(texto) != desc["base"]:
+            raise RuntimeError(f"Revisión diferente de {nombre}. No se instala; envía este mensaje.")
+        lineas = texto.splitlines(keepends=True)
+        for i,j,valor in reversed(desc["ediciones"]):
+            lineas[i:j] = valor.splitlines(keepends=True)
+        nuevo = "".join(lineas)
+        if huella(nuevo) != desc["final"]:
+            raise RuntimeError(f"Huella incorrecta en {nombre}")
+        compile(nuevo,nombre,"exec")
+        nuevos[nombre] = nuevo
+    return nuevos
+
+QA = '''
+import socket,unittest
+def sin_red(*a,**k): raise OSError("Red desactivada durante pruebas")
+socket.socket.connect=sin_red
+socket.socket.connect_ex=sin_red
+socket.create_connection=sin_red
+socket.getaddrinfo=sin_red
+r=unittest.TextTestRunner(verbosity=1).run(unittest.defaultTestLoader.discover("."))
+if r.testsRun < 506 or not r.wasSuccessful():
+    raise SystemExit(1)
+print("QA COMPLETA:",r.testsRun,"pruebas superadas")
+'''
+
+def probar(raiz,nuevos):
+    with tempfile.TemporaryDirectory(prefix="luna-qa-836-") as temporal:
+        d=Path(temporal)
+        for p in list(raiz.glob("*.py"))+list(raiz.glob("*.sh")):
+            if p.is_file() and not p.is_symlink() and not p.name.startswith("."):
+                shutil.copy2(p,d/p.name)
+        for n,s in nuevos.items():
+            (d/n).write_text(s,encoding="utf-8")
+        env={k:os.environ[k] for k in ("PATH","PREFIX","LANG","LC_ALL") if k in os.environ}
+        env.update(HOME=str(d),TMPDIR=str(d),PYTHONDONTWRITEBYTECODE="1")
+        subprocess.run([sys.executable,"-c",QA],cwd=d,env=env,check=True,timeout=240)
+        # Ensaya también el mismo verificador que usa el servicio de mantenimiento.
+        subprocess.run([sys.executable,"-c",
+            "from pathlib import Path; from automejora_luna import SistemaAutomejora; "
+            "ok,detalle=SistemaAutomejora(Path.cwd()).verificar_directorio(Path.cwd()); "
+            "print(detalle); raise SystemExit(not ok)"],cwd=d,env=env,check=True,timeout=240)
+
+def escribir_atomico(p,contenido,modo):
+    fd,tmp=tempfile.mkstemp(dir=p.parent,prefix=".luna-836-")
+    try:
+        with os.fdopen(fd,"wb") as f:
+            f.write(contenido); f.flush(); os.fsync(f.fileno())
+        os.chmod(tmp,modo)
+        os.replace(tmp,p)
+    finally:
+        if os.path.exists(tmp): os.unlink(tmp)
+
+def servicio(*args):
+    return subprocess.run(["sv",*args],capture_output=True,text=True,timeout=20,check=False)
+
+def activo(nombre):
+    r=servicio("status",nombre)
+    return r.returncode==0 and r.stdout.startswith("run:")
+
+def main():
+    verificar="--verificar" in sys.argv
+    raiz=Path.home()/"luna"
+    if verificar and len(sys.argv)>2:
+        raiz=Path(sys.argv[2]).resolve()
+    if not raiz.is_dir() or not (raiz/"telegram_luna.py").is_file():
+        raise RuntimeError("No encontré la instalación ~/luna.")
+    print("Preparando actualización de la misma Luna...",flush=True)
+    nuevos=preparar(raiz)
+    probar(raiz,nuevos)
+    if verificar:
+        print("SOLO VERIFICACIÓN: no se modificó la instalación.")
+        return
+    if not shutil.which("sv"):
+        raise RuntimeError("No encontré termux-services.")
+    for nombre in ("luna-telegram","luna-automejora"):
+        estado=servicio("status",nombre)
+        if not estado.stdout.startswith(("run:","down:")):
+            raise RuntimeError(f"No encontré el servicio {nombre}. No se modificó nada.")
+    with open(raiz/".luna_automejora.lock","a+") as lock:
+        fin=time.monotonic()+90
+        while True:
+            try: fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB); break
+            except BlockingIOError:
+                if time.monotonic()>=fin:
+                    raise RuntimeError("Automejora ocupada; no cambié nada. Repite más tarde.")
+                time.sleep(2)
+        if preparar(raiz)!=nuevos:
+            raise RuntimeError("El código cambió mientras se probaba. No se instaló.")
+        backup=Path(tempfile.mkdtemp(prefix="luna-respaldo-836-",dir=Path.home()))
+        for n in nuevos:
+            p=raiz/n
+            if p.exists(): shutil.copy2(p,backup/n)
+        estados_base=(".luna_last_good",".luna_last_good.previous")
+        for nombre in estados_base:
+            ruta=raiz/nombre
+            if ruta.is_symlink() or (ruta.exists() and not ruta.is_dir()):
+                raise RuntimeError(f"Respaldo de seguridad inesperado: {nombre}")
+        print("Respaldo de código:",backup,flush=True)
+        escritos=[]
+        bases_movidas=[]
+        intento_sellado=False
+        try:
+            if servicio("down","luna-automejora").returncode:
+                raise RuntimeError("No se pudo pausar el mantenimiento.")
+            if servicio("down","luna-telegram").returncode:
+                raise RuntimeError("No se pudo pausar Telegram.")
+            for n,s in nuevos.items():
+                p=raiz/n
+                modo=(p.stat().st_mode & 0o777) if p.exists() else 0o600
+                escribir_atomico(p,s.encode(),modo); escritos.append(n)
+            # Guardar las dos copias anteriores sin borrarlas. Sellar el código
+            # autorizado antes de que el servicio de mantenimiento vuelva a actuar.
+            for nombre in estados_base:
+                p=raiz/nombre
+                if p.exists():
+                    os.replace(p,backup/nombre); bases_movidas.append(nombre)
+            intento_sellado=True
+            env={k:os.environ[k] for k in ("PATH","PREFIX","LANG","LC_ALL","HOME","TMPDIR") if k in os.environ}
+            env["PYTHONDONTWRITEBYTECODE"]="1"
+            subprocess.run([sys.executable,"-c",
+                "from pathlib import Path; from automejora_luna import SistemaAutomejora; "
+                "ok,detalle=SistemaAutomejora(Path.cwd()).sellar_version_buena(); "
+                "print(detalle); raise SystemExit(not ok)"],
+                cwd=raiz,env=env,check=True,timeout=240)
+            manifiesto=json.loads((raiz/".luna_last_good"/"manifest.json").read_text())
+            for n in nuevos:
+                p=raiz/n
+                copia=raiz/".luna_last_good"/n
+                h=hashlib.sha256(p.read_bytes()).hexdigest()
+                if manifiesto.get("files",{}).get(n)!=h or not copia.is_file() or hashlib.sha256(copia.read_bytes()).hexdigest()!=h:
+                    raise RuntimeError(f"No quedó sellado correctamente: {n}")
+            if servicio("up","luna-telegram").returncode:
+                raise RuntimeError("No se pudo iniciar Telegram.")
+            for _ in range(3):
+                time.sleep(2)
+                if not activo("luna-telegram"):
+                    raise RuntimeError("Telegram no permaneció activo.")
+        except Exception:
+            servicio("down","luna-telegram")
+            # Recuperar el código y las copias anteriores; conservar cualquier
+            # copia nueva fallida dentro del respaldo para su diagnóstico.
+            for n in reversed(escritos):
+                anterior=backup/n; p=raiz/n
+                if anterior.exists():
+                    escribir_atomico(p,anterior.read_bytes(),anterior.stat().st_mode & 0o777)
+                elif p.is_file():
+                    p.unlink()  # solo archivo creado por este instalador
+            if intento_sellado:
+                for nombre in estados_base:
+                    p=raiz/nombre
+                    if p.exists():
+                        os.replace(p,backup/(nombre+".intento"))
+            for nombre in bases_movidas:
+                os.replace(backup/nombre,raiz/nombre)
+            servicio("up","luna-telegram")
+            raise
+        finally:
+            fcntl.flock(lock,fcntl.LOCK_UN)
+            r=servicio("up","luna-automejora")
+            if r.returncode:
+                print("ATENCIÓN: no se pudo iniciar luna-automejora; ejecuta sv up luna-automejora")
+    # Activar solo después de comprobar y sellar el núcleo.
+    sys.path.insert(0,str(raiz))
+    from luna_canal_entrega import instalar_servicio
+    try:
+        instalar_servicio(raiz)
+        print("CANAL AUTOMÁTICO ACTIVO: luna-actualizaciones; revisa /actualizaciones en Telegram.")
+    except Exception as exc:
+        print("NÚCLEO INSTALADO; CANAL NO CONFIRMADO:",type(exc).__name__,str(exc))
+        print("Para reintentar: cd ~/luna && python -c 'from pathlib import Path; from luna_canal_entrega import instalar_servicio; instalar_servicio(Path.cwd())'")
+    print("LUNA 8.0.36 INSTALADA Y SELLADA; datos, GGUF y .env intactos.")
+    for nombre in ("luna-telegram","luna-automejora"):
+        print(servicio("status",nombre).stdout.strip())
+
+if __name__=="__main__":
+    try: main()
+    except Exception as e:
+        print("INSTALACIÓN NO COMPLETADA:",str(e),file=sys.stderr)
+        raise SystemExit(1)
