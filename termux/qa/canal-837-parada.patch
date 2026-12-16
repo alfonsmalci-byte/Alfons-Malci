@@ -1,0 +1,46 @@
+--- a/luna_actualizador_motor.py
++++ b/luna_actualizador_motor.py
+@@ -86,9 +86,13 @@
+ def servicio(*args):
+     return subprocess.run(["sv",*args],capture_output=True,text=True,timeout=20,check=False)
+ 
++def estado_servicio(nombre):
++    r=servicio("status",nombre)
++    return r.stdout.strip() if r.returncode==0 else ""
++
+ def activo(nombre):
+-    r=servicio("status",nombre)
+-    return r.returncode==0 and r.stdout.startswith("run:")
++    estado=estado_servicio(nombre)
++    return estado.startswith("run:") and "want down" not in estado and "paused" not in estado
+ 
+ def aplicar(raiz, paquete, objetivo, verificar=False):
+     global BASES
+@@ -111,9 +115,8 @@
+     if not shutil.which("sv"):
+         raise RuntimeError("No encontré termux-services.")
+     for nombre in ("luna-telegram","luna-automejora"):
+-        estado=servicio("status",nombre)
+-        if not estado.stdout.startswith(("run:","down:")):
+-            raise RuntimeError(f"No encontré el servicio {nombre}. No se modificó nada.")
++        if not activo(nombre):
++            raise RuntimeError(f"{nombre} no estaba activo al inicio. No se modificó el código.")
+     with open(raiz/".luna_automejora.lock","a+") as lock:
+         fin=time.monotonic()+90
+         while True:
+@@ -173,11 +176,13 @@
+ 
+ def detener():
+     for nombre in ("luna-automejora","luna-telegram"):
+-        if servicio("down",nombre).returncode: raise RuntimeError("No se pudo pausar "+nombre)
++        if servicio("-w","15","stop",nombre).returncode or not estado_servicio(nombre).startswith("down:"):
++            raise RuntimeError("No se confirmó la detención de "+nombre)
+ 
+ def iniciar():
+     for nombre in ("luna-telegram","luna-automejora"):
+-        if servicio("up",nombre).returncode: raise RuntimeError("No se pudo iniciar "+nombre)
++        if servicio("-w","15","start",nombre).returncode or not activo(nombre):
++            raise RuntimeError("No se confirmó el arranque de "+nombre)
+     for _ in range(3):
+         time.sleep(2)
+         if not all(activo(n) for n in ("luna-telegram","luna-automejora")):
