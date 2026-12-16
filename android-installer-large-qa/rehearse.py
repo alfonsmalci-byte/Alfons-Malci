@@ -87,18 +87,17 @@ def offline_guest(core):
 def main(root, log, sdk):
     assert adb("shell", "getprop", "ro.kernel.qemu").strip() == "1"
     assert adb("shell", "getprop", "ro.build.version.sdk").strip() == "35"
-    assert version_code() == 5
     real = (root / "core-real.pin").is_file()
+    old_code = 4 if real else 5
+    assert version_code() == old_code
     if real:
         import core_rehearsal as core
         offline_guest(core)
-        core.restart(core.installed_activity())
-        assert not core.read_history(), "Expected an empty, disposable legacy app"
-        prompt = "/calcular (53+12)*3/4"
-        core.send(prompt)
-        need(("Herramienta local · guardado en este móvil",), {CORE}, timeout=30)
+        seed = pathlib.Path(core.__file__).with_name("legacy_chat_seed.py")
+        prior = root / "legacy-history.json"
+        subprocess.run((sys.executable, str(seed), str(prior)), check=True, timeout=180)
         previous = core.read_history()
-        assert len(previous) == 1 and previous[0][2:] == (prompt, "= 48,75")
+        assert len(previous) == 2, "Expected exactly two seeded historical rows"
         adb("shell", "am", "force-stop", CORE)
 
         def data_preserved():
@@ -110,6 +109,7 @@ def main(root, log, sdk):
             return marker() == "PRIVATE-QA-2468"
 
     assert data_preserved()
+    print("luna_large_storage_before " + adb("shell", "df", "-k", "/data").splitlines()[-1], flush=True)
     adb("shell", "appops", "set", APP, "REQUEST_INSTALL_PACKAGES", "allow")
     assert source_allowed()
     adb("shell", "pm", "grant", APP, "android.permission.POST_NOTIFICATIONS")
@@ -130,12 +130,14 @@ def main(root, log, sdk):
     adb("shell", "run-as", APP, "rm", "cache/qa-metered")
     select(home)
     need(("Update",), SYSTEM_INSTALL, timeout=130)
-    assert version_code() == 5 and data_preserved()
+    assert version_code() == old_code and data_preserved()
     resumed = [l for l in payload_requests(log) if l.startswith("luna_large_response=206:")]
-    assert len(resumed) == 1 and int(resumed[0].split(":")[1]) == saved, (saved, resumed)
+    expected_resume = f"luna_large_response=206:{saved}:{(root / 'Luna.apk').stat().st_size}"
+    assert resumed == [expected_resume], (expected_resume, resumed)
     click(("Cancel",), SYSTEM_INSTALL, timeout=15)
     expect(lambda: "Cancelado" in states(), "Android cancellation not persisted", timeout=22)
-    assert version_code() == 5 and data_preserved()
+    assert version_code() == old_code and data_preserved()
+    print("luna_large_storage_cancelled " + adb("shell", "df", "-k", "/data").splitlines()[-1], flush=True)
     retained = retained_payloads()
     assert len(retained) == 1
     retained_size = int(adb("shell", "run-as", APP, "stat", "-c", "%s",
@@ -155,6 +157,7 @@ def main(root, log, sdk):
     launch(home, restart=True)
     assert all(states().count(x) == 1 for x in ("Descarga rechazada", "Descarga pausada", "Cancelado", "Actualizado"))
     assert data_preserved()
+    print("luna_large_storage_after " + adb("shell", "df", "-k", "/data").splitlines()[-1], flush=True)
     with tempfile.TemporaryDirectory(prefix="luna-large-installed-") as work:
         base = pathlib.Path(work) / "installed.apk"
         adb("pull", package_path(), str(base), timeout=80)
@@ -173,18 +176,12 @@ def main(root, log, sdk):
         # Disable the loopback route too before executing the actual model.
         adb("reverse", "--remove", "tcp:8443")
         offline_guest(core)
-        actual = core.installed_activity()
-        core.restart(actual)
-        need(("Modelo incluido · sin Internet",), {CORE}, prefix=True, timeout=50)
         assert data_preserved()
-        rows = core.infer(core.FIRST, 190)
-        assert len(rows) == len(previous) + 1 and rows[:-1] == previous
-        assert {"elira", "azul", "linterna"} <= core.words(rows[-1][3])
-        assert core.sha_and_size(core.expected_model_file()) == (model_hash, int(model_size))
-        core.restart(actual)
-        assert core.read_history() == rows
-        core.offline()
-        print("luna_neural_apk_via_installer=PASS real v5 SQLite history, actual ARM64 v6 model, native first turn offline and persisted after restart", flush=True)
+        subprocess.run((sys.executable, core.__file__, "--direct-asset",
+                        "--model-sha", model_hash, "--model-size", model_size,
+                        "--expected-prior-history", str(prior)), check=True, timeout=780)
+        core.require_no_model_copy()
+        print("luna_reviewed_neural_apk_via_installer=PASS real v4 synthetic rows, exact v6 APK, offline follow-up after restart and no second model copy", flush=True)
     print("luna_android_large_update=PASS cut, metered-policy pause, exact 206, cancel, consent, retained data and history, notification, SHA-256 and disposable signer", flush=True)
 
 if __name__ == "__main__":
