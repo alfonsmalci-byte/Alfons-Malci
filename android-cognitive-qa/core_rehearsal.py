@@ -167,13 +167,15 @@ def require_no_model_copy():
         raise RuntimeError("Direct APK inference created a private GGUF cache")
 
 
-def infer(prompt, timeout, *, diagnose=False):
+def infer(prompt, timeout, *, diagnose=False, check_live_edit=False):
     started = send(prompt)
     measured = []
     end = started + timeout
     stages = ("Procesando en el móvil…", "Preparando el modelo local…",
               "Generando con el modelo local…", "Liberando el modelo local…", MODEL)
     prior_stage = None
+    live_edit_checked = False
+    expected_draft = prompt + "BORRADORQA"
     while time.monotonic() < end:
         measured.append(pss_kib())
         current = nodes()
@@ -183,13 +185,34 @@ def infer(prompt, timeout, *, diagnose=False):
             if stage != prior_stage:
                 print(f"luna_chat_elapsed_s={time.monotonic() - started:.2f} ui_stage={stage}", flush=True)
                 prior_stage = stage
-        if MODEL in visible and label(edit()).strip() in ("", "Escribe a Luna"):
+        if check_live_edit and not live_edit_checked and stages[2] in visible:
+            start_edit = time.monotonic()
+            field = edit()
+            if label(field).strip() != prompt:
+                raise RuntimeError("Unexpected editor value while model is generating")
+            tap(field)
+            adb("shell", "input keyevent KEYCODE_MOVE_END")
+            adb("shell", "input text BORRADORQA")
+            snapshot_after_typing = nodes()
+            editors = [n for n in snapshot_after_typing if n.get("class") == "android.widget.EditText"]
+            if len(editors) != 1 or label(editors[0]).strip() != expected_draft:
+                raise RuntimeError("Android did not apply exact draft edit during inference")
+            if stages[2] not in {label(n).strip() for n in snapshot_after_typing}:
+                raise RuntimeError("Live editor probe did not overlap native generation")
+            live_edit_checked = True
+            print(f"luna_chat_draft_edit_during_native_generation=PASS elapsed_probe_s={time.monotonic()-start_edit:.2f}", flush=True)
+        allowed_draft = (expected_draft,) if check_live_edit else ("", "Escribe a Luna")
+        if MODEL in visible and label(edit()).strip() in allowed_draft:
+            if check_live_edit and not live_edit_checked:
+                raise RuntimeError("Model completed without an overlapping live editor check")
             rows = read_history()
             if rows and rows[-1][2] == prompt and rows[-1][3].strip():
                 elapsed = round(time.monotonic() - started, 2)
                 if not max(measured):
                     raise RuntimeError("Inference returned but no process PSS observed")
                 print(f"luna_cognitive_neural_saved=true elapsed_observed_s={elapsed} peak_sampled_pss_kib={max(measured)} samples={len(measured)}", flush=True)
+                if check_live_edit:
+                    print("luna_chat_draft_survives_saved_neural_answer=PASS", flush=True)
                 return rows
         time.sleep(0.35)
     if diagnose:
@@ -404,8 +427,11 @@ def main():
     parser.add_argument("--turn-timeout", type=int, default=190)
     parser.add_argument("--facts-only", action="store_true")
     parser.add_argument("--direct-asset", action="store_true")
+    parser.add_argument("--check-live-edit", action="store_true")
     parser.add_argument("--expected-prior-history", type=pathlib.Path)
     a = parser.parse_args()
+    if a.check_live_edit and not a.direct_asset:
+        parser.error("--check-live-edit requires --direct-asset")
     if a.direct_asset and a.facts_only:
         parser.error("--direct-asset and --facts-only are mutually exclusive")
     if (adb("shell", "getprop", "ro.kernel.qemu").strip() != "1"
@@ -432,7 +458,7 @@ def main():
         print("luna_signed_release_legacy_rows_preserved_before_inference=PASS", flush=True)
     if a.direct_asset:
         require_no_model_copy()
-    first = infer(FIRST, a.turn_timeout, diagnose=a.direct_asset)
+    first = infer(FIRST, a.turn_timeout, diagnose=a.direct_asset, check_live_edit=a.check_live_edit)
     if len(first) != len(prior) + 1 or first[:-1] != prior:
         raise RuntimeError("Expected exactly one new persisted model turn")
     if a.direct_asset:
