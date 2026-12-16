@@ -101,6 +101,12 @@ jobs:
           export LUNA_RELEASE_NETWORK_POLICY=reviewed-hybrid
           release_unsigned="$raw"
           release_sha=$(sha256sum "$release_unsigned" | cut -d' ' -f1)
+          # This known app tree is the byte-reviewed handoff candidate. Later
+          # implementation changes are separate candidates, not substitutes for it.
+          if [[ "$(git rev-parse HEAD:android-autonoma)" = 7d8779ce0b73a616a7576b7b8a8d33eb5ed2c4ef ]]; then
+            test "$release_sha" = "801c311c023ae915565617308a527ad10392c0bcabb6b250061141f3b3c97124"
+            echo 'luna_reviewed_unsigned_release_reproduced=PASS'
+          fi
           bash -n release/luna-autonoma-sign.sh
           if bash release/luna-autonoma-sign.sh "$release_unsigned" "$(printf '%064d' 0)" "$f/qa.p12" descriptor "$cert" "$f/reject.apk"; then
             echo "Incorrect input digest accepted"; exit 1
