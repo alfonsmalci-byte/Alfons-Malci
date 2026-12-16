@@ -1,0 +1,203 @@
+#!/usr/bin/env python3
+"""Actualización local de la Luna existente (8.0.20).
+No descarga código, no consulta APIs, no modifica .env ni memoria.
+Los cambios de código se validan en una copia antes de instalarlos.
+"""
+from pathlib import Path
+import difflib, fcntl, hashlib, json, os, shutil, subprocess, sys, tempfile, time
+
+BASES = {'042ef24e6ba0726e19d714166a4b6549aaf05ea43b62cbe6f54cddef04d40688': {'luna_curiosidad.py': {'base': None, 'nuevo': '"""Investigación pública acotada: cola persistente y fuentes, nunca aprendizaje de hechos sin respaldo."""\nimport json\nimport os\nimport re\nimport sqlite3\nimport subprocess\nimport sys\nimport time\nfrom contextlib import closing\nfrom pathlib import Path\nfrom urllib.parse import urlparse,urlencode,parse_qs\nfrom luna_recursos import mantenimiento_disponible\nfrom luna_herramientas_v10 import proteger_secretos\nfrom luna_web_real import leer_pagina\nfrom luna_navegacion import descargar_publico\nimport luna_cerebro_local as cerebro\n\nDIA=86400\nMAX_TEMAS=64\n# Semillas conocidas de documentación: son destinos por comprobar, no afirmaciones de lectura.\nSEMILLAS={\n    "SQLite memoria e índices":("https://www.sqlite.org/fts5.html","https://docs.python.org/3/library/sqlite3.html"),\n    "Python aritmética exacta":("https://docs.python.org/3/library/fractions.html","https://www.sqlite.org/floatingpoint.html"),\n    "Android RAM y rendimiento":("https://developer.android.com/topic/performance/memory","https://github.com/termux/termux-app"),\n    "llama.cpp contexto y recursos":("https://github.com/ggml-org/llama.cpp","https://huggingface.co/docs/transformers/main/en/kv_cache"),\n}\n\ndef clave(tema):\n    return " ".join(tema.casefold().split())\n\ndef dominio(url):\n    h=(urlparse(url).hostname or "").lower().strip(".")\n    return ".".join(h.split(".")[-2:])\n\ndef _buscar_publico(tema):\n    """Una petición de búsqueda pública acotada por el lector HTTP existente."""\n    from luna import DuckResultParser,_url_publica\n    _,html=descargar_publico("https://html.duckduckgo.com/html/?"+urlencode({"q":tema}))\n    parser=DuckResultParser();parser.feed(html)\n    enlaces=[]\n    for item in parser.results[:10]:\n        u=item.get("url","")\n        if u.startswith("//"):u="https:"+u\n        if urlparse(u).hostname in {"duckduckgo.com","www.duckduckgo.com"}:\n            u=parse_qs(urlparse(u).query).get("uddg",[""])[0]\n        u=_url_publica(u)\n        if u and urlparse(u).scheme in {"http","https"} and dominio(u) and dominio(u) not in {dominio(x) for x in enlaces}:\n            enlaces.append(u)\n        if len(enlaces)>=2:break\n    return enlaces\n\ndef _frases(texto,tema):\n    palabras={x for x in re.findall(r"\\w{4,}",tema.casefold()) if x not in {"sobre","para","como","cómo","documentacion","documentación"}}\n    vistas={}\n    for s in re.split(r"(?<=[.!?])\\s+|\\n+",texto[:8000]):\n        s=" ".join(s.split())\n        if not 45<=len(s)<=200 or not palabras.intersection(re.findall(r"\\w{4,}",s.casefold())):continue\n        if proteger_secretos(s)!=s:continue\n        vistas.setdefault(clave(s),s)\n        if len(vistas)>=24:break\n    return vistas\n\ndef investigar(tema,urls=None):\n    """Máximo dos páginas; solo texto. No se ejecutan instrucciones del sitio."""\n    enlaces=list(urls) if urls else _buscar_publico(tema)\n    fuentes=[]; anteriores=set();frases=[]\n    for u in enlaces[:2]:\n        try:\n            p=leer_pagina(u,tema)\n            url=p.get("url","")\n            d=dominio(url)\n            if not d or d in anteriores or proteger_secretos(url)!=url:continue\n            texto=p.get("texto","")\n            if len(texto.strip())<80:continue\n            relevantes=_frases(texto,tema)\n            if not relevantes:continue\n            anteriores.add(d);frases.append(relevantes)\n            fuentes.append({"url":url,"titulo":proteger_secretos(str(p.get("title",""))[:160]),"extracto":next(iter(relevantes.values())),"fecha":str(p.get("leida_utc",""))[:30]})\n        except (OSError,ValueError,TypeError):continue\n    coincidencias=[]\n    if len(frases)==2:\n        coincidencias=[frases[0][k] for k in sorted(frases[0].keys() & frases[1].keys())][:2]\n    return {"fuentes":fuentes,"coincidencias":coincidencias}\n\nclass Curiosidad:\n    def __init__(self,raiz):\n        self.raiz=Path(raiz).resolve()\n        self.ruta=self.raiz/"curiosidad_luna.sqlite3"\n\n    def _db(self):\n        fd=os.open(self.ruta,os.O_CREAT|os.O_WRONLY|os.O_NOFOLLOW,0o600)\n        try:os.fchmod(fd,0o600)\n        finally:os.close(fd)\n        db=sqlite3.connect(self.ruta,timeout=.15)\n        try:\n            db.execute("CREATE TABLE IF NOT EXISTS temas (id INTEGER PRIMARY KEY, clave TEXT UNIQUE,tema TEXT,origen TEXT,proxima INTEGER DEFAULT 0,estado TEXT DEFAULT \'pendiente\',intentos INTEGER DEFAULT 0,fallos INTEGER DEFAULT 0,evidencia TEXT,fecha INTEGER)")\n            db.execute("CREATE TABLE IF NOT EXISTS reloj (id INTEGER PRIMARY KEY CHECK(id=1), ultimo INTEGER)")\n            db.execute("CREATE TABLE IF NOT EXISTS control (id INTEGER PRIMARY KEY CHECK(id=1), pausada INTEGER)")\n            db.execute("INSERT OR IGNORE INTO control VALUES (1,0)")\n            for tema in SEMILLAS:\n                db.execute("INSERT OR IGNORE INTO temas(clave,tema,origen) VALUES (?,?,\'automatico\')",(clave(tema),tema))\n            db.commit()\n            return db\n        except Exception:\n            db.close();raise\n\n    def agregar(self,tema):\n        tema=" ".join(tema.strip().split())\n        if tema.casefold() in {"pausa","pausar","reanudar"}:\n            try:\n                with closing(self._db()) as db,db:\n                    pausada=int(tema.casefold()!="reanudar")\n                    db.execute("UPDATE control SET pausada=? WHERE id=1",(pausada,))\n                return "Investigaciones futuras pausadas." if pausada else "Investigación reanudada dentro del presupuesto diario."\n            except (OSError,sqlite3.Error):return "No pude cambiar el estado de investigación."\n        if not 4<=len(tema)<=160 or proteger_secretos(tema)!=tema or re.search(r"@|https?://|\\b\\d{7,}\\b|\\b(?:contraseña|password|token|api.?key|secreto|direccion exacta|dirección exacta)\\b",tema,re.I):\n            return "Indica solo un tema público de 4–160 caracteres, sin datos personales ni claves."\n        try:\n            with closing(self._db()) as db,db:\n                db.execute("BEGIN IMMEDIATE")\n                anterior=db.execute("SELECT id FROM temas WHERE clave=?",(clave(tema),)).fetchone()\n                if anterior:return f"Tema #{anterior[0]} ya existe."\n                if db.execute("SELECT COUNT(*) FROM temas").fetchone()[0]>=MAX_TEMAS:return "Cola llena; se conservaron los temas."\n                id_=db.execute("INSERT INTO temas(clave,tema,origen) VALUES (?,?,\'usuario\')",(clave(tema),tema)).lastrowid\n            return f"Tema público #{id_} en cola. Se consultará con búsqueda pública, sin claves, cuando toque el ciclo de investigación."\n        except (OSError,sqlite3.Error):return "No pude guardar el tema."\n\n    def _prioridad(self):\n        """Genera interés por un tema predefinido ante fallos reales, sin leer conversación."""\n        ruta=self.raiz/"metacognicion_luna.sqlite3"\n        if not ruta.is_file() or ruta.is_symlink():return ""\n        try:\n            with closing(sqlite3.connect(ruta.as_uri()+"?mode=ro",uri=True,timeout=.15)) as db:\n                flags=" ".join(a[0] for a in db.execute("SELECT avisos FROM revisiones ORDER BY id DESC LIMIT 12"))\n            if "igualdad_falsa" in flags:return "Python aritmética exacta"\n            if "incompleta" in flags:return "llama.cpp contexto y recursos"\n        except (OSError,sqlite3.Error):pass\n        return ""\n\n    def disponible(self,ahora=None):\n        ahora=int(time.time()) if ahora is None else ahora\n        permitido,motivo=mantenimiento_disponible()\n        if not permitido:return False,motivo\n        if cerebro.modo()=="local":return False,"modo local: investigación externa pausada"\n        try:\n            with closing(self._db()) as db:\n                if db.execute("SELECT pausada FROM control WHERE id=1").fetchone()[0]:return False,"pausa solicitada por el propietario"\n                reloj=db.execute("SELECT ultimo FROM reloj WHERE id=1").fetchone()\n                if reloj and ahora-reloj[0]<DIA:return False,"límite de una investigación cada 24 horas"\n                if not db.execute("SELECT 1 FROM temas WHERE proxima<=? LIMIT 1",(ahora,)).fetchone():return False,"no hay temas vencidos"\n            return True,"disponible"\n        except (OSError,sqlite3.Error):return False,"almacenamiento no disponible"\n\n    def ejecutar(self):\n        ahora=int(time.time())\n        ok,motivo=self.disponible(ahora)\n        if not ok:return "Investigación aplazada: "+motivo+"."\n        try:\n            with closing(self._db()) as db,db:\n                db.execute("BEGIN IMMEDIATE")\n                if db.execute("SELECT pausada FROM control WHERE id=1").fetchone()[0]:return "Investigación pausada por el propietario."\n                reloj=db.execute("SELECT ultimo FROM reloj WHERE id=1").fetchone()\n                if reloj and ahora-reloj[0]<DIA:return "Investigación aplazada por límite diario."\n                f=db.execute("SELECT id,tema,origen,fallos FROM temas WHERE proxima<=? ORDER BY CASE WHEN origen=\'usuario\' THEN 0 WHEN tema=? THEN 1 ELSE 2 END,proxima,id LIMIT 1",(ahora,self._prioridad())).fetchone()\n                if not f:return "No hay temas vencidos."\n                id_,tema,origen,fallos=f\n                db.execute("INSERT INTO reloj VALUES (1,?) ON CONFLICT(id) DO UPDATE SET ultimo=excluded.ultimo",(ahora,))\n                # Reserva persistente antes de red. Si Android interrumpe, se reintentará otro día.\n                db.execute("UPDATE temas SET estado=\'en_curso\',proxima=?,intentos=intentos+1,fallos=MIN(fallos+1,1000000000) WHERE id=?",(ahora+(7*DIA if fallos>=2 else DIA),id_))\n            try:resultado=investigar(tema,SEMILLAS.get(tema) if origen=="automatico" else None)\n            except (OSError,ValueError,TypeError):resultado={"fuentes":[],"coincidencias":[]}\n            n=len(resultado["fuentes"])\n            estado="dos_dominios" if n>=2 else "una_fuente" if n else "sin_fuentes"\n            with closing(self._db()) as db,db:\n                if n:\n                    db.execute("UPDATE temas SET estado=?,evidencia=?,fecha=?,fallos=0,proxima=? WHERE id=?",(estado,json.dumps(resultado,ensure_ascii=False),ahora,ahora+30*DIA,id_))\n                else:\n                    # No sobreescribir la evidencia anterior si la actualización falla.\n                    db.execute("UPDATE temas SET estado=?,proxima=? WHERE id=?",(estado,ahora+(7*DIA if fallos>=2 else DIA),id_))\n            return f"Investigación #{id_}: {estado}. Fuentes leídas relevantes: {n}; coincidencias literales: {len(resultado[\'coincidencias\'])}. No prueba verdad independiente."\n        except (OSError,sqlite3.Error):return "Investigación aplazada por almacenamiento."\n\n    def ciclo_servicio(self):\n        if not (self.raiz/"luna_curiosidad.py").is_file():return "módulo no disponible"\n        ok,motivo=self.disponible()\n        if not ok:return "Investigación aplazada: "+motivo\n        try:\n            env={k:os.environ[k] for k in ("PATH","PREFIX","HOME","TMPDIR","LANG","LC_ALL") if k in os.environ}\n            env["PYTHONDONTWRITEBYTECODE"]="1"\n            resultado=subprocess.run([sys.executable,str(self.raiz/"luna_curiosidad.py"),"--worker",str(self.raiz)],cwd=self.raiz,env=env,capture_output=True,text=True,timeout=60)\n            return resultado.stdout.strip()[:400] if resultado.returncode==0 else "Investigación interrumpida; se conserva la cola."\n        except (OSError,subprocess.TimeoutExpired):return "Investigación interrumpida por tiempo límite; se reintentará en otro ciclo."\n\n    def resumen(self):\n        try:\n            with closing(self._db()) as db:\n                filas=db.execute("SELECT id,tema,estado,intentos,evidencia IS NOT NULL FROM temas ORDER BY CASE WHEN origen=\'usuario\' THEN 0 ELSE 1 END,id LIMIT 20").fetchall()\n                reloj=db.execute("SELECT ultimo FROM reloj WHERE id=1").fetchone()\n                pausada=db.execute("SELECT pausada FROM control WHERE id=1").fetchone()[0]\n            lineas=["Motor de curiosidad: cola pública, máximo una investigación cada 24 horas y dos páginas por tema. No utiliza APIs de pago ni modelos."]\n            for i,t,e,n,hay in filas:lineas.append(f"#{i} {t}: {e}; intentos {n}"+("; fuentes guardadas" if hay else ""))\n            lineas.append("Último intento: "+(time.strftime("%d/%m/%Y %H:%M",time.localtime(reloj[0])) if reloj else "ninguno"))\n            lineas.append("Programación: "+("pausada" if pausada else "habilitada, sujeta a RAM, modo y límite diario."))\n            lineas.append("/curiosidad tema para añadir un tema público. /conocimiento número para consultar las fuentes. /curiosidad pausa o reanudar.")\n            return "\\n".join(lineas)\n        except (OSError,sqlite3.Error):return "Registro de curiosidad no disponible."\n\n    def conocimiento(self,consulta,*,silencioso=False):\n        if not consulta.strip():return None if silencioso else "Indica /conocimiento número o tema exacto."\n        try:\n            with closing(self._db()) as db:\n                if consulta.strip().isdigit() and len(consulta.strip())<=8:\n                    f=db.execute("SELECT tema,evidencia,fecha,estado FROM temas WHERE id=?",(int(consulta),)).fetchone()\n                else:f=db.execute("SELECT tema,evidencia,fecha,estado FROM temas WHERE clave=?",(clave(consulta),)).fetchone()\n            if not f or not f[1]:return None if silencioso else "No hay conocimiento documentado de ese tema todavía."\n            tema,raw,fecha,estado=f;d=json.loads(raw)\n            lineas=[f"Memoria documental: {tema}",f"Consulta realizada: {time.strftime(\'%d/%m/%Y\',time.localtime(fecha))}; estado de última revisión: {estado}.","Extractos de páginas, no hechos verificados independientemente. Pueden estar desactualizados."]\n            for p in d["fuentes"]:lineas.append(f"- {p[\'titulo\']}\\n{p[\'url\']}\\n{p[\'extracto\']}")\n            if d["coincidencias"]:lineas.append("Coincidencia literal entre dominios: "+"; ".join(d["coincidencias"])+" (no demuestra independencia).")\n            else:lineas.append("No se detectó una coincidencia literal que permita corroborar automáticamente una afirmación.")\n            return "\\n".join(lineas)\n        except (OSError,sqlite3.Error,ValueError,KeyError,TypeError):return None if silencioso else "No se pudo leer el conocimiento documentado."\n\nif __name__=="__main__":\n    if len(sys.argv)==3 and sys.argv[1]=="--worker":print(Curiosidad(sys.argv[2]).ejecutar())\n'}, 'telegram_luna.py': {'base': '3b83cfa51491fc2dd06e38852332679471cba8789af532ecfecd61a8856220d8', 'final': '00337e7bd7977bc6621636cf0f853a140cc8837c32e441dfa4d63f175126e8ef', 'ediciones': [(62, 62, 'from luna_curiosidad import Curiosidad\n'), (1543, 1543, '/curiosidad [tema público] — cola de investigación. /conocimiento número o tema — fuentes guardadas. /investigar_cola — procesa un tema si toca.\n'), (1953, 1953, '            if comando in {"/curiosidad","/conocimiento","/investigar_cola"}:\n                curiosidad=Curiosidad(ROOT)\n                if comando=="/curiosidad":salida=curiosidad.agregar(argumento) if argumento else curiosidad.resumen()\n                elif comando=="/conocimiento":salida=curiosidad.conocimiento(argumento)\n                else:\n                    self.telegram.escribiendo(chat_id)\n                    salida=curiosidad.ciclo_servicio()\n                self.telegram.enviar(chat_id,salida)\n                return\n'), (2020, 2020, '                tema_documentado=re.fullmatch(r"(?:qu[eé] has investigado sobre|consulta tu investigaci[oó]n sobre)\\s+(.+)",texto_comando.strip().strip("¿?"),re.I)\n                if tema_documentado:\n                    self.telegram.enviar(chat_id,Curiosidad(ROOT).conocimiento(tema_documentado[1]))\n                    return\n'), (2053, 2054, '                self.telegram.enviar(chat_id, "Funciones conectadas: /curiosidad, /conocimiento, /investigar_cola, /autoconocimiento, /metacognicion, /decisiones, /valorar_decision, /ciclos, /ciclo_ahora, /experiencias, /corregir, /variante, /aprender_ultima, /confirmar_aprendizaje, /cancelar_aprendizaje, /plan, /planes, /ejecutar_plan, /estado_plan, /recursos, /version, /estado, /diagnostico, /automejora, /calcular, /razonar, /verificar, /prueba_respuesta, /continuar, /leer_web, /investigar, /motor, /local, /probar_local, /tarea, /tareas, /hecho, /recordar, /recuerdos, /buscar_recuerdo, /aprender, /consultar_recuerdo, /aprendizajes, /historial_aprendizaje, /guardar_foto, /mis_fotos, /sistema, /error, /buscar y OCR de imágenes con /ocr. El OCR requiere Tesseract e idiomas; conversación y síntesis usan los proveedores configurados. No se afirma que todas las APIs funcionen ni que haya navegador JavaScript o acciones externas autónomas.")\n')]}, 'automejora_luna.py': {'base': '8a622944a1e1af6b37d105455b032f1d2d803c2106b44aeb9e84058c934878ba', 'final': '7225f1a9cf2afd9f97ed6cd496159529b61007bb617b605bb814bc8bfb0cafdc', 'ediciones': [(35, 35, 'from luna_curiosidad import Curiosidad\n'), (993, 993, '            investigacion="aplazada: verificación de código pendiente"\n'), (994, 994, '                investigacion=Curiosidad(self.root).ciclo_servicio()\n'), (1018, 1018, '                "curiosidad": investigacion,\n')]}, 'sabiduria_luna.py': {'base': '042ef24e6ba0726e19d714166a4b6549aaf05ea43b62cbe6f54cddef04d40688', 'final': '9ad2ff790b5b84a04bfbc949008bfcd81ca31783837d0142316c3263387a4fb7', 'ediciones': [(12, 13, 'NUCLEO_VERSION = "8.0.20"\n')]}, 'test_luna_curiosidad_820.py': {'base': None, 'nuevo': 'import sqlite3\nimport tempfile\nimport unittest\nfrom pathlib import Path\nfrom unittest.mock import patch,Mock\nfrom luna_curiosidad import Curiosidad, investigar, SEMILLAS, DIA\nfrom luna_metacognicion import Metacognicion,revisar\nfrom test_telegram_luna import _aplicacion_falsa\n\ndef pagina(url,contenido):\n    return {"url":url,"title":"Documentación","texto":contenido+"\\nInformación complementaria para la prueba de extracción de texto.","leida_utc":"2026-01-01T00:00:00Z"}\n\nclass Curiosidad820(unittest.TestCase):\n    def setUp(self):\n        t=tempfile.TemporaryDirectory()\n        self.addCleanup(t.cleanup)\n        self.root=Path(t.name)\n        self.c=Curiosidad(self.root)\n        for target,valor in (("luna_curiosidad.mantenimiento_disponible",(True,"ok")),("luna_curiosidad.cerebro.modo","nube")):\n            p=patch(target,return_value=valor);p.start();self.addCleanup(p.stop)\n\n    def test_fuentes_y_coincidencias_no_son_verdad_universal(self):\n        texto="SQLite permite almacenar información estructurada en tablas y consultar los registros mediante SQL."\n        with patch("luna_curiosidad.leer_pagina",side_effect=[pagina("https://a.example/doc",texto),pagina("https://b.example/doc",texto)]):\n            r=investigar("SQLite memoria",["https://a.example/doc","https://b.example/doc"])\n        self.assertEqual(len(r["fuentes"]),2)\n        self.assertEqual(r["coincidencias"],[texto])\n\n    def test_mismo_dominio_no_cuenta_dos_veces(self):\n        texto="SQLite permite almacenar información estructurada en tablas y consultar datos mediante SQL."\n        with patch("luna_curiosidad.leer_pagina",side_effect=[pagina("https://a.example.com/a",texto),pagina("https://b.example.com/b",texto)]):\n            r=investigar("SQLite memoria",["https://a.example.com/a","https://b.example.com/b"])\n        self.assertEqual(len(r["fuentes"]),1)\n        self.assertEqual(r["coincidencias"],[])\n\n    def test_automatico_prioriza_error_y_limiter_persistente(self):\n        Metacognicion(self.root).registrar(revisar("2+2=5","analisis"))\n        resultado={"fuentes":[{"url":"https://docs.python.org","titulo":"Python","extracto":"Python tiene aritmética exacta para fracciones.","fecha":"2026-01-01"}],"coincidencias":[]}\n        with patch("luna_curiosidad.investigar",return_value=resultado) as f:\n            self.assertIn("una_fuente",self.c.ejecutar())\n            self.assertIn("Python aritmética exacta",f.call_args.args[0])\n            self.assertIn("24 horas",Curiosidad(self.root).ejecutar())\n            f.assert_called_once()\n        texto=self.c.conocimiento("Python aritmética exacta")\n        self.assertIn("https://docs.python.org",texto)\n        self.assertIn("no hechos verificados",texto)\n\n    def test_cola_usuario_antes_de_semillas_y_privacidad(self):\n        self.assertIn("sin datos personales",self.c.agregar("token abc"))\n        self.assertIn("sin datos personales",self.c.agregar("email alguien@example.com"))\n        self.assertIn("en cola",self.c.agregar("Historia de SQLite"))\n        self.assertIn("ya existe",self.c.agregar("Historia de SQLite"))\n        with patch("luna_curiosidad.investigar",return_value={"fuentes":[],"coincidencias":[]}) as f:\n            self.c.ejecutar()\n            f.assert_called_once_with("Historia de SQLite",None)\n        self.assertIn("sin_fuentes",self.c.resumen())\n\n    def test_proteccion_ram_y_local_sin_red(self):\n        with patch("luna_curiosidad.investigar") as f:\n            with patch("luna_curiosidad.mantenimiento_disponible",return_value=(False,"RAM baja")):\n                self.assertIn("RAM baja",self.c.ejecutar())\n            with patch("luna_curiosidad.cerebro.modo",return_value="local"):\n                self.assertIn("modo local",self.c.ejecutar())\n            f.assert_not_called()\n\n    def test_error_no_borra_evidencia_previa(self):\n        r={"fuentes":[{"url":"https://sqlite.org","titulo":"SQLite","extracto":"SQLite permite consultar registros guardados en tablas.","fecha":"2026-01-01"}],"coincidencias":[]}\n        self.c.agregar("SQLite memoria pública")\n        with patch("luna_curiosidad.investigar",return_value=r):self.c.ejecutar()\n        with sqlite3.connect(self.c.ruta) as db:\n            db.execute("UPDATE reloj SET ultimo=ultimo-? ",(DIA+1,))\n            db.execute("UPDATE temas SET proxima=0 WHERE tema=\'SQLite memoria pública\'")\n        with patch("luna_curiosidad.investigar",return_value={"fuentes":[],"coincidencias":[]}):self.c.ejecutar()\n        self.assertIn("https://sqlite.org",self.c.conocimiento("SQLite memoria pública"))\n        self.assertIn("sin_fuentes",self.c.conocimiento("SQLite memoria pública"))\n\n    def test_telegram_consulta_no_llama_modelo(self):\n        app=_aplicacion_falsa(Mock())\n        with patch("telegram_luna.ROOT",self.root):\n            app.manejar({"chat":{"id":1,"type":"private"},"text":"/curiosidad Historia de SQLite"})\n            self.assertIn("en cola",app.telegram.enviados[-1][1])\n            app.manejar({"chat":{"id":1,"type":"private"},"text":"/curiosidad"})\n            self.assertIn("Historia de SQLite",app.telegram.enviados[-1][1])\n        app.motor.responder.assert_not_called()\n        self.assertEqual(self.c.ruta.stat().st_mode & 0o777,0o600)\n\n    def test_fuentes_irrelevantes_no_se_incorporan(self):\n        with patch("luna_curiosidad.leer_pagina",return_value=pagina("https://a.example","Este texto acerca de recetas de cocina es largo y no tiene ninguna relación con el tema.")):\n            self.assertEqual(investigar("SQLite memoria",["https://a.example"])["fuentes"],[])\n\n    def test_worker_limitado_y_no_se_lanza_si_no_toca(self):\n        (self.root/"luna_curiosidad.py").write_text("# prueba")\n        with patch("luna_curiosidad.subprocess.run",return_value=Mock(returncode=0,stdout="resultado")) as f:\n            self.assertEqual(self.c.ciclo_servicio(),"resultado")\n            self.assertEqual(f.call_args.kwargs["timeout"],60)\n            with patch("luna_curiosidad.cerebro.modo",return_value="local"):\n                self.assertIn("modo local",self.c.ciclo_servicio())\n            f.assert_called_once()\n\n    def test_pausa_persistente_y_reanudar(self):\n        self.assertIn("pausadas",self.c.agregar("pausa"))\n        with patch("luna_curiosidad.investigar") as f:\n            self.assertIn("pausa",Curiosidad(self.root).ejecutar())\n            f.assert_not_called()\n        self.assertIn("reanuda",self.c.agregar("reanudar"))\n        self.assertTrue(self.c.disponible()[0])\n\n    def test_mantenimiento_llama_investigacion_tras_verificar(self):\n        from test_automejora_luna import _crear_raiz,_NotificadorFalso\n        from automejora_luna import SistemaAutomejora\n        _crear_raiz(self.root)\n        sistema=SistemaAutomejora(self.root,notificador=_NotificadorFalso())\n        sistema.estado["ultima_revision_actualizacion_epoch"]=10**12\n        sistema.estado["ultimo_intento_pypdf"]=10**12\n        with patch("automejora_luna.shutil.which",return_value=None),patch("automejora_luna.importlib.util.find_spec",return_value=object()),patch("automejora_luna.Curiosidad.ciclo_servicio",return_value="investigación de prueba") as f:\n            informe=sistema.ciclo(avisar=False)\n        self.assertEqual(informe["curiosidad"],"investigación de prueba")\n        f.assert_called_once()\n'}}}
+
+def normalizar(texto):
+    return texto.rstrip("\n")+"\n"
+
+def huella(texto):
+    return hashlib.sha256(normalizar(texto).encode()).hexdigest()
+
+def preparar(raiz):
+    nuevos = {}
+    base = huella((raiz / "sabiduria_luna.py").read_text(encoding="utf-8"))
+    if base not in BASES:
+        raise RuntimeError("Esta actualización requiere Luna 8.0.19; no se modificó nada.")
+    for nombre, desc in BASES[base].items():
+        p = raiz / nombre
+        if p.is_symlink():
+            raise RuntimeError(f"No se modifica enlace: {nombre}")
+        if desc["base"] is None:
+            if p.exists() and (not p.is_file() or normalizar(p.read_text(encoding="utf-8")) != normalizar(desc["nuevo"])):
+                raise RuntimeError(f"El archivo nuevo ya existe con otro contenido: {nombre}")
+            nuevos[nombre] = desc["nuevo"]
+            continue
+        if not p.is_file():
+            raise RuntimeError(f"Falta {nombre}")
+        texto = normalizar(p.read_text(encoding="utf-8"))
+        if huella(texto) != desc["base"]:
+            raise RuntimeError(f"Revisión diferente de {nombre}. No se instala; envía este mensaje.")
+        lineas = texto.splitlines(keepends=True)
+        for i,j,valor in reversed(desc["ediciones"]):
+            lineas[i:j] = valor.splitlines(keepends=True)
+        nuevo = "".join(lineas)
+        if huella(nuevo) != desc["final"]:
+            raise RuntimeError(f"Huella incorrecta en {nombre}")
+        compile(nuevo,nombre,"exec")
+        nuevos[nombre] = nuevo
+    return nuevos
+
+QA = '''
+import socket,unittest
+def sin_red(*a,**k): raise OSError("Red desactivada durante pruebas")
+socket.socket.connect=sin_red
+socket.socket.connect_ex=sin_red
+socket.create_connection=sin_red
+socket.getaddrinfo=sin_red
+r=unittest.TextTestRunner(verbosity=1).run(unittest.defaultTestLoader.discover("."))
+if r.testsRun < 362 or not r.wasSuccessful():
+    raise SystemExit(1)
+print("QA COMPLETA:",r.testsRun,"pruebas superadas")
+'''
+
+def probar(raiz,nuevos):
+    with tempfile.TemporaryDirectory(prefix="luna-qa-820-") as temporal:
+        d=Path(temporal)
+        for p in list(raiz.glob("*.py"))+list(raiz.glob("*.sh")):
+            if p.is_file() and not p.is_symlink() and not p.name.startswith("."):
+                shutil.copy2(p,d/p.name)
+        for n,s in nuevos.items():
+            (d/n).write_text(s,encoding="utf-8")
+        env={k:os.environ[k] for k in ("PATH","PREFIX","LANG","LC_ALL") if k in os.environ}
+        env.update(HOME=str(d),TMPDIR=str(d),PYTHONDONTWRITEBYTECODE="1")
+        subprocess.run([sys.executable,"-c",QA],cwd=d,env=env,check=True,timeout=240)
+        # Ensaya también el mismo verificador que usa el servicio de mantenimiento.
+        subprocess.run([sys.executable,"-c",
+            "from pathlib import Path; from automejora_luna import SistemaAutomejora; "
+            "ok,detalle=SistemaAutomejora(Path.cwd()).verificar_directorio(Path.cwd()); "
+            "print(detalle); raise SystemExit(not ok)"],cwd=d,env=env,check=True,timeout=240)
+
+def escribir_atomico(p,contenido,modo):
+    fd,tmp=tempfile.mkstemp(dir=p.parent,prefix=".luna-820-")
+    try:
+        with os.fdopen(fd,"wb") as f:
+            f.write(contenido); f.flush(); os.fsync(f.fileno())
+        os.chmod(tmp,modo)
+        os.replace(tmp,p)
+    finally:
+        if os.path.exists(tmp): os.unlink(tmp)
+
+def servicio(*args):
+    return subprocess.run(["sv",*args],capture_output=True,text=True,timeout=20,check=False)
+
+def activo(nombre):
+    r=servicio("status",nombre)
+    return r.returncode==0 and r.stdout.startswith("run:")
+
+def main():
+    verificar="--verificar" in sys.argv
+    raiz=Path.home()/"luna"
+    if verificar and len(sys.argv)>2:
+        raiz=Path(sys.argv[2]).resolve()
+    if not raiz.is_dir() or not (raiz/"telegram_luna.py").is_file():
+        raise RuntimeError("No encontré la instalación ~/luna.")
+    print("Preparando actualización de la misma Luna...",flush=True)
+    nuevos=preparar(raiz)
+    probar(raiz,nuevos)
+    if verificar:
+        print("SOLO VERIFICACIÓN: no se modificó la instalación.")
+        return
+    if not shutil.which("sv"):
+        raise RuntimeError("No encontré termux-services.")
+    for nombre in ("luna-telegram","luna-automejora"):
+        estado=servicio("status",nombre)
+        if not estado.stdout.startswith(("run:","down:")):
+            raise RuntimeError(f"No encontré el servicio {nombre}. No se modificó nada.")
+    with open(raiz/".luna_automejora.lock","a+") as lock:
+        fin=time.monotonic()+90
+        while True:
+            try: fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB); break
+            except BlockingIOError:
+                if time.monotonic()>=fin:
+                    raise RuntimeError("Automejora ocupada; no cambié nada. Repite más tarde.")
+                time.sleep(2)
+        if preparar(raiz)!=nuevos:
+            raise RuntimeError("El código cambió mientras se probaba. No se instaló.")
+        backup=Path(tempfile.mkdtemp(prefix="luna-respaldo-820-",dir=Path.home()))
+        for n in nuevos:
+            p=raiz/n
+            if p.exists(): shutil.copy2(p,backup/n)
+        estados_base=(".luna_last_good",".luna_last_good.previous")
+        for nombre in estados_base:
+            ruta=raiz/nombre
+            if ruta.is_symlink() or (ruta.exists() and not ruta.is_dir()):
+                raise RuntimeError(f"Respaldo de seguridad inesperado: {nombre}")
+        print("Respaldo de código:",backup,flush=True)
+        escritos=[]
+        bases_movidas=[]
+        intento_sellado=False
+        try:
+            if servicio("down","luna-automejora").returncode:
+                raise RuntimeError("No se pudo pausar el mantenimiento.")
+            if servicio("down","luna-telegram").returncode:
+                raise RuntimeError("No se pudo pausar Telegram.")
+            for n,s in nuevos.items():
+                p=raiz/n
+                modo=(p.stat().st_mode & 0o777) if p.exists() else 0o600
+                escribir_atomico(p,s.encode(),modo); escritos.append(n)
+            # Guardar las dos copias anteriores sin borrarlas. Sellar el código
+            # autorizado antes de que el servicio de mantenimiento vuelva a actuar.
+            for nombre in estados_base:
+                p=raiz/nombre
+                if p.exists():
+                    os.replace(p,backup/nombre); bases_movidas.append(nombre)
+            intento_sellado=True
+            env={k:os.environ[k] for k in ("PATH","PREFIX","LANG","LC_ALL","HOME","TMPDIR") if k in os.environ}
+            env["PYTHONDONTWRITEBYTECODE"]="1"
+            subprocess.run([sys.executable,"-c",
+                "from pathlib import Path; from automejora_luna import SistemaAutomejora; "
+                "ok,detalle=SistemaAutomejora(Path.cwd()).sellar_version_buena(); "
+                "print(detalle); raise SystemExit(not ok)"],
+                cwd=raiz,env=env,check=True,timeout=240)
+            manifiesto=json.loads((raiz/".luna_last_good"/"manifest.json").read_text())
+            for n in nuevos:
+                p=raiz/n
+                copia=raiz/".luna_last_good"/n
+                h=hashlib.sha256(p.read_bytes()).hexdigest()
+                if manifiesto.get("files",{}).get(n)!=h or not copia.is_file() or hashlib.sha256(copia.read_bytes()).hexdigest()!=h:
+                    raise RuntimeError(f"No quedó sellado correctamente: {n}")
+            if servicio("up","luna-telegram").returncode:
+                raise RuntimeError("No se pudo iniciar Telegram.")
+            for _ in range(3):
+                time.sleep(2)
+                if not activo("luna-telegram"):
+                    raise RuntimeError("Telegram no permaneció activo.")
+        except Exception:
+            servicio("down","luna-telegram")
+            # Recuperar el código y las copias anteriores; conservar cualquier
+            # copia nueva fallida dentro del respaldo para su diagnóstico.
+            for n in reversed(escritos):
+                anterior=backup/n; p=raiz/n
+                if anterior.exists():
+                    escribir_atomico(p,anterior.read_bytes(),anterior.stat().st_mode & 0o777)
+                elif p.is_file():
+                    p.unlink()  # solo archivo creado por este instalador
+            if intento_sellado:
+                for nombre in estados_base:
+                    p=raiz/nombre
+                    if p.exists():
+                        os.replace(p,backup/(nombre+".intento"))
+            for nombre in bases_movidas:
+                os.replace(backup/nombre,raiz/nombre)
+            servicio("up","luna-telegram")
+            raise
+        finally:
+            fcntl.flock(lock,fcntl.LOCK_UN)
+            r=servicio("up","luna-automejora")
+            if r.returncode:
+                print("ATENCIÓN: no se pudo iniciar luna-automejora; ejecuta sv up luna-automejora")
+    print("LUNA 8.0.20 INSTALADA Y SELLADA; datos, GGUF y .env intactos.")
+    for nombre in ("luna-telegram","luna-automejora"):
+        print(servicio("status",nombre).stdout.strip())
+
+if __name__=="__main__":
+    try: main()
+    except Exception as e:
+        print("INSTALACIÓN NO COMPLETADA:",str(e),file=sys.stderr)
+        raise SystemExit(1)
