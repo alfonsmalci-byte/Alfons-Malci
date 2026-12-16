@@ -75,6 +75,18 @@ def match_reviewed_payload(reviewed, candidate):
                         break
     return len(old)
 
+def check_direct_model(apk):
+    locator = pathlib.Path(__file__).resolve().parents[1] / "android-cognitive-asset-qa" / "apk_zip_slice.py"
+    result = subprocess.run([sys.executable, "-I", str(locator), str(apk)],
+                            capture_output=True, text=True, timeout=180, check=False)
+    offset = result.stdout.strip()
+    if result.returncode or not offset.isascii() or not offset.isdecimal():
+        raise ValueError("Signed APK lacks a verified direct GGUF slice")
+    if int(offset) <= 0 or int(offset) % 64:
+        raise ValueError("Signed APK direct GGUF slice is not 64-byte aligned")
+    return int(offset)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tools", type=pathlib.Path, required=True)
@@ -108,7 +120,10 @@ def main():
             raise ValueError("Baseline certificate does not match the reviewed certificate")
         if certificate(tools, candidate) != a.certificate_sha256:
             raise ValueError("Candidate certificate does not match the reviewed certificate")
-        sdk(tools, "zipalign", "-c", "-P", "16", "4", candidate)
+        # Recheck the delivered file independently of the signing helper. Page
+        # alignment of native libraries alone does not validate the GGUF slice.
+        sdk(tools, "zipalign", "-c", "-P", "16", "64", candidate)
+        model_offset = check_direct_model(candidate)
         if not reviewed.is_file() or reviewed.samefile(candidate) or not 0 < reviewed.stat().st_size <= MAX_CANDIDATE:
             raise ValueError("Reviewed build must be a distinct, bounded APK file")
         if sha256(reviewed) != a.reviewed_unsigned_sha256:
@@ -119,7 +134,7 @@ def main():
         return 1
     print(f"luna_signed_pair=PASS version={old}->{new} api={ANDROID_API}"
           f" bytes={candidate.stat().st_size} sha256={a.candidate_sha256}"
-          f" reviewed_unsigned_sha256={a.reviewed_unsigned_sha256} unchanged_entries={count}")
+          f" reviewed_unsigned_sha256={a.reviewed_unsigned_sha256} unchanged_entries={count} direct_gguf_offset={model_offset}")
     return 0
 
 if __name__ == "__main__":

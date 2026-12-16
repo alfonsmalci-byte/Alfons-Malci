@@ -213,6 +213,19 @@ jobs:
           grep -Fx 'Luna preflight: Baseline certificate does not match the reviewed certificate' "$f/owner-reject.log"
           echo 'luna_preflight_refused_disposable_as_original=PASS'
           python3 release/verify-luna-signed-pair.py "${pair_args[@]}" --certificate-sha256 "$cert"
+          # Verify the read-only GGUF gate refuses a genuine signed APK with no bundled model.
+          python3 - "$f/LegacyQa.apk" <<'PYMODEL'
+          import pathlib, runpy, sys
+          verify_model = runpy.run_path("release/verify-luna-signed-pair.py")["check_direct_model"]
+          try:
+              verify_model(pathlib.Path(sys.argv[1]))
+          except ValueError as exc:
+              if str(exc) != "Signed APK lacks a verified direct GGUF slice":
+                  raise
+          else:
+              raise SystemExit("Signed APK without reviewed bundle passed the GGUF gate")
+          print("luna_preflight_refused_signed_apk_without_direct_model=PASS")
+          PYMODEL
           printf '%s\n' "$signed_sha" > "$f/release.sha256"
       - name: Boot a clean Android 15 emulator
         shell: bash
