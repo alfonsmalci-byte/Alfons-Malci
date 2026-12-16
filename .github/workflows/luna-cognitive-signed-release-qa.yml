@@ -104,7 +104,46 @@ jobs:
           # This known app tree is the byte-reviewed handoff candidate. Later
           # implementation changes are separate candidates, not substitutes for it.
           if [[ "$(git rev-parse HEAD:android-autonoma)" = 7d8779ce0b73a616a7576b7b8a8d33eb5ed2c4ef ]]; then
-            test "$release_sha" = "801c311c023ae915565617308a527ad10392c0bcabb6b250061141f3b3c97124"
+            reviewed_pin=801c311c023ae915565617308a527ad10392c0bcabb6b250061141f3b3c97124
+            if [[ "$release_sha" != "$reviewed_pin" ]]; then
+              printf 'luna_reviewed_unsigned_mismatch expected=%s actual=%s\n' "$reviewed_pin" "$release_sha"
+              tmp_build=$(mktemp -d "$RUNNER_TEMP/luna-rebuild.XXXXXX")
+              git archive HEAD android-autonoma | tar -xf - -C "$tmp_build"
+              ln -s "$PWD/android-autonoma/.luna-cognitive" "$tmp_build/android-autonoma/.luna-cognitive"
+              gradle -I "$RUNNER_TEMP/luna-maven-repository.init.gradle" --no-daemon --no-build-cache --max-workers=2 -p "$tmp_build/android-autonoma" -PlunaCognitive=true -PlunaDirectAssetReleaseCandidate=true :app:assembleRelease
+              rebuilt="$tmp_build/android-autonoma/app/build/outputs/apk/release/app-release-unsigned.apk"
+              printf 'luna_second_unsigned_sha256='
+              sha256sum "$rebuilt" | cut -d' ' -f1
+              python3 - "$release_unsigned" "$rebuilt" <<'PYDIFF'
+          import hashlib, sys, zipfile
+
+          def entries(name):
+              with zipfile.ZipFile(name) as archive:
+                  rows = {}
+                  for entry in archive.infolist():
+                      if entry.filename in rows:
+                          raise SystemExit("Duplicate ZIP entry")
+                      with archive.open(entry) as stream:
+                          digest = hashlib.file_digest(stream, "sha256").hexdigest()
+                      rows[entry.filename] = (
+                          digest, entry.file_size, entry.compress_size,
+                          entry.compress_type, entry.date_time, entry.header_offset,
+                      )
+                  return rows
+
+          a, b = map(entries, sys.argv[1:])
+          keys = a.keys() & b.keys()
+          by_bytes = sorted(name for name in keys if a[name][0] != b[name][0])
+          by_metadata = sorted(name for name in keys if a[name][1:] != b[name][1:])
+          changed_names = sorted(a.keys() ^ b.keys())
+          print(f"luna_rebuild_comparison payload={len(by_bytes)} metadata={len(by_metadata)} names={len(changed_names)} order_equal={list(a)==list(b)}")
+          for label, names in (("payload",by_bytes), ("metadata",by_metadata), ("names",changed_names)):
+              for name in names[:24]:
+                  print(f"{label} {name!r} first={a.get(name)} second={b.get(name)}")
+          PYDIFF
+              echo 'Different bytes are not authorized for signing. No APK uploaded.'
+              exit 1
+            fi
             echo 'luna_reviewed_unsigned_release_reproduced=PASS'
           fi
           bash -n release/luna-autonoma-sign.sh
