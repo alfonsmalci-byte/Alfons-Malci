@@ -1,0 +1,203 @@
+#!/usr/bin/env python3
+"""Actualización local de la Luna existente (8.0.34).
+No descarga código, no consulta APIs, no modifica .env ni memoria.
+Los cambios de código se validan en una copia antes de instalarlos.
+"""
+from pathlib import Path
+import difflib, fcntl, hashlib, json, os, shutil, subprocess, sys, tempfile, time
+
+BASES = {'2113e968e173c06cae851822305242f9c4d30214430b62b65b866e122f886418': {'sabiduria_luna.py': {'base': '2113e968e173c06cae851822305242f9c4d30214430b62b65b866e122f886418', 'final': '9aa7721e2ae6cec0d0e95810444d04528030507c23965ec315e031bdf6f42b69', 'ediciones': [(12, 13, 'NUCLEO_VERSION = "8.0.34"\n')]}, 'telegram_luna.py': {'base': '76e742a7e96bcf295599b1fecd154c874ea5041633cb46c695d73334942302f6', 'final': '08bd6e40b34b6187ad9fc3f4cbc9d9386655d35cf367eba0fb4d9ee6d61e882c', 'ediciones': [(72, 72, 'from luna_conocimiento import Conocimiento\n'), (1558, 1558, '/conexion_memoria — estado del enlace documental automático. /conocimiento_conectado tema — recuperación local con fuentes.\n'), (1964, 1964, '            if comando in {"/conocimiento_conectado","/conexion_memoria"}:\n                conocimiento=Conocimiento(ROOT)\n                salida=(conocimiento.buscar(argumento) or "No encontré evidencia documental pertinente.") if comando=="/conocimiento_conectado" else conocimiento.resumen()\n                self.telegram.enviar(chat_id,salida)\n                return\n'), (2187, 2188, '                self.telegram.enviar(chat_id, "Funciones conectadas: /conexion_memoria, /conocimiento_conectado, /navegar, /contrastar, /informes_web, /soluciones, /predecir, /predicciones, /resultado_prediccion, /predecir_rutas, /relacionar, /confirmar_relacion, /cancelar_relacion, /aprender_relacion, /optimizacion, /reparacion, /integracion, /integrar, /memoria_semantica, /conflictos_memoria, /ideas, /resolver, /objetivo, /objetivos, /autorizar_objetivo, /estado_objetivo, /pausar_objetivo, /reanudar_objetivo, /cancelar_objetivo, /avance_objetivo, /autonomia, /curiosidad, /conocimiento, /investigar_cola, /autoconocimiento, /metacognicion, /decisiones, /valorar_decision, /ciclos, /ciclo_ahora, /experiencias, /corregir, /variante, /aprender_ultima, /confirmar_aprendizaje, /cancelar_aprendizaje, /plan, /planes, /ejecutar_plan, /estado_plan, /recursos, /version, /estado, /diagnostico, /automejora, /calcular, /razonar, /verificar, /prueba_respuesta, /continuar, /leer_web, /investigar, /motor, /local, /probar_local, /tarea, /tareas, /hecho, /recordar, /recuerdos, /buscar_recuerdo, /aprender, /consultar_recuerdo, /aprendizajes, /historial_aprendizaje, /guardar_foto, /mis_fotos, /sistema, /error, /buscar y OCR de imágenes con /ocr. El OCR requiere Tesseract e idiomas; conversación y síntesis usan los proveedores configurados. No se afirma que todas las APIs funcionen ni que haya navegador JavaScript o acciones externas autónomas.")\n')]}, 'luna_web_avanzada.py': {'base': 'f0d4c0f4580a6145e908a407f2e753d915b64df6f2fcf43505a334f6f7869444', 'final': '8f98eb1e1417deb524c6fb416304787229959bdf9bf1ccdf1486f406ebe8825f', 'ediciones': [(18, 18, 'from luna_conocimiento import indexar_informe\n'), (143, 144, '    id_=db.execute("INSERT INTO informes_web(fecha,informe) VALUES (?,?)",(d["fecha"],raw)).lastrowid\n    # El informe es la fuente de verdad; un fallo del índice nunca impide conservarlo.\n    try:indexar_informe(db,id_,d)\n    except (ValueError,TypeError,AttributeError,sqlite3.Error):pass\n    return id_\n')]}, 'luna_integracion.py': {'base': '02062849d929db404b72c328676572d6e6bad3dca3100476edcd39bacafd9fcd', 'final': '1d87113f3eb59edf40928262f116b9c1dede9926250553493f2a60c9a5245ab5', 'ediciones': [(17, 17, 'from luna_conocimiento import Conocimiento\n'), (39, 40, '                r=Curiosidad(self.raiz).conocimiento(tema[1],silencioso=True) or Conocimiento(self.raiz).buscar(tema[1])\n'), (65, 66, '        if h is None:\n            r=Conocimiento(self.raiz).automatico(texto)\n            if r:self.registrar("documental","ok",inicio)\n            return r\n'), (78, 79, '        documental=Curiosidad(self.raiz).conocimiento(tema,silencioso=True) or Conocimiento(self.raiz).buscar(tema)\n'), (93, 93, '        Conocimiento(self.raiz).ciclo()\n')]}, 'luna_conocimiento.py': {'base': None, 'nuevo': '"""Conexiones documentales automáticas, índice local e inferencia extractiva acotada."""\nimport json\nimport re\nimport sqlite3\nimport time\nfrom contextlib import closing\nfrom pathlib import Path\nfrom urllib.parse import urlsplit\nfrom luna_texto_web import claves,frases_completas,normalizar\nfrom luna_recursos import exigir_ram,mantenimiento_disponible\nfrom luna_herramientas_v10 import proteger_secretos\n\nMAX_LOTE=8\nMAX_TERMINOS=96\nMAX_RESULTADOS=3\nSTOP={"que","qué","como","cual","cuál","cuales","quiero","dime","sabes","sobre","explica","explicame","hablame","funciona","sirve","conocimiento","informacion","documentos","fuentes","memoria","investigado","entre","tiene","puede","pueden","hacer","hace","mejor","esto","eso","cosa","cosas","define","using","about","have","does","this","their","into","para","por","una","uno","las","los","del","con","sin","una","son","hay"}\nPREGUNTA=re.compile(r"^(?:qu[eé] es|qu[eé] son|qu[eé] sabes de|qu[eé] sabes sobre|c[oó]mo funciona|para qu[eé] sirve|expl[ií]came|explica|h[aá]blame de|define)\\s+(.+)$",re.I)\n\ndef tokens(s):\n    return claves(s)-STOP\n\ndef tema_normal(texto):\n    t=texto.strip().strip("¿?¡!. ")\n    if len(t)>240 or proteger_secretos(t)!=t:return None\n    m=PREGUNTA.fullmatch(t)\n    return m[1].strip() if m else None\n\ndef esquema(db):\n    db.execute("CREATE TABLE IF NOT EXISTS conexion_web_indice(id INTEGER PRIMARY KEY, apto INTEGER NOT NULL)")\n    db.execute("CREATE TABLE IF NOT EXISTS conexion_web_terminos(termino TEXT NOT NULL,id INTEGER NOT NULL, PRIMARY KEY(termino,id)) WITHOUT ROWID")\n\ndef elegibles(d):\n    # No convierte los informes de versiones antiguas con trozos de HTML en conocimiento.\n    if d.get("calidad_extractos")!="prosa_completa" and d.get("modo")!="automatico":return []\n    salida=[]\n    for f in d.get("fuentes",[])[:3]:\n        url=f.get("url","")\n        try:\n            u=urlsplit(url)\n            if u.scheme not in {"https","http"} or not u.hostname or u.username is not None or u.password is not None or proteger_secretos(url)!=url:continue\n            if re.search(r"token|password|secret|api.?key|auth|signature|session",u.query,re.I):continue\n        except ValueError:continue\n        for s in f.get("extractos",[])[:3]:\n            if isinstance(s,str) and s in list(frases_completas(s)):\n                salida.append((f,s))\n    return salida\n\ndef indexar_informe(db,id_,d):\n    """Solo guarda términos y punteros; los informes originales no cambian."""\n    esquema(db)\n    if db.execute("SELECT 1 FROM conexion_web_indice WHERE id=?",(id_,)).fetchone():return False\n    f=elegibles(d)\n    if f:\n        prioritarios=tokens(d.get("tema",""))\n        palabras=prioritarios|set().union(*(tokens(s)|tokens(x.get("titulo","")) for x,s in f))\n        orden=sorted(palabras,key=lambda t:(t not in prioritarios,t))[:MAX_TERMINOS]\n        db.executemany("INSERT OR IGNORE INTO conexion_web_terminos(termino,id) VALUES (?,?)",[(t,id_) for t in orden])\n    db.execute("INSERT OR IGNORE INTO conexion_web_indice(id,apto) VALUES (?,?)",(id_,int(bool(f))))\n    return True\n\nclass Conocimiento:\n    def __init__(self,raiz):\n        self.ruta=Path(raiz)/"curiosidad_luna.sqlite3"\n    def _db(self):\n        if not self.ruta.is_file() or self.ruta.is_symlink():return None\n        db=sqlite3.connect(self.ruta,timeout=.2)\n        if not db.execute("SELECT 1 FROM sqlite_master WHERE type=\'table\' AND name=\'informes_web\'").fetchone():\n            db.close();return None\n        return db\n\n    def _lote(self,db):\n        esquema(db)\n        filas=db.execute("SELECT w.id,w.informe FROM informes_web w LEFT JOIN conexion_web_indice i ON i.id=w.id WHERE i.id IS NULL ORDER BY w.id DESC LIMIT ?",(MAX_LOTE,)).fetchall()\n        for id_,raw in filas:\n            try:d=json.loads(raw);indexar_informe(db,id_,d)\n            except (ValueError,TypeError,AttributeError):db.execute("INSERT OR IGNORE INTO conexion_web_indice VALUES (?,0)",(id_,))\n        return len(filas)\n\n    def ciclo(self):\n        ok,_=mantenimiento_disponible()\n        if not ok:return "Conexión documental aplazada por recursos."\n        try:\n            db=self._db()\n            if db is None:return "Sin archivo de investigaciones."\n            with closing(db),db:\n                db.execute("BEGIN IMMEDIATE")\n                n=self._lote(db)\n            return f"Conexión documental: {n} informes revisados."\n        except (ValueError,OSError,sqlite3.Error):return "Conexión documental aplazada."\n\n    def buscar(self,tema,*,automatico=False):\n        if not isinstance(tema,str) or not 1<=len(tema)<=240 or proteger_secretos(tema)!=tema:return None\n        q=tokens(tema)\n        if not q or len(q)>12:return None\n        try:\n            exigir_ram(256,"conexión documental")\n            db=self._db()\n            if db is None:return None\n            with closing(db),db:\n                db.execute("BEGIN IMMEDIATE");self._lote(db)\n                marcas=",".join("?" for _ in q)\n                filas=db.execute(f"SELECT w.id,w.informe,COUNT(*) n FROM conexion_web_terminos t JOIN informes_web w ON t.id=w.id WHERE t.termino IN ({marcas}) GROUP BY w.id ORDER BY n DESC,w.id DESC LIMIT 10",tuple(sorted(q))).fetchall()\n            candidatas=[]\n            for id_,raw,n in filas:\n                d=json.loads(raw)\n                titulo=tokens(d.get("tema",""))\n                # Una palabra sola solo activa la respuesta automática si es tema documentado.\n                if automatico and len(q)==1 and not q<=titulo:continue\n                if automatico and len(q)>1 and n<len(q):continue\n                for f,s in elegibles(d):\n                    hits=len(q&tokens(s))\n                    # Para varias palabras exigimos que aparezcan juntas en el extracto.\n                    if hits < (len(q) if automatico else max(1,(len(q)+1)//2)):continue\n                    candidatas.append((-hits,-id_,f,s,id_))\n            seleccion=[];vistas=set();hosts=set()\n            for _,__,f,s,id_ in sorted(candidatas,key=lambda x:(x[0],x[1])):\n                # Evita repetir una fuente o una oración, aunque se encuentre en muchos informes.\n                host=urlsplit(f["url"]).hostname\n                if host in hosts or normalizar(s) in vistas:continue\n                hosts.add(host);vistas.add(normalizar(s));seleccion.append((f,s,id_))\n                if len(seleccion)>=MAX_RESULTADOS:break\n            if not seleccion:return None\n            lineas=[f"Conocimiento conectado automáticamente: {tema}. Evidencia local, sin consultar Internet de nuevo ni usar un modelo."]\n            for i,(f,s,id_) in enumerate(seleccion,1):\n                lineas.extend([f"[{i}] {s}",f"Fuente: {f[\'url\']} • lectura {f.get(\'fecha\',\'no registrada\')} • informe #{id_}"])\n            lineas.append(f"Conclusión extractiva: {len(seleccion)} fuente(s) relacionan el tema con los textos citados. Son recuerdos documentales, no una verificación independiente ni datos actuales garantizados.")\n            return proteger_secretos("\\n".join(lineas))\n        except (ValueError,OSError,sqlite3.Error,TypeError,AttributeError):return None\n\n    def automatico(self,texto):\n        tema=tema_normal(texto)\n        return self.buscar(tema,automatico=True) if tema else None\n\n    def resumen(self):\n        try:\n            db=self._db()\n            if db is None:return "Conexiones documentales automáticas activas; todavía no hay informes."\n            with closing(db),db:\n                esquema(db)\n                total=db.execute("SELECT COUNT(*) FROM informes_web").fetchone()[0]\n                hechos,aptos=db.execute("SELECT COUNT(*),COALESCE(SUM(apto),0) FROM conexion_web_indice").fetchone()\n            return (f"Conexiones documentales automáticas activas. Informes: {total}; revisados: {hechos}; aptos para recuperación: {aptos}; pendientes: {max(0,total-hechos)}. "\n                    "Los nuevos informes se indexan al guardarlos; los anteriores en consultas y ciclos, hasta 8 por lote. No se modifican los conocimientos enseñados ni se consultan proveedores.")\n        except (OSError,sqlite3.Error):return "Registro de conexiones no disponible."\n'}, 'test_luna_conocimiento_834.py': {'base': None, 'nuevo': 'import json\nimport sqlite3\nimport tempfile\nimport unittest\nfrom pathlib import Path\nfrom unittest.mock import patch,Mock\nfrom luna_conocimiento import Conocimiento\nfrom luna_web_avanzada import InvestigacionWeb\nfrom luna_integracion import Integracion\nfrom memoria_avanzada_luna import Recuerdos\nfrom test_telegram_luna import _aplicacion_falsa\n\nFRASE="SQLite is a lightweight database library that stores information directly in a file."\nFRASE2="SQLite proporciona una biblioteca de almacenamiento de datos que funciona sin servidor separado."\ndef informe(tema="SQLite",frases=(FRASE,FRASE2),calidad=True):\n    d={"tema":tema,"fecha":1234567,"modo":"contrastar","errores":[],"coincidencias":[],\n       "fuentes":[{"url":f"https://fuente{i}.org/doc","titulo":tema,"fecha":"2026-01-01","parcial":False,"extractos":[s]} for i,s in enumerate(frases,1)]}\n    if calidad:d["calidad_extractos"]="prosa_completa"\n    return d\n\nclass Conocimiento834(unittest.TestCase):\n    def setUp(self):\n        t=tempfile.TemporaryDirectory();self.addCleanup(t.cleanup)\n        self.root=Path(t.name);self.c=Conocimiento(self.root);self.w=InvestigacionWeb(self.root)\n        for mod in ("luna_conocimiento.exigir_ram","luna_conocimiento.mantenimiento_disponible"):\n            p=patch(mod,return_value=(True,"ok") if "mantenimiento" in mod else None);p.start();self.addCleanup(p.stop)\n\n    def test_indexa_al_guardar_sin_ciclo(self):\n        self.w.guardar(informe())\n        self.assertIn("aptos para recuperación: 1",self.c.resumen())\n        r=self.c.automatico("¿Qué es SQLite?")\n        self.assertIn(FRASE,r);self.assertIn(FRASE2,r);self.assertIn("informe #1",r)\n        self.assertIn("Conclusión extractiva",r)\n\n    def test_backfill_lotes_y_no_duplica(self):\n        with sqlite3.connect(self.w.ruta) as db:\n            db.execute("CREATE TABLE informes_web(id INTEGER PRIMARY KEY, fecha INTEGER, informe TEXT)")\n            for i in range(10):\n                db.execute("INSERT INTO informes_web(fecha,informe) VALUES (?,?)",(i,json.dumps(informe(f"SQLite {i}"))))\n        self.assertIn("8 informes",self.c.ciclo());self.assertIn("pendientes: 2",self.c.resumen())\n        self.assertIn("2 informes",self.c.ciclo());self.assertIn("0 informes",self.c.ciclo())\n        self.assertIn("aptos para recuperación: 10",self.c.resumen())\n\n    def test_archivo_antiguo_fragmentado_no_se_usa(self):\n        self.w.guardar(informe(calidad=False))\n        self.w.guardar(informe(frases=("SQLite fragmento incompleto",)))\n        self.assertIsNone(self.c.automatico("¿Qué es SQLite?"))\n        self.assertIn("aptos para recuperación: 0",self.c.resumen())\n        self.assertIn("SQLite fragmento incompleto",self.w.informe("2"))\n\n    def test_coincidencia_fuerte_y_no_intercepta(self):\n        self.w.guardar(informe())\n        for q in ("Hola","¿Qué es PostgreSQL?","¿Qué es una base de datos de vuelos?","¿Qué es una biblioteca?"):\n            self.assertIsNone(self.c.automatico(q))\n        self.assertIsNone(self.c.automatico("¿Qué es SQLite cifrado avanzado?"))\n        self.assertIn(FRASE2,self.c.automatico("Explica SQLite almacenamiento"))\n\n    def test_memoria_enseñada_tiene_prioridad_y_web_actual(self):\n        self.w.guardar(informe())\n        i=Integracion(self.root)\n        self.assertIn(FRASE,i.recuerdo_exacto("Qué es SQLite",requiere_web=False))\n        self.assertIsNone(i.recuerdo_exacto("Qué es SQLite hoy",requiere_web=True))\n        Recuerdos(self.root/"recuerdos_luna.json").aprender("Qué es SQLite","Mi definición")\n        self.assertIn("Mi definición",i.recuerdo_exacto("Qué es SQLite",requiere_web=False))\n\n    def test_telegram_natural_sin_nube(self):\n        self.w.guardar(informe())\n        app=_aplicacion_falsa(Mock())\n        with patch("telegram_luna.ROOT",self.root):\n            for cmd,exp in (("¿Qué es SQLite?","Conocimiento conectado"),("/conocimiento_conectado SQLite","informe #1"),("/conexion_memoria","aptos para recuperación: 1"),("Qué has investigado sobre SQLite","informe #1")):\n                app.manejar({"chat":{"id":1,"type":"private"},"text":cmd})\n                self.assertIn(exp,app.telegram.enviados[-1][1])\n        app.motor.responder.assert_not_called()\n\n    def test_ciclo_ram_y_consulta_ram(self):\n        self.w.guardar(informe())\n        with patch("luna_conocimiento.mantenimiento_disponible",return_value=(False,"RAM")):\n            self.assertIn("aplazada",self.c.ciclo())\n        with patch("luna_conocimiento.exigir_ram",side_effect=ValueError("RAM")):\n            self.assertIsNone(self.c.automatico("Qué es SQLite"))\n\n    def test_informe_inalterado_y_sin_secreto(self):\n        d=informe();id_=self.w.guardar(d)\n        with sqlite3.connect(self.w.ruta) as db:\n            antes=db.execute("SELECT informe FROM informes_web WHERE id=?",(id_,)).fetchone()[0]\n        self.c.automatico("Qué es SQLite")\n        with sqlite3.connect(self.w.ruta) as db:\n            despues=db.execute("SELECT informe FROM informes_web WHERE id=?",(id_,)).fetchone()[0]\n        self.assertEqual(antes,despues)\n        self.assertEqual(json.loads(despues),d)\n'}}}
+
+def normalizar(texto):
+    return texto.rstrip("\n")+"\n"
+
+def huella(texto):
+    return hashlib.sha256(normalizar(texto).encode()).hexdigest()
+
+def preparar(raiz):
+    nuevos = {}
+    base = huella((raiz / "sabiduria_luna.py").read_text(encoding="utf-8"))
+    if base not in BASES:
+        raise RuntimeError("Esta actualización requiere Luna 8.0.33; no se modificó nada.")
+    for nombre, desc in BASES[base].items():
+        p = raiz / nombre
+        if p.is_symlink():
+            raise RuntimeError(f"No se modifica enlace: {nombre}")
+        if desc["base"] is None:
+            if p.exists() and (not p.is_file() or normalizar(p.read_text(encoding="utf-8")) != normalizar(desc["nuevo"])):
+                raise RuntimeError(f"El archivo nuevo ya existe con otro contenido: {nombre}")
+            nuevos[nombre] = desc["nuevo"]
+            continue
+        if not p.is_file():
+            raise RuntimeError(f"Falta {nombre}")
+        texto = normalizar(p.read_text(encoding="utf-8"))
+        if huella(texto) != desc["base"]:
+            raise RuntimeError(f"Revisión diferente de {nombre}. No se instala; envía este mensaje.")
+        lineas = texto.splitlines(keepends=True)
+        for i,j,valor in reversed(desc["ediciones"]):
+            lineas[i:j] = valor.splitlines(keepends=True)
+        nuevo = "".join(lineas)
+        if huella(nuevo) != desc["final"]:
+            raise RuntimeError(f"Huella incorrecta en {nombre}")
+        compile(nuevo,nombre,"exec")
+        nuevos[nombre] = nuevo
+    return nuevos
+
+QA = '''
+import socket,unittest
+def sin_red(*a,**k): raise OSError("Red desactivada durante pruebas")
+socket.socket.connect=sin_red
+socket.socket.connect_ex=sin_red
+socket.create_connection=sin_red
+socket.getaddrinfo=sin_red
+r=unittest.TextTestRunner(verbosity=1).run(unittest.defaultTestLoader.discover("."))
+if r.testsRun < 482 or not r.wasSuccessful():
+    raise SystemExit(1)
+print("QA COMPLETA:",r.testsRun,"pruebas superadas")
+'''
+
+def probar(raiz,nuevos):
+    with tempfile.TemporaryDirectory(prefix="luna-qa-834-") as temporal:
+        d=Path(temporal)
+        for p in list(raiz.glob("*.py"))+list(raiz.glob("*.sh")):
+            if p.is_file() and not p.is_symlink() and not p.name.startswith("."):
+                shutil.copy2(p,d/p.name)
+        for n,s in nuevos.items():
+            (d/n).write_text(s,encoding="utf-8")
+        env={k:os.environ[k] for k in ("PATH","PREFIX","LANG","LC_ALL") if k in os.environ}
+        env.update(HOME=str(d),TMPDIR=str(d),PYTHONDONTWRITEBYTECODE="1")
+        subprocess.run([sys.executable,"-c",QA],cwd=d,env=env,check=True,timeout=240)
+        # Ensaya también el mismo verificador que usa el servicio de mantenimiento.
+        subprocess.run([sys.executable,"-c",
+            "from pathlib import Path; from automejora_luna import SistemaAutomejora; "
+            "ok,detalle=SistemaAutomejora(Path.cwd()).verificar_directorio(Path.cwd()); "
+            "print(detalle); raise SystemExit(not ok)"],cwd=d,env=env,check=True,timeout=240)
+
+def escribir_atomico(p,contenido,modo):
+    fd,tmp=tempfile.mkstemp(dir=p.parent,prefix=".luna-834-")
+    try:
+        with os.fdopen(fd,"wb") as f:
+            f.write(contenido); f.flush(); os.fsync(f.fileno())
+        os.chmod(tmp,modo)
+        os.replace(tmp,p)
+    finally:
+        if os.path.exists(tmp): os.unlink(tmp)
+
+def servicio(*args):
+    return subprocess.run(["sv",*args],capture_output=True,text=True,timeout=20,check=False)
+
+def activo(nombre):
+    r=servicio("status",nombre)
+    return r.returncode==0 and r.stdout.startswith("run:")
+
+def main():
+    verificar="--verificar" in sys.argv
+    raiz=Path.home()/"luna"
+    if verificar and len(sys.argv)>2:
+        raiz=Path(sys.argv[2]).resolve()
+    if not raiz.is_dir() or not (raiz/"telegram_luna.py").is_file():
+        raise RuntimeError("No encontré la instalación ~/luna.")
+    print("Preparando actualización de la misma Luna...",flush=True)
+    nuevos=preparar(raiz)
+    probar(raiz,nuevos)
+    if verificar:
+        print("SOLO VERIFICACIÓN: no se modificó la instalación.")
+        return
+    if not shutil.which("sv"):
+        raise RuntimeError("No encontré termux-services.")
+    for nombre in ("luna-telegram","luna-automejora"):
+        estado=servicio("status",nombre)
+        if not estado.stdout.startswith(("run:","down:")):
+            raise RuntimeError(f"No encontré el servicio {nombre}. No se modificó nada.")
+    with open(raiz/".luna_automejora.lock","a+") as lock:
+        fin=time.monotonic()+90
+        while True:
+            try: fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB); break
+            except BlockingIOError:
+                if time.monotonic()>=fin:
+                    raise RuntimeError("Automejora ocupada; no cambié nada. Repite más tarde.")
+                time.sleep(2)
+        if preparar(raiz)!=nuevos:
+            raise RuntimeError("El código cambió mientras se probaba. No se instaló.")
+        backup=Path(tempfile.mkdtemp(prefix="luna-respaldo-834-",dir=Path.home()))
+        for n in nuevos:
+            p=raiz/n
+            if p.exists(): shutil.copy2(p,backup/n)
+        estados_base=(".luna_last_good",".luna_last_good.previous")
+        for nombre in estados_base:
+            ruta=raiz/nombre
+            if ruta.is_symlink() or (ruta.exists() and not ruta.is_dir()):
+                raise RuntimeError(f"Respaldo de seguridad inesperado: {nombre}")
+        print("Respaldo de código:",backup,flush=True)
+        escritos=[]
+        bases_movidas=[]
+        intento_sellado=False
+        try:
+            if servicio("down","luna-automejora").returncode:
+                raise RuntimeError("No se pudo pausar el mantenimiento.")
+            if servicio("down","luna-telegram").returncode:
+                raise RuntimeError("No se pudo pausar Telegram.")
+            for n,s in nuevos.items():
+                p=raiz/n
+                modo=(p.stat().st_mode & 0o777) if p.exists() else 0o600
+                escribir_atomico(p,s.encode(),modo); escritos.append(n)
+            # Guardar las dos copias anteriores sin borrarlas. Sellar el código
+            # autorizado antes de que el servicio de mantenimiento vuelva a actuar.
+            for nombre in estados_base:
+                p=raiz/nombre
+                if p.exists():
+                    os.replace(p,backup/nombre); bases_movidas.append(nombre)
+            intento_sellado=True
+            env={k:os.environ[k] for k in ("PATH","PREFIX","LANG","LC_ALL","HOME","TMPDIR") if k in os.environ}
+            env["PYTHONDONTWRITEBYTECODE"]="1"
+            subprocess.run([sys.executable,"-c",
+                "from pathlib import Path; from automejora_luna import SistemaAutomejora; "
+                "ok,detalle=SistemaAutomejora(Path.cwd()).sellar_version_buena(); "
+                "print(detalle); raise SystemExit(not ok)"],
+                cwd=raiz,env=env,check=True,timeout=240)
+            manifiesto=json.loads((raiz/".luna_last_good"/"manifest.json").read_text())
+            for n in nuevos:
+                p=raiz/n
+                copia=raiz/".luna_last_good"/n
+                h=hashlib.sha256(p.read_bytes()).hexdigest()
+                if manifiesto.get("files",{}).get(n)!=h or not copia.is_file() or hashlib.sha256(copia.read_bytes()).hexdigest()!=h:
+                    raise RuntimeError(f"No quedó sellado correctamente: {n}")
+            if servicio("up","luna-telegram").returncode:
+                raise RuntimeError("No se pudo iniciar Telegram.")
+            for _ in range(3):
+                time.sleep(2)
+                if not activo("luna-telegram"):
+                    raise RuntimeError("Telegram no permaneció activo.")
+        except Exception:
+            servicio("down","luna-telegram")
+            # Recuperar el código y las copias anteriores; conservar cualquier
+            # copia nueva fallida dentro del respaldo para su diagnóstico.
+            for n in reversed(escritos):
+                anterior=backup/n; p=raiz/n
+                if anterior.exists():
+                    escribir_atomico(p,anterior.read_bytes(),anterior.stat().st_mode & 0o777)
+                elif p.is_file():
+                    p.unlink()  # solo archivo creado por este instalador
+            if intento_sellado:
+                for nombre in estados_base:
+                    p=raiz/nombre
+                    if p.exists():
+                        os.replace(p,backup/(nombre+".intento"))
+            for nombre in bases_movidas:
+                os.replace(backup/nombre,raiz/nombre)
+            servicio("up","luna-telegram")
+            raise
+        finally:
+            fcntl.flock(lock,fcntl.LOCK_UN)
+            r=servicio("up","luna-automejora")
+            if r.returncode:
+                print("ATENCIÓN: no se pudo iniciar luna-automejora; ejecuta sv up luna-automejora")
+    print("LUNA 8.0.34 INSTALADA Y SELLADA; datos, GGUF y .env intactos.")
+    for nombre in ("luna-telegram","luna-automejora"):
+        print(servicio("status",nombre).stdout.strip())
+
+if __name__=="__main__":
+    try: main()
+    except Exception as e:
+        print("INSTALACIÓN NO COMPLETADA:",str(e),file=sys.stderr)
+        raise SystemExit(1)
