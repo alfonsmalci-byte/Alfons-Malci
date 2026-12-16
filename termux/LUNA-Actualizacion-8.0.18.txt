@@ -1,0 +1,203 @@
+#!/usr/bin/env python3
+"""Actualización local de la Luna existente (8.0.18).
+No descarga código, no consulta APIs, no modifica .env ni memoria.
+Los cambios de código se validan en una copia antes de instalarlos.
+"""
+from pathlib import Path
+import difflib, fcntl, hashlib, json, os, shutil, subprocess, sys, tempfile, time
+
+BASES = {'8070d4b471578104f17f693b91ae373fc0bf0d9dd27340cf787ce489d88c5c4c': {'luna_continuacion.py': {'base': None, 'nuevo': '"""Reensamblado limitado de tramos de generación, sin cambiar de proveedor."""\nimport time\n\nMAX_TRAMOS=3\nMAX_TOKENS_TOTAL=3600\nMAX_TEXTO=18000\nMAX_CONTEXT_CHARS=48000\n\ndef separar(texto,aviso):\n    if texto==aviso:return "",True\n    if texto.endswith("\\n\\n"+aviso):return texto[:-len(aviso)-2],True\n    return texto,False\n\ndef unir(anterior,nuevo):\n    """Elimina solapamiento literal. No adivina una unión en código o a mitad de palabra."""\n    if not nuevo or not nuevo.strip() or nuevo.strip() in anterior:return None\n    if nuevo.startswith(anterior):\n        resto=nuevo[len(anterior):]\n        return anterior+resto if resto.strip() else None\n    limite=min(len(anterior),len(nuevo),512)\n    for n in range(limite,min(12,len(anterior))-1,-1):\n        if anterior.endswith(nuevo[:n]):\n            resto=nuevo[n:]\n            return anterior+resto if resto.strip() else None\n    # Sin ancla solo se permite una separación segura entre frases completas,\n    # nunca dentro de un bloque de código o una palabra sin terminar.\n    if anterior.count("```")%2 or not anterior.rstrip().endswith((".","!","?","。","！","？")):\n        return None\n    sep="" if anterior[-1:].isspace() or nuevo[:1].isspace() else "\\n\\n"\n    return anterior+sep+nuevo\n\ndef completar(texto,mensajes,aviso,solicitar,limite,*,permitido,max_tramos=MAX_TRAMOS,inicio=None):\n    """Hace hasta dos continuaciones acotadas; conserva lo ya recibido si algo falla."""\n    previo,cortado=separar(texto,aviso)\n    if not cortado or not previo.strip() or not permitido or max_tramos<=1:return texto\n    if any(not isinstance(m.get("content"),str) for m in mensajes):return texto\n    inicio=time.monotonic() if inicio is None else inicio\n    presupuesto=MAX_TOKENS_TOTAL-limite\n    for _ in range(min(MAX_TRAMOS,max_tramos)-1):\n        restante=110-(time.monotonic()-inicio)\n        if presupuesto<128 or restante<8 or len(previo)>=MAX_TEXTO:break\n        nueva_peticion=list(mensajes)+[\n            {"role":"assistant","content":previo},\n            {"role":"user","content":"Termina la respuesta anterior, sin volver a empezar. "\n             "Escribe primero literalmente sus últimos caracteres (hasta 120) como ancla, "\n             "luego continúa desde ahí, conservando palabras, código y espacios. "\n             "Responde solo con el tramo faltante; concluye lo esencial sin añadir temas, "\n             "tablas repetidas ni instrucciones innecesarias. Ancla literal:\\n"+previo[-120:]}]\n        if sum(len(m["content"]) for m in nueva_peticion)>MAX_CONTEXT_CHARS:break\n        n=min(limite,presupuesto)\n        presupuesto-=n\n        try:\n            fragmento=solicitar(nueva_peticion,n,min(45,max(1,int(restante))))\n        except (OSError,ValueError,RuntimeError):\n            break\n        nuevo,otro_corte=separar(fragmento,aviso)\n        if nuevo.startswith(("El proveedor bloqueó la respuesta","El modelo solicitó una herramienta no ejecutada")):break\n        unido=unir(previo,nuevo)\n        if unido is None or len(unido)>MAX_TEXTO:break\n        previo=unido\n        if not otro_corte:return previo\n    return previo+"\\n\\nContinuación automática detenida (límite, repetición o servicio no disponible).\\n\\n"+aviso\n'}, 'telegram_luna.py': {'base': '5ecdc4a2df3664255f57f7ce2f947369024b0b617b33d8d5a53a0faed5bb73b5', 'final': '0d1f5b73cde4d5c6ff0a409fb7a37d1afc658db7962f6658aa6ed7e34b94894d', 'ediciones': [(63, 63, 'from luna_continuacion import completar as completar_tramos\n'), (431, 432, 'def _extraer_texto(respuesta: dict, conservar: bool = False) -> str:\n'), (437, 438, '        return contenido if conservar else contenido.strip()\n'), (443, 444, '        unido="".join(partes)\n        return unido if conservar else unido.strip()\n'), (577, 577, '        self.autocontinuar=entorno.get("LUNA_AUTOCONTINUAR","1").strip().lower() not in {"0","no","false"}\n        try:\n            self.max_tramos=max(1,min(3,int(entorno.get("LUNA_MAX_TRAMOS","3"))))\n        except ValueError:\n            self.max_tramos=3\n'), (632, 633, '    def _completar(self, proveedor: Proveedor, modelo: str, mensajes: list[dict], *, limite=None, timeout=90, conservar=False) -> str:\n'), (637, 638, '            "max_completion_tokens": self.max_tokens if limite is None else limite,\n'), (646, 647, '                timeout=timeout,\n'), (656, 657, '                    timeout=timeout,\n'), (669, 670, '                texto = _extraer_texto(respuesta, conservar=True)\n'), (673, 674, '        texto = _extraer_texto(respuesta, conservar=conservar)\n'), (701, 702, '                    # No cambia de proveedor después de haber recibido texto. No\n                    # manda otra vez imágenes ni añade peticiones a rutas de pago.\n                    permitido=self.autocontinuar and self.max_tramos>1 and all(isinstance(m.get("content"),str) for m in mensajes) and (nombre in {"groq","gemini","cerebras"} or (nombre=="openrouter" and (modelo=="openrouter/free" or modelo.endswith(":free"))))\n                    # Mantiene el límite anterior para rutas no elegibles, y\n                    # respeta siempre un máximo configurado explícitamente.\n                    limite=1200 if permitido and "LUNA_MAX_TOKENS" not in self.entorno else self.max_tokens\n                    texto=self._completar(proveedor,modelo,mensajes,limite=limite) if limite!=self.max_tokens else self._completar(proveedor,modelo,mensajes)\n                    def siguiente(peticion,limite,timeout):\n                        try:\n                            return self._completar(proveedor,modelo,peticion,limite=limite,timeout=timeout,conservar=True)\n                        except LunaError as exc:\n                            raise RuntimeError("Continuación no disponible") from exc\n                    texto=completar_tramos(texto,mensajes,AVISO_CORTE,siguiente,limite,permitido=permitido,max_tramos=self.max_tramos,inicio=inicio)\n'), (755, 755, '                # La generación local conserva su límite y un solo arranque para proteger Android.\n'), (1499, 1500, '/continuar — solo si se agotó el límite de continuación automática o esta no estaba disponible\n'), (2243, 2244, '            "\\n\\nResponde en el idioma del usuario, de forma natural y proporcional a lo que pide. Para saludos y preguntas sencillas no añadas encabezados ni planes. Prioriza una respuesta completa y directa: conclusión primero; evita tablas extensas en Telegram, repeticiones, pasos de instalación o código que no se hayan pedido. No inventes cifras de velocidad o memoria sin mediciones. Incluye pasos solo cuando sean útiles. Estás hablando por Telegram. Si te piden tomar una decisión, indica objetivo, opciones, consecuencias probables, incertidumbre y cómo verificar el resultado; no inventes ejecuciones ni te atribuyas conciencia. No autorices acciones externas en nombre del usuario."\n')]}, 'sabiduria_luna.py': {'base': '8070d4b471578104f17f693b91ae373fc0bf0d9dd27340cf787ce489d88c5c4c', 'final': '457db96d24e5af32d5793be8463f012393e5b9e40fa278b1795e71f756e23faf', 'ediciones': [(12, 13, 'NUCLEO_VERSION = "8.0.18"\n')]}, 'test_luna_respuesta_806.py': {'base': '0a02b939f32fcc5e6488c75b3c5dca8390861380ce72e5d396807103458a2f7c', 'final': 'baeac3cb0dc9735d9ecd01adc323d139d44c4f37935e3eaf310f98276bf94922', 'ediciones': [(41, 42, '        motor=MotorIA({"GROQ_API_KEY":"prueba","LUNA_PROVIDERS":"groq","GROQ_MODEL":"prueba","LUNA_AUTOCONTINUAR":"0","LUNA_MAX_TOKENS":"700"},solicitante=api,rendimiento=_RendimientoFalso())\n')]}, 'test_luna_experiencia_815.py': {'base': '273f8f0ecddc641ee4268682dc8a883536117395777e2eb891c412274d892877', 'final': '5e5859a4e55302a6a5a22696ee5e520e874cdbd72b625e5e88c9f53a6235ae47', 'ediciones': [(72, 73, '        motor=MotorIA({"GROQ_API_KEY":"prueba","LUNA_PROVIDERS":"groq","GROQ_MODEL":"prueba","LUNA_AUTOCONTINUAR":"0"},solicitante=api,rendimiento=rendimiento)\n')]}, 'test_luna_decisiones_817.py': {'base': '8a6045e158894893ebcbe2576f0ff3e75d90c5224ba8c1f7dcb303c3e128de2e', 'final': 'e22369890226ed58d0975ed440ea42deb9f4affb7a49ec4c0f95c0b11818d7b1', 'ediciones': [(69, 70, '        m=MotorIA({"GROQ_API_KEY":"fake","GROQ_MODEL":"g","LUNA_PROVIDERS":"groq","LUNA_AUTOCONTINUAR":"0"},solicitante=api,rendimiento=_RendimientoFalso(),decisiones=self.d)\n')]}, 'test_luna_continuacion_818.py': {'base': None, 'nuevo': 'import tempfile\nimport unittest\nfrom pathlib import Path\nfrom unittest.mock import Mock,patch\nfrom telegram_luna import MotorIA, AVISO_CORTE, HttpJsonError, dividir_texto\nfrom luna_decisiones import Decisiones\nfrom luna_continuacion import completar, unir\nfrom test_telegram_luna import _RendimientoFalso\n\ndef respuesta(texto,motivo):\n    return {"choices":[{"finish_reason":motivo,"message":{"content":texto}}]}\n\nclass Continuacion818(unittest.TestCase):\n    def setUp(self):\n        t=tempfile.TemporaryDirectory()\n        self.addCleanup(t.cleanup)\n        self.d=Decisiones(Path(t.name))\n\n    def motor(self,api,proveedor="groq",modelo="prueba",**extra):\n        return MotorIA({proveedor.upper()+"_API_KEY":"fake",proveedor.upper()+"_MODEL":modelo,"LUNA_PROVIDERS":proveedor,**extra},\n            solicitante=api,rendimiento=_RendimientoFalso(),decisiones=self.d)\n\n    def test_automatico_une_palabra_sin_repetir_y_registra_completa(self):\n        prefijo="La primera estrategia es utilizar la memo"\n        api=Mock(side_effect=[respuesta(prefijo,"length"),respuesta(prefijo+"ria local. Fin de la respuesta.","stop")])\n        m=self.motor(api)\n        texto,_,_=m._responder_con([{"role":"user","content":"Explica"}])\n        self.assertEqual(texto,"La primera estrategia es utilizar la memoria local. Fin de la respuesta.")\n        self.assertEqual(api.call_count,2)\n        self.assertEqual(api.call_args_list[0].kwargs["cuerpo"]["max_completion_tokens"],1200)\n        self.assertEqual(self.d.prever("conversacion","groq")[:2],(1,1))\n        self.assertEqual(api.call_args_list[0].args[0],api.call_args_list[1].args[0])\n\n    def test_tres_tramos_y_codigo_conservado(self):\n        a="Código:\\n```python\\nfor i in range(3):\\n    pri"\n        b=a[-30:]+"nt(i)\\n```\\nLa prueba acaba"\n        c="La prueba acaba correctamente."\n        api=Mock(side_effect=[respuesta(a,"length"),respuesta(b,"length"),respuesta(c,"stop")])\n        texto,_,_=self.motor(api)._responder_con([{"role":"user","content":"Código"}])\n        self.assertEqual(texto,"Código:\\n```python\\nfor i in range(3):\\n    print(i)\\n```\\nLa prueba acaba correctamente.")\n        self.assertEqual(api.call_count,3)\n        self.assertEqual(sum(call.kwargs["cuerpo"]["max_completion_tokens"] for call in api.call_args_list),3600)\n\n    def test_repeticion_detiene_sin_duplicar(self):\n        api=Mock(return_value=respuesta("Mismo texto parcial","length"))\n        texto,_,_=self.motor(api)._responder_con([{"role":"user","content":"hola"}])\n        self.assertEqual(texto.count("Mismo texto parcial"),1)\n        self.assertIn(AVISO_CORTE,texto)\n        self.assertEqual(api.call_count,2)\n\n    def test_fallo_continuacion_preserva_primero_y_no_cambia_proveedor(self):\n        api=Mock(side_effect=[respuesta("Primera frase.","length"),HttpJsonError(429,"cuota")])\n        texto,proveedor,_=self.motor(api)._responder_con([{"role":"user","content":"hola"}])\n        self.assertIn("Primera frase.",texto)\n        self.assertIn(AVISO_CORTE,texto)\n        self.assertEqual(proveedor,"groq")\n        self.assertEqual(api.call_count,2)\n\n    def test_sin_automatico_para_proveedor_de_pago_o_imagen(self):\n        for proveedor,modelo,mensajes in [\n            ("openai","prueba",[{"role":"user","content":"hola"}]),\n            ("openrouter","modelo-no-gratis",[{"role":"user","content":"hola"}]),\n            ("gemini","prueba",[{"role":"user","content":[{"type":"image_url"}]}])]:\n            api=Mock(return_value=respuesta("Parcial.","length"))\n            texto,_,_=self.motor(api,proveedor,modelo)._responder_con(mensajes)\n            self.assertIn(AVISO_CORTE,texto);self.assertEqual(api.call_count,1)\n            self.assertEqual(api.call_args.kwargs["cuerpo"]["max_completion_tokens"],700)\n\n    def test_tope_de_tres_y_sin_exito_falso(self):\n        partes=[respuesta("Primera frase.","length"),respuesta("Segunda frase.","length"),respuesta("Tercera frase.","length")]\n        api=Mock(side_effect=partes)\n        texto,_,_=self.motor(api)._responder_con([{"role":"user","content":"hola"}])\n        self.assertEqual(api.call_count,3)\n        self.assertIn("Tercera frase.",texto)\n        self.assertIn(AVISO_CORTE,texto)\n        self.assertEqual(self.d.prever("conversacion","groq")[:2],(1,0))\n\n    def test_no_inventa_union_dentro_de_codigo(self):\n        self.assertIsNone(unir("```python\\nprint(12","34)"))\n        self.assertEqual(unir("Última frase.","Nueva frase."),"Última frase.\\n\\nNueva frase.")\n\n    def test_presupuesto_y_memoria_no_se_alteran(self):\n        api=Mock(side_effect=[respuesta("Primera frase.","length"),respuesta("Última frase.","stop")])\n        mensajes=[{"role":"user","content":"hola"}]\n        texto,_,_=self.motor(api,LUNA_MAX_TOKENS="2000")._responder_con(mensajes)\n        self.assertEqual(api.call_args_list[1].kwargs["cuerpo"]["max_completion_tokens"],1600)\n        self.assertEqual(mensajes,[{"role":"user","content":"hola"}])\n        self.assertNotIn(AVISO_CORTE,texto)\n        self.assertEqual("".join(dividir_texto(texto)),texto)\n\n    def test_limite_temporal_y_contexto(self):\n        import time\n        f=Mock()\n        original="Primera frase.\\n\\n"+AVISO_CORTE\n        resultado=completar(original,[{"role":"user","content":"hola"}],AVISO_CORTE,f,1200,permitido=True,inicio=time.monotonic()-120)\n        self.assertIn(AVISO_CORTE,resultado)\n        f.assert_not_called()\n        completar(original,[{"role":"user","content":"x"*50000}],AVISO_CORTE,f,1200,permitido=True)\n        f.assert_not_called()\n'}}}
+
+def normalizar(texto):
+    return texto.rstrip("\n")+"\n"
+
+def huella(texto):
+    return hashlib.sha256(normalizar(texto).encode()).hexdigest()
+
+def preparar(raiz):
+    nuevos = {}
+    base = huella((raiz / "sabiduria_luna.py").read_text(encoding="utf-8"))
+    if base not in BASES:
+        raise RuntimeError("Esta actualización requiere Luna 8.0.17; no se modificó nada.")
+    for nombre, desc in BASES[base].items():
+        p = raiz / nombre
+        if p.is_symlink():
+            raise RuntimeError(f"No se modifica enlace: {nombre}")
+        if desc["base"] is None:
+            if p.exists() and (not p.is_file() or normalizar(p.read_text(encoding="utf-8")) != normalizar(desc["nuevo"])):
+                raise RuntimeError(f"El archivo nuevo ya existe con otro contenido: {nombre}")
+            nuevos[nombre] = desc["nuevo"]
+            continue
+        if not p.is_file():
+            raise RuntimeError(f"Falta {nombre}")
+        texto = normalizar(p.read_text(encoding="utf-8"))
+        if huella(texto) != desc["base"]:
+            raise RuntimeError(f"Revisión diferente de {nombre}. No se instala; envía este mensaje.")
+        lineas = texto.splitlines(keepends=True)
+        for i,j,valor in reversed(desc["ediciones"]):
+            lineas[i:j] = valor.splitlines(keepends=True)
+        nuevo = "".join(lineas)
+        if huella(nuevo) != desc["final"]:
+            raise RuntimeError(f"Huella incorrecta en {nombre}")
+        compile(nuevo,nombre,"exec")
+        nuevos[nombre] = nuevo
+    return nuevos
+
+QA = '''
+import socket,unittest
+def sin_red(*a,**k): raise OSError("Red desactivada durante pruebas")
+socket.socket.connect=sin_red
+socket.socket.connect_ex=sin_red
+socket.create_connection=sin_red
+socket.getaddrinfo=sin_red
+r=unittest.TextTestRunner(verbosity=1).run(unittest.defaultTestLoader.discover("."))
+if r.testsRun < 342 or not r.wasSuccessful():
+    raise SystemExit(1)
+print("QA COMPLETA:",r.testsRun,"pruebas superadas")
+'''
+
+def probar(raiz,nuevos):
+    with tempfile.TemporaryDirectory(prefix="luna-qa-818-") as temporal:
+        d=Path(temporal)
+        for p in list(raiz.glob("*.py"))+list(raiz.glob("*.sh")):
+            if p.is_file() and not p.is_symlink() and not p.name.startswith("."):
+                shutil.copy2(p,d/p.name)
+        for n,s in nuevos.items():
+            (d/n).write_text(s,encoding="utf-8")
+        env={k:os.environ[k] for k in ("PATH","PREFIX","LANG","LC_ALL") if k in os.environ}
+        env.update(HOME=str(d),TMPDIR=str(d),PYTHONDONTWRITEBYTECODE="1")
+        subprocess.run([sys.executable,"-c",QA],cwd=d,env=env,check=True,timeout=240)
+        # Ensaya también el mismo verificador que usa el servicio de mantenimiento.
+        subprocess.run([sys.executable,"-c",
+            "from pathlib import Path; from automejora_luna import SistemaAutomejora; "
+            "ok,detalle=SistemaAutomejora(Path.cwd()).verificar_directorio(Path.cwd()); "
+            "print(detalle); raise SystemExit(not ok)"],cwd=d,env=env,check=True,timeout=240)
+
+def escribir_atomico(p,contenido,modo):
+    fd,tmp=tempfile.mkstemp(dir=p.parent,prefix=".luna-818-")
+    try:
+        with os.fdopen(fd,"wb") as f:
+            f.write(contenido); f.flush(); os.fsync(f.fileno())
+        os.chmod(tmp,modo)
+        os.replace(tmp,p)
+    finally:
+        if os.path.exists(tmp): os.unlink(tmp)
+
+def servicio(*args):
+    return subprocess.run(["sv",*args],capture_output=True,text=True,timeout=20,check=False)
+
+def activo(nombre):
+    r=servicio("status",nombre)
+    return r.returncode==0 and r.stdout.startswith("run:")
+
+def main():
+    verificar="--verificar" in sys.argv
+    raiz=Path.home()/"luna"
+    if verificar and len(sys.argv)>2:
+        raiz=Path(sys.argv[2]).resolve()
+    if not raiz.is_dir() or not (raiz/"telegram_luna.py").is_file():
+        raise RuntimeError("No encontré la instalación ~/luna.")
+    print("Preparando actualización de la misma Luna...",flush=True)
+    nuevos=preparar(raiz)
+    probar(raiz,nuevos)
+    if verificar:
+        print("SOLO VERIFICACIÓN: no se modificó la instalación.")
+        return
+    if not shutil.which("sv"):
+        raise RuntimeError("No encontré termux-services.")
+    for nombre in ("luna-telegram","luna-automejora"):
+        estado=servicio("status",nombre)
+        if not estado.stdout.startswith(("run:","down:")):
+            raise RuntimeError(f"No encontré el servicio {nombre}. No se modificó nada.")
+    with open(raiz/".luna_automejora.lock","a+") as lock:
+        fin=time.monotonic()+90
+        while True:
+            try: fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB); break
+            except BlockingIOError:
+                if time.monotonic()>=fin:
+                    raise RuntimeError("Automejora ocupada; no cambié nada. Repite más tarde.")
+                time.sleep(2)
+        if preparar(raiz)!=nuevos:
+            raise RuntimeError("El código cambió mientras se probaba. No se instaló.")
+        backup=Path(tempfile.mkdtemp(prefix="luna-respaldo-818-",dir=Path.home()))
+        for n in nuevos:
+            p=raiz/n
+            if p.exists(): shutil.copy2(p,backup/n)
+        estados_base=(".luna_last_good",".luna_last_good.previous")
+        for nombre in estados_base:
+            ruta=raiz/nombre
+            if ruta.is_symlink() or (ruta.exists() and not ruta.is_dir()):
+                raise RuntimeError(f"Respaldo de seguridad inesperado: {nombre}")
+        print("Respaldo de código:",backup,flush=True)
+        escritos=[]
+        bases_movidas=[]
+        intento_sellado=False
+        try:
+            if servicio("down","luna-automejora").returncode:
+                raise RuntimeError("No se pudo pausar el mantenimiento.")
+            if servicio("down","luna-telegram").returncode:
+                raise RuntimeError("No se pudo pausar Telegram.")
+            for n,s in nuevos.items():
+                p=raiz/n
+                modo=(p.stat().st_mode & 0o777) if p.exists() else 0o600
+                escribir_atomico(p,s.encode(),modo); escritos.append(n)
+            # Guardar las dos copias anteriores sin borrarlas. Sellar el código
+            # autorizado antes de que el servicio de mantenimiento vuelva a actuar.
+            for nombre in estados_base:
+                p=raiz/nombre
+                if p.exists():
+                    os.replace(p,backup/nombre); bases_movidas.append(nombre)
+            intento_sellado=True
+            env={k:os.environ[k] for k in ("PATH","PREFIX","LANG","LC_ALL","HOME","TMPDIR") if k in os.environ}
+            env["PYTHONDONTWRITEBYTECODE"]="1"
+            subprocess.run([sys.executable,"-c",
+                "from pathlib import Path; from automejora_luna import SistemaAutomejora; "
+                "ok,detalle=SistemaAutomejora(Path.cwd()).sellar_version_buena(); "
+                "print(detalle); raise SystemExit(not ok)"],
+                cwd=raiz,env=env,check=True,timeout=240)
+            manifiesto=json.loads((raiz/".luna_last_good"/"manifest.json").read_text())
+            for n in nuevos:
+                p=raiz/n
+                copia=raiz/".luna_last_good"/n
+                h=hashlib.sha256(p.read_bytes()).hexdigest()
+                if manifiesto.get("files",{}).get(n)!=h or not copia.is_file() or hashlib.sha256(copia.read_bytes()).hexdigest()!=h:
+                    raise RuntimeError(f"No quedó sellado correctamente: {n}")
+            if servicio("up","luna-telegram").returncode:
+                raise RuntimeError("No se pudo iniciar Telegram.")
+            for _ in range(3):
+                time.sleep(2)
+                if not activo("luna-telegram"):
+                    raise RuntimeError("Telegram no permaneció activo.")
+        except Exception:
+            servicio("down","luna-telegram")
+            # Recuperar el código y las copias anteriores; conservar cualquier
+            # copia nueva fallida dentro del respaldo para su diagnóstico.
+            for n in reversed(escritos):
+                anterior=backup/n; p=raiz/n
+                if anterior.exists():
+                    escribir_atomico(p,anterior.read_bytes(),anterior.stat().st_mode & 0o777)
+                elif p.is_file():
+                    p.unlink()  # solo archivo creado por este instalador
+            if intento_sellado:
+                for nombre in estados_base:
+                    p=raiz/nombre
+                    if p.exists():
+                        os.replace(p,backup/(nombre+".intento"))
+            for nombre in bases_movidas:
+                os.replace(backup/nombre,raiz/nombre)
+            servicio("up","luna-telegram")
+            raise
+        finally:
+            fcntl.flock(lock,fcntl.LOCK_UN)
+            r=servicio("up","luna-automejora")
+            if r.returncode:
+                print("ATENCIÓN: no se pudo iniciar luna-automejora; ejecuta sv up luna-automejora")
+    print("LUNA 8.0.18 INSTALADA Y SELLADA; datos, GGUF y .env intactos.")
+    for nombre in ("luna-telegram","luna-automejora"):
+        print(servicio("status",nombre).stdout.strip())
+
+if __name__=="__main__":
+    try: main()
+    except Exception as e:
+        print("INSTALACIÓN NO COMPLETADA:",str(e),file=sys.stderr)
+        raise SystemExit(1)
