@@ -1,0 +1,203 @@
+#!/usr/bin/env python3
+"""Actualización local de la Luna existente (8.0.23).
+No descarga código, no consulta APIs, no modifica .env ni memoria.
+Los cambios de código se validan en una copia antes de instalarlos.
+"""
+from pathlib import Path
+import difflib, fcntl, hashlib, json, os, shutil, subprocess, sys, tempfile, time
+
+BASES = {'27fc434992ae418cfd6ba8883d4908ebffebe7efb913fcf3e69ceacac5175d57': {'luna_ideas.py': {'base': None, 'nuevo': '"""Exploración ligera de alternativas, hipótesis y combinaciones explícitas."""\nimport re\nimport time\nfrom pathlib import Path\nfrom memoria_avanzada_luna import Recuerdos\nfrom luna_recursos import exigir_ram\nfrom luna_herramientas_v10 import proteger_secretos\nfrom luna_experiencia import Experiencia\n\n# Opciones concretas de diseño, no predicciones de rendimiento.\nCATALOGO={\n"rendimiento": (\n("Ruta rápida local","Resolver operaciones simples sin iniciar un modelo.","Puede no cubrir preguntas abiertas.","Medir latencia y errores de 10 consultas equivalentes."),\n("Trabajo por demanda","Ejecutar tareas pesadas solo cuando hay RAM suficiente.","Una tarea puede quedar esperando.","Comparar RAM disponible, duración y bloqueos antes y después."),\n("Reducir trabajo repetido","Reutilizar resultados exactos verificados y limitar búsquedas duplicadas.","La información temporal necesita caducidad.","Repetir consultas y contar llamadas evitadas y respuestas correctas.")),\n"memoria": (\n("Recuperación selectiva","Buscar coincidencias y variantes autorizadas antes de consultar un modelo.","Una coincidencia puede ser incompleta.","Probar preguntas originales, variantes y preguntas sin recuerdo."),\n("Separar orígenes","Distinguir recuerdos enseñados, documentos y hechos comprobados.","Exige etiquetar la procedencia.","Comprobar que una corrección nunca se presenta como verificación externa."),\n("Consolidación ligera","Revisar duplicados y conflictos sin borrar automáticamente.","Una similitud no demuestra equivalencia.","Revisar conflictos y conservar los originales.")),\n"busqueda": (\n("Consulta enfocada","Separar la pregunta en datos concretos y buscar solo lo necesario.","Puede perder contexto si se restringe demasiado.","Comparar relevancia, fuentes y tiempo en las mismas consultas."),\n("Reutilizar evidencia fechada","Consultar la memoria documental para asuntos estables y renovar datos cambiantes.","Una fuente antigua puede estar desactualizada.","Comprobar fecha y alcance antes de reutilizar."),\n("Verificación cruzada","Contrastar fuentes independientes cuando el dato lo requiere.","Aumenta tiempo; coincidencia no garantiza verdad.","Registrar discrepancias y marcar lo no confirmado.")),\n"fiabilidad": (\n("Prueba mínima reproducible","Aislar el fallo con la prueba más pequeña posible.","Puede no reproducir fallos intermitentes.","Registrar condición de fallo y repetir tras el cambio."),\n("Cambio reversible","Guardar la versión comprobada y cambiar un componente cada vez.","Puede requerir varias iteraciones.","Probar recuperación y conservar datos."),\n("Degradación controlada","Aplazar tareas pesadas o usar capacidades disponibles sin simular otras.","Reduce funciones temporalmente.","Medir respuesta ante desconexión o presión de RAM.")),\n}\nPATRONES={\n"rendimiento":r"velocidad|rendimiento|lent[oa]|latencia|ram|bloque|bater[ií]a|recursos",\n"memoria":r"memoria|recuerdo|aprendizaje|olvid",\n"busqueda":r"b[uú]squeda|internet|fuentes|investig|naveg",\n"fiabilidad":r"error|fallo|repar|estabilidad|fiabilidad|seguridad|recuper",\n}\nPRIORIDADES={"rapidez","fiabilidad","coste","equilibrio"}\n# Orden de exploración, no puntuación medida.\nORDEN={\n"rendimiento":{"rapidez":(0,2,1),"fiabilidad":(1,2,0),"coste":(2,0,1)},\n"memoria":{"rapidez":(0,2,1),"fiabilidad":(1,2,0),"coste":(0,2,1)},\n"busqueda":{"rapidez":(1,0,2),"fiabilidad":(2,0,1),"coste":(1,0,2)},\n"fiabilidad":{"rapidez":(0,2,1),"fiabilidad":(1,0,2),"coste":(0,1,2)},\nNone:{"rapidez":(0,1,2),"fiabilidad":(0,2,1),"coste":(1,0,2)},\n}\nGENERAL=(\n("Simplificar","Reducir el problema a una prueba pequeña del objetivo.","Puede dejar requisitos fuera.","Definir qué resultado mínimo demostraría que funciona."),\n("Reutilizar","Identificar un recurso ya disponible y adaptar una parte al objetivo.","La adaptación puede no encajar.","Comparar una prueba reutilizada con otra desde cero."),\n("Combinar","Unir dos recursos o métodos complementarios en un prototipo reversible.","Pueden surgir incompatibilidades.","Probar cada parte y después la combinación."))\n\ndef ideas(raiz,texto):\n    inicio=time.monotonic();estado="ok"\n    try:\n        try:exigir_ram(256,"exploración de alternativas")\n        except ValueError as exc:\n            estado="aplazado";return str(exc)\n        if not texto.strip() or len(texto)>850 or proteger_secretos(texto)!=texto:\n            estado="error";return "Usa /ideas objetivo | prioridad: rapidez, fiabilidad o coste | combinar: clave 1 + clave 2 (opcional). Sin secretos."\n        partes=[x.strip() for x in texto.split("|")]\n        tema=partes[0]\n        if not tema or len(tema)>180 or len(partes)>3:raise ValueError("Indica un objetivo de hasta 180 caracteres.")\n        prioridad="equilibrio";claves=[];vistos=set()\n        for parte in partes[1:]:\n            k,sep,v=parte.partition(":");k=k.strip().lower();v=v.strip()\n            if not sep or k in vistos:raise ValueError("Formato de opciones no válido.")\n            vistos.add(k)\n            if k=="prioridad" and v.lower() in PRIORIDADES:prioridad=v.lower()\n            elif k=="combinar":\n                claves=[x.strip() for x in v.split("+")]\n                if len(claves)!=2 or not all(0<len(c)<=120 for c in claves) or claves[0].casefold()==claves[1].casefold():raise ValueError("Indica dos claves de memoria diferentes.")\n            else:raise ValueError("Opciones: prioridad o combinar.")\n        dominio=next((k for k,p in PATRONES.items() if re.search(p,tema,re.I)),None)\n        opciones=CATALOGO.get(dominio,GENERAL)\n        lineas=[f"Exploración de alternativas: {tema}",f"Prioridad indicada: {prioridad}. Orden sugerido, no rendimiento medido."]\n        for i,j in enumerate(ORDEN[dominio].get(prioridad,(0,1,2)),1):\n            n,a,r,p=opciones[j]\n            lineas.append(f"{i}. {n}: {a}\\nRiesgo: {r}\\nPrueba: {p}")\n        if claves:\n            m=Recuerdos(Path(raiz)/"recuerdos_luna.json")\n            hallazgos=[m.recuperar(k,contar=True) for k in claves]\n            if all(h and h[1] in {"exacta","variante autorizada"} for h in hallazgos) and hallazgos[0][0]["pregunta"]!=hallazgos[1][0]["pregunta"]:\n                lineas.append("Combinación propuesta (no ejecutada, no verificada):")\n                for h in hallazgos:\n                    a=h[0];lineas.append(f"- {proteger_secretos(a[\'pregunta\'])[:120]}: {proteger_secretos(a[\'respuesta\'])[:220]}")\n                lineas.append("Hipótesis: evaluar si el primer recurso puede aportar una parte del objetivo y el segundo completar o comprobar esa parte. Probarlos por separado y juntos; no asumir compatibilidad.")\n            else:\n                estado="sin_resultado";lineas.append("No se encontraron dos recuerdos distintos por clave exacta o variante autorizada. No inventé la combinación.")\n        lineas.append("Son propuestas, no acciones ni resultados. No se efectuaron compras, búsquedas ni llamadas a modelos.")\n        return "\\n".join(lineas)\n    except (ValueError,OSError) as exc:\n        estado="error";return "No pude generar alternativas: "+proteger_secretos(str(exc))[:180]\n    finally:\n        Experiencia(raiz).registrar("ideas",estado,inicio)\n'}, 'telegram_luna.py': {'base': '274ef779e9ac26ef39c55bcdbcabd1f06a37649fd37d1f09fe11e5fbf93b0725', 'final': '85a7cd3bd70b369eb8924b87d8ad05f0423bc8df2f138320ea9f4573893470d1', 'ediciones': [(65, 65, 'from luna_ideas import ideas\n'), (1520, 1520, '/ideas objetivo | prioridad: rapidez — explora alternativas y pruebas sin ejecutarlas.\n'), (2049, 2049, '            if comando == "/ideas":\n                self.telegram.enviar(chat_id,ideas(ROOT,argumento))\n                return\n'), (2092, 2093, '                self.telegram.enviar(chat_id, "Funciones conectadas: /ideas, /resolver, /objetivo, /objetivos, /autorizar_objetivo, /estado_objetivo, /pausar_objetivo, /reanudar_objetivo, /cancelar_objetivo, /avance_objetivo, /autonomia, /curiosidad, /conocimiento, /investigar_cola, /autoconocimiento, /metacognicion, /decisiones, /valorar_decision, /ciclos, /ciclo_ahora, /experiencias, /corregir, /variante, /aprender_ultima, /confirmar_aprendizaje, /cancelar_aprendizaje, /plan, /planes, /ejecutar_plan, /estado_plan, /recursos, /version, /estado, /diagnostico, /automejora, /calcular, /razonar, /verificar, /prueba_respuesta, /continuar, /leer_web, /investigar, /motor, /local, /probar_local, /tarea, /tareas, /hecho, /recordar, /recuerdos, /buscar_recuerdo, /aprender, /consultar_recuerdo, /aprendizajes, /historial_aprendizaje, /guardar_foto, /mis_fotos, /sistema, /error, /buscar y OCR de imágenes con /ocr. El OCR requiere Tesseract e idiomas; conversación y síntesis usan los proveedores configurados. No se afirma que todas las APIs funcionen ni que haya navegador JavaScript o acciones externas autónomas.")\n'), (2324, 2325, '            "\\n\\nResponde en el idioma del usuario, de forma natural y proporcional a lo que pide. Para saludos y preguntas sencillas no añadas encabezados ni planes. Prioriza una respuesta completa y directa: conclusión primero; evita tablas extensas en Telegram, repeticiones, pasos de instalación o código que no se hayan pedido. No inventes cifras de velocidad o memoria sin mediciones. Incluye pasos solo cuando sean útiles. Estás hablando por Telegram. Si solicitan ideas o innovación, propone alternativas realmente diferentes, relaciona solo los conocimientos pertinentes disponibles, indica riesgos y una prueba pequeña reversible; distingue hipótesis de resultados reales. Ante problemas complejos, identifica datos y restricciones, separa hechos de supuestos, descompón solo si es útil, compara alternativas y comprueba la conclusión; no afirmes haber ejecutado herramientas no usadas. Si te piden tomar una decisión, indica objetivo, opciones, consecuencias probables, incertidumbre y cómo verificar el resultado; no inventes ejecuciones ni te atribuyas conciencia. No autorices acciones externas en nombre del usuario."\n')]}, 'luna_experiencia.py': {'base': '0fd88e5fc75a5fc309075d2db3cf0743730b8f7f2e2e47d8e9a2093e29a0a070', 'final': 'f95425b1018c0e0681c4e32c5b2d0138054feb4bd2650e8c1ecbe8a6fe825720', 'ediciones': [(9, 10, '                "plan_calcular", "plan_razonar", "plan_verificar", "plan_memoria", "web", "resolver", "ideas"}\n')]}, 'sabiduria_luna.py': {'base': '27fc434992ae418cfd6ba8883d4908ebffebe7efb913fcf3e69ceacac5175d57', 'final': '92a8a102be95240195b0013d10564d53006d41eae019d353dc384cdf4b4f4be6', 'ediciones': [(12, 13, 'NUCLEO_VERSION = "8.0.23"\n')]}, 'test_luna_ideas_823.py': {'base': None, 'nuevo': 'import tempfile\nimport unittest\nfrom pathlib import Path\nfrom unittest.mock import patch,Mock\nfrom luna_ideas import ideas\nfrom memoria_avanzada_luna import Recuerdos\nfrom luna_experiencia import Experiencia\nfrom test_telegram_luna import _aplicacion_falsa\n\nclass Ideas823(unittest.TestCase):\n    def setUp(self):\n        t=tempfile.TemporaryDirectory();self.addCleanup(t.cleanup)\n        self.root=Path(t.name)\n        p=patch("luna_ideas.exigir_ram");p.start();self.addCleanup(p.stop)\n\n    def test_rendimiento_con_pruebas(self):\n        r=ideas(self.root,"mejorar rendimiento de Luna")\n        self.assertIn("Ruta rápida local",r)\n        self.assertEqual(r.count("Prueba:"),3)\n        self.assertIn("no rendimiento medido",r)\n        self.assertIn("ideas",Experiencia(self.root).resumen())\n\n    def test_prioridad(self):\n        r=ideas(self.root,"mejorar rendimiento | prioridad: coste")\n        self.assertIn("1. Reducir trabajo repetido",r)\n\n    def test_dominios(self):\n        for tema,esperado in (("mejorar memoria","Recuperación selectiva"),("mejorar búsqueda","Consulta enfocada"),("reparar fallos","Prueba mínima reproducible"),("construir una mesa","Simplificar")):\n            self.assertIn(esperado,ideas(self.root,tema))\n\n    def test_recuerdos_autorizados(self):\n        m=Recuerdos(self.root/"recuerdos_luna.json")\n        m.aprender("Material A","madera");m.aprender("Material B","tornillos")\n        r=ideas(self.root,"construir mesa | combinar: Material A + Material B")\n        self.assertIn("madera",r);self.assertIn("tornillos",r);self.assertIn("no ejecutada, no verificada",r)\n        m.aprender("Material A","metal")\n        self.assertIn("metal",ideas(self.root,"construir mesa | combinar: Material A + Material B"))\n\n    def test_ausencia_de_recuerdos(self):\n        self.assertIn("No se encontraron dos recuerdos",ideas(self.root,"inventar algo | combinar: A + B"))\n\n    def test_limites(self):\n        for t in ("a | prioridad: desconocida","a | combinar: A + A","a | prioridad: rapidez | prioridad: coste"):\n            self.assertIn("No pude",ideas(self.root,t))\n        with patch("luna_ideas.exigir_ram",side_effect=ValueError("Protección de RAM")):\n            self.assertIn("Protección de RAM",ideas(self.root,"mejorar Luna"))\n\n    def test_telegram_no_modelo(self):\n        app=_aplicacion_falsa(Mock())\n        with patch("telegram_luna.ROOT",self.root):\n            app.manejar({"chat":{"id":1,"type":"private"},"text":"/ideas mejorar memoria"})\n            self.assertIn("Recuperación selectiva",app.telegram.enviados[-1][1])\n        app.motor.responder.assert_not_called()\n'}}}
+
+def normalizar(texto):
+    return texto.rstrip("\n")+"\n"
+
+def huella(texto):
+    return hashlib.sha256(normalizar(texto).encode()).hexdigest()
+
+def preparar(raiz):
+    nuevos = {}
+    base = huella((raiz / "sabiduria_luna.py").read_text(encoding="utf-8"))
+    if base not in BASES:
+        raise RuntimeError("Esta actualización requiere Luna 8.0.22; no se modificó nada.")
+    for nombre, desc in BASES[base].items():
+        p = raiz / nombre
+        if p.is_symlink():
+            raise RuntimeError(f"No se modifica enlace: {nombre}")
+        if desc["base"] is None:
+            if p.exists() and (not p.is_file() or normalizar(p.read_text(encoding="utf-8")) != normalizar(desc["nuevo"])):
+                raise RuntimeError(f"El archivo nuevo ya existe con otro contenido: {nombre}")
+            nuevos[nombre] = desc["nuevo"]
+            continue
+        if not p.is_file():
+            raise RuntimeError(f"Falta {nombre}")
+        texto = normalizar(p.read_text(encoding="utf-8"))
+        if huella(texto) != desc["base"]:
+            raise RuntimeError(f"Revisión diferente de {nombre}. No se instala; envía este mensaje.")
+        lineas = texto.splitlines(keepends=True)
+        for i,j,valor in reversed(desc["ediciones"]):
+            lineas[i:j] = valor.splitlines(keepends=True)
+        nuevo = "".join(lineas)
+        if huella(nuevo) != desc["final"]:
+            raise RuntimeError(f"Huella incorrecta en {nombre}")
+        compile(nuevo,nombre,"exec")
+        nuevos[nombre] = nuevo
+    return nuevos
+
+QA = '''
+import socket,unittest
+def sin_red(*a,**k): raise OSError("Red desactivada durante pruebas")
+socket.socket.connect=sin_red
+socket.socket.connect_ex=sin_red
+socket.create_connection=sin_red
+socket.getaddrinfo=sin_red
+r=unittest.TextTestRunner(verbosity=1).run(unittest.defaultTestLoader.discover("."))
+if r.testsRun < 392 or not r.wasSuccessful():
+    raise SystemExit(1)
+print("QA COMPLETA:",r.testsRun,"pruebas superadas")
+'''
+
+def probar(raiz,nuevos):
+    with tempfile.TemporaryDirectory(prefix="luna-qa-823-") as temporal:
+        d=Path(temporal)
+        for p in list(raiz.glob("*.py"))+list(raiz.glob("*.sh")):
+            if p.is_file() and not p.is_symlink() and not p.name.startswith("."):
+                shutil.copy2(p,d/p.name)
+        for n,s in nuevos.items():
+            (d/n).write_text(s,encoding="utf-8")
+        env={k:os.environ[k] for k in ("PATH","PREFIX","LANG","LC_ALL") if k in os.environ}
+        env.update(HOME=str(d),TMPDIR=str(d),PYTHONDONTWRITEBYTECODE="1")
+        subprocess.run([sys.executable,"-c",QA],cwd=d,env=env,check=True,timeout=240)
+        # Ensaya también el mismo verificador que usa el servicio de mantenimiento.
+        subprocess.run([sys.executable,"-c",
+            "from pathlib import Path; from automejora_luna import SistemaAutomejora; "
+            "ok,detalle=SistemaAutomejora(Path.cwd()).verificar_directorio(Path.cwd()); "
+            "print(detalle); raise SystemExit(not ok)"],cwd=d,env=env,check=True,timeout=240)
+
+def escribir_atomico(p,contenido,modo):
+    fd,tmp=tempfile.mkstemp(dir=p.parent,prefix=".luna-823-")
+    try:
+        with os.fdopen(fd,"wb") as f:
+            f.write(contenido); f.flush(); os.fsync(f.fileno())
+        os.chmod(tmp,modo)
+        os.replace(tmp,p)
+    finally:
+        if os.path.exists(tmp): os.unlink(tmp)
+
+def servicio(*args):
+    return subprocess.run(["sv",*args],capture_output=True,text=True,timeout=20,check=False)
+
+def activo(nombre):
+    r=servicio("status",nombre)
+    return r.returncode==0 and r.stdout.startswith("run:")
+
+def main():
+    verificar="--verificar" in sys.argv
+    raiz=Path.home()/"luna"
+    if verificar and len(sys.argv)>2:
+        raiz=Path(sys.argv[2]).resolve()
+    if not raiz.is_dir() or not (raiz/"telegram_luna.py").is_file():
+        raise RuntimeError("No encontré la instalación ~/luna.")
+    print("Preparando actualización de la misma Luna...",flush=True)
+    nuevos=preparar(raiz)
+    probar(raiz,nuevos)
+    if verificar:
+        print("SOLO VERIFICACIÓN: no se modificó la instalación.")
+        return
+    if not shutil.which("sv"):
+        raise RuntimeError("No encontré termux-services.")
+    for nombre in ("luna-telegram","luna-automejora"):
+        estado=servicio("status",nombre)
+        if not estado.stdout.startswith(("run:","down:")):
+            raise RuntimeError(f"No encontré el servicio {nombre}. No se modificó nada.")
+    with open(raiz/".luna_automejora.lock","a+") as lock:
+        fin=time.monotonic()+90
+        while True:
+            try: fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB); break
+            except BlockingIOError:
+                if time.monotonic()>=fin:
+                    raise RuntimeError("Automejora ocupada; no cambié nada. Repite más tarde.")
+                time.sleep(2)
+        if preparar(raiz)!=nuevos:
+            raise RuntimeError("El código cambió mientras se probaba. No se instaló.")
+        backup=Path(tempfile.mkdtemp(prefix="luna-respaldo-823-",dir=Path.home()))
+        for n in nuevos:
+            p=raiz/n
+            if p.exists(): shutil.copy2(p,backup/n)
+        estados_base=(".luna_last_good",".luna_last_good.previous")
+        for nombre in estados_base:
+            ruta=raiz/nombre
+            if ruta.is_symlink() or (ruta.exists() and not ruta.is_dir()):
+                raise RuntimeError(f"Respaldo de seguridad inesperado: {nombre}")
+        print("Respaldo de código:",backup,flush=True)
+        escritos=[]
+        bases_movidas=[]
+        intento_sellado=False
+        try:
+            if servicio("down","luna-automejora").returncode:
+                raise RuntimeError("No se pudo pausar el mantenimiento.")
+            if servicio("down","luna-telegram").returncode:
+                raise RuntimeError("No se pudo pausar Telegram.")
+            for n,s in nuevos.items():
+                p=raiz/n
+                modo=(p.stat().st_mode & 0o777) if p.exists() else 0o600
+                escribir_atomico(p,s.encode(),modo); escritos.append(n)
+            # Guardar las dos copias anteriores sin borrarlas. Sellar el código
+            # autorizado antes de que el servicio de mantenimiento vuelva a actuar.
+            for nombre in estados_base:
+                p=raiz/nombre
+                if p.exists():
+                    os.replace(p,backup/nombre); bases_movidas.append(nombre)
+            intento_sellado=True
+            env={k:os.environ[k] for k in ("PATH","PREFIX","LANG","LC_ALL","HOME","TMPDIR") if k in os.environ}
+            env["PYTHONDONTWRITEBYTECODE"]="1"
+            subprocess.run([sys.executable,"-c",
+                "from pathlib import Path; from automejora_luna import SistemaAutomejora; "
+                "ok,detalle=SistemaAutomejora(Path.cwd()).sellar_version_buena(); "
+                "print(detalle); raise SystemExit(not ok)"],
+                cwd=raiz,env=env,check=True,timeout=240)
+            manifiesto=json.loads((raiz/".luna_last_good"/"manifest.json").read_text())
+            for n in nuevos:
+                p=raiz/n
+                copia=raiz/".luna_last_good"/n
+                h=hashlib.sha256(p.read_bytes()).hexdigest()
+                if manifiesto.get("files",{}).get(n)!=h or not copia.is_file() or hashlib.sha256(copia.read_bytes()).hexdigest()!=h:
+                    raise RuntimeError(f"No quedó sellado correctamente: {n}")
+            if servicio("up","luna-telegram").returncode:
+                raise RuntimeError("No se pudo iniciar Telegram.")
+            for _ in range(3):
+                time.sleep(2)
+                if not activo("luna-telegram"):
+                    raise RuntimeError("Telegram no permaneció activo.")
+        except Exception:
+            servicio("down","luna-telegram")
+            # Recuperar el código y las copias anteriores; conservar cualquier
+            # copia nueva fallida dentro del respaldo para su diagnóstico.
+            for n in reversed(escritos):
+                anterior=backup/n; p=raiz/n
+                if anterior.exists():
+                    escribir_atomico(p,anterior.read_bytes(),anterior.stat().st_mode & 0o777)
+                elif p.is_file():
+                    p.unlink()  # solo archivo creado por este instalador
+            if intento_sellado:
+                for nombre in estados_base:
+                    p=raiz/nombre
+                    if p.exists():
+                        os.replace(p,backup/(nombre+".intento"))
+            for nombre in bases_movidas:
+                os.replace(backup/nombre,raiz/nombre)
+            servicio("up","luna-telegram")
+            raise
+        finally:
+            fcntl.flock(lock,fcntl.LOCK_UN)
+            r=servicio("up","luna-automejora")
+            if r.returncode:
+                print("ATENCIÓN: no se pudo iniciar luna-automejora; ejecuta sv up luna-automejora")
+    print("LUNA 8.0.23 INSTALADA Y SELLADA; datos, GGUF y .env intactos.")
+    for nombre in ("luna-telegram","luna-automejora"):
+        print(servicio("status",nombre).stdout.strip())
+
+if __name__=="__main__":
+    try: main()
+    except Exception as e:
+        print("INSTALACIÓN NO COMPLETADA:",str(e),file=sys.stderr)
+        raise SystemExit(1)
