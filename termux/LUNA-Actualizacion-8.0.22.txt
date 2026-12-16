@@ -1,0 +1,203 @@
+#!/usr/bin/env python3
+"""Actualización local de la Luna existente (8.0.22).
+No descarga código, no consulta APIs, no modifica .env ni memoria.
+Los cambios de código se validan en una copia antes de instalarlos.
+"""
+from pathlib import Path
+import difflib, fcntl, hashlib, json, os, shutil, subprocess, sys, tempfile, time
+
+BASES = {'029d81e213aedf9f7066aaa65a779c4f12b10e9120f0bd5621ad76bc565ec779': {'luna_resolver.py': {'base': None, 'nuevo': '"""Resolución compuesta y comprobable de problemas acotados, sin nuevas APIs."""\nimport re\nimport sqlite3\nimport time\nfrom fractions import Fraction\nfrom pathlib import Path\nfrom luna_recursos import exigir_ram\nfrom luna_verificador import verificar_calculo\nfrom luna_herramientas_v10 import calcular, proteger_secretos\nfrom luna_agente import razonar_local\nfrom luna_cognicion import calculo_natural\nfrom luna_experiencia import Experiencia\nfrom luna_ciclos import Ciclos\nfrom memoria_avanzada_luna import Recuerdos\nfrom luna_objetivos import Objetivos\n\nN=r"\\d{1,9}(?:[.,]\\d{1,4})?"\nMON=r"(?:euros?|€|EUR)"\nUN=r"(?:unidades?|productos?|art[ií]culos?)"\nPRESUPUESTO=re.compile(rf"(?:tengo|dispongo de|presupuesto(?: de)?)\\s+({N})\\s*{MON}\\s*[,;]?\\s*(?:y\\s+)?(?:quiero comprar|compro|necesito)\\s+(\\d{{1,9}})\\s+{UN}\\s+a\\s+({N})\\s*{MON}(?:\\s+cada un[oa])?(?:\\s*[,.;]?\\s*(?:[¿]?cu[aá]nto (?:me queda|me sobra|me falta|cuesta)|[¿]?me alcanza))?",re.I)\nCOMPARAR=re.compile(rf"compar(?:a|ar)\\s+(\\d{{1,9}})\\s+{UN}\\s+por\\s+({N})\\s*{MON}\\s+(?:con|o|frente a|y)\\s+(\\d{{1,9}})\\s+{UN}\\s+por\\s+({N})\\s*{MON}",re.I)\nMEMORIA=re.compile(rf"(?:tengo|presupuesto de)\\s+({N})\\s*{MON}\\s*[,;]?\\s*(?:y\\s+)?(?:quiero comprar|compro)\\s+(\\d{{1,9}})\\s+{UN}\\s+(?:al precio (?:de|en) mi memoria|usando el precio guardado)\\s*:\\s*(.{{1,180}})",re.I)\nPLAN=re.compile(r"planific(?:a|ar)\\s+(investigar\\s+.+|diagn[oó]stico|revisar luna|mejorar rendimiento)",re.I)\nCADENA=re.compile(rf"(?:calcula|calcular)\\s+([0-9.,()+*/\\s-]{{1,100}})\\s+y\\s+(?:despu[eé]s|luego)\\s+(suma|resta|multiplica por|divide entre)\\s+({N})",re.I)\nMONEY=re.compile(rf"({N})(?:\\s*{MON})?",re.I)\n\ndef _num(t):\n    return Fraction(t.replace(",","."))\n\ndef _decimal(q):\n    """Forma exacta para precios y resultados decimales finitos."""\n    if q.denominator==1:return str(q.numerator)\n    d=q.denominator\n    while d%2==0:d//=2\n    while d%5==0:d//=5\n    if d!=1:return str(q)\n    return calcular(str(q.numerator)+"/"+str(q.denominator)).rstrip("0").rstrip(".")\n\ndef _verificar(expr,q):\n    r=verificar_calculo(expr+"="+str(q))\n    if not r.startswith("Correcto."):raise ArithmeticError("La comprobación local no coincide.")\n    return r\n\ndef _presupuesto(presupuesto,cantidad,precio):\n    p,n,c=_num(presupuesto),int(cantidad),_num(precio)\n    if n<=0:raise ValueError("La cantidad debe ser positiva.")\n    coste=n*c; saldo=p-coste\n    _verificar(f"{n}*({c})",coste)\n    _verificar(f"({p})-({coste})",saldo)\n    if saldo<0:\n        conclusion=f"Faltan {_decimal(-saldo)} €."\n    else:\n        conclusion=f"Alcanza; sobran {_decimal(saldo)} €."\n    ajuste=""\n    if saldo<0 and c>0:\n        maximo=p//c\n        _verificar(f"{maximo}*({c})",maximo*c)\n        ajuste=f" Alternativa: como máximo {maximo} unidades con ese presupuesto."\n    return (f"{conclusion}{ajuste}\\nCoste: {n} × {_decimal(c)} € = {_decimal(coste)} €.\\n"\n            f"Saldo: {_decimal(p)} − {_decimal(coste)} = {_decimal(saldo)} €.\\n"\n            "Cálculos comprobados con aritmética exacta. No incluye gastos no indicados.")\n\ndef _comparar(n1,p1,n2,p2):\n    a,b=int(n1),int(n2);x,y=_num(p1),_num(p2)\n    if min(a,b)<=0:raise ValueError("Ambas cantidades deben ser positivas.")\n    u,v=x/a,y/b\n    _verificar(f"({x})/{a}",u);_verificar(f"({y})/{b}",v)\n    izquierda=x*b;derecha=y*a\n    _verificar(f"({x})*{b}",izquierda);_verificar(f"({y})*{a}",derecha)\n    mejor="A es más barata por unidad." if izquierda<derecha else "B es más barata por unidad." if izquierda>derecha else "El precio por unidad es idéntico."\n    return (f"{mejor}\\nA: {_decimal(x)} € / {a} = {_decimal(u)} €/unidad.\\n"\n            f"B: {_decimal(y)} € / {b} = {_decimal(v)} €/unidad.\\n"\n            "Comparación exacta; solo por precio unitario, sin valorar calidad ni gastos adicionales.")\n\ndef _cadena(expresion,operacion,numero):\n    inicial=calcular(expresion)\n    a=Fraction(inicial);b=_num(numero)\n    _verificar(expresion,a)\n    signo={"suma":"+","resta":"-","multiplica por":"*","divide entre":"/"}[operacion.lower()]\n    r={"+":lambda:a+b,"-":lambda:a-b,"*":lambda:a*b,"/":lambda:a/b}[signo]()\n    _verificar(f"({a}){signo}({b})",r)\n    return f"Resultado exacto: {_decimal(r)}.\\nPaso 1: {expresion.strip()} = {_decimal(a)}.\\nPaso 2: {_decimal(a)} {signo} {_decimal(b)} = {_decimal(r)}.\\nAmbos pasos comprobados."\n\ndef resolver_integrado(raiz,texto,*,explicito=False):\n    """None significa que no reconoció un patrón; la conversación normal sigue intacta."""\n    t=texto.strip().strip("¿?¡!. ").strip()\n    if not t or len(t)>1200:return "No pude resolverlo: máximo 1200 caracteres." if explicito else None\n    if proteger_secretos(t)!=t:return "No pude resolverlo: evita incluir secretos." if explicito else None\n    presupuesto=PRESUPUESTO.fullmatch(t);comparar=COMPARAR.fullmatch(t);memoria=MEMORIA.fullmatch(t);plan=PLAN.fullmatch(t);cadena=CADENA.fullmatch(t)\n    ecuacion=bool(re.fullmatch(r"(?:resuelve\\s+)?(?:ecuaci[oó]n\\s+)?[0-9xX.,()+*/=\\s-]+",t,re.I) and "x" in t.lower() and "=" in t)\n    deduccion=t.lower().startswith("hechos:")\n    if not (presupuesto or comparar or memoria or plan or cadena or explicito or ecuacion or deduccion):return None\n    inicio=time.monotonic();estado="ok"\n    try:\n        try:exigir_ram(256,"resolución integrada")\n        except ValueError as exc:\n            estado="aplazado";return str(exc)\n        if cadena:return _cadena(*cadena.groups())\n        if presupuesto:return _presupuesto(*presupuesto.groups())\n        if comparar:return _comparar(*comparar.groups())\n        if memoria:\n            p,n,tema=memoria.groups()\n            hallazgo=Recuerdos(Path(raiz)/"recuerdos_luna.json").recuperar(tema,contar=True)\n            if not hallazgo or hallazgo[1] not in {"exacta","variante autorizada"}:\n                estado="sin_resultado";return "No encontré un precio enseñado con esa clave exacta o variante autorizada. Indica el precio; no lo inventaré."\n            m=MONEY.fullmatch(hallazgo[0]["respuesta"].strip())\n            if not m:\n                estado="error";return "El recuerdo no contiene un precio inequívoco en euros. Confírmalo antes de calcular."\n            return _presupuesto(p,n,m[1])+"\\nPrecio procedente de tu memoria enseñada; no verificado externamente."\n        if plan:\n            # Objetivo en borrador: no inicia tareas ni búsquedas.\n            return Objetivos(raiz).crear(plan[1])\n        if ecuacion:\n            r=razonar_local("ecuacion "+t.split(maxsplit=1)[-1] if t.lower().startswith(("ecuacion ","ecuación ")) else "ecuacion "+re.sub(r"^resuelve\\s+(?:ecuaci[oó]n\\s+)?","",t,flags=re.I))\n        elif deduccion:r=razonar_local(t)\n        else:\n            r=calculo_natural(t,Ciclos(raiz))\n            if r is None:\n                estado="sin_resultado"\n                return ("No pude resolver este problema con reglas locales. Para una consulta general, envíala como mensaje normal (según el modo de conversación). "\n                        "Ejemplos: /resolver Tengo 50 euros y compro 7 unidades a 8 euros cada una; /resolver compara 6 unidades por 9 euros con 10 unidades por 14 euros.")\n        if r.startswith(("No pude","Usa /","No se puede deducir")):estado="sin_resultado"\n        elif r.startswith("Incorrecto."):estado="contradiccion"\n        return r\n    except (ValueError,ArithmeticError,OSError,sqlite3.Error,SyntaxError,RecursionError) as exc:\n        estado="error";return "No pude resolverlo: "+proteger_secretos(str(exc))[:180]\n    finally:\n        Experiencia(raiz).registrar("resolver",estado,inicio)\n'}, 'telegram_luna.py': {'base': '3f36560cc1d5cc542ccd8662efee249df4e474c2587be9a2fe0971d72fc1a438', 'final': '274ef779e9ac26ef39c55bcdbcabd1f06a37649fd37d1f09fe11e5fbf93b0725', 'ediciones': [(64, 64, 'from luna_resolver import resolver_integrado\n'), (1519, 1519, '/resolver — problemas de presupuesto, comparación, memoria y planificación local.\n'), (2047, 2047, '            if comando == "/resolver":\n                self.telegram.enviar(chat_id,resolver_integrado(ROOT,argumento,explicito=True))\n                return\n'), (2054, 2054, '                    if salida is None:\n                        salida=resolver_integrado(ROOT,texto_comando)\n'), (2085, 2086, '                self.telegram.enviar(chat_id, "Funciones conectadas: /resolver, /objetivo, /objetivos, /autorizar_objetivo, /estado_objetivo, /pausar_objetivo, /reanudar_objetivo, /cancelar_objetivo, /avance_objetivo, /autonomia, /curiosidad, /conocimiento, /investigar_cola, /autoconocimiento, /metacognicion, /decisiones, /valorar_decision, /ciclos, /ciclo_ahora, /experiencias, /corregir, /variante, /aprender_ultima, /confirmar_aprendizaje, /cancelar_aprendizaje, /plan, /planes, /ejecutar_plan, /estado_plan, /recursos, /version, /estado, /diagnostico, /automejora, /calcular, /razonar, /verificar, /prueba_respuesta, /continuar, /leer_web, /investigar, /motor, /local, /probar_local, /tarea, /tareas, /hecho, /recordar, /recuerdos, /buscar_recuerdo, /aprender, /consultar_recuerdo, /aprendizajes, /historial_aprendizaje, /guardar_foto, /mis_fotos, /sistema, /error, /buscar y OCR de imágenes con /ocr. El OCR requiere Tesseract e idiomas; conversación y síntesis usan los proveedores configurados. No se afirma que todas las APIs funcionen ni que haya navegador JavaScript o acciones externas autónomas.")\n'), (2317, 2318, '            "\\n\\nResponde en el idioma del usuario, de forma natural y proporcional a lo que pide. Para saludos y preguntas sencillas no añadas encabezados ni planes. Prioriza una respuesta completa y directa: conclusión primero; evita tablas extensas en Telegram, repeticiones, pasos de instalación o código que no se hayan pedido. No inventes cifras de velocidad o memoria sin mediciones. Incluye pasos solo cuando sean útiles. Estás hablando por Telegram. Ante problemas complejos, identifica datos y restricciones, separa hechos de supuestos, descompón solo si es útil, compara alternativas y comprueba la conclusión; no afirmes haber ejecutado herramientas no usadas. Si te piden tomar una decisión, indica objetivo, opciones, consecuencias probables, incertidumbre y cómo verificar el resultado; no inventes ejecuciones ni te atribuyas conciencia. No autorices acciones externas en nombre del usuario."\n')]}, 'luna_experiencia.py': {'base': '2a4fa2cadc9be0902ef5bf9f681d0e980c2bf16a85c6dcbf34038fdbf3d14912', 'final': '0fd88e5fc75a5fc309075d2db3cf0743730b8f7f2e2e47d8e9a2093e29a0a070', 'ediciones': [(9, 10, '                "plan_calcular", "plan_razonar", "plan_verificar", "plan_memoria", "web", "resolver"}\n')]}, 'sabiduria_luna.py': {'base': '029d81e213aedf9f7066aaa65a779c4f12b10e9120f0bd5621ad76bc565ec779', 'final': '27fc434992ae418cfd6ba8883d4908ebffebe7efb913fcf3e69ceacac5175d57', 'ediciones': [(12, 13, 'NUCLEO_VERSION = "8.0.22"\n')]}, 'test_luna_resolver_822.py': {'base': None, 'nuevo': 'import tempfile\nimport unittest\nfrom pathlib import Path\nfrom unittest.mock import patch,Mock\nfrom luna_resolver import resolver_integrado\nfrom luna_objetivos import Objetivos\nfrom luna_experiencia import Experiencia\nfrom memoria_avanzada_luna import Recuerdos\nfrom test_telegram_luna import _aplicacion_falsa\n\nclass Resolucion822(unittest.TestCase):\n    def setUp(self):\n        t=tempfile.TemporaryDirectory();self.addCleanup(t.cleanup)\n        self.root=Path(t.name)\n        p=patch("luna_resolver.exigir_ram");p.start();self.addCleanup(p.stop)\n\n    def test_presupuesto_insuficiente(self):\n        r=resolver_integrado(self.root,"Tengo 50 euros y compro 7 unidades a 8 euros cada una")\n        self.assertIn("Faltan 6 €",r);self.assertIn("máximo 6 unidades",r)\n        self.assertIn("aritmética exacta",r)\n        self.assertIn("resolver",Experiencia(self.root).resumen())\n\n    def test_presupuesto_decimal(self):\n        r=resolver_integrado(self.root,"Tengo 10 euros y compro 3 unidades a 2,35 euros cada una")\n        self.assertIn("7.05",r);self.assertIn("sobran 2.95",r)\n\n    def test_comparacion_exacta(self):\n        r=resolver_integrado(self.root,"compara 3 unidades por 1 euro con 7 unidades por 2 euros")\n        self.assertIn("B es más barata",r);self.assertIn("1/3",r);self.assertIn("2/7",r)\n        self.assertIn("idéntico",resolver_integrado(self.root,"compara 2 unidades por 4 euros con 3 unidades por 6 euros"))\n\n    def test_cadena(self):\n        r=resolver_integrado(self.root,"calcula 25*18 y después resta 50")\n        self.assertIn("Resultado exacto: 400",r);self.assertIn("Ambos pasos comprobados",r)\n        self.assertIn("No pude",resolver_integrado(self.root,"calcula 1/3 y después suma 2"))\n        self.assertIn("No pude",resolver_integrado(self.root,"calcula 4*5 y después divide entre 0"))\n\n    def test_memoria_explicita_y_actualizacion(self):\n        r=Recuerdos(self.root/"recuerdos_luna.json")\n        consulta="Tengo 50 euros y compro 7 unidades al precio de mi memoria: Precio pan"\n        self.assertIn("No encontré",resolver_integrado(self.root,consulta))\n        r.aprender("Precio pan","8 euros")\n        self.assertIn("Faltan 6",resolver_integrado(self.root,consulta))\n        r.aprender("Precio pan","5 euros")\n        resultado=resolver_integrado(self.root,consulta)\n        self.assertIn("sobran 15",resultado);self.assertIn("no verificado externamente",resultado)\n\n    def test_memoria_no_numerica(self):\n        Recuerdos(self.root/"recuerdos_luna.json").aprender("Precio pan","Quizá 4 euros o 5")\n        self.assertIn("no contiene un precio inequívoco",resolver_integrado(self.root,"Tengo 50 euros y compro 7 unidades al precio de mi memoria: Precio pan"))\n\n    def test_plan_no_ejecuta(self):\n        r=resolver_integrado(self.root,"planifica diagnóstico")\n        self.assertIn("borrador",r);self.assertIn("Nada ejecutado",r)\n        self.assertIn("0/4",Objetivos(self.root).estado("1"))\n\n    def test_ecuacion_y_deduccion(self):\n        self.assertIn("x = 4",resolver_integrado(self.root,"ecuacion 2*x+3=11",explicito=True))\n        self.assertIn("Demostrado: C",resolver_integrado(self.root,"hechos: A,B; reglas: A+B -> C; objetivo: C"))\n        self.assertIn("No se puede deducir",resolver_integrado(self.root,"hechos: A; reglas: A+B -> C; objetivo: C"))\n\n    def test_no_interpreta_peticion_general(self):\n        self.assertIsNone(resolver_integrado(self.root,"¿Cómo mejora la memoria humana?"))\n        self.assertIn("No pude resolver",resolver_integrado(self.root,"viaja a Roma",explicito=True))\n        self.assertIsNone(resolver_integrado(self.root,"comparo los precios de ayer"))\n\n    def test_proteccion_ram_y_verificacion(self):\n        with patch("luna_resolver.exigir_ram",side_effect=ValueError("Protección de RAM")):\n            self.assertIn("Protección de RAM",resolver_integrado(self.root,"Tengo 50 euros y compro 7 unidades a 8 euros"))\n        with patch("luna_resolver.verificar_calculo",return_value="Incorrecto."):\n            self.assertIn("No pude",resolver_integrado(self.root,"Tengo 50 euros y compro 7 unidades a 8 euros"))\n\n    def test_no_cantidad_cero(self):\n        self.assertIn("positiva",resolver_integrado(self.root,"compara 0 unidades por 1 euro con 7 unidades por 2 euros"))\n\n    def test_telegram_natural_y_explicito_sin_modelo(self):\n        app=_aplicacion_falsa(Mock())\n        with patch("telegram_luna.ROOT",self.root):\n            for cmd,exp in (("Tengo 50 euros y compro 7 unidades a 8 euros","Faltan 6"),("/resolver compara 6 unidades por 9 euros con 10 unidades por 14 euros","B es más barata"),("calcula 25*18 y después resta 50","400")):\n                app.manejar({"chat":{"id":1,"type":"private"},"text":cmd})\n                self.assertIn(exp,app.telegram.enviados[-1][1])\n        app.motor.responder.assert_not_called()\n'}}}
+
+def normalizar(texto):
+    return texto.rstrip("\n")+"\n"
+
+def huella(texto):
+    return hashlib.sha256(normalizar(texto).encode()).hexdigest()
+
+def preparar(raiz):
+    nuevos = {}
+    base = huella((raiz / "sabiduria_luna.py").read_text(encoding="utf-8"))
+    if base not in BASES:
+        raise RuntimeError("Esta actualización requiere Luna 8.0.21; no se modificó nada.")
+    for nombre, desc in BASES[base].items():
+        p = raiz / nombre
+        if p.is_symlink():
+            raise RuntimeError(f"No se modifica enlace: {nombre}")
+        if desc["base"] is None:
+            if p.exists() and (not p.is_file() or normalizar(p.read_text(encoding="utf-8")) != normalizar(desc["nuevo"])):
+                raise RuntimeError(f"El archivo nuevo ya existe con otro contenido: {nombre}")
+            nuevos[nombre] = desc["nuevo"]
+            continue
+        if not p.is_file():
+            raise RuntimeError(f"Falta {nombre}")
+        texto = normalizar(p.read_text(encoding="utf-8"))
+        if huella(texto) != desc["base"]:
+            raise RuntimeError(f"Revisión diferente de {nombre}. No se instala; envía este mensaje.")
+        lineas = texto.splitlines(keepends=True)
+        for i,j,valor in reversed(desc["ediciones"]):
+            lineas[i:j] = valor.splitlines(keepends=True)
+        nuevo = "".join(lineas)
+        if huella(nuevo) != desc["final"]:
+            raise RuntimeError(f"Huella incorrecta en {nombre}")
+        compile(nuevo,nombre,"exec")
+        nuevos[nombre] = nuevo
+    return nuevos
+
+QA = '''
+import socket,unittest
+def sin_red(*a,**k): raise OSError("Red desactivada durante pruebas")
+socket.socket.connect=sin_red
+socket.socket.connect_ex=sin_red
+socket.create_connection=sin_red
+socket.getaddrinfo=sin_red
+r=unittest.TextTestRunner(verbosity=1).run(unittest.defaultTestLoader.discover("."))
+if r.testsRun < 385 or not r.wasSuccessful():
+    raise SystemExit(1)
+print("QA COMPLETA:",r.testsRun,"pruebas superadas")
+'''
+
+def probar(raiz,nuevos):
+    with tempfile.TemporaryDirectory(prefix="luna-qa-822-") as temporal:
+        d=Path(temporal)
+        for p in list(raiz.glob("*.py"))+list(raiz.glob("*.sh")):
+            if p.is_file() and not p.is_symlink() and not p.name.startswith("."):
+                shutil.copy2(p,d/p.name)
+        for n,s in nuevos.items():
+            (d/n).write_text(s,encoding="utf-8")
+        env={k:os.environ[k] for k in ("PATH","PREFIX","LANG","LC_ALL") if k in os.environ}
+        env.update(HOME=str(d),TMPDIR=str(d),PYTHONDONTWRITEBYTECODE="1")
+        subprocess.run([sys.executable,"-c",QA],cwd=d,env=env,check=True,timeout=240)
+        # Ensaya también el mismo verificador que usa el servicio de mantenimiento.
+        subprocess.run([sys.executable,"-c",
+            "from pathlib import Path; from automejora_luna import SistemaAutomejora; "
+            "ok,detalle=SistemaAutomejora(Path.cwd()).verificar_directorio(Path.cwd()); "
+            "print(detalle); raise SystemExit(not ok)"],cwd=d,env=env,check=True,timeout=240)
+
+def escribir_atomico(p,contenido,modo):
+    fd,tmp=tempfile.mkstemp(dir=p.parent,prefix=".luna-822-")
+    try:
+        with os.fdopen(fd,"wb") as f:
+            f.write(contenido); f.flush(); os.fsync(f.fileno())
+        os.chmod(tmp,modo)
+        os.replace(tmp,p)
+    finally:
+        if os.path.exists(tmp): os.unlink(tmp)
+
+def servicio(*args):
+    return subprocess.run(["sv",*args],capture_output=True,text=True,timeout=20,check=False)
+
+def activo(nombre):
+    r=servicio("status",nombre)
+    return r.returncode==0 and r.stdout.startswith("run:")
+
+def main():
+    verificar="--verificar" in sys.argv
+    raiz=Path.home()/"luna"
+    if verificar and len(sys.argv)>2:
+        raiz=Path(sys.argv[2]).resolve()
+    if not raiz.is_dir() or not (raiz/"telegram_luna.py").is_file():
+        raise RuntimeError("No encontré la instalación ~/luna.")
+    print("Preparando actualización de la misma Luna...",flush=True)
+    nuevos=preparar(raiz)
+    probar(raiz,nuevos)
+    if verificar:
+        print("SOLO VERIFICACIÓN: no se modificó la instalación.")
+        return
+    if not shutil.which("sv"):
+        raise RuntimeError("No encontré termux-services.")
+    for nombre in ("luna-telegram","luna-automejora"):
+        estado=servicio("status",nombre)
+        if not estado.stdout.startswith(("run:","down:")):
+            raise RuntimeError(f"No encontré el servicio {nombre}. No se modificó nada.")
+    with open(raiz/".luna_automejora.lock","a+") as lock:
+        fin=time.monotonic()+90
+        while True:
+            try: fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB); break
+            except BlockingIOError:
+                if time.monotonic()>=fin:
+                    raise RuntimeError("Automejora ocupada; no cambié nada. Repite más tarde.")
+                time.sleep(2)
+        if preparar(raiz)!=nuevos:
+            raise RuntimeError("El código cambió mientras se probaba. No se instaló.")
+        backup=Path(tempfile.mkdtemp(prefix="luna-respaldo-822-",dir=Path.home()))
+        for n in nuevos:
+            p=raiz/n
+            if p.exists(): shutil.copy2(p,backup/n)
+        estados_base=(".luna_last_good",".luna_last_good.previous")
+        for nombre in estados_base:
+            ruta=raiz/nombre
+            if ruta.is_symlink() or (ruta.exists() and not ruta.is_dir()):
+                raise RuntimeError(f"Respaldo de seguridad inesperado: {nombre}")
+        print("Respaldo de código:",backup,flush=True)
+        escritos=[]
+        bases_movidas=[]
+        intento_sellado=False
+        try:
+            if servicio("down","luna-automejora").returncode:
+                raise RuntimeError("No se pudo pausar el mantenimiento.")
+            if servicio("down","luna-telegram").returncode:
+                raise RuntimeError("No se pudo pausar Telegram.")
+            for n,s in nuevos.items():
+                p=raiz/n
+                modo=(p.stat().st_mode & 0o777) if p.exists() else 0o600
+                escribir_atomico(p,s.encode(),modo); escritos.append(n)
+            # Guardar las dos copias anteriores sin borrarlas. Sellar el código
+            # autorizado antes de que el servicio de mantenimiento vuelva a actuar.
+            for nombre in estados_base:
+                p=raiz/nombre
+                if p.exists():
+                    os.replace(p,backup/nombre); bases_movidas.append(nombre)
+            intento_sellado=True
+            env={k:os.environ[k] for k in ("PATH","PREFIX","LANG","LC_ALL","HOME","TMPDIR") if k in os.environ}
+            env["PYTHONDONTWRITEBYTECODE"]="1"
+            subprocess.run([sys.executable,"-c",
+                "from pathlib import Path; from automejora_luna import SistemaAutomejora; "
+                "ok,detalle=SistemaAutomejora(Path.cwd()).sellar_version_buena(); "
+                "print(detalle); raise SystemExit(not ok)"],
+                cwd=raiz,env=env,check=True,timeout=240)
+            manifiesto=json.loads((raiz/".luna_last_good"/"manifest.json").read_text())
+            for n in nuevos:
+                p=raiz/n
+                copia=raiz/".luna_last_good"/n
+                h=hashlib.sha256(p.read_bytes()).hexdigest()
+                if manifiesto.get("files",{}).get(n)!=h or not copia.is_file() or hashlib.sha256(copia.read_bytes()).hexdigest()!=h:
+                    raise RuntimeError(f"No quedó sellado correctamente: {n}")
+            if servicio("up","luna-telegram").returncode:
+                raise RuntimeError("No se pudo iniciar Telegram.")
+            for _ in range(3):
+                time.sleep(2)
+                if not activo("luna-telegram"):
+                    raise RuntimeError("Telegram no permaneció activo.")
+        except Exception:
+            servicio("down","luna-telegram")
+            # Recuperar el código y las copias anteriores; conservar cualquier
+            # copia nueva fallida dentro del respaldo para su diagnóstico.
+            for n in reversed(escritos):
+                anterior=backup/n; p=raiz/n
+                if anterior.exists():
+                    escribir_atomico(p,anterior.read_bytes(),anterior.stat().st_mode & 0o777)
+                elif p.is_file():
+                    p.unlink()  # solo archivo creado por este instalador
+            if intento_sellado:
+                for nombre in estados_base:
+                    p=raiz/nombre
+                    if p.exists():
+                        os.replace(p,backup/(nombre+".intento"))
+            for nombre in bases_movidas:
+                os.replace(backup/nombre,raiz/nombre)
+            servicio("up","luna-telegram")
+            raise
+        finally:
+            fcntl.flock(lock,fcntl.LOCK_UN)
+            r=servicio("up","luna-automejora")
+            if r.returncode:
+                print("ATENCIÓN: no se pudo iniciar luna-automejora; ejecuta sv up luna-automejora")
+    print("LUNA 8.0.22 INSTALADA Y SELLADA; datos, GGUF y .env intactos.")
+    for nombre in ("luna-telegram","luna-automejora"):
+        print(servicio("status",nombre).stdout.strip())
+
+if __name__=="__main__":
+    try: main()
+    except Exception as e:
+        print("INSTALACIÓN NO COMPLETADA:",str(e),file=sys.stderr)
+        raise SystemExit(1)
