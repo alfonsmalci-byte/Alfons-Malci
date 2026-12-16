@@ -6,6 +6,8 @@ on:
       - '.github/workflows/luna-cognitive-signed-release-qa.yml'
       - 'android-autonoma/tests/scoped_jobs_emulator.py'
       - 'android-autonoma/app/src/main/java/org/luna/autonoma/PrivateJobSheetFile.java'
+      - 'android-autonoma/app/src/main/java/org/luna/autonoma/LunaBrain.java'
+      - 'android-autonoma/app/src/main/java/org/luna/autonoma/LocalEngine.java'
 permissions:
   contents: read
   actions: read
@@ -17,6 +19,13 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Exclude debug fault fixture from production sources
+        shell: bash
+        run: |
+          set -euo pipefail
+          if grep -R -F 'LunaEmptyFaultQA' android-autonoma/app/src; then
+            echo 'Synthetic fault marker leaked into app sources'; exit 1
+          fi
       - run: python3 -m py_compile android-cognitive-qa/core_rehearsal.py android-installer-qa/ui_rehearsal.py
       - run: bash android-autonoma/release/prepare-cognitive-engine.sh
       - uses: actions/setup-java@v4
