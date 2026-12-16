@@ -1,0 +1,122 @@
+--- a/termux/LUNA-Actualizacion-8.0.34.txt
++++ b/termux/LUNA-Actualizacion-8.0.34.txt
+@@ -86,9 +86,30 @@
+ def servicio(*args):
+     return subprocess.run(["sv",*args],capture_output=True,text=True,timeout=20,check=False)
+ 
++SERVICIOS = ("luna-automejora", "luna-telegram")
++
++def estado_servicio(nombre):
++    r=servicio("status",nombre)
++    return r.stdout.strip() if r.returncode==0 else ""
++
+ def activo(nombre):
+-    r=servicio("status",nombre)
+-    return r.returncode==0 and r.stdout.startswith("run:")
++    estado=estado_servicio(nombre)
++    return estado.startswith("run:") and "want down" not in estado and "paused" not in estado
++
++def detener(nombre):
++    if servicio("-w","15","stop",nombre).returncode or not estado_servicio(nombre).startswith("down:"):
++        raise RuntimeError(f"No se confirmó la detención de {nombre}")
++
++def iniciar(nombre):
++    if servicio("-w","15","start",nombre).returncode or not activo(nombre):
++        raise RuntimeError(f"No se confirmó el arranque de {nombre}")
++
++def verificar_activos(nombres):
++    for _ in range(3):
++        time.sleep(2)
++        for nombre in nombres:
++            if not activo(nombre):
++                raise RuntimeError(f"{nombre} no permaneció activo")
+ 
+ def main():
+     verificar="--verificar" in sys.argv
+@@ -99,16 +120,17 @@
+         raise RuntimeError("No encontré la instalación ~/luna.")
+     print("Preparando actualización de la misma Luna...",flush=True)
+     nuevos=preparar(raiz)
++    print("PRUEBAS AISLADAS (los casos de fallo aquí no describen tu instalación).",flush=True)
+     probar(raiz,nuevos)
++    print("PRUEBAS AISLADAS SUPERADAS.",flush=True)
+     if verificar:
+         print("SOLO VERIFICACIÓN: no se modificó la instalación.")
+         return
+     if not shutil.which("sv"):
+         raise RuntimeError("No encontré termux-services.")
+-    for nombre in ("luna-telegram","luna-automejora"):
+-        estado=servicio("status",nombre)
+-        if not estado.stdout.startswith(("run:","down:")):
+-            raise RuntimeError(f"No encontré el servicio {nombre}. No se modificó nada.")
++    for nombre in SERVICIOS:
++        if not activo(nombre):
++            raise RuntimeError(f"{nombre} no estaba activo al inicio. No se modificó el código.")
+     with open(raiz/".luna_automejora.lock","a+") as lock:
+         fin=time.monotonic()+90
+         while True:
+@@ -132,11 +154,11 @@
+         escritos=[]
+         bases_movidas=[]
+         intento_sellado=False
++        tocados=[]
+         try:
+-            if servicio("down","luna-automejora").returncode:
+-                raise RuntimeError("No se pudo pausar el mantenimiento.")
+-            if servicio("down","luna-telegram").returncode:
+-                raise RuntimeError("No se pudo pausar Telegram.")
++            for nombre in SERVICIOS:
++                tocados.append(nombre)
++                detener(nombre)
+             for n,s in nuevos.items():
+                 p=raiz/n
+                 modo=(p.stat().st_mode & 0o777) if p.exists() else 0o600
+@@ -162,14 +184,16 @@
+                 h=hashlib.sha256(p.read_bytes()).hexdigest()
+                 if manifiesto.get("files",{}).get(n)!=h or not copia.is_file() or hashlib.sha256(copia.read_bytes()).hexdigest()!=h:
+                     raise RuntimeError(f"No quedó sellado correctamente: {n}")
+-            if servicio("up","luna-telegram").returncode:
+-                raise RuntimeError("No se pudo iniciar Telegram.")
+-            for _ in range(3):
+-                time.sleep(2)
+-                if not activo("luna-telegram"):
+-                    raise RuntimeError("Telegram no permaneció activo.")
+-        except Exception:
+-            servicio("down","luna-telegram")
++            for nombre in reversed(SERVICIOS):
++                iniciar(nombre)
++            verificar_activos(SERVICIOS)
++        except Exception as error:
++            if escritos or bases_movidas or intento_sellado:
++                try:
++                    for nombre in SERVICIOS:
++                        detener(nombre)
++                except (RuntimeError, subprocess.TimeoutExpired) as parada:
++                    raise RuntimeError(f"{error}. No se revirtió: {parada}. Respaldo: {backup}") from error
+             # Recuperar el código y las copias anteriores; conservar cualquier
+             # copia nueva fallida dentro del respaldo para su diagnóstico.
+             for n in reversed(escritos):
+@@ -185,14 +209,18 @@
+                         os.replace(p,backup/(nombre+".intento"))
+             for nombre in bases_movidas:
+                 os.replace(backup/nombre,raiz/nombre)
+-            servicio("up","luna-telegram")
++            problemas=[]
++            for nombre in reversed(tocados):
++                try:
++                    iniciar(nombre)
++                except (RuntimeError, subprocess.TimeoutExpired):
++                    problemas.append(nombre)
++            if problemas:
++                raise RuntimeError(f"{error}. Código anterior intacto o restaurado; sin arranque comprobado: {', '.join(problemas)}") from error
+             raise
+         finally:
+             fcntl.flock(lock,fcntl.LOCK_UN)
+-            r=servicio("up","luna-automejora")
+-            if r.returncode:
+-                print("ATENCIÓN: no se pudo iniciar luna-automejora; ejecuta sv up luna-automejora")
+-    print("LUNA 8.0.34 INSTALADA Y SELLADA; datos, GGUF y .env intactos.")
++    print("LUNA 8.0.34 INSTALADA Y SELLADA; ambos servicios observados activos.")
+     for nombre in ("luna-telegram","luna-automejora"):
+         print(servicio("status",nombre).stdout.strip())
+ 
