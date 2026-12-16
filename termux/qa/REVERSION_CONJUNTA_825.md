@@ -1,0 +1,5 @@
+# QA de reversión conjunta: importes y avisos, base 8.0.25
+
+Desde la rama de trabajo, `python3 termux/qa/verificar_reversion_conjunta_825.py` recompone el código de base a partir de huellas públicas, aplica los dos parches de QA en un directorio temporal con tolerancia cero y ejecuta el `main` real del actualizador 8.0.25 con un descriptor sintético. Cubre aplicación exitosa, rechazo previo a escribir, manifiesto dañado y reinicio de Telegram rechazado. Comprueba los archivos y sus modos, las dos copias previas, conservación de datos sintéticos y rescate del manifiesto fallido. En éxito los tres archivos coinciden byte a byte con los resultados de ambos parches.
+
+El ensayo usa dobles para la suite completa, el sellador, `runit` y la espera. No acredita su funcionamiento real ni la recuperación de una instalación del propietario; no instala ni modifica un dispositivo. No divulga datos ni cambia un actualizador publicado. Quedan la suite completa, el sellado real y la versión compatible antes de entregar ambos cambios juntos.
