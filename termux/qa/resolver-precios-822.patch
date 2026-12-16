@@ -1,11 +1,21 @@
 --- a/luna_resolver.py
 +++ b/luna_resolver.py
-@@ -22,10 +22,15 @@
- MEMORIA=re.compile(rf"(?:tengo|presupuesto de)\s+({N})\s*{MON}\s*[,;]?\s*(?:y\s+)?(?:quiero comprar|compro)\s+(\d{{1,9}})\s+{UN}\s+(?:al precio (?:de|en) mi memoria|usando el precio guardado)\s*:\s*(.{{1,180}})",re.I)
+@@ -16,16 +16,22 @@
+ 
+ N=r"\d{1,9}(?:[.,]\d{1,4})?"
+ MON=r"(?:euros?|€|EUR)"
++IMPORTE=r"[0-9]{1,9}(?:[.,][0-9]{1,4}){0,3}"
+ UN=r"(?:unidades?|productos?|art[ií]culos?)"
+-PRESUPUESTO=re.compile(rf"(?:tengo|dispongo de|presupuesto(?: de)?)\s+({N})\s*{MON}\s*[,;]?\s*(?:y\s+)?(?:quiero comprar|compro|necesito)\s+(\d{{1,9}})\s+{UN}\s+a\s+({N})\s*{MON}(?:\s+cada un[oa])?(?:\s*[,.;]?\s*(?:[¿]?cu[aá]nto (?:me queda|me sobra|me falta|cuesta)|[¿]?me alcanza))?",re.I)
+-COMPARAR=re.compile(rf"compar(?:a|ar)\s+(\d{{1,9}})\s+{UN}\s+por\s+({N})\s*{MON}\s+(?:con|o|frente a|y)\s+(\d{{1,9}})\s+{UN}\s+por\s+({N})\s*{MON}",re.I)
+-MEMORIA=re.compile(rf"(?:tengo|presupuesto de)\s+({N})\s*{MON}\s*[,;]?\s*(?:y\s+)?(?:quiero comprar|compro)\s+(\d{{1,9}})\s+{UN}\s+(?:al precio (?:de|en) mi memoria|usando el precio guardado)\s*:\s*(.{{1,180}})",re.I)
++PRESUPUESTO=re.compile(rf"(?:tengo|dispongo de|presupuesto(?: de)?)\s+({IMPORTE})\s*{MON}\s*[,;]?\s*(?:y\s+)?(?:quiero comprar|compro|necesito)\s+(\d{{1,9}})\s+{UN}\s+a\s+({IMPORTE})\s*{MON}(?:\s+cada un[oa])?(?:\s*[,.;]?\s*(?:[¿]?cu[aá]nto (?:me queda|me sobra|me falta|cuesta)|[¿]?me alcanza))?",re.I)
++COMPARAR=re.compile(rf"compar(?:a|ar)\s+(\d{{1,9}})\s+{UN}\s+por\s+({IMPORTE})\s*{MON}\s+(?:con|o|frente a|y)\s+(\d{{1,9}})\s+{UN}\s+por\s+({IMPORTE})\s*{MON}",re.I)
++MEMORIA=re.compile(rf"(?:tengo|presupuesto de)\s+({IMPORTE})\s*{MON}\s*[,;]?\s*(?:y\s+)?(?:quiero comprar|compro)\s+(\d{{1,9}})\s+{UN}\s+(?:al precio (?:de|en) mi memoria|usando el precio guardado)\s*:\s*(.{{1,180}})",re.I)
  PLAN=re.compile(r"planific(?:a|ar)\s+(investigar\s+.+|diagn[oó]stico|revisar luna|mejorar rendimiento)",re.I)
  CADENA=re.compile(rf"(?:calcula|calcular)\s+([0-9.,()+*/\s-]{{1,100}})\s+y\s+(?:despu[eé]s|luego)\s+(suma|resta|multiplica por|divide entre)\s+({N})",re.I)
 -MONEY=re.compile(rf"({N})(?:\s*{MON})?",re.I)
-+MONEY=re.compile(rf"(?:({N})\s*{MON}|{MON}\s*({N}))",re.I)
++MONEY=re.compile(rf"(?:({IMPORTE})\s*{MON}|{MON}\s*({IMPORTE}))",re.I)
  
  def _num(t):
      return Fraction(t.replace(",","."))
@@ -17,7 +27,7 @@
  
  def _decimal(q):
      """Forma exacta para precios y resultados decimales finitos."""
-@@ -42,7 +47,7 @@
+@@ -42,7 +48,7 @@
      return r
  
  def _presupuesto(presupuesto,cantidad,precio):
@@ -26,7 +36,7 @@
      if n<=0:raise ValueError("La cantidad debe ser positiva.")
      coste=n*c; saldo=p-coste
      _verificar(f"{n}*({c})",coste)
-@@ -61,7 +66,7 @@
+@@ -61,7 +67,7 @@
              "Cálculos comprobados con aritmética exacta. No incluye gastos no indicados.")
  
  def _comparar(n1,p1,n2,p2):
@@ -35,7 +45,7 @@
      if min(a,b)<=0:raise ValueError("Ambas cantidades deben ser positivas.")
      u,v=x/a,y/b
      _verificar(f"({x})/{a}",u);_verificar(f"({y})/{b}",v)
-@@ -106,7 +111,7 @@
+@@ -106,7 +112,7 @@
              m=MONEY.fullmatch(hallazgo[0]["respuesta"].strip())
              if not m:
                  estado="error";return "El recuerdo no contiene un precio inequívoco en euros. Confírmalo antes de calcular."

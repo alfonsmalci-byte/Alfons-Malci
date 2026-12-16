@@ -18,6 +18,13 @@ change('def _decimal(q):','''def _euros(t):
     return _num(t)
 
 def _decimal(q):''')
+# Capture grouped amounts in recognized money requests before the strict validator.
+# Keep the grammar for nonmonetary expressions unchanged.
+change('MON=r"(?:euros?|€|EUR)"','MON=r"(?:euros?|€|EUR)"\nIMPORTE=r"[0-9]{1,9}(?:[.,][0-9]{1,4}){0,3}"')
+for prefix in ("PRESUPUESTO=", "COMPARAR=", "MEMORIA=", "MONEY="):
+    line=next(l for l in fixed.splitlines() if l.startswith(prefix))
+    change(line,line.replace("{N}","{IMPORTE}"))
+
 change('p,n,c=_num(presupuesto),int(cantidad),_num(precio)','p,n,c=_euros(presupuesto),int(cantidad),_euros(precio)')
 change('a,b=int(n1),int(n2);x,y=_num(p1),_num(p2)','a,b=int(n1),int(n2);x,y=_euros(p1),_euros(p2)')
 change('_presupuesto(p,n,m[1])+','_presupuesto(p,n,m[1] or m[2])+')
@@ -31,7 +38,8 @@ class Recall:
         return ({"respuesta":self.value},"exacta")
 class Experience:
     def __init__(self,_path): pass
-    def registrar(self,_route,_state,_started): pass
+    def registrar(self,route,state,_started): self.events.append((route,state))
+    events=[]
 def arith(expr):
     def val(n):
         if type(n) is ast.Constant and type(n.value) is int:return Fraction(n.value)
@@ -77,6 +85,7 @@ cases=[
     ("presupuesto_decimal", "", "Tengo 10 euros y compro 3 unidades a 2,35 euros cada una", ("= 7.05 €",)),
     ("presupuesto_agrupacion_ambigua", "", "Tengo 1.200 euros y compro 3 unidades a 8 euros", ("Importe ambiguo",)),
     ("comparacion_agrupacion_ambigua", "", "compara 6 unidades por 1.200 euros con 10 unidades por 14 euros", ("Importe ambiguo",)),
+    ("presupuesto_agrupacion_mixta", "", "Tengo 1.200,50 euros y compro 3 unidades a 8 euros", ("Importe ambiguo",)),
 ]
 with tempfile.TemporaryDirectory() as d:
     before,after=load(baseline),load(fixed)
@@ -87,7 +96,39 @@ with tempfile.TemporaryDirectory() as d:
         if not all(w in (old or "") for w in wants):old_failed.append(name)
         assert all(w in (new or "") for w in wants),(name,new)
     print("baseline_mismatches",old_failed)
-    assert set(old_failed)=={"memoria_sin_moneda","memoria_agrupacion_ambigua","memoria_prefijo_eur","presupuesto_agrupacion_ambigua","comparacion_agrupacion_ambigua"}
+    assert set(old_failed)=={"memoria_sin_moneda","memoria_agrupacion_ambigua","memoria_prefijo_eur","presupuesto_agrupacion_ambigua","comparacion_agrupacion_ambigua","presupuesto_agrupacion_mixta"}
     print("fixed_cases",len(cases),"PASS")
+# Use the actual 8.0.25 integration router, with no model, Telegram or network.
+integrated=ast.parse((root/"LUNA-Actualizacion-8.0.25.txt").read_text(encoding="utf-8"))
+integrated_bases=ast.literal_eval(next(n.value for n in integrated.body if isinstance(n,ast.Assign)
+                                     and [t.id for t in n.targets if isinstance(t,ast.Name)]==["BASES"]))
+integration_source=next(iter(integrated_bases.values()))["luna_integracion.py"]["nuevo"]
+def module(name,attrs):
+    m=types.ModuleType(name)
+    vars(m).update(attrs)
+    sys.modules[name]=m
+resolver=load(fixed)
+module("luna_resolver",{"resolver_integrado":resolver})
+sys.modules["memoria_avanzada_luna"].MemoriaError=ValueError
+sys.modules["luna_cognicion"].memoria_natural=prohibited
+sys.modules["luna_experiencia"].clasificar=lambda t:"error" if t.startswith(("No pude","El recuerdo")) else "ok"
+for module_name,attrs in {
+    "luna_aprendizaje":{"ensenar_natural":lambda *_:None,"presentar":prohibited},
+    "luna_curiosidad":{"Curiosidad":prohibited},
+    "luna_semantica":{"buscar_semantica":prohibited},
+    "luna_ideas":{"ideas":prohibited},
+}.items():
+    module(module_name,attrs)
+scope={}
+exec(compile(integration_source,"luna_integracion.py","exec"),scope)
+with tempfile.TemporaryDirectory() as d:
+    i=scope["Integracion"](d)
+    for name,value,request,wants in cases:
+        Recall.value=value
+        Experience.events.clear()
+        actual=i.natural(request)
+        assert all(w in (actual or "") for w in wants),(name,actual)
+        assert [route for route,_ in Experience.events]==["resolver","ruta_resolver"],Experience.events
+    print("integration_825_routed_cases",len(cases),"PASS")
 patch = "".join(difflib.unified_diff(baseline.splitlines(True),fixed.splitlines(True),fromfile="a/luna_resolver.py",tofile="b/luna_resolver.py"))
 assert (root/"qa"/"resolver-precios-822.patch").read_text(encoding="utf-8") == patch
