@@ -1,0 +1,203 @@
+#!/usr/bin/env python3
+"""Actualización local de la Luna existente (8.0.13).
+No descarga código, no consulta APIs, no modifica .env ni memoria.
+Los cambios de código se validan en una copia antes de instalarlos.
+"""
+from pathlib import Path
+import difflib, fcntl, hashlib, json, os, shutil, subprocess, sys, tempfile, time
+
+BASES = {'cc80c579ecece8f2bca6764dd8f837599c69350c26d5bfba08d872178c7bbf75': {'luna_cognicion.py': {'base': None, 'nuevo': '"""Razonamiento ligero y planes locales explícitos. Sin APIs ni ejecución arbitraria."""\nfrom __future__ import annotations\nimport re\nimport sqlite3\nimport time\nfrom contextlib import closing\nfrom decimal import Decimal\nfrom pathlib import Path\nfrom luna_herramientas_v10 import Herramientas, calcular, proteger_secretos\nfrom memoria_avanzada_luna import Recuerdos, MemoriaError\nfrom luna_agente import razonar_local\nfrom luna_verificador import verificar_calculo\nfrom luna_recursos import exigir_ram\n\ndef calculo_natural(texto):\n    """Solo interpreta patrones inequívocos; lo demás conserva la ruta tradicional."""\n    t=texto.strip().strip("¿?¡!").strip()\n    if not t or len(t)>240:return None\n    # Una fecha sin verbo aritmético no es una orden de cálculo.\n    if re.fullmatch(r"\\d{1,2}[-/]\\d{1,2}(?:[-/]\\d{2,4})?",t):return None\n    numero=r"[+-]?\\d{1,12}(?:[.,]\\d{1,12})?"\n    m=re.fullmatch(rf"(?:(?:cu[aá]nto es|calcula)\\s+)?({numero})\\s*(?:%|por ciento)\\s+de\\s+({numero})",t,re.I)\n    if m:\n        a,b=(x.replace(",",".") for x in m.groups())\n        salida=calcular(f"({a})*({b})/100")\n        return f"Resultado local: {salida}\\nComprobación: {a} × {b} ÷ 100."\n    m=re.fullmatch(r"(?:resuelve|resolver|soluciona)(?:\\s+la ecuaci[oó]n)?\\s+([0-9xX.,()+*/=\\s-]+)",t,re.I)\n    if m and "=" in m[1] and "x" in m[1].lower():return razonar_local("ecuacion "+m[1])\n    m=re.fullmatch(r"(?:(?:cu[aá]nto es|calcula|dime cu[aá]nto es)\\s+)?([0-9.,()+*/\\s×÷-]+)",t,re.I)\n    if m and re.search(r"[+*/×÷-]",m[1]):\n        expr=m[1].replace("×","*").replace("÷","/")\n        return razonar_local(expr)\n    m=re.fullmatch(r"(?:verifica|comprueba)(?:\\s+si)?\\s+([0-9.,()+*/=\\s×÷-]+)",t,re.I)\n    if m and "=" in m[1]:return verificar_calculo(m[1].replace("×","*").replace("÷","/"))\n    return None\n\ndef memoria_natural(texto,recuerdos):\n    m=re.fullmatch(r"(?:qu[eé] recuerdas (?:de|sobre)|qu[eé] te ense[nñ][eé] (?:de|sobre)|busca en tu memoria)\\s+(.+)",texto.strip().strip("¿?"),re.I)\n    if not m:return None\n    tema=m[1].strip()\n    if len(tema)>240:raise MemoriaError("Consulta de memoria demasiado larga.")\n    item=recuerdos.consultar(tema)\n    if item:return "Recuerdo enseñado por ti (no verificado externamente): "+proteger_secretos(item["respuesta"])\n    filas=recuerdos.buscar(tema)\n    return ("Recuerdos coincidentes (datos guardados, no verificación externa):\\n"+"\\n".join(filas)) if filas else "No encontré ese recuerdo local. No lo inventaré."\n\nHERRAMIENTAS_PLAN={"calcular","razonar","verificar","memoria"}\nclass PlanesLocales:\n    """Planes persistentes de hasta 6 pasos de solo lectura y cálculo."""\n    def __init__(self,root):self.root=Path(root)\n    def _db(self):\n        db=Herramientas(self.root)._db()\n        try:\n            db.execute("CREATE TABLE IF NOT EXISTS planes_locales (id INTEGER PRIMARY KEY, titulo TEXT NOT NULL, fecha INTEGER NOT NULL)")\n            db.execute("CREATE TABLE IF NOT EXISTS pasos_locales (plan_id INTEGER NOT NULL, orden INTEGER NOT NULL, herramienta TEXT NOT NULL, entrada TEXT NOT NULL, resultado TEXT, PRIMARY KEY(plan_id,orden))")\n            db.commit()\n            return db\n        except Exception:\n            db.close();raise\n    @staticmethod\n    def _numero(valor):\n        if not re.fullmatch(r"[1-9][0-9]{0,8}",valor.strip()):raise ValueError("Indica el número del plan.")\n        return int(valor)\n    def crear(self,texto):\n        if len(texto)>2000 or proteger_secretos(texto)!=texto:\n            raise ValueError("Plan demasiado largo o contiene posibles secretos.")\n        partes=[x.strip() for x in texto.split("|")]\n        if not 2<=len(partes)<=7 or not 1<=len(partes[0])<=120:\n            raise ValueError("Usa /plan título | calcular 25*18 | verificar 25*18=450 (1 a 6 pasos).")\n        pasos=[]\n        for parte in partes[1:]:\n            trozos=parte.split(maxsplit=1)\n            if len(trozos)!=2 or trozos[0].lower() not in HERRAMIENTAS_PLAN or len(trozos[1])>300:\n                raise ValueError("Solo se permiten calcular, razonar, verificar y memoria, con argumento.")\n            pasos.append((trozos[0].lower(),trozos[1]))\n        with closing(self._db()) as db,db:\n            if db.execute("SELECT COUNT(*) FROM planes_locales").fetchone()[0]>=100:\n                raise ValueError("Límite de 100 planes. Conservé los anteriores.")\n            id_=db.execute("INSERT INTO planes_locales(titulo,fecha) VALUES (?,?)",(partes[0],int(time.time()))).lastrowid\n            db.executemany("INSERT INTO pasos_locales(plan_id,orden,herramienta,entrada) VALUES (?,?,?,?)",[(id_,i+1,h,a) for i,(h,a) in enumerate(pasos)])\n        return f"Plan local {id_} guardado ({len(pasos)} pasos). Nada ejecutado. Usa /ejecutar_plan {id_} para autorizar su ejecución."\n    def listar(self):\n        with closing(self._db()) as db:\n            filas=db.execute("SELECT p.id,p.titulo,COUNT(s.orden),COUNT(s.resultado) FROM planes_locales p JOIN pasos_locales s ON p.id=s.plan_id GROUP BY p.id ORDER BY p.id DESC LIMIT 20").fetchall()\n        return "\\n".join(f"{i}. {t} — {n}/{total} completados" for i,t,total,n in filas) or "No hay planes guardados."\n    def estado(self,valor):\n        id_=self._numero(valor)\n        with closing(self._db()) as db:\n            cab=db.execute("SELECT titulo FROM planes_locales WHERE id=?",(id_,)).fetchone()\n            rows=db.execute("SELECT orden,herramienta,entrada,resultado FROM pasos_locales WHERE plan_id=? ORDER BY orden",(id_,)).fetchall()\n        if not cab:raise ValueError("No existe ese plan.")\n        return f"Plan {id_}: {cab[0]}\\n"+"\\n".join(f"{i}. {h} {a}\\n"+(f"Resultado: {v}" if v is not None else "Pendiente") for i,h,a,v in rows)\n    def _ejecutar_paso(self,h,a):\n        if h=="calcular":return "Resultado local: "+calcular(a)\n        if h=="razonar":\n            r=razonar_local(a)\n            if r.startswith(("No pude resolverlo","Usa /razonar")):raise ValueError(r)\n            return r\n        if h=="verificar":\n            r=verificar_calculo(a)\n            if r.startswith("No pude verificar"):raise ValueError(r)\n            return r\n        if h=="memoria":\n            filas=Recuerdos(self.root/"recuerdos_luna.json").buscar(a)\n            return "\\n".join(filas) or "No encontré recuerdos coincidentes."\n        raise ValueError("Herramienta no autorizada.")\n    def ejecutar(self,valor):\n        id_=self._numero(valor)\n        with closing(self._db()) as db:\n            if not db.execute("SELECT 1 FROM planes_locales WHERE id=?",(id_,)).fetchone():raise ValueError("No existe ese plan.")\n            filas=db.execute("SELECT orden,herramienta,entrada FROM pasos_locales WHERE plan_id=? AND resultado IS NULL ORDER BY orden",(id_,)).fetchall()\n            hechos=0\n            for i,h,a in filas:\n                try:\n                    exigir_ram(256,"plan local")\n                    resultado=proteger_secretos(self._ejecutar_paso(h,a))[:1600]\n                except (ValueError,ArithmeticError,SyntaxError,MemoriaError,OSError) as exc:\n                    return f"Plan {id_} detenido en paso {i}: {proteger_secretos(str(exc))[:220]}. {hechos} pasos nuevos conservados; no se ejecutaron los restantes."\n                with db:\n                    db.execute("UPDATE pasos_locales SET resultado=? WHERE plan_id=? AND orden=? AND resultado IS NULL",(resultado,id_,i))\n                hechos+=1\n        return f"Plan local {id_}: {hechos} pasos nuevos ejecutados. Sin llamadas externas.\\n"+self.estado(valor)\n'}, 'memoria_avanzada_luna.py': {'base': '8a22c1bae3c36a0ada4a51e1793528b97b5f60eb61a7c22cabd66a5257f7c9e6', 'final': 'b68346059d7b0d5066622262a7ab52b105276c5bfe1c46115ce1e74d96f54e56', 'ediciones': [(181, 182, '        comunes=set("que de la el los las un una y en para por con a es me mi mis tu tus sobre recuerdo recuerdos memoria busca buscar dime recuerdas sabes se lo te del al".split())\n        palabras = set(self._clave(consulta).split())-comunes\n'), (192, 196, '            coincidencias=tokens & palabras\n            if coincidencias:\n                puntos=sum(len(p) for p in coincidencias)\n                filas.append((-len(coincidencias), -puntos, i, proteger_secretos(texto)))\n        return [t for _, _, _, t in sorted(filas)[:8]]\n')]}, 'telegram_luna.py': {'base': 'e87c0bd4d05b5eb7b030760da570db1967f5c7c0b90452cbe68baa63528b83ae', 'final': '584370103248064edd8a8bd93a9bb1401bdef8ddfccfc8f4247efd45819da25f', 'ediciones': [(29, 29, 'import sqlite3\n'), (59, 59, 'from luna_cognicion import calculo_natural, memoria_natural, PlanesLocales\n'), (1493, 1493, '/plan título | calcular 25*18 | verificar 25*18=450 — guarda un plan local.\n/ejecutar_plan número — ejecuta pasos autorizados. /planes y /estado_plan número — consulta avances.\n'), (1899, 1899, '            if comando in {"/plan","/planes","/ejecutar_plan","/estado_plan"}:\n                planes=PlanesLocales(ROOT)\n                try:\n                    if comando=="/plan": salida=planes.crear(argumento)\n                    elif comando=="/planes": salida=planes.listar()\n                    elif comando=="/estado_plan": salida=planes.estado(argumento)\n                    else: salida=planes.ejecutar(argumento)\n                except (ValueError,sqlite3.Error,OSError) as exc:\n                    salida="No pude completar el plan: "+proteger_secretos(str(exc))[:200]\n                self.telegram.enviar(chat_id,salida)\n                return\n            if comando and not comando.startswith("/"):\n                try:\n                    salida=calculo_natural(texto_comando)\n                    if salida is None: salida=memoria_natural(texto_comando,Recuerdos(ROOT/"recuerdos_luna.json"))\n                except (ValueError,ArithmeticError,OSError,SyntaxError) as exc:\n                    salida="No pude completar la herramienta local: "+proteger_secretos(str(exc))[:180]\n                if salida is not None:\n                    self.telegram.enviar(chat_id,salida)\n                    return\n'), (1911, 1912, '                self.telegram.enviar(chat_id, "Funciones conectadas: /plan, /planes, /ejecutar_plan, /estado_plan, /recursos, /version, /estado, /diagnostico, /automejora, /calcular, /razonar, /verificar, /prueba_respuesta, /continuar, /leer_web, /investigar, /motor, /local, /probar_local, /tarea, /tareas, /hecho, /recordar, /recuerdos, /buscar_recuerdo, /aprender, /consultar_recuerdo, /aprendizajes, /historial_aprendizaje, /guardar_foto, /mis_fotos, /sistema, /error, /buscar y OCR de imágenes con /ocr. El OCR requiere Tesseract e idiomas; conversación y síntesis usan los proveedores configurados. No se afirma que todas las APIs funcionen ni que haya navegador JavaScript o acciones externas autónomas.")\n'), (2133, 2135, '            "\\n\\nResponde en el idioma del usuario, de forma natural y proporcional a lo que pide. Para saludos y preguntas sencillas no añadas encabezados ni planes. Incluye pasos solo cuando sean útiles. Estás hablando por Telegram."\n')]}, 'sabiduria_luna.py': {'base': 'cc80c579ecece8f2bca6764dd8f837599c69350c26d5bfba08d872178c7bbf75', 'final': '913330b3358b4593ccbe24c12312ae1149cde3832b845c46daabcc2ea1684de9', 'ediciones': [(12, 13, 'NUCLEO_VERSION = "8.0.13"\n')]}, 'test_luna_cognicion_813.py': {'base': None, 'nuevo': 'import tempfile\nimport unittest\nfrom pathlib import Path\nfrom unittest.mock import patch,Mock\nfrom luna_cognicion import calculo_natural,memoria_natural,PlanesLocales\nfrom memoria_avanzada_luna import Recuerdos\nfrom test_telegram_luna import _aplicacion_falsa\nclass Cognicion813(unittest.TestCase):\n    def setUp(self):\n        self.temporal=tempfile.TemporaryDirectory()\n        self.addCleanup(self.temporal.cleanup)\n        self.root=Path(self.temporal.name)\n    def test_porcentaje(self):\n        self.assertIn("Resultado local: 30",calculo_natural("¿Cuánto es 15% de 200?"))\n    def test_ecuacion(self):\n        self.assertIn("x = 4",calculo_natural("resuelve 2*x+3=11"))\n    def test_ambiguo_no_interceptado(self):\n        self.assertIsNone(calculo_natural("Necesito un billete el 15/12"))\n        self.assertIsNone(calculo_natural("hola"))\n    def test_memoria_explicita(self):\n        r=Recuerdos(self.root/"recuerdos_luna.json")\n        r.recordar("El perro se llama Max")\n        r.recordar("Tengo una bicicleta roja")\n        salida=memoria_natural("Qué recuerdas sobre el perro",r)\n        self.assertIn("Max",salida);self.assertNotIn("bicicleta",salida)\n        self.assertIsNone(memoria_natural("hola",r))\n    def test_plan_persistente_y_reanudable(self):\n        p=PlanesLocales(self.root)\n        self.assertIn("Nada ejecutado",p.crear("Compra | calcular 25*18 | verificar 25*18=450"))\n        self.assertIn("0/2",p.listar())\n        with patch("luna_cognicion.exigir_ram"):\n            salida=PlanesLocales(self.root).ejecutar("1")\n        self.assertIn("2 pasos nuevos",salida)\n        self.assertIn("450",salida)\n        self.assertIn("2/2",p.listar())\n        with patch("luna_cognicion.exigir_ram") as ram:\n            self.assertIn("0 pasos nuevos",p.ejecutar("1"))\n        ram.assert_not_called()\n    def test_plan_detiene_y_conserva_avance(self):\n        p=PlanesLocales(self.root)\n        p.crear("Prueba | calcular 2+3 | calcular 3+4")\n        with patch("luna_cognicion.exigir_ram",side_effect=[None,ValueError("RAM insuficiente")]):\n            self.assertIn("detenido en paso 2",p.ejecutar("1"))\n        self.assertIn("1/2",p.listar())\n        with patch("luna_cognicion.exigir_ram"):\n            self.assertIn("1 pasos nuevos",p.ejecutar("1"))\n        self.assertIn("2/2",p.listar())\n    def test_plan_rechaza_acciones_externas(self):\n        p=PlanesLocales(self.root)\n        with self.assertRaises(ValueError):p.crear("prueba | ejecutar rm -rf /")\n        self.assertIn("No hay planes",p.listar())\n    def test_calculo_telegram_no_llama_modelo(self):\n        motor=Mock();app=_aplicacion_falsa(motor)\n        app.manejar({"chat":{"id":1,"type":"private"},"text":"¿Cuánto es 25*18?"})\n        self.assertIn("450",app.telegram.enviados[-1][1])\n        motor.responder.assert_not_called()\n    def test_plan_telegram_no_llama_modelo(self):\n        motor=Mock();app=_aplicacion_falsa(motor)\n        with patch("telegram_luna.ROOT",self.root):\n            app.manejar({"chat":{"id":1,"type":"private"},"text":"/plan Compra | calcular 25*18"})\n            self.assertIn("Nada ejecutado",app.telegram.enviados[-1][1])\n            with patch("luna_cognicion.exigir_ram"):\n                app.manejar({"chat":{"id":1,"type":"private"},"text":"/ejecutar_plan 1"})\n            self.assertIn("450",app.telegram.enviados[-1][1])\n        motor.responder.assert_not_called()\n    def test_fecha_no_es_calculo(self):\n        self.assertIsNone(calculo_natural("16/12"))\n        self.assertIsNone(calculo_natural("16-12-2026"))\n        self.assertIsNotNone(calculo_natural("calcula 16/12"))\n'}}}
+
+def normalizar(texto):
+    return texto.rstrip("\n")+"\n"
+
+def huella(texto):
+    return hashlib.sha256(normalizar(texto).encode()).hexdigest()
+
+def preparar(raiz):
+    nuevos = {}
+    base = huella((raiz / "sabiduria_luna.py").read_text(encoding="utf-8"))
+    if base not in BASES:
+        raise RuntimeError("Esta actualización requiere Luna 8.0.12; no se modificó nada.")
+    for nombre, desc in BASES[base].items():
+        p = raiz / nombre
+        if p.is_symlink():
+            raise RuntimeError(f"No se modifica enlace: {nombre}")
+        if desc["base"] is None:
+            if p.exists() and (not p.is_file() or normalizar(p.read_text(encoding="utf-8")) != normalizar(desc["nuevo"])):
+                raise RuntimeError(f"El archivo nuevo ya existe con otro contenido: {nombre}")
+            nuevos[nombre] = desc["nuevo"]
+            continue
+        if not p.is_file():
+            raise RuntimeError(f"Falta {nombre}")
+        texto = normalizar(p.read_text(encoding="utf-8"))
+        if huella(texto) != desc["base"]:
+            raise RuntimeError(f"Revisión diferente de {nombre}. No se instala; envía este mensaje.")
+        lineas = texto.splitlines(keepends=True)
+        for i,j,valor in reversed(desc["ediciones"]):
+            lineas[i:j] = valor.splitlines(keepends=True)
+        nuevo = "".join(lineas)
+        if huella(nuevo) != desc["final"]:
+            raise RuntimeError(f"Huella incorrecta en {nombre}")
+        compile(nuevo,nombre,"exec")
+        nuevos[nombre] = nuevo
+    return nuevos
+
+QA = '''
+import socket,unittest
+def sin_red(*a,**k): raise OSError("Red desactivada durante pruebas")
+socket.socket.connect=sin_red
+socket.socket.connect_ex=sin_red
+socket.create_connection=sin_red
+socket.getaddrinfo=sin_red
+r=unittest.TextTestRunner(verbosity=1).run(unittest.defaultTestLoader.discover("."))
+if r.testsRun < 295 or not r.wasSuccessful():
+    raise SystemExit(1)
+print("QA COMPLETA:",r.testsRun,"pruebas superadas")
+'''
+
+def probar(raiz,nuevos):
+    with tempfile.TemporaryDirectory(prefix="luna-qa-813-") as temporal:
+        d=Path(temporal)
+        for p in list(raiz.glob("*.py"))+list(raiz.glob("*.sh")):
+            if p.is_file() and not p.is_symlink() and not p.name.startswith("."):
+                shutil.copy2(p,d/p.name)
+        for n,s in nuevos.items():
+            (d/n).write_text(s,encoding="utf-8")
+        env={k:os.environ[k] for k in ("PATH","PREFIX","LANG","LC_ALL") if k in os.environ}
+        env.update(HOME=str(d),TMPDIR=str(d),PYTHONDONTWRITEBYTECODE="1")
+        subprocess.run([sys.executable,"-c",QA],cwd=d,env=env,check=True,timeout=240)
+        # Ensaya también el mismo verificador que usa el servicio de mantenimiento.
+        subprocess.run([sys.executable,"-c",
+            "from pathlib import Path; from automejora_luna import SistemaAutomejora; "
+            "ok,detalle=SistemaAutomejora(Path.cwd()).verificar_directorio(Path.cwd()); "
+            "print(detalle); raise SystemExit(not ok)"],cwd=d,env=env,check=True,timeout=240)
+
+def escribir_atomico(p,contenido,modo):
+    fd,tmp=tempfile.mkstemp(dir=p.parent,prefix=".luna-813-")
+    try:
+        with os.fdopen(fd,"wb") as f:
+            f.write(contenido); f.flush(); os.fsync(f.fileno())
+        os.chmod(tmp,modo)
+        os.replace(tmp,p)
+    finally:
+        if os.path.exists(tmp): os.unlink(tmp)
+
+def servicio(*args):
+    return subprocess.run(["sv",*args],capture_output=True,text=True,timeout=20,check=False)
+
+def activo(nombre):
+    r=servicio("status",nombre)
+    return r.returncode==0 and r.stdout.startswith("run:")
+
+def main():
+    verificar="--verificar" in sys.argv
+    raiz=Path.home()/"luna"
+    if verificar and len(sys.argv)>2:
+        raiz=Path(sys.argv[2]).resolve()
+    if not raiz.is_dir() or not (raiz/"telegram_luna.py").is_file():
+        raise RuntimeError("No encontré la instalación ~/luna.")
+    print("Preparando actualización de la misma Luna...",flush=True)
+    nuevos=preparar(raiz)
+    probar(raiz,nuevos)
+    if verificar:
+        print("SOLO VERIFICACIÓN: no se modificó la instalación.")
+        return
+    if not shutil.which("sv"):
+        raise RuntimeError("No encontré termux-services.")
+    for nombre in ("luna-telegram","luna-automejora"):
+        estado=servicio("status",nombre)
+        if not estado.stdout.startswith(("run:","down:")):
+            raise RuntimeError(f"No encontré el servicio {nombre}. No se modificó nada.")
+    with open(raiz/".luna_automejora.lock","a+") as lock:
+        fin=time.monotonic()+90
+        while True:
+            try: fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB); break
+            except BlockingIOError:
+                if time.monotonic()>=fin:
+                    raise RuntimeError("Automejora ocupada; no cambié nada. Repite más tarde.")
+                time.sleep(2)
+        if preparar(raiz)!=nuevos:
+            raise RuntimeError("El código cambió mientras se probaba. No se instaló.")
+        backup=Path(tempfile.mkdtemp(prefix="luna-respaldo-813-",dir=Path.home()))
+        for n in nuevos:
+            p=raiz/n
+            if p.exists(): shutil.copy2(p,backup/n)
+        estados_base=(".luna_last_good",".luna_last_good.previous")
+        for nombre in estados_base:
+            ruta=raiz/nombre
+            if ruta.is_symlink() or (ruta.exists() and not ruta.is_dir()):
+                raise RuntimeError(f"Respaldo de seguridad inesperado: {nombre}")
+        print("Respaldo de código:",backup,flush=True)
+        escritos=[]
+        bases_movidas=[]
+        intento_sellado=False
+        try:
+            if servicio("down","luna-automejora").returncode:
+                raise RuntimeError("No se pudo pausar el mantenimiento.")
+            if servicio("down","luna-telegram").returncode:
+                raise RuntimeError("No se pudo pausar Telegram.")
+            for n,s in nuevos.items():
+                p=raiz/n
+                modo=(p.stat().st_mode & 0o777) if p.exists() else 0o600
+                escribir_atomico(p,s.encode(),modo); escritos.append(n)
+            # Guardar las dos copias anteriores sin borrarlas. Sellar el código
+            # autorizado antes de que el servicio de mantenimiento vuelva a actuar.
+            for nombre in estados_base:
+                p=raiz/nombre
+                if p.exists():
+                    os.replace(p,backup/nombre); bases_movidas.append(nombre)
+            intento_sellado=True
+            env={k:os.environ[k] for k in ("PATH","PREFIX","LANG","LC_ALL","HOME","TMPDIR") if k in os.environ}
+            env["PYTHONDONTWRITEBYTECODE"]="1"
+            subprocess.run([sys.executable,"-c",
+                "from pathlib import Path; from automejora_luna import SistemaAutomejora; "
+                "ok,detalle=SistemaAutomejora(Path.cwd()).sellar_version_buena(); "
+                "print(detalle); raise SystemExit(not ok)"],
+                cwd=raiz,env=env,check=True,timeout=240)
+            manifiesto=json.loads((raiz/".luna_last_good"/"manifest.json").read_text())
+            for n in nuevos:
+                p=raiz/n
+                copia=raiz/".luna_last_good"/n
+                h=hashlib.sha256(p.read_bytes()).hexdigest()
+                if manifiesto.get("files",{}).get(n)!=h or not copia.is_file() or hashlib.sha256(copia.read_bytes()).hexdigest()!=h:
+                    raise RuntimeError(f"No quedó sellado correctamente: {n}")
+            if servicio("up","luna-telegram").returncode:
+                raise RuntimeError("No se pudo iniciar Telegram.")
+            for _ in range(3):
+                time.sleep(2)
+                if not activo("luna-telegram"):
+                    raise RuntimeError("Telegram no permaneció activo.")
+        except Exception:
+            servicio("down","luna-telegram")
+            # Recuperar el código y las copias anteriores; conservar cualquier
+            # copia nueva fallida dentro del respaldo para su diagnóstico.
+            for n in reversed(escritos):
+                anterior=backup/n; p=raiz/n
+                if anterior.exists():
+                    escribir_atomico(p,anterior.read_bytes(),anterior.stat().st_mode & 0o777)
+                elif p.is_file():
+                    p.unlink()  # solo archivo creado por este instalador
+            if intento_sellado:
+                for nombre in estados_base:
+                    p=raiz/nombre
+                    if p.exists():
+                        os.replace(p,backup/(nombre+".intento"))
+            for nombre in bases_movidas:
+                os.replace(backup/nombre,raiz/nombre)
+            servicio("up","luna-telegram")
+            raise
+        finally:
+            fcntl.flock(lock,fcntl.LOCK_UN)
+            r=servicio("up","luna-automejora")
+            if r.returncode:
+                print("ATENCIÓN: no se pudo iniciar luna-automejora; ejecuta sv up luna-automejora")
+    print("LUNA 8.0.13 INSTALADA Y SELLADA; datos, GGUF y .env intactos.")
+    for nombre in ("luna-telegram","luna-automejora"):
+        print(servicio("status",nombre).stdout.strip())
+
+if __name__=="__main__":
+    try: main()
+    except Exception as e:
+        print("INSTALACIÓN NO COMPLETADA:",str(e),file=sys.stderr)
+        raise SystemExit(1)
