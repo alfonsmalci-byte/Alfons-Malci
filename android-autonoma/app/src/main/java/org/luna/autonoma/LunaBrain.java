@@ -78,8 +78,11 @@ final class LunaBrain {
                     // The engine has already released its native session. Keep the
                     // original context, and let the next call recheck device limits.
                     repairedEmpty=true;
-                    response=clean(local.respond(LunaContext.prompt(
-                        "Responde de forma breve y concreta a esta solicitud: "+user,recent)));
+                    String repairRequest="Responde de forma breve y concreta a esta solicitud: "+user;
+                    response=clean(local.respond(LunaContext.prompt(repairRequest,recent)));
+                    // The corrective directive was never requested by the user. Catch its exact
+                    // reproduction even when the underlying request is below the long-copy threshold.
+                    if(fold(response).equals(fold(repairRequest)))throw new PersistentCopy();
                 }
                 if(unresponsive(user,response,recent)){
                    if(repairedEmpty)throw new IOException("El modelo no respondió a tu pregunta. Conservé tu borrador.");

@@ -89,6 +89,14 @@ public final class LunaBrainTest {
             LunaBrain.answer("Explica una estrella",recent,input->badAfterEmpty.incrementAndGet()==1?"":"Esta es una respuesta anterior fuera de tema",null);
             throw new AssertionError("No third attempt");
         }catch(IOException expected){check(badAfterEmpty.get()==2);}
+        AtomicInteger echoedRepair=new AtomicInteger();
+        try{
+            LunaBrain.answer("Explica una estrella",recent,input->echoedRepair.incrementAndGet()==1?
+                "":"RESPONDE DE FORMA BREVE Y CONCRETA A ESTA SOLICITUD: Explica una estrella",forbidden);
+            throw new AssertionError("Internal repair prompt must not be a saved answer");
+        }catch(IOException expected){
+            check(echoedRepair.get()==2&&expected.getMessage().contains("copió tu solicitud"));
+        }
         AtomicInteger cancelRetry=new AtomicInteger();
         try{
             LunaBrain.answer("Explica una estrella",recent,input->{cancelRetry.incrementAndGet();Thread.currentThread().interrupt();throw new LunaBrain.EmptyAnswer();},forbidden);

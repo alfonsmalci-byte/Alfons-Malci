@@ -6,6 +6,7 @@ import sys
 OK = "Explica para que sirve una brujula roja"
 EMPTY = "Describe una lampara amarilla en el patio"
 STOP = "Describe un molino verde al amanecer"
+ECHO = "Describe un reloj azul en la plaza"
 REPLY = "Una brújula indica el norte magnético."
 SOURCE = pathlib.Path("android-autonoma/app/src/main/java/org/luna/autonoma/MainActivity.java")
 
@@ -15,18 +16,19 @@ def inject():
     marker = "            LunaBrain.Answerer external=allowExternal?"
     assert original.count(marker) == 1, "The submit injection seam moved"
     fixture = """            // Inserted only into a disposable CI debug build, never checked into the app.
-            if (BuildConfig.DEBUG && java.util.Set.of("%s","%s","%s").contains(text)) {
+            if (BuildConfig.DEBUG && java.util.Set.of("%s","%s","%s","%s").contains(text)) {
                 java.util.concurrent.atomic.AtomicInteger sample=new java.util.concurrent.atomic.AtomicInteger();
                 local=ignored->{
                     int attempt=sample.incrementAndGet();
-                    String kind=text.equals("%s")?"recover":text.equals("%s")?"empty":"cancel";
+                    String kind=text.equals("%s")?"recover":text.equals("%s")?"empty":text.equals("%s")?"echo":"cancel";
                     android.util.Log.i("LunaEmptyFaultQA",kind+":"+attempt);
                     if(kind.equals("cancel"))throw new java.io.InterruptedIOException("Operación cancelada.");
                     if(kind.equals("empty")||attempt==1)throw new LunaBrain.EmptyAnswer();
+                    if(kind.equals("echo"))return "RESPONDE DE FORMA BREVE Y CONCRETA A ESTA SOLICITUD: "+text;
                     return "%s";
                 };
             }
-""" % (OK, EMPTY, STOP, OK, EMPTY, REPLY)
+""" % (OK, EMPTY, STOP, ECHO, OK, EMPTY, ECHO, REPLY)
     SOURCE.write_text(original.replace(marker, fixture+marker, 1), encoding="utf-8")
 
 
@@ -50,6 +52,7 @@ def rehearse():
     for draft, status in (
         (EMPTY, "El motor no devolvió texto. Conservé tu borrador."),
         (STOP, "Operación cancelada."),
+        (ECHO, "El modelo copió tu solicitud. Conservé tu borrador."),
     ):
         send(draft)
         need((status,), {APP})
@@ -59,7 +62,7 @@ def rehearse():
         restart(activity)
     trace = adb("logcat", "-d", "-s", "LunaEmptyFaultQA:I", "*:S")
     actual = [line.rsplit(": ", 1)[-1].strip() for line in trace.splitlines() if "LunaEmptyFaultQA" in line]
-    assert actual == ["recover:1","recover:2","empty:1","empty:2","cancel:1"], actual
+    assert actual == ["recover:1","recover:2","empty:1","empty:2","cancel:1","echo:1","echo:2"], actual
     offline()
     print("luna_android_empty_fault_exactly_one_turn_draft_and_retry_bound=PASS", flush=True)
 
