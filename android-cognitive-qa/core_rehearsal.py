@@ -167,14 +167,31 @@ def require_no_model_copy():
         raise RuntimeError("Direct APK inference created a private GGUF cache")
 
 
+def live_editor_snapshot(phase, *, require_focus=False):
+    for _ in range(3):
+        current = snapshot()
+        editors = [n for n in current if n.get("package") == APP
+                   and n.get("class") == "android.widget.EditText"]
+        if len(editors) == 1 and (not require_focus or editors[0].get("focused") == "true"):
+            return current, editors[0]
+        print(f"luna_chat_editor_wait phase={phase} nodes={len(current)} "
+              f"packages={sorted({n.get('package') or '' for n in current})!r} "
+              f"editors={len(editors)} focus={[n.get('focused') for n in editors]!r}", flush=True)
+        time.sleep(0.35)
+    raise RuntimeError(f"Synthetic editor did not appear in UI snapshots ({phase})")
+
+
 def replace_synthetic_editor(expected, replacement, phase):
     # The prompt can wrap on screen. Select the whole editor instead of relying
     # on MOVE_END, which may move only to the end of one visual line.
-    field = edit()
+    _, field = live_editor_snapshot(phase)
     if label(field).strip() != expected:
         raise RuntimeError(f"Synthetic editor did not contain expected pre-edit text ({phase})")
-    tap(field)
-    focused = edit()
+    if field.get("focused") == "true":
+        focused = field
+    else:
+        tap(field)
+        _, focused = live_editor_snapshot(phase + "-focus", require_focus=True)
     if focused.get("focused") != "true" or focused.get("enabled") != "true":
         raise RuntimeError(f"Synthetic editor lacks focus after tap ({phase}) "
                            f"focused={focused.get('focused')} enabled={focused.get('enabled')}")
@@ -183,15 +200,14 @@ def replace_synthetic_editor(expected, replacement, phase):
         adb("shell", "input text " + shlex.quote(replacement.replace(" ", "%s")), timeout=10)
     else:
         adb("shell", "input keyevent KEYCODE_DEL", timeout=10)
-    after = nodes()
-    editors = [n for n in after if n.get("class") == "android.widget.EditText"]
-    result = label(editors[0]).strip() if len(editors) == 1 else "<missing-or-multiple>"
+    after, editor = live_editor_snapshot(phase + "-readback")
+    result = label(editor).strip()
     print(f"luna_chat_editor_probe phase={phase} focused_before={focused.get('focused')} "
-          f"focused_after={(editors[0].get('focused') if len(editors) == 1 else None)} "
+          f"focused_after={editor.get('focused')} "
           f"expected_len={len(replacement)} observed_len={len(result)} actual={result!r}", flush=True)
     if result != replacement and not (not replacement and result == "Escribe a Luna"):
         raise RuntimeError(f"Synthetic editor did not apply exact replacement ({phase})")
-    return after
+    return [n for n in after if n.get("package") == APP]
 
 
 def calibrate_live_editor(activity):
