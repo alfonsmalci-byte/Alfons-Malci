@@ -1,0 +1,203 @@
+#!/usr/bin/env python3
+"""Actualización local de la Luna existente (8.0.12).
+No descarga código, no consulta APIs, no modifica .env ni memoria.
+Los cambios de código se validan en una copia antes de instalarlos.
+"""
+from pathlib import Path
+import difflib, fcntl, hashlib, json, os, shutil, subprocess, sys, tempfile, time
+
+BASES = {'ec59bed06bee95b90f18a87d7bd8a1550fcd354ac2bc003fed4766911bc78a2c': {'luna_recursos.py': {'base': None, 'nuevo': '"""Presupuesto de recursos local, sin red ni acceso a datos privados."""\nimport os\nfrom pathlib import Path\n\ndef memoria_kb():\n    valores={}\n    try:\n        for linea in Path("/proc/meminfo").read_text().splitlines():\n            clave,_,resto=linea.partition(":")\n            if clave in {"MemTotal","MemAvailable","SwapTotal","SwapFree"}:\n                valores[clave]=int(resto.split()[0])\n    except (OSError,ValueError,IndexError):\n        return {}\n    return valores\n\ndef exigir_ram(mb, tarea):\n    libre=memoria_kb().get("MemAvailable")\n    if libre is not None and libre<mb*1024:\n        raise ValueError(f"Protección de RAM: {tarea} necesita un margen de {mb} MB; disponibles {libre//1024} MB. Inténtalo más tarde.")\n\ndef trabajadores(maximo):\n    libre=memoria_kb().get("MemAvailable")\n    limite=1 if libre is not None and libre<512*1024 else 2 if libre is not None and libre<1024*1024 else maximo\n    return max(1,min(maximo,limite))\n\ndef mantenimiento_disponible():\n    libre=memoria_kb().get("MemAvailable")\n    if libre is not None and libre<768*1024:\n        return False,"RAM disponible inferior a 768 MB"\n    try:\n        carga=os.getloadavg()[0]\n        try: cpu=len(os.sched_getaffinity(0))\n        except (AttributeError,OSError):cpu=os.cpu_count() or 1\n        if carga>max(1,cpu)*1.25:return False,"carga del sistema elevada"\n    except (AttributeError,OSError):pass\n    return True,"recursos suficientes"\n\ndef resumen():\n    m=memoria_kb()\n    def mb(k):return str(m[k]//1024)+" MB" if k in m else "no medido"\n    lineas=["Recursos reales del móvil (sin consulta externa):",\n             "RAM total: "+mb("MemTotal"),"RAM disponible: "+mb("MemAvailable"),\n             "Swap total: "+mb("SwapTotal"),"Swap libre: "+mb("SwapFree")]\n    try:lineas.append(f"Carga media (1 min): {os.getloadavg()[0]:.2f}")\n    except (OSError,AttributeError):pass\n    _,motivo=mantenimiento_disponible()\n    lineas.append("Mantenimiento automático: "+motivo)\n    from luna_cerebro_local import carpeta,seleccion,MODELOS,margen_requerido_kb,modo\n    try:\n        p=carpeta()/MODELOS[seleccion()]\n        lineas.append("Modo de conversación: "+modo())\n        if p.is_file() and not p.is_symlink():lineas.append(f"RAM mínima para iniciar modelo local: {margen_requerido_kb(p)//1024} MB")\n    except (OSError,ValueError):pass\n    return "\\n".join(lineas)\n'}, 'luna_ocr.py': {'base': '875cb8d889f443e4da403c05f45055f0af7db08beb68a48cea03c19fcc451bd1', 'final': '0683fb3fddc965df9a50173497040753b538e6671d7d3414506600dd25ef632f', 'ediciones': [(1, 2, 'import os,shutil,subprocess,tempfile,time\nfrom luna_recursos import exigir_ram\n_CACHE_IDIOMAS={}\ndef _entorno_ocr():return dict(os.environ,OMP_THREAD_LIMIT="1",OMP_NUM_THREADS="1")\n'), (9, 11, " exigir_ram(512,'OCR')\n cache=_CACHE_IDIOMAS.get(binary)\n if cache and time.monotonic()-cache[0]<600:chosen=cache[1]\n else:\n  langs=subprocess.run([binary,'--list-langs'],capture_output=True,text=True,timeout=10,env=_entorno_ocr())\n  available=set(langs.stdout.splitlines()[1:]);chosen='+'.join(x for x in ('spa','sqi','ita','eng') if x in available)\n  if chosen and langs.returncode==0:_CACHE_IDIOMAS[binary]=(time.monotonic(),chosen)\n"), (14, 15, "  r=subprocess.run([binary,str(p),'stdout','-l',chosen,'--psm','3'],capture_output=True,text=True,timeout=40,env=_entorno_ocr())\n"), (24, 24, " exigir_ram(768,'OCR de PDF')\n")]}, 'telegram_luna.py': {'base': '1b3d85c55764c3b241db19cafbefd8b3a83cdd0d4058cd0d4089c389ea47e124', 'final': 'e87c0bd4d05b5eb7b030760da570db1967f5c7c0b90452cbe68baa63528b83ae', 'ediciones': [(53, 53, 'from luna_recursos import exigir_ram, resumen as resumen_recursos\n'), (241, 241, '    if nombre.endswith((".docx",".pdf")) or "pdf" in (mime or "").lower() or "wordprocessingml" in (mime or "").lower():\n        try: exigir_ram(768,"lectura de documentos")\n        except ValueError as exc: raise LunaError(str(exc)) from None\n'), (260, 260, '            total = 0\n'), (269, 271, '                fragmento = "".join(trozos).strip()\n                if fragmento:\n                    parrafos.append(fragmento)\n                    total += len(fragmento)+1\n                    if total>MAX_DOCUMENT_CHARS:\n                        break\n'), (282, 282, '            total = 0\n'), (283, 285, '                fragmento = pagina.extract_text() or ""\n                paginas.append(fragmento)\n                total += len(fragmento)\n                if total >= MAX_DOCUMENT_CHARS:\n'), (287, 287, '            if len(lector.pages)>len(paginas) and len(texto)<MAX_DOCUMENT_CHARS:\n                texto += "\\n[Lectura parcial: no se procesaron todas las páginas]"\n'), (1479, 1480, '/recursos — RAM, swap y carga del móvil.\\n/rendimiento — muestra el orden aprendido de proveedores\n'), (1577, 1577, '            if int(foto.get("file_size") or 0)>MAX_DOWNLOAD_BYTES:\n                raise LunaError("La foto supera el límite de 12 MB")\n'), (1596, 1596, '            if int(documento.get("file_size") or 0)>MAX_DOWNLOAD_BYTES:\n                raise LunaError("El archivo supera el límite de 12 MB")\n'), (1637, 1637, '            if int(audio.get("file_size") or 0)>MAX_DOWNLOAD_BYTES:\n                raise LunaError("El archivo supera el límite de 12 MB")\n'), (1985, 1985, '            return\n        if comando == "/recursos":\n            self.telegram.enviar(chat_id,resumen_recursos())\n')]}, 'luna.py': {'base': 'cdda363ed20062f79ba692287a0c04018c81c7b59611d84b7a20c8aeb59568e2', 'final': '8f3a82f9b7a162deae905af95bc9bd3160cbb63f6065c9a05ee9c6e786d62888', 'ediciones': [(13, 13, 'from luna_recursos import trabajadores\n'), (610, 611, '    with ThreadPoolExecutor(max_workers=trabajadores(len(orden)), thread_name_prefix="luna-web") as executor:\n')]}, 'luna_web_real.py': {'base': '35c4694c5248a9394c966e5947f46b67de2227cb0eb499b2590ec12637470eaf', 'final': 'f3c4c56e0dcb41967da95f0c95734ad81dc84de3af8dafba49d5d3cc24d20565', 'ediciones': [(7, 7, 'from luna_recursos import trabajadores\n'), (231, 232, '        with ThreadPoolExecutor(max_workers=trabajadores(3)) as executor:\n')]}, 'automejora_luna.py': {'base': '57ccbb09167f91278e3370fbbf91372f06e5b53739418db164a522a1b143f96d', 'final': '29b4e9c78e899e9f855d77e1c194363fc1cd78aea1360dd00f6b74fece5ba353', 'ediciones': [(33, 33, 'from luna_recursos import mantenimiento_disponible\n'), (1117, 1118, '            intervalo = int(os.environ.get("LUNA_AUTOMEJORA_INTERVAL", "900"))\n'), (1119, 1120, '            intervalo = 900\n'), (1121, 1121, '        try: os.nice(10)\n        except OSError: pass\n'), (1123, 1123, '                permitido,motivo=mantenimiento_disponible()\n                if not permitido:\n                    print("Mantenimiento aplazado: "+motivo,flush=True)\n                    time.sleep(120)\n                    continue\n')]}, 'sabiduria_luna.py': {'base': 'ec59bed06bee95b90f18a87d7bd8a1550fcd354ac2bc003fed4766911bc78a2c', 'final': 'cc80c579ecece8f2bca6764dd8f837599c69350c26d5bfba08d872178c7bbf75', 'ediciones': [(12, 13, 'NUCLEO_VERSION = "8.0.12"\n')]}, 'test_luna_recursos_812.py': {'base': None, 'nuevo': 'import unittest\nfrom unittest.mock import patch,Mock\nimport luna_recursos as r\nimport luna_ocr as o\nfrom telegram_luna import extraer_texto_documento,LunaError\nclass Recursos812(unittest.TestCase):\n    def test_presupuesto_busqueda(self):\n        for libre,espera in [(300,1),(800,2),(1500,5)]:\n            with patch.object(r,"memoria_kb",return_value={"MemAvailable":libre*1024}):\n                self.assertEqual(r.trabajadores(5),espera)\n    def test_ocr_no_arranca_con_poca_ram(self):\n        with patch.object(r,"memoria_kb",return_value={"MemAvailable":300*1024}),patch.object(o.shutil,"which",return_value="tesseract"),patch.object(o.subprocess,"run") as run:\n            with self.assertRaisesRegex(ValueError,"Protección de RAM"):o.ocr_imagen(b"x")\n        run.assert_not_called()\n    def test_ocr_cache_y_un_hilo(self):\n        with patch.dict(o._CACHE_IDIOMAS,{},clear=True),patch.object(r,"memoria_kb",return_value={"MemAvailable":1800*1024}),patch.object(o.shutil,"which",return_value="tesseract"),patch.object(o.subprocess,"run",side_effect=[Mock(stdout="List\\nspa\\n",returncode=0),Mock(stdout="texto",returncode=0),Mock(stdout="texto 2",returncode=0)]) as run:\n            o.ocr_imagen(b"x");o.ocr_imagen(b"y")\n            self.assertEqual(run.call_count,3)\n            self.assertEqual(run.call_args.kwargs["env"]["OMP_THREAD_LIMIT"],"1")\n    def test_documento_bloqueado_por_ram(self):\n        with patch.object(r,"memoria_kb",return_value={"MemAvailable":500*1024}):\n            with self.assertRaisesRegex(LunaError,"Protección de RAM"):extraer_texto_documento(b"x","a.pdf")\n    def test_mantenimiento_aplazado(self):\n        with patch.object(r,"memoria_kb",return_value={"MemAvailable":500*1024}):\n            self.assertFalse(r.mantenimiento_disponible()[0])\n    def test_recursos_telegram_no_llama_modelo(self):\n        from test_telegram_luna import _aplicacion_falsa\n        motor=Mock();app=_aplicacion_falsa(motor)\n        with patch("telegram_luna.resumen_recursos",return_value="RAM real"):\n            app.manejar({"chat":{"id":1,"type":"private"},"text":"/recursos"})\n        self.assertIn("RAM real",app.telegram.enviados[-1][1])\n        motor.responder.assert_not_called()\n    def test_foto_excesiva_no_descarga(self):\n        from test_telegram_luna import _aplicacion_falsa\n        app=_aplicacion_falsa(Mock())\n        with patch.object(app.telegram,"descargar_archivo",create=True) as descarga:\n            with self.assertRaisesRegex(LunaError,"límite"):\n                app._preparar_entrada({"photo":[{"file_id":"x","file_size":13000000}]})\n            descarga.assert_not_called()\n'}}}
+
+def normalizar(texto):
+    return texto.rstrip("\n")+"\n"
+
+def huella(texto):
+    return hashlib.sha256(normalizar(texto).encode()).hexdigest()
+
+def preparar(raiz):
+    nuevos = {}
+    base = huella((raiz / "sabiduria_luna.py").read_text(encoding="utf-8"))
+    if base not in BASES:
+        raise RuntimeError("Esta actualización requiere Luna 8.0.11; no se modificó nada.")
+    for nombre, desc in BASES[base].items():
+        p = raiz / nombre
+        if p.is_symlink():
+            raise RuntimeError(f"No se modifica enlace: {nombre}")
+        if desc["base"] is None:
+            if p.exists() and (not p.is_file() or normalizar(p.read_text(encoding="utf-8")) != normalizar(desc["nuevo"])):
+                raise RuntimeError(f"El archivo nuevo ya existe con otro contenido: {nombre}")
+            nuevos[nombre] = desc["nuevo"]
+            continue
+        if not p.is_file():
+            raise RuntimeError(f"Falta {nombre}")
+        texto = normalizar(p.read_text(encoding="utf-8"))
+        if huella(texto) != desc["base"]:
+            raise RuntimeError(f"Revisión diferente de {nombre}. No se instala; envía este mensaje.")
+        lineas = texto.splitlines(keepends=True)
+        for i,j,valor in reversed(desc["ediciones"]):
+            lineas[i:j] = valor.splitlines(keepends=True)
+        nuevo = "".join(lineas)
+        if huella(nuevo) != desc["final"]:
+            raise RuntimeError(f"Huella incorrecta en {nombre}")
+        compile(nuevo,nombre,"exec")
+        nuevos[nombre] = nuevo
+    return nuevos
+
+QA = '''
+import socket,unittest
+def sin_red(*a,**k): raise OSError("Red desactivada durante pruebas")
+socket.socket.connect=sin_red
+socket.socket.connect_ex=sin_red
+socket.create_connection=sin_red
+socket.getaddrinfo=sin_red
+r=unittest.TextTestRunner(verbosity=1).run(unittest.defaultTestLoader.discover("."))
+if r.testsRun < 285 or not r.wasSuccessful():
+    raise SystemExit(1)
+print("QA COMPLETA:",r.testsRun,"pruebas superadas")
+'''
+
+def probar(raiz,nuevos):
+    with tempfile.TemporaryDirectory(prefix="luna-qa-812-") as temporal:
+        d=Path(temporal)
+        for p in list(raiz.glob("*.py"))+list(raiz.glob("*.sh")):
+            if p.is_file() and not p.is_symlink() and not p.name.startswith("."):
+                shutil.copy2(p,d/p.name)
+        for n,s in nuevos.items():
+            (d/n).write_text(s,encoding="utf-8")
+        env={k:os.environ[k] for k in ("PATH","PREFIX","LANG","LC_ALL") if k in os.environ}
+        env.update(HOME=str(d),TMPDIR=str(d),PYTHONDONTWRITEBYTECODE="1")
+        subprocess.run([sys.executable,"-c",QA],cwd=d,env=env,check=True,timeout=240)
+        # Ensaya también el mismo verificador que usa el servicio de mantenimiento.
+        subprocess.run([sys.executable,"-c",
+            "from pathlib import Path; from automejora_luna import SistemaAutomejora; "
+            "ok,detalle=SistemaAutomejora(Path.cwd()).verificar_directorio(Path.cwd()); "
+            "print(detalle); raise SystemExit(not ok)"],cwd=d,env=env,check=True,timeout=240)
+
+def escribir_atomico(p,contenido,modo):
+    fd,tmp=tempfile.mkstemp(dir=p.parent,prefix=".luna-812-")
+    try:
+        with os.fdopen(fd,"wb") as f:
+            f.write(contenido); f.flush(); os.fsync(f.fileno())
+        os.chmod(tmp,modo)
+        os.replace(tmp,p)
+    finally:
+        if os.path.exists(tmp): os.unlink(tmp)
+
+def servicio(*args):
+    return subprocess.run(["sv",*args],capture_output=True,text=True,timeout=20,check=False)
+
+def activo(nombre):
+    r=servicio("status",nombre)
+    return r.returncode==0 and r.stdout.startswith("run:")
+
+def main():
+    verificar="--verificar" in sys.argv
+    raiz=Path.home()/"luna"
+    if verificar and len(sys.argv)>2:
+        raiz=Path(sys.argv[2]).resolve()
+    if not raiz.is_dir() or not (raiz/"telegram_luna.py").is_file():
+        raise RuntimeError("No encontré la instalación ~/luna.")
+    print("Preparando actualización de la misma Luna...",flush=True)
+    nuevos=preparar(raiz)
+    probar(raiz,nuevos)
+    if verificar:
+        print("SOLO VERIFICACIÓN: no se modificó la instalación.")
+        return
+    if not shutil.which("sv"):
+        raise RuntimeError("No encontré termux-services.")
+    for nombre in ("luna-telegram","luna-automejora"):
+        estado=servicio("status",nombre)
+        if not estado.stdout.startswith(("run:","down:")):
+            raise RuntimeError(f"No encontré el servicio {nombre}. No se modificó nada.")
+    with open(raiz/".luna_automejora.lock","a+") as lock:
+        fin=time.monotonic()+90
+        while True:
+            try: fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB); break
+            except BlockingIOError:
+                if time.monotonic()>=fin:
+                    raise RuntimeError("Automejora ocupada; no cambié nada. Repite más tarde.")
+                time.sleep(2)
+        if preparar(raiz)!=nuevos:
+            raise RuntimeError("El código cambió mientras se probaba. No se instaló.")
+        backup=Path(tempfile.mkdtemp(prefix="luna-respaldo-812-",dir=Path.home()))
+        for n in nuevos:
+            p=raiz/n
+            if p.exists(): shutil.copy2(p,backup/n)
+        estados_base=(".luna_last_good",".luna_last_good.previous")
+        for nombre in estados_base:
+            ruta=raiz/nombre
+            if ruta.is_symlink() or (ruta.exists() and not ruta.is_dir()):
+                raise RuntimeError(f"Respaldo de seguridad inesperado: {nombre}")
+        print("Respaldo de código:",backup,flush=True)
+        escritos=[]
+        bases_movidas=[]
+        intento_sellado=False
+        try:
+            if servicio("down","luna-automejora").returncode:
+                raise RuntimeError("No se pudo pausar el mantenimiento.")
+            if servicio("down","luna-telegram").returncode:
+                raise RuntimeError("No se pudo pausar Telegram.")
+            for n,s in nuevos.items():
+                p=raiz/n
+                modo=(p.stat().st_mode & 0o777) if p.exists() else 0o600
+                escribir_atomico(p,s.encode(),modo); escritos.append(n)
+            # Guardar las dos copias anteriores sin borrarlas. Sellar el código
+            # autorizado antes de que el servicio de mantenimiento vuelva a actuar.
+            for nombre in estados_base:
+                p=raiz/nombre
+                if p.exists():
+                    os.replace(p,backup/nombre); bases_movidas.append(nombre)
+            intento_sellado=True
+            env={k:os.environ[k] for k in ("PATH","PREFIX","LANG","LC_ALL","HOME","TMPDIR") if k in os.environ}
+            env["PYTHONDONTWRITEBYTECODE"]="1"
+            subprocess.run([sys.executable,"-c",
+                "from pathlib import Path; from automejora_luna import SistemaAutomejora; "
+                "ok,detalle=SistemaAutomejora(Path.cwd()).sellar_version_buena(); "
+                "print(detalle); raise SystemExit(not ok)"],
+                cwd=raiz,env=env,check=True,timeout=240)
+            manifiesto=json.loads((raiz/".luna_last_good"/"manifest.json").read_text())
+            for n in nuevos:
+                p=raiz/n
+                copia=raiz/".luna_last_good"/n
+                h=hashlib.sha256(p.read_bytes()).hexdigest()
+                if manifiesto.get("files",{}).get(n)!=h or not copia.is_file() or hashlib.sha256(copia.read_bytes()).hexdigest()!=h:
+                    raise RuntimeError(f"No quedó sellado correctamente: {n}")
+            if servicio("up","luna-telegram").returncode:
+                raise RuntimeError("No se pudo iniciar Telegram.")
+            for _ in range(3):
+                time.sleep(2)
+                if not activo("luna-telegram"):
+                    raise RuntimeError("Telegram no permaneció activo.")
+        except Exception:
+            servicio("down","luna-telegram")
+            # Recuperar el código y las copias anteriores; conservar cualquier
+            # copia nueva fallida dentro del respaldo para su diagnóstico.
+            for n in reversed(escritos):
+                anterior=backup/n; p=raiz/n
+                if anterior.exists():
+                    escribir_atomico(p,anterior.read_bytes(),anterior.stat().st_mode & 0o777)
+                elif p.is_file():
+                    p.unlink()  # solo archivo creado por este instalador
+            if intento_sellado:
+                for nombre in estados_base:
+                    p=raiz/nombre
+                    if p.exists():
+                        os.replace(p,backup/(nombre+".intento"))
+            for nombre in bases_movidas:
+                os.replace(backup/nombre,raiz/nombre)
+            servicio("up","luna-telegram")
+            raise
+        finally:
+            fcntl.flock(lock,fcntl.LOCK_UN)
+            r=servicio("up","luna-automejora")
+            if r.returncode:
+                print("ATENCIÓN: no se pudo iniciar luna-automejora; ejecuta sv up luna-automejora")
+    print("LUNA 8.0.12 INSTALADA Y SELLADA; datos, GGUF y .env intactos.")
+    for nombre in ("luna-telegram","luna-automejora"):
+        print(servicio("status",nombre).stdout.strip())
+
+if __name__=="__main__":
+    try: main()
+    except Exception as e:
+        print("INSTALACIÓN NO COMPLETADA:",str(e),file=sys.stderr)
+        raise SystemExit(1)
