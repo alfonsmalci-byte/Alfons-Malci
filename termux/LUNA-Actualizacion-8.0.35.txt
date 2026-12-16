@@ -1,0 +1,203 @@
+#!/usr/bin/env python3
+"""Actualización local de la Luna existente (8.0.35).
+No descarga código, no consulta APIs, no modifica .env ni memoria.
+Los cambios de código se validan en una copia antes de instalarlos.
+"""
+from pathlib import Path
+import difflib, fcntl, hashlib, json, os, shutil, subprocess, sys, tempfile, time
+
+BASES = {'9aa7721e2ae6cec0d0e95810444d04528030507c23965ec315e031bdf6f42b69': {'luna.py': {'base': '8f3a82f9b7a162deae905af95bc9bd3160cbb63f6065c9a05ee9c6e786d62888', 'final': '904589b6085d8bb86e07e04e25b51bfb9a8e2bf0b4509a088e163f75cc800d2c', 'ediciones': [(77, 77, '    "unos", "unas", "puedes", "puede", "decir", "dime", "saber", "quiero", "tener", "tienes", "hacer", "actual", "actualmente", "ahora",\n'), (520, 521, '    palabras = set(re.findall(r"[a-z0-9]+", normalizado))\n    coinciden = [termino for termino in terminos if termino in palabras]\n'), (535, 536, '    relevante = cobertura >= (0.5 if len(terminos) >= 3 else 1.0)\n')]}, 'luna_divisas.py': {'base': None, 'final': 'edf40230cb4681e19889a2f8d330ce670707a6bd4057c047ed35a9d8e5512a0d', 'nuevo': '"""Cotizaciones de referencia públicas, sin clave ni modelo generativo."""\nimport json\nimport re\nimport time\nimport unicodedata\nimport urllib.request\nfrom datetime import datetime, timezone\nfrom decimal import Decimal, InvalidOperation\n\nURL = "https://open.er-api.com/v6/latest/EUR"\nALIAS = {"ALL": r"lek(?:e|es|s)?|all", "EUR": r"euros?|eur|€",\n         "USD": r"dolares?|dolar|usd", "GBP": r"libras? esterlinas?|gbp",\n         "CHF": r"francos? suizos?|chf"}\nMONEDA = re.compile(r"(?<!\\w)(?:" + "|".join(f"(?P<{k}>{v})" for k,v in ALIAS.items()) + r")(?!\\w)")\nINTENCION = re.compile(r"\\b(?:cambio|cambiar|conversion|convertir|convierte|cotizacion|equivale[n]?|cuantos?|cuanto|valuta|divisa[s]?)\\b")\n_CACHE = None\n\ndef interpretar(texto):\n    t = "".join(c for c in unicodedata.normalize("NFKD", texto.casefold()) if not unicodedata.combining(c))\n    if re.search(r"\\b(?:cu[aá]nto cuesta|precio de|presupuesto)\\b",t) and not re.search(r"\\b(?:cambio|conversion|convertir|equivale)\\b",t):\n        return None\n    if not INTENCION.search(t):\n        return None\n    monedas = list(MONEDA.finditer(t))\n    if len({m.lastgroup for m in monedas}) < 2:\n        return None\n    if re.search(r"\\b(?:histori[ac]\\w*|ayer|manana|pronostico|prediccion|202[0-9]|201[0-9])\\b", t):\n        return ("historica",)\n    origen = monedas[0].lastgroup\n    destino = next(m.lastgroup for m in monedas if m.lastgroup != origen)\n    if len({m.lastgroup for m in monedas}) != 2:\n        return ("ambigua",)\n    # "cuántos euros son 1000 lek" invierte el orden textual.\n    cantidades = list(re.finditer(r"(?<![\\w.,-])(\\d{1,12}(?:[.,]\\d{1,2})?)\\s*(?=" + MONEDA.pattern + r")", t))\n    monto = Decimal(1)\n    if len(cantidades) > 1:\n        return ("ambigua",)\n    if cantidades:\n        m = cantidades[0]\n        moneda = MONEDA.match(t, m.end())\n        origen = moneda.lastgroup\n        destino = next(x.lastgroup for x in monedas if x.lastgroup != origen)\n        monto = Decimal(m.group(1).replace(",", "."))\n    elif re.search(r"\\d", t):\n        return ("ambigua",)\n    return origen, destino, monto\n\ndef descargar():\n    req=urllib.request.Request(URL, headers={"User-Agent":"Luna/8.0.35","Accept":"application/json"})\n    with urllib.request.urlopen(req,timeout=10) as r:\n        raw=r.read(65537)\n        if len(raw)>65536: raise ValueError("respuesta extensa")\n    return json.loads(raw,parse_float=Decimal)\n\ndef validar(data, ahora):\n    if not isinstance(data,dict) or data.get("result")!="success" or data.get("base_code")!="EUR":\n        raise ValueError("respuesta inválida")\n    fecha=data.get("time_last_update_unix")\n    if type(fecha) is not int or fecha>ahora+300 or ahora-fecha>48*3600:\n        raise ValueError("fecha no vigente")\n    rates=data.get("rates")\n    if not isinstance(rates,dict): raise ValueError("faltan tasas")\n    valores={}\n    for k in ALIAS:\n        valor=rates.get(k)\n        if type(valor) not in (int,float,Decimal): continue\n        d=Decimal(str(valor))\n        if d.is_finite() and d>0: valores[k]=d\n    if valores.get("EUR")!=1: raise ValueError("base inválida")\n    return fecha,valores\n\ndef responder(texto, *, obtener=None, ahora=None):\n    global _CACHE\n    consulta=interpretar(texto)\n    if consulta is None: return None\n    if len(consulta)==1:\n        return "Solo puedo consultar una cotización de referencia reciente. Indica dos monedas y, opcionalmente, una cantidad sin separador de miles."\n    origen,destino,monto=consulta\n    ahora=time.time() if ahora is None else ahora\n    try:\n        # Reutilizar brevemente una respuesta válida, nunca una fecha caducada.\n        if obtener is None and _CACHE and 0<=ahora-_CACHE[0]<900:\n            data=_CACHE[1]\n        else:\n            data=(obtener or descargar)()\n        fecha, rates=validar(data,ahora)\n        tasa=rates[destino]/rates[origen]\n        if obtener is None: _CACHE=(ahora,data)\n        def fmt(x):return format(x,".8f").rstrip("0").rstrip(".").replace(".",",") or "0"\n        utc=datetime.fromtimestamp(fecha,timezone.utc).strftime("%d/%m/%Y %H:%M UTC")\n        return (f"{fmt(monto)} {origen} ≈ {fmt(monto*tasa)} {destino}\\n"\n                f"1 {origen} ≈ {fmt(tasa)} {destino}\\n"\n                f"1 {destino} ≈ {fmt(1/tasa)} {origen}\\n"\n                f"Datos de referencia actualizados: {utc}.\\n"\n                "Fuente: ExchangeRate-API — https://www.exchangerate-api.com\\n"\n                "Actualización diaria, no cotización instantánea; el banco o la casa de cambio puede aplicar comisiones.")\n    except (OSError,ValueError,TypeError,KeyError,ArithmeticError,InvalidOperation):\n        return "No pude obtener una cotización reciente válida. No voy a inventar una cifra ni consultar un modelo para estimarla."\n'}, 'sabiduria_luna.py': {'base': '9aa7721e2ae6cec0d0e95810444d04528030507c23965ec315e031bdf6f42b69', 'final': 'e4b15219637dc263b87d8dc92fe32c669f9a06effeb34a9b4e776f986a701224', 'ediciones': [(12, 13, 'NUCLEO_VERSION = "8.0.35"\n')]}, 'telegram_luna.py': {'base': '08bd6e40b34b6187ad9fc3f4cbc9d9386655d35cf367eba0fb4d9ee6d61e882c', 'final': '62268c0f679d4d328758cd058eb105e2e312717d2b2ae3f9d1c1bfcb20a5280b', 'ediciones': [(44, 44, 'from luna_divisas import interpretar as interpretar_divisas, responder as responder_divisas\n'), (1362, 1362, '    if interpretar_divisas(texto) is not None:\n        return True\n'), (1369, 1370, '        r"\\b(?:precio actual|clima|tiempo en|cotizaci[oó]n actual|cu[aá]nto cuesta[n]?|cu[aá]nto vale[n]?|qu[eé] precio tiene[n]?|precio de)\\b",\n'), (1526, 1526, '\n\ndef limpiar_markdown_conversacion(texto):\n    partes=re.split(r"(```[\\s\\S]*?```|`[^`\\n]+`)", texto)\n    for i in range(0,len(partes),2):\n        partes[i]=re.sub(r"(?m)^#{1,6}\\s+", "", partes[i])\n        partes[i]=re.sub(r"\\*\\*([^*\\n]+)\\*\\*", r"\\1", partes[i])\n    return "".join(partes)\n'), (2257, 2257, '            if re.search(r"\\b(?:por\\s*qu[eé]|porque|perqu[eé])\\b.*\\bno tienes acceso a internet\\b", texto_comando, re.I):\n                self.telegram.enviar(chat_id, "Puedo consultar Internet cuando una petición requiere datos externos, si el modo configurado y la conexión lo permiten. No mantengo una conexión permanente con los mercados. No he hecho una consulta nueva en esta respuesta.")\n                return\n'), (2370, 2370, '            if interpretar_divisas(consulta_previa) is not None:\n                respuesta_divisas = responder_divisas(consulta_previa)\n                self.memoria_chat.agregar(chat_id, entrada.texto_memoria, respuesta_divisas)\n                self.telegram.enviar(chat_id, respuesta_divisas)\n                Integracion(ROOT).registrar("divisas", "sin_resultado" if respuesta_divisas.startswith(("No pude","Solo puedo")) else "ok")\n                return\n'), (2416, 2416, '            elif all("evidencia" in r for r in resultados_web):\n                self.telegram.enviar(chat_id, "La búsqueda se ejecutó, pero no encontré fuentes suficientemente relacionadas con la pregunta. No presentaré enlaces irrelevantes como evidencia.")\n                Metacognicion(ROOT).registrar(Revision("web","","limitada",0,0,("sin_relevancia",),False))\n                return\n'), (2491, 2491, '        if not re.search(r"\\b(?:markdown|formato|c[oó]digo)\\b", pregunta, flags=re.I):\n            respuesta=limpiar_markdown_conversacion(respuesta)\n')]}, 'test_luna_busqueda_835.py': {'base': None, 'final': '8d06134b9c20151cb137af4bab0e604c33f7af6efb19e099ee7b4fc425e379f5', 'nuevo': 'import time\nimport unittest\nfrom unittest.mock import Mock,patch\nfrom decimal import Decimal\nfrom luna_divisas import interpretar,responder\nfrom telegram_luna import necesita_web,limpiar_markdown_conversacion\nfrom luna import evaluar_resultados_para_consulta\nfrom test_telegram_luna import _aplicacion_falsa\n\nNOW=1800000000\nDATA={"result":"success","base_code":"EUR","time_last_update_unix":NOW-3600,"rates":{"EUR":1,"ALL":98,"USD":1.1}}\n\nclass Busqueda835(unittest.TestCase):\n    def test_video(self):\n        texto="Me puedes decir cómo está el cambio dela valuta desde lek a euro"\n        self.assertTrue(necesita_web(texto))\n        self.assertEqual(interpretar(texto),("ALL","EUR",Decimal(1)))\n    def test_conversion(self):\n        self.assertEqual(interpretar("cuántos euros son 980 lek"),("ALL","EUR",Decimal(980)))\n        self.assertIn("980 ALL ≈ 10 EUR",responder("cuántos euros son 980 lek",obtener=lambda:DATA,ahora=NOW))\n    def test_direccion(self):\n        self.assertIn("10 EUR ≈ 980 ALL",responder("convertir 10 euros a lek",obtener=lambda:DATA,ahora=NOW))\n    def test_sin_ambiguedad(self):\n        self.assertIsNone(interpretar("cuánto cuesta un coche en euros o lek"))\n        self.assertIsNone(interpretar("Hola, ¿qué tal?"))\n    def test_caducado(self):\n        self.assertIn("No pude obtener",responder("cambio lek a euro",obtener=lambda:DATA,ahora=NOW+200000))\n    def test_datos_invalidos(self):\n        for d in ({},dict(DATA,rates={"ALL":0,"EUR":1}),dict(DATA,base_code="USD")):\n            self.assertIn("No pude obtener",responder("cambio lek a euro",obtener=lambda:d,ahora=NOW))\n    def test_fecha_historica(self):\n        obtener=Mock()\n        self.assertIn("Solo puedo",responder("cambio lek a euro ayer",obtener=obtener))\n        obtener.assert_not_called()\n    def test_error_red(self):\n        self.assertIn("No pude obtener",responder("cambio lek a euro",obtener=Mock(side_effect=OSError())))\n    def test_no_modelo(self):\n        motor=Mock(modo_motor="nube")\n        app=_aplicacion_falsa(motor)\n        with patch("telegram_luna.responder_divisas",return_value="1 ALL ≈ 0,01 EUR") as r,patch("telegram_luna.buscar_contexto") as buscar:\n            app.manejar({"chat":{"id":1,"type":"private"},"text":"Me puedes decir cómo está el cambio dela valuta desde lek a euro"})\n        r.assert_called_once();buscar.assert_not_called();motor.responder.assert_not_called()\n        self.assertIn("1 ALL",app.telegram.enviados[-1][1])\n    def test_fuentes_irrelevantes(self):\n        rows=[{"title":"Por qué no funciona Internet","snippet":"Puedes revisar el acceso","url":"https://example.com/internet"}]\n        _,exactos=evaluar_resultados_para_consulta("Me puedes decir el cambio de lek a euro",rows)\n        self.assertEqual(exactos,[])\n    def test_markdown(self):\n        self.assertEqual(limpiar_markdown_conversacion("### Hola\\n**bien**\\n`**x**`"),"Hola\\nbien\\n`**x**`")\n    def test_pregunta_acceso_no_busca(self):\n        motor=Mock(modo_motor="nube")\n        app=_aplicacion_falsa(motor)\n        with patch("telegram_luna.buscar_contexto") as buscar:\n            app.manejar({"chat":{"id":1,"type":"private"},"text":"Y porqué no tienes acceso a internet al tiempo directo?"})\n        buscar.assert_not_called();motor.responder.assert_not_called()\n        self.assertIn("No he hecho una consulta nueva",app.telegram.enviados[-1][1])\n'}}}
+
+def normalizar(texto):
+    return texto.rstrip("\n")+"\n"
+
+def huella(texto):
+    return hashlib.sha256(normalizar(texto).encode()).hexdigest()
+
+def preparar(raiz):
+    nuevos = {}
+    base = huella((raiz / "sabiduria_luna.py").read_text(encoding="utf-8"))
+    if base not in BASES:
+        raise RuntimeError("Esta actualización requiere Luna 8.0.34; no se modificó nada.")
+    for nombre, desc in BASES[base].items():
+        p = raiz / nombre
+        if p.is_symlink():
+            raise RuntimeError(f"No se modifica enlace: {nombre}")
+        if desc["base"] is None:
+            if p.exists() and (not p.is_file() or normalizar(p.read_text(encoding="utf-8")) != normalizar(desc["nuevo"])):
+                raise RuntimeError(f"El archivo nuevo ya existe con otro contenido: {nombre}")
+            nuevos[nombre] = desc["nuevo"]
+            continue
+        if not p.is_file():
+            raise RuntimeError(f"Falta {nombre}")
+        texto = normalizar(p.read_text(encoding="utf-8"))
+        if huella(texto) != desc["base"]:
+            raise RuntimeError(f"Revisión diferente de {nombre}. No se instala; envía este mensaje.")
+        lineas = texto.splitlines(keepends=True)
+        for i,j,valor in reversed(desc["ediciones"]):
+            lineas[i:j] = valor.splitlines(keepends=True)
+        nuevo = "".join(lineas)
+        if huella(nuevo) != desc["final"]:
+            raise RuntimeError(f"Huella incorrecta en {nombre}")
+        compile(nuevo,nombre,"exec")
+        nuevos[nombre] = nuevo
+    return nuevos
+
+QA = '''
+import socket,unittest
+def sin_red(*a,**k): raise OSError("Red desactivada durante pruebas")
+socket.socket.connect=sin_red
+socket.socket.connect_ex=sin_red
+socket.create_connection=sin_red
+socket.getaddrinfo=sin_red
+r=unittest.TextTestRunner(verbosity=1).run(unittest.defaultTestLoader.discover("."))
+if r.testsRun < 494 or not r.wasSuccessful():
+    raise SystemExit(1)
+print("QA COMPLETA:",r.testsRun,"pruebas superadas")
+'''
+
+def probar(raiz,nuevos):
+    with tempfile.TemporaryDirectory(prefix="luna-qa-835-") as temporal:
+        d=Path(temporal)
+        for p in list(raiz.glob("*.py"))+list(raiz.glob("*.sh")):
+            if p.is_file() and not p.is_symlink() and not p.name.startswith("."):
+                shutil.copy2(p,d/p.name)
+        for n,s in nuevos.items():
+            (d/n).write_text(s,encoding="utf-8")
+        env={k:os.environ[k] for k in ("PATH","PREFIX","LANG","LC_ALL") if k in os.environ}
+        env.update(HOME=str(d),TMPDIR=str(d),PYTHONDONTWRITEBYTECODE="1")
+        subprocess.run([sys.executable,"-c",QA],cwd=d,env=env,check=True,timeout=240)
+        # Ensaya también el mismo verificador que usa el servicio de mantenimiento.
+        subprocess.run([sys.executable,"-c",
+            "from pathlib import Path; from automejora_luna import SistemaAutomejora; "
+            "ok,detalle=SistemaAutomejora(Path.cwd()).verificar_directorio(Path.cwd()); "
+            "print(detalle); raise SystemExit(not ok)"],cwd=d,env=env,check=True,timeout=240)
+
+def escribir_atomico(p,contenido,modo):
+    fd,tmp=tempfile.mkstemp(dir=p.parent,prefix=".luna-835-")
+    try:
+        with os.fdopen(fd,"wb") as f:
+            f.write(contenido); f.flush(); os.fsync(f.fileno())
+        os.chmod(tmp,modo)
+        os.replace(tmp,p)
+    finally:
+        if os.path.exists(tmp): os.unlink(tmp)
+
+def servicio(*args):
+    return subprocess.run(["sv",*args],capture_output=True,text=True,timeout=20,check=False)
+
+def activo(nombre):
+    r=servicio("status",nombre)
+    return r.returncode==0 and r.stdout.startswith("run:")
+
+def main():
+    verificar="--verificar" in sys.argv
+    raiz=Path.home()/"luna"
+    if verificar and len(sys.argv)>2:
+        raiz=Path(sys.argv[2]).resolve()
+    if not raiz.is_dir() or not (raiz/"telegram_luna.py").is_file():
+        raise RuntimeError("No encontré la instalación ~/luna.")
+    print("Preparando actualización de la misma Luna...",flush=True)
+    nuevos=preparar(raiz)
+    probar(raiz,nuevos)
+    if verificar:
+        print("SOLO VERIFICACIÓN: no se modificó la instalación.")
+        return
+    if not shutil.which("sv"):
+        raise RuntimeError("No encontré termux-services.")
+    for nombre in ("luna-telegram","luna-automejora"):
+        estado=servicio("status",nombre)
+        if not estado.stdout.startswith(("run:","down:")):
+            raise RuntimeError(f"No encontré el servicio {nombre}. No se modificó nada.")
+    with open(raiz/".luna_automejora.lock","a+") as lock:
+        fin=time.monotonic()+90
+        while True:
+            try: fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB); break
+            except BlockingIOError:
+                if time.monotonic()>=fin:
+                    raise RuntimeError("Automejora ocupada; no cambié nada. Repite más tarde.")
+                time.sleep(2)
+        if preparar(raiz)!=nuevos:
+            raise RuntimeError("El código cambió mientras se probaba. No se instaló.")
+        backup=Path(tempfile.mkdtemp(prefix="luna-respaldo-835-",dir=Path.home()))
+        for n in nuevos:
+            p=raiz/n
+            if p.exists(): shutil.copy2(p,backup/n)
+        estados_base=(".luna_last_good",".luna_last_good.previous")
+        for nombre in estados_base:
+            ruta=raiz/nombre
+            if ruta.is_symlink() or (ruta.exists() and not ruta.is_dir()):
+                raise RuntimeError(f"Respaldo de seguridad inesperado: {nombre}")
+        print("Respaldo de código:",backup,flush=True)
+        escritos=[]
+        bases_movidas=[]
+        intento_sellado=False
+        try:
+            if servicio("down","luna-automejora").returncode:
+                raise RuntimeError("No se pudo pausar el mantenimiento.")
+            if servicio("down","luna-telegram").returncode:
+                raise RuntimeError("No se pudo pausar Telegram.")
+            for n,s in nuevos.items():
+                p=raiz/n
+                modo=(p.stat().st_mode & 0o777) if p.exists() else 0o600
+                escribir_atomico(p,s.encode(),modo); escritos.append(n)
+            # Guardar las dos copias anteriores sin borrarlas. Sellar el código
+            # autorizado antes de que el servicio de mantenimiento vuelva a actuar.
+            for nombre in estados_base:
+                p=raiz/nombre
+                if p.exists():
+                    os.replace(p,backup/nombre); bases_movidas.append(nombre)
+            intento_sellado=True
+            env={k:os.environ[k] for k in ("PATH","PREFIX","LANG","LC_ALL","HOME","TMPDIR") if k in os.environ}
+            env["PYTHONDONTWRITEBYTECODE"]="1"
+            subprocess.run([sys.executable,"-c",
+                "from pathlib import Path; from automejora_luna import SistemaAutomejora; "
+                "ok,detalle=SistemaAutomejora(Path.cwd()).sellar_version_buena(); "
+                "print(detalle); raise SystemExit(not ok)"],
+                cwd=raiz,env=env,check=True,timeout=240)
+            manifiesto=json.loads((raiz/".luna_last_good"/"manifest.json").read_text())
+            for n in nuevos:
+                p=raiz/n
+                copia=raiz/".luna_last_good"/n
+                h=hashlib.sha256(p.read_bytes()).hexdigest()
+                if manifiesto.get("files",{}).get(n)!=h or not copia.is_file() or hashlib.sha256(copia.read_bytes()).hexdigest()!=h:
+                    raise RuntimeError(f"No quedó sellado correctamente: {n}")
+            if servicio("up","luna-telegram").returncode:
+                raise RuntimeError("No se pudo iniciar Telegram.")
+            for _ in range(3):
+                time.sleep(2)
+                if not activo("luna-telegram"):
+                    raise RuntimeError("Telegram no permaneció activo.")
+        except Exception:
+            servicio("down","luna-telegram")
+            # Recuperar el código y las copias anteriores; conservar cualquier
+            # copia nueva fallida dentro del respaldo para su diagnóstico.
+            for n in reversed(escritos):
+                anterior=backup/n; p=raiz/n
+                if anterior.exists():
+                    escribir_atomico(p,anterior.read_bytes(),anterior.stat().st_mode & 0o777)
+                elif p.is_file():
+                    p.unlink()  # solo archivo creado por este instalador
+            if intento_sellado:
+                for nombre in estados_base:
+                    p=raiz/nombre
+                    if p.exists():
+                        os.replace(p,backup/(nombre+".intento"))
+            for nombre in bases_movidas:
+                os.replace(backup/nombre,raiz/nombre)
+            servicio("up","luna-telegram")
+            raise
+        finally:
+            fcntl.flock(lock,fcntl.LOCK_UN)
+            r=servicio("up","luna-automejora")
+            if r.returncode:
+                print("ATENCIÓN: no se pudo iniciar luna-automejora; ejecuta sv up luna-automejora")
+    print("LUNA 8.0.35 INSTALADA Y SELLADA; datos, GGUF y .env intactos.")
+    for nombre in ("luna-telegram","luna-automejora"):
+        print(servicio("status",nombre).stdout.strip())
+
+if __name__=="__main__":
+    try: main()
+    except Exception as e:
+        print("INSTALACIÓN NO COMPLETADA:",str(e),file=sys.stderr)
+        raise SystemExit(1)
