@@ -17,8 +17,28 @@ def adb(*args, data=None, timeout=30):
 def shell(*args): return adb("shell","-n",*args)
 
 def screen():
-    shell("uiautomator","dump","/sdcard/luna-history-fixture.xml")
-    return ET.fromstring(adb("exec-out","cat","/sdcard/luna-history-fixture.xml"))
+    # A launch/configuration change can briefly leave UIAutomator without a root.
+    # A unique target avoids accepting XML from an earlier screen if dump fails.
+    last = None
+    for _ in range(5):
+        path = "/data/local/tmp/luna-history-" + uuid.uuid4().hex + ".xml"
+        try:
+            result = shell("uiautomator", "dump", path)
+            if path not in result:
+                raise RuntimeError("UIAutomator did not confirm a new snapshot")
+            root = ET.fromstring(adb("exec-out", "cat", path))
+            if root.tag != "hierarchy" or root.find("node") is None:
+                raise RuntimeError("UIAutomator snapshot had no current view")
+            return root
+        except (ET.ParseError, subprocess.SubprocessError, RuntimeError) as exc:
+            last = exc
+        finally:
+            try:
+                shell("rm", "-f", path)  # disposable, unique UI snapshot only
+            except subprocess.SubprocessError:
+                pass
+        time.sleep(.45)
+    raise RuntimeError("UIAutomator could not read the current view") from last
 
 def find(needle, *, contains=False, optional=False):
     needle=needle.casefold()
