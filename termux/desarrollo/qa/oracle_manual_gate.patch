@@ -1,0 +1,44 @@
+--- a/.github/workflows/luna-oracle-inference-20261217.yml
++++ b/.github/workflows/luna-oracle-inference-20261217.yml
+@@ -2,6 +2,9 @@
+ on:
+-  push:
+-    branches: [main]
+-    paths: ['.github/workflows/luna-oracle-inference-20261217.yml']
+-  workflow_dispatch:
++  workflow_dispatch:
++    inputs:
++      provision:
++        description: 'Authorize one Always Free launch after quota and cooldown review'
++        type: boolean
++        required: true
++        default: false
+ permissions: {}
+@@ -11,4 +14,5 @@
+ jobs:
+-  provision:
+-    runs-on: ubuntu-latest
++  provision:
++    if: ${{ inputs.provision == true }}
++    runs-on: ubuntu-latest
+     timeout-minutes: 12
+@@ -118,7 +122,8 @@
+               if curl -fsS --max-time 180 http://127.0.0.1:8089/v1/chat/completions -H 'Content-Type: application/json' -d '{"model":"luna-oracle","messages":[{"role":"user","content":"Responde únicamente con el número 7."}],"max_tokens":12,"temperature":0}' | python3 -c 'import json,sys; v=json.load(sys.stdin)["choices"][0]["message"]["content"].strip(); sys.exit(0 if v in ("7","7.") else 1)'; then
+-                echo LUNA_INFERENCIA_PRUEBA_REAL_OK
+-              else
+-                echo LUNA_INFERENCIA_PRUEBA_NO_CONFIRMADA
+-              fi
+-              exit 0
++                echo LUNA_INFERENCIA_PRUEBA_REAL_OK
++                exit 0
++              else
++                echo LUNA_INFERENCIA_PRUEBA_NO_CONFIRMADA
++                exit 1
++              fi
+             fi
+@@ -195,3 +200,4 @@
+                   time.sleep(10)
+-              print("ESTADO FINAL",ins.lifecycle_state,flush=True)
++              print("ESTADO FINAL",ins.lifecycle_state,flush=True)
++              raise SystemExit(4)
+           if __name__=="__main__":
