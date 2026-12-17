@@ -48,7 +48,7 @@ jobs:
                   (root/"source"/m.name).write_bytes(t.extractfile(m).read())
           print("LUNA_BASE_843_SHA_OK: 112 Python")
           PY
-          for name in test_recuperacion_huella_843.py test_recuperacion_objetos_843.py test_recuperacion_combinada_843.py test_restauracion_sellada_843.py test_restauracion_concurrencia_843.py test_restauracion_cursores_843.py test_inspeccion_cursor_843.py test_memoria_exclusion_843.py; do
+          for name in test_recuperacion_huella_843.py test_recuperacion_objetos_843.py test_recuperacion_combinada_843.py test_restauracion_sellada_843.py test_restauracion_concurrencia_843.py test_restauracion_cursores_843.py test_inspeccion_cursor_843.py test_memoria_exclusion_843.py ensayo_entrega_memoria_844.py; do
             cp "termux/desarrollo/qa/$name" "$lab/qa/$name"
           done
           cp -a "$lab/source" "$lab/candidate"
@@ -110,6 +110,15 @@ jobs:
             if python3 -I "$1/qa/test_memoria_exclusion_843.py" compose "$1/candidate"; then
               run CANDIDATE python3 -m unittest discover -v
               run EXCLUSION env PYTHONPATH="$1/candidate" python3 "$1/qa/test_memoria_exclusion_843.py"
+              if python3 -I "$1/qa/ensayo_entrega_memoria_844.py" prepare "$1"; then
+                run CANDIDATE_844 python3 -m unittest discover -v
+                if test "$failures" -eq 0; then
+                  run INSTALL_COPY python3 -I "$1/qa/ensayo_entrega_memoria_844.py" install "$1"
+                fi
+              else
+                echo "QA_PREPARE_844=FAIL"
+                failures=$((failures+1))
+              fi
             else
               echo "QA_EXCLUSION_COMPOSE=FAIL"
               failures=$((failures+1))
