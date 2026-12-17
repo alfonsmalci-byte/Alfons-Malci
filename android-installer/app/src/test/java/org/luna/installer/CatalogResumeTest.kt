@@ -112,4 +112,27 @@ class CatalogResumeTest {
             open(0, payload)
         }.readBytes())
     }
+    @Test fun retainsExactPrefixWhenAFullRestartWouldRunOutOfSpace() {
+        val saved = payload.copyOfRange(0, 100_000)
+        partial().writeBytes(saved)
+        val resumeBudget = CatalogResume.requiredFreeBytes(size, saved.size.toLong())
+        try {
+            CatalogResume.copy(folder.root, key, size, hash, 512L * 1024 * 1024,
+                source = { offset ->
+                    assertEquals(saved.size.toLong(), offset)
+                    open(0, payload)
+                },
+                freeSpace = { resumeBudget })
+            fail("A full restart cannot proceed with only the resume budget")
+        } catch (_: java.io.IOException) { /* expected */ }
+        assertArrayEquals(saved, partial().readBytes())
+        val done = CatalogResume.copy(folder.root, key, size, hash, 512L * 1024 * 1024,
+            source = { offset ->
+                assertEquals(saved.size.toLong(), offset)
+                open(offset, payload.copyOfRange(offset.toInt(), payload.size))
+            },
+            freeSpace = { resumeBudget })
+        assertArrayEquals(payload, done.readBytes())
+    }
+
 }

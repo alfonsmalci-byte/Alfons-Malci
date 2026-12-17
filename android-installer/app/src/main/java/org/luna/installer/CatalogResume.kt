@@ -67,6 +67,10 @@ internal object CatalogResume {
                         if (file.length() != offset)
                             throw java.io.IOException("La descarga parcial dejó de estar disponible; vuelve a intentarlo.")
                         if (reset) {
+                            // A complete response cannot reuse the original prefix. Check
+                            // the full restart budget before discarding bytes that could
+                            // still be resumed later from a working range response.
+                            checkSpace(expectedSize, 0, freeSpace)
                             file.setLength(0)
                             offset = 0
                             checkSpace(expectedSize, 0, freeSpace)

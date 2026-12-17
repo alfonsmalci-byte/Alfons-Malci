@@ -1,0 +1,65 @@
+name: Installer · interruption and low storage QA
+on:
+  push:
+    branches: [luna-installer-resume-space-qa]
+    paths: ['android-installer/**', '.github/workflows/luna-installer-resume-space-qa.yml']
+permissions:
+  contents: read
+jobs:
+  resume:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+          cache-read-only: true
+      - name: Verify fixed Kotlin and reproduce exact failure against its parent
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk=$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager -print | sort -V | tail -1)
+          "$sdk" 'platforms;android-35' 'build-tools;35.0.0'
+          test "$(git rev-parse HEAD^)" = '9896fe15236f750cc3455a8e04ebec4e4ae155df'
+          cat >"$RUNNER_TEMP/luna-maven.init.gradle" <<'GROOVY'
+          import org.gradle.api.artifacts.repositories.MavenArtifactRepository
+          gradle.settingsEvaluated { settings ->
+              [settings.pluginManagement.repositories, settings.dependencyResolutionManagement.repositories].each { repositories ->
+                  repositories.withType(MavenArtifactRepository).configureEach { repo ->
+                      if (repo.url.host in ['repo.maven.apache.org', 'repo1.maven.org']) {
+                          repo.setUrl('https://maven-central.storage-download.googleapis.com/maven2/')
+                      }
+                  }
+              }
+          }
+          GROOVY
+          args=(-p android-installer -I "$RUNNER_TEMP/luna-maven.init.gradle" --no-daemon --max-workers=2)
+          suite=org.luna.installer.CatalogResumeTest
+          gradle "${args[@]}" :app:testDebugUnitTest --tests "$suite"
+          path=android-installer/app/src/main/java/org/luna/installer/CatalogResume.kt
+          cp "$path" "$RUNNER_TEMP/fixed.kt"
+          trap 'cp "$RUNNER_TEMP/fixed.kt" "$path"' EXIT
+          git show "HEAD^:$path" > "$path"
+          result=android-installer/app/build/test-results/testDebugUnitTest/TEST-org.luna.installer.CatalogResumeTest.xml
+          rm -f -- "$result"
+          if gradle "${args[@]}" :app:testDebugUnitTest --tests "$suite.retainsExactPrefixWhenAFullRestartWouldRunOutOfSpace"; then
+            echo 'BUG_NOT_REPRODUCED' >&2
+            exit 1
+          fi
+          python3 - "$result" <<'PY'
+          import sys, xml.etree.ElementTree as ET
+          suite = ET.parse(sys.argv[1]).getroot()
+          case, = suite.findall("testcase")
+          assert case.attrib["name"].startswith("retainsExactPrefixWhenAFullRestartWouldRunOutOfSpace")
+          fail, = case.findall("failure")
+          assert "array lengths differed, expected.length=100000 actual.length=0" in fail.attrib["message"], fail.attrib
+          print("luna_resume_full_restart_prefix_loss_confirmed_fixed=PASS")
+          PY
