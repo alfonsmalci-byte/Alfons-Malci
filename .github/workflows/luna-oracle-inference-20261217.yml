@@ -14,7 +14,7 @@ jobs:
     timeout-minutes: 12
     steps:
       - name: Install official OCI SDK
-        run: pip install --quiet oci
+        run: pip install --quiet oci huggingface_hub
       - name: Provision only within verified free limits
         env:
           OCI_CONFIG: ${{ secrets.OCI_CONFIG }}
@@ -56,17 +56,19 @@ jobs:
                       if not n.is_private:return False
               return ssh
           def model_metadata():
-              url="https://huggingface.co/api/models/"+MODEL_REPO+"?blobs=true"
-              req=urllib.request.Request(url,headers={"User-Agent":"Luna-Termux-Provision/1"})
-              with urllib.request.urlopen(req,timeout=25) as f:
-                  d=json.loads(f.read(4*1024*1024))
-              rev=d.get("sha","");require(re.fullmatch(r"[a-f0-9]{40}",rev),"revision modelo no verificada")
-              f=next((x for x in d.get("siblings",[]) if x.get("rfilename")==MODEL_FILE),None)
-              require(f and f.get("lfs"),"archivo modelo sin huella LFS")
-              sha=f["lfs"].get("sha256","");size=f["lfs"].get("size",0)
+              from huggingface_hub import HfApi
+              api=HfApi()
+              rev=api.model_info(MODEL_REPO,token=False,timeout=25).sha
+              require(re.fullmatch(r"[a-f0-9]{40}",rev),"revision modelo no verificada")
+              candidates=[f for f in api.list_repo_tree(MODEL_REPO,revision=rev,recursive=False,token=False) if getattr(f,"path","").endswith("-Q4_K_M.gguf")]
+              require(len(candidates)==1,"archivo Q4_K_M ausente o ambiguo")
+              f=candidates[0];name=f.path
+              require(re.fullmatch(r"[A-Za-z0-9_.-]+[.]gguf",name),"nombre del modelo invalido")
+              require(f.lfs is not None,"archivo modelo sin huella LFS")
+              sha=f.lfs.sha256;size=f.lfs.size
               require(re.fullmatch(r"[a-f0-9]{64}",sha) and 1_000_000_000<size<4_000_000_000,"huella/tamano modelo no verificados")
-              return rev,sha,size
-          def user_data(rev,sha):
+              return rev,sha,size,name
+          def user_data(rev,sha,filename):
               # No public inference port; use the owner's SSH tunnel. Never read old disks.
               script=r"""#!/bin/bash
           set -euo pipefail
@@ -125,7 +127,7 @@ jobs:
           echo LUNA_INFERENCIA_SALUD_NO_CONFIRMADA
           exit 1
           """
-              for a,b in {"@COMMIT@":LLAMA_COMMIT,"@REPO@":MODEL_REPO,"@REV@":rev,"@FILE@":MODEL_FILE,"@SHA@":sha}.items():script=script.replace(a,b)
+              for a,b in {"@COMMIT@":LLAMA_COMMIT,"@REPO@":MODEL_REPO,"@REV@":rev,"@FILE@":filename,"@SHA@":sha}.items():script=script.replace(a,b)
               return base64.b64encode(script.encode()).decode()
           def main():
               c=setup();t=c["tenancy"];identity=oci.identity.IdentityClient(c);compute=oci.core.ComputeClient(c);net=oci.core.VirtualNetworkClient(c);block=oci.core.BlockstorageClient(c);limits=oci.limits.LimitsClient(c)
@@ -163,14 +165,14 @@ jobs:
               imgs=[i for i in imgs if i.lifecycle_state=="AVAILABLE" and (i.display_name or "").startswith("Oracle-Linux-9") and "GPU" not in i.display_name.upper() and "FIPS" not in i.display_name.upper() and not i.compartment_id]
               require(imgs,"no se confirma imagen oficial Oracle Linux ARM")
               img=max(imgs,key=lambda x:x.time_created)
-              rev,sha,size=model_metadata()
+              rev,sha,size,filename=model_metadata()
               print("MODELO VERIFICADO",size,"bytes; 2 OCPU / 12 GB; 47 GB nuevos",flush=True)
               details=M.LaunchInstanceDetails(
                   availability_domain=ad.name,compartment_id=t,display_name=NAME,shape=SHAPE,
                   shape_config=M.LaunchInstanceShapeConfigDetails(ocpus=2,memory_in_gbs=12),
                   source_details=M.InstanceSourceViaImageDetails(image_id=img.id,boot_volume_size_in_gbs=47,boot_volume_vpus_per_gb=10),
                   create_vnic_details=M.CreateVnicDetails(subnet_id=sub.id,assign_public_ip=True),
-                  metadata={"ssh_authorized_keys":KEY,"user_data":user_data(rev,sha)},
+                  metadata={"ssh_authorized_keys":KEY,"user_data":user_data(rev,sha,filename)},
               )
               # One request only; never retry capacity or create paid alternatives.
               try:
