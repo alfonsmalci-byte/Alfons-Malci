@@ -33,6 +33,7 @@ public final class LocalStore extends SQLiteOpenHelper {
     private static final String TABLE = "turns";
     private static final String DATABASE = "luna-local.db";
     private static final int CONTEXT_TURNS = 2;
+    static final int VISIBLE_HISTORY_TURNS = 40;
     private static final String[] COLS = {"uid", "prompt", "reply"};
     private static final int TEXT_BYTES = 24 * 1024;
     private static final int MAX_BACKUP_BYTES = 8 * 1024 * 1024;
@@ -79,6 +80,40 @@ public final class LocalStore extends SQLiteOpenHelper {
         return result;
     }
 
+    static final class HistoryPage {
+        final List<Turn> turns;
+        final Long olderThan;
+
+        HistoryPage(List<Turn> turns, Long olderThan) {
+            this.turns = Collections.unmodifiableList(turns);
+            this.olderThan = olderThan;
+        }
+    }
+
+    /** Read older rows without widening the model context or changing the transcript. */
+    HistoryPage olderHistory(Long beforeId) {
+        final int pageSize = 12;
+        String where = beforeId == null ? "" : "WHERE id < ? ";
+        String[] args = beforeId == null ? null : new String[]{Long.toString(beforeId)};
+        String sql = "SELECT id, uid, prompt, reply FROM turns " + where
+            + "ORDER BY id DESC LIMIT " + (pageSize + 1) + (beforeId == null ? " OFFSET " + VISIBLE_HISTORY_TURNS : "");
+        List<Turn> items = new ArrayList<>();
+        long oldest = 0;
+        Long next = null;
+        try (Cursor cursor = getReadableDatabase().rawQuery(sql, args)) {
+            while (cursor.moveToNext()) {
+                if (items.size() == pageSize) {
+                    next = oldest;
+                    break;
+                }
+                oldest = cursor.getLong(0);
+                items.add(new Turn(cursor.getString(1), cursor.getString(2), cursor.getString(3)));
+            }
+        }
+        Collections.reverse(items);
+        return new HistoryPage(items, next);
+    }
+
     /** Separate the local prompt window from the longer on-screen transcript. */
     List<String[]> recentContext() {
         List<Turn> turns = recent(CONTEXT_TURNS);
@@ -121,17 +156,44 @@ public final class LocalStore extends SQLiteOpenHelper {
     // Worker thread only. The caller owns the streams and password buffer.
     public void exportEncrypted(OutputStream output, char[] password)
             throws IOException, GeneralSecurityException {
-        checkPassword(password);
-        byte[] plain = exportPayload();
-        try {
-            byte[] salt = random(SALT_BYTES);
-            byte[] nonce = random(NONCE_BYTES);
-            byte[] ciphertext = cipher(Cipher.ENCRYPT_MODE, password, salt, nonce).doFinal(plain);
+        try (PreparedBackup backup = prepareEncryptedBackup(password)) {
+            backup.writeTo(output);
+        }
+    }
+
+    static final class BackupLimit extends IOException {
+        BackupLimit() { super("El historial supera el límite de la copia"); }
+    }
+
+    // Only authenticated ciphertext is held while Android's document picker is open.
+    static final class PreparedBackup implements AutoCloseable {
+        private final byte[] salt, nonce, ciphertext;
+        private boolean closed;
+        private PreparedBackup(byte[] salt, byte[] nonce, byte[] ciphertext) {
+            this.salt=salt; this.nonce=nonce; this.ciphertext=ciphertext;
+        }
+        void writeTo(OutputStream output) throws IOException {
+            if (closed) throw new IOException("La copia preparada ya no está disponible");
             output.write(MAGIC);
             output.write(salt);
             output.write(nonce);
             output.write(ciphertext);
             output.flush();
+        }
+        @Override public void close() {
+            closed=true;
+            Arrays.fill(ciphertext, (byte) 0);
+        }
+    }
+
+    PreparedBackup prepareEncryptedBackup(char[] password)
+            throws IOException, GeneralSecurityException {
+        checkPassword(password);
+        byte[] plain = exportPayload();
+        try {
+            byte[] salt = random(SALT_BYTES);
+            byte[] nonce = random(NONCE_BYTES);
+            return new PreparedBackup(salt, nonce, cipher(Cipher.ENCRYPT_MODE, password, salt, nonce).doFinal(plain));
         } finally {
             Arrays.fill(plain, (byte) 0);
         }
@@ -143,7 +205,7 @@ public final class LocalStore extends SQLiteOpenHelper {
              DataOutputStream payload = new DataOutputStream(bytes)) {
             int entries = 0;
             while (cursor.moveToNext()) {
-                if (++entries > MAX_TURNS) throw new IOException("El historial supera el límite de la copia");
+                if (++entries > MAX_TURNS) throw new BackupLimit();
                 byte[] uid = cursor.getString(0).getBytes(StandardCharsets.US_ASCII);
                 byte[] prompt = cursor.getString(1).getBytes(StandardCharsets.UTF_8);
                 byte[] reply = cursor.getString(2).getBytes(StandardCharsets.UTF_8);
@@ -151,7 +213,7 @@ public final class LocalStore extends SQLiteOpenHelper {
                     if (uid.length != 36 || prompt.length == 0 || prompt.length > TEXT_BYTES
                             || reply.length == 0 || reply.length > TEXT_BYTES
                             || bytes.size() + 1 + 36 + 8 + prompt.length + reply.length + 1 > MAX_BACKUP_BYTES) {
-                        throw new IOException("El historial supera el límite de la copia");
+                        throw new BackupLimit();
                     }
                     payload.writeByte(1);
                     payload.write(uid);
@@ -169,8 +231,18 @@ public final class LocalStore extends SQLiteOpenHelper {
         return bytes.toByteArray();
     }
 
+    public static final class RestoreResult {
+        public final int added;
+        public final int existing;
+
+        private RestoreResult(int added, int existing) {
+            this.added = added;
+            this.existing = existing;
+        }
+    }
+
     // Decrypt and validate the entire backup before modifying SQLite. Merge only.
-    public void restoreEncrypted(InputStream input, char[] password)
+    public RestoreResult restoreEncrypted(InputStream input, char[] password)
             throws IOException, GeneralSecurityException {
         checkPassword(password);
         DataInputStream source = new DataInputStream(input);
@@ -190,11 +262,12 @@ public final class LocalStore extends SQLiteOpenHelper {
         } finally {
             Arrays.fill(plain, (byte) 0);
         }
-        merge(recovered);
+        return merge(recovered);
     }
 
-    private void merge(List<Turn> recovered) throws IOException {
+    private RestoreResult merge(List<Turn> recovered) throws IOException {
         SQLiteDatabase db = getWritableDatabase();
+        int added = 0;
         db.beginTransaction();
         try {
             // Legacy backups have no clock or sequence shared with this database.
@@ -222,11 +295,13 @@ public final class LocalStore extends SQLiteOpenHelper {
                 ContentValues entry = values(turn);
                 if (archiveId < 0) entry.put("id", archiveId++);
                 db.insertOrThrow(TABLE, null, entry);
+                added++;
             }
             db.setTransactionSuccessful();
         } finally {
             db.endTransaction();
         }
+        return new RestoreResult(added, recovered.size() - added);
     }
 
     private static List<Turn> parsePayload(byte[] plain) throws IOException {

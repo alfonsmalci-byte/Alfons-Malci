@@ -40,6 +40,7 @@ public final class MainActivity extends Activity {
     private static final int BG=0xff111815, CARD=0xff212c27, USER=0xff26493a, WHITE=0xffedf5f0, DIM=0xffaac2b5, ACCENT=0xffa4efcf;
     private static final int MODEL=10, TXT=11, BACKUP=12, RESTORE=13, MIC=14, PDF=15, IMAGE=16, CAMERA=17;
     private static final String CAMERA_PENDING="camera_pending_file";
+    private static final String RESTORE_PROMPT_INTERRUPTED="restore_prompt_interrupted";
     private CameraOutput pendingCamera;
     private static final String MODEL_FILENAME="Qwen2_0.5B_Instruct.litertlm";
     private static final long QWEN_WEIGHT_BYTES=647377840L;
@@ -71,7 +72,15 @@ public final class MainActivity extends Activity {
     private final LunaPlayback playback=new LunaPlayback();
     private Runnable voiceDeadline;
     private String lastAnswer="";
-    private char[] backupPassword;
+    private static final String BACKUP_INTERRUPTED="backup_interrupted";
+    private static final String BACKUP_RETRY="Exportación interrumpida. Vuelve a iniciar la copia.";
+    private LocalStore.PreparedBackup pendingBackup;
+    private Uri pendingBackupFile;
+    private boolean backupPickerOpen;
+    private AlertDialog archivePasswordDialog;
+    private AlertDialog restorePasswordDialog;
+    private Uri pendingRestoreFile;
+    private boolean restoreForeground;
 
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
@@ -135,7 +144,11 @@ public final class MainActivity extends Activity {
                 voiceReady=tts.setOnUtteranceProgressListener(voiceListener())==TextToSpeech.SUCCESS;
             }
         }));
-        runTask(()->loadHistory(initialStatus()));
+        boolean interrupted=saved!=null&&saved.getBoolean(RESTORE_PROMPT_INTERRUPTED);
+        boolean exportInterrupted=saved!=null&&saved.getBoolean(BACKUP_INTERRUPTED);
+        runTask(()->loadHistory(interrupted ?
+            "Restauración interrumpida. Vuelve a elegir la copia. Luna no guardó la contraseña." :
+            exportInterrupted ? BACKUP_RETRY : initialStatus()));
     }
 
     private void addAction(LinearLayout row,Button item) {
@@ -174,7 +187,7 @@ public final class MainActivity extends Activity {
     }
 
     private void loadHistory(String detail) {
-        List<LocalStore.Turn> turns=store.recent(40);
+        List<LocalStore.Turn> turns=store.recent(LocalStore.VISIBLE_HISTORY_TURNS);
         runOnUiThread(()->{
             if(isDestroyed()) return;
             conversation.removeAllViews();
@@ -209,6 +222,8 @@ public final class MainActivity extends Activity {
                         busy=false;send.setEnabled(true);menu.setEnabled(true);
                         dictationButton.setEnabled(true);modelSetup.setEnabled(true);
                         if(finished&&afterSuccess!=null)afterSuccess.run();
+                        showPendingRestore();
+                        advanceBackup();
                     }
                 });
             }
@@ -324,10 +339,6 @@ public final class MainActivity extends Activity {
             loadHistory(route+" · guardado en este móvil");
         });
     }
-    private static String tail(String s,int limit) {
-        int count=s.codePointCount(0,s.length());
-        return count<=limit?s:s.substring(s.offsetByCodePoints(0,count-limit));
-    }
     private File modelFile(){return downloads.modelFile();}
     private ActivityManager.MemoryInfo memory(){
         ActivityManager.MemoryInfo info=new ActivityManager.MemoryInfo();
@@ -357,7 +368,7 @@ public final class MainActivity extends Activity {
 
     private static long asMiB(long bytes) { return (bytes+1048575L)/1048576L; }
     private void options() {
-        CharSequence[] actions={"Modelos", "Aplicaciones y herramientas", "Diagnóstico", "Exportar copia de chats", "Restaurar copia de chats", "Probar voz sin conexión", "Datos privados confirmados", "Encargos privados"};
+        CharSequence[] actions={"Modelos", "Aplicaciones y herramientas", "Diagnóstico", "Exportar copia de chats", "Restaurar copia de chats", "Probar voz sin conexión", "Datos privados confirmados", "Encargos privados", "Historial anterior"};
         new AlertDialog.Builder(this).setTitle("Luna").setItems(actions,(dlg,which)->{
             if(which==0) showModelSetup();
             if(which==1) connectionsMenu();
@@ -373,12 +384,41 @@ public final class MainActivity extends Activity {
                         "\nEl modelo y los datos de chat se guardan en este móvil.")
                     .setPositiveButton("Cerrar",null).show();
             }
-            if(which==3) askPassword(BACKUP);
-            if(which==4) askPassword(RESTORE);
+            if(which==3) askArchivePassword(null);
+            if(which==4) pick(RESTORE,"application/octet-stream",false);
             if(which==5) playVoice("Prueba de voz: siete.",true);
             if(which==6) openConfirmedFacts();
             if(which==7) openPrivateJobs();
+            if(which==8) openOlderHistory(null);
         }).show();
+    }
+
+    private void openOlderHistory(Long beforeId) {
+        runTask(()->{
+            LocalStore.HistoryPage page=store.olderHistory(beforeId);
+            runOnUiThread(()->{
+                if(isDestroyed()||isFinishing())return;
+                AlertDialog.Builder history=new AlertDialog.Builder(this).setTitle("Historial anterior")
+                    .setPositiveButton("Cerrar",null);
+                if(page.turns.isEmpty())history.setMessage("No hay más conversaciones antiguas.");
+                else {
+                    LinearLayout list=column();
+                    list.setPadding(px(20),px(8),px(20),px(8));
+                    for(LocalStore.Turn turn:page.turns) {
+                        TextView entry=new TextView(this);
+                        entry.setText("Tú: "+turn.prompt+"\nLuna: "+turn.reply);
+                        entry.setTextIsSelectable(true);
+                        entry.setPadding(0,px(6),0,px(6));
+                        list.addView(entry);
+                    }
+                    ScrollView window=new ScrollView(this);
+                    window.addView(list);
+                    history.setView(window);
+                    if(page.olderThan!=null)history.setNeutralButton("Más antiguos",(d,w)->openOlderHistory(page.olderThan));
+                }
+                history.show();
+            });
+        });
     }
 
     private static void privateFactInput(EditText field){
@@ -975,25 +1015,109 @@ public final class MainActivity extends Activity {
             .addCategory(Intent.CATEGORY_OPENABLE).setType(type).putExtra(Intent.EXTRA_LOCAL_ONLY,true);
         if(create) intent.putExtra(Intent.EXTRA_TITLE,"luna-historial-cifrado.luna");
         try {startActivityForResult(intent,request);}
-        catch(android.content.ActivityNotFoundException e){clearPassword();status.setText("Android no tiene selector de archivos disponible.");}
+        catch(android.content.ActivityNotFoundException|SecurityException e){
+            if(request==BACKUP) clearBackup();
+            status.setText("Android no tiene un selector de archivos disponible.");
+        }
     }
-    private void askPassword(int operation) {
+    /** Restore asks only after Android has handed back a readable document URI. */
+    private void askArchivePassword(Uri restoreFile) {
+        if(busy||isFinishing()||isDestroyed()) return;
+        boolean restoring=restoreFile!=null;
         EditText password=new EditText(this);
         password.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        password.setSaveEnabled(false);
         password.setFilters(new InputFilter[]{new InputFilter.LengthFilter(256)});
-        new AlertDialog.Builder(this).setTitle(operation==BACKUP?"Cifrar copia de chats":"Restaurar copia de chats")
-            .setMessage((operation==BACKUP?"La copia solo incluye los chats.":"Los chats se combinan sin borrar los que ya tienes.")
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle(restoring?"Contraseña de la copia":"Cifrar copia de chats")
+            .setMessage((restoring?"Los chats se combinan sin borrar los que ya tienes.":"La copia solo incluye los chats.")
                 +" No incluye encargos, datos privados confirmados, claves, modelos ni ajustes. Usa una contraseña de al menos 10 caracteres. Luna no la guardará.")
-            .setView(password).setNegativeButton("Cancelar",null).setPositiveButton("Continuar",(dlg,which)->{
-                if(password.length()<10){status.setText("La contraseña es demasiado corta.");return;}
-                clearPassword();
-                backupPassword=new char[password.length()];
-                password.getText().getChars(0,password.length(),backupPassword,0);
-                password.setText("");
-                pick(operation,"application/octet-stream",operation==BACKUP);
-            }).show();
+            .setView(password).setNegativeButton("Cancelar",null).setPositiveButton("Continuar",null).create();
+        archivePasswordDialog=dialog;
+        if(restoring)restorePasswordDialog=dialog;
+        dialog.setOnDismissListener(ignored->{
+            password.setText("");
+            if(restorePasswordDialog==dialog)restorePasswordDialog=null;
+            if(archivePasswordDialog==dialog)archivePasswordDialog=null;
+        });
+        dialog.show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+            if(busy||isFinishing()||isDestroyed())return;
+            if(password.length()<10){password.setError("Escribe al menos 10 caracteres.");return;}
+            char[] chars=new char[password.length()];
+            password.getText().getChars(0,password.length(),chars,0);
+            password.setText("");
+            dialog.dismiss();
+            if(restoring) restoreArchive(restoreFile,chars);
+            else prepareBackup(chars);
+        });
     }
-    private void clearPassword(){if(backupPassword!=null){Arrays.fill(backupPassword,'\0');backupPassword=null;}}
+
+    private void showPendingRestore() {
+        if(pendingRestoreFile==null||busy||!restoreForeground||isFinishing()||isDestroyed())return;
+        Uri uri=pendingRestoreFile;
+        pendingRestoreFile=null;
+        askArchivePassword(uri);
+    }
+
+    private void restoreArchive(Uri uri,char[] password) {
+        runTask(()->{
+            try {
+                LocalStore.RestoreResult counts;
+                try(InputStream in=getContentResolver().openInputStream(uri)){
+                    if(in==null)throw new IOException();
+                    try {counts=store.restoreEncrypted(in,password);}
+                    catch(javax.crypto.AEADBadTagException invalid){
+                        throw new LocalProblem("Contraseña incorrecta o copia de chats dañada. No se modificó el historial.");
+                    }
+                }
+                loadHistory("Copia autenticada y combinada con el historial local · Añadidos: "+counts.added+
+                    " · Ya guardados: "+counts.existing+" · Menú: Historial anterior");
+            } finally {Arrays.fill(password,'\0');}
+        });
+    }
+    private void prepareBackup(char[] password) {
+        clearBackup();
+        status.setText("Preparando la copia cifrada…");
+        runTask(()->{
+            LocalStore.PreparedBackup backup;
+            try { backup=store.prepareEncryptedBackup(password); }
+            catch(LocalStore.BackupLimit limit) {
+                throw new LocalProblem("El historial supera el límite de la copia. No se creó ningún archivo.");
+            } finally { Arrays.fill(password,'\0'); }
+            runOnUiThread(()->{
+                if(isDestroyed()||isFinishing()) backup.close();
+                else pendingBackup=backup;
+            });
+        });
+    }
+
+    private void advanceBackup() {
+        if(pendingBackup==null||busy||!restoreForeground||isFinishing()||isDestroyed()) return;
+        if(pendingBackupFile!=null){
+            Uri uri=pendingBackupFile;
+            LocalStore.PreparedBackup backup=pendingBackup;
+            pendingBackup=null; pendingBackupFile=null;
+            runTask(()->{
+                try(LocalStore.PreparedBackup prepared=backup;
+                    OutputStream out=getContentResolver().openOutputStream(uri,"wt")){
+                    if(out==null)throw new IOException();
+                    prepared.writeTo(out);
+                } catch(IOException|SecurityException failure){
+                    // Providers may leave a partial document; never delete user documents automatically.
+                    throw new LocalProblem("No se guardó la copia cifrada. El archivo elegido puede estar incompleto.");
+                }
+                runOnUiThread(()->{if(!isDestroyed())status.setText("Copia cifrada guardada.");});
+            });
+        } else if(!backupPickerOpen){
+            backupPickerOpen=true;
+            pick(BACKUP,"application/octet-stream",true);
+        }
+    }
+
+    private void clearBackup(){
+        if(pendingBackup!=null)pendingBackup.close();
+        pendingBackup=null; pendingBackupFile=null; backupPickerOpen=false;
+    }
 
     private void attachments() {
         if(busy) return;
@@ -1063,10 +1187,38 @@ public final class MainActivity extends Activity {
             });
             return;
         }
-        if(result!=RESULT_OK||data==null||data.getData()==null||busy){clearPassword();return;}
+        if(request==RESTORE) {
+            if(result!=RESULT_OK)return;
+            Uri selected=data==null?null:data.getData();
+            if(selected==null||!"content".equals(selected.getScheme())){
+                status.setText("Android no entregó una copia que Luna pueda leer. Vuelve a elegirla.");
+                return;
+            }
+            // A recreated activity may still be loading the history when Android delivers the result.
+            pendingRestoreFile=selected;
+            showPendingRestore();
+            return;
+        }
+        if(request==BACKUP) {
+            backupPickerOpen=false;
+            Uri selected=data==null?null:data.getData();
+            if(result!=RESULT_OK){
+                clearBackup();
+                status.setText("Copia cancelada.");
+            } else if(pendingBackup==null){
+                status.setText(BACKUP_RETRY);
+            } else if(selected==null||!"content".equals(selected.getScheme())){
+                clearBackup();
+                status.setText("Android no entregó un destino válido para la copia.");
+            } else {
+                pendingBackupFile=selected;
+                advanceBackup();
+            }
+            return;
+        }
+        if(result!=RESULT_OK||data==null||data.getData()==null||busy)return;
         Uri uri=data.getData();
-        if(!"content".equals(uri.getScheme())){clearPassword();return;}
-        char[] password=backupPassword; backupPassword=null;
+        if(!"content".equals(uri.getScheme()))return;
         if(request==MODEL) {status.setText("Verificando y copiando el modelo…");runTask(()->importModel(uri));}
         else if(request==PDF||request==IMAGE) {
             status.setText("Leyendo texto en el móvil…");
@@ -1087,27 +1239,6 @@ public final class MainActivity extends Activity {
             if(document.isBlank()||document.indexOf('\0')>=0)throw new LocalProblem("El archivo no es texto UTF-8 breve.");
             runOnUiThread(()->{if(!isDestroyed())appendPrivateDraft(document);});
         });
-        else if((request==BACKUP||request==RESTORE)&&password!=null) runTask(()->{
-            try {
-                if(request==BACKUP) {
-                    try(OutputStream out=getContentResolver().openOutputStream(uri,"wt")){
-                        if(out==null)throw new IOException();
-                        store.exportEncrypted(out,password);
-                    }
-                    runOnUiThread(()->{if(!isDestroyed())status.setText("Copia cifrada guardada.");});
-                } else {
-                    try(InputStream in=getContentResolver().openInputStream(uri)){
-                        if(in==null)throw new IOException();
-                        try {store.restoreEncrypted(in,password);}
-                        catch(javax.crypto.AEADBadTagException invalid){
-                            throw new LocalProblem("Contraseña incorrecta o copia de chats dañada. No se modificó el historial.");
-                        }
-                    }
-                    loadHistory("Copia autenticada y combinada con el historial local");
-                }
-            } finally {Arrays.fill(password,'\0');}
-        });
-        else if(password!=null) Arrays.fill(password,'\0');
     }
 
     private void importModel(Uri uri)throws Exception {
@@ -1196,12 +1327,14 @@ public final class MainActivity extends Activity {
 
     private void finishVoice(String id,boolean completed){
         if(isDestroyed())return;
-        LunaPlayback.Kind kind=playback.finish(id);
-        if(kind==null)return;
+        LunaPlayback.Result result=playback.finish(id,completed);
+        if(result==null)return;
         clearVoiceDeadline();
-        if(completed&&kind==LunaPlayback.Kind.TEST)
+        if(result.next()!=null){
+            enqueueVoice(result.next());
+        }else if(result.complete()&&result.kind()==LunaPlayback.Kind.TEST){
             status.setText("Android terminó la prueba. Comprueba si oíste «Prueba de voz: siete».");
-        else status.setText(completed?"Android terminó de leer.":"Android no completó la voz.");
+        }else status.setText(result.complete()?"Android terminó de leer la respuesta.":"Android no completó la voz.");
     }
 
     private void clearVoiceDeadline(){
@@ -1224,35 +1357,56 @@ public final class MainActivity extends Activity {
             if(!voice.isNetworkConnectionRequired()&&voice.getLocale().getLanguage().equals("es")&&
                 (voice.getFeatures()==null||!voice.getFeatures().contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED)) &&
                 tts.setVoice(voice)==TextToSpeech.SUCCESS){
-                String fragment=tail(text,Math.min(3900,TextToSpeech.getMaxSpeechInputLength()/2));
-                String id=playback.begin(test?LunaPlayback.Kind.TEST:LunaPlayback.Kind.REPLY);
-                if(tts.speak(fragment,TextToSpeech.QUEUE_FLUSH,null,id)!=TextToSpeech.SUCCESS){
-                    finishVoice(id,false);
-                    return;
+                try{
+                    int limit=Math.min(1200,TextToSpeech.getMaxSpeechInputLength());
+                    enqueueVoice(playback.begin(test?LunaPlayback.Kind.TEST:LunaPlayback.Kind.REPLY,text,limit));
+                }catch(IllegalArgumentException tooLong){
+                    status.setText("No se pudo preparar la respuesta completa para leerla.");
                 }
-                status.setText(test?"Prueba en cola. Escucha el altavoz.":"Lectura en cola…");
-                voiceDeadline=()->{
-                    if(!playback.current(id)||isDestroyed())return;
-                    stopVoice();
-                    status.setText("Android no confirmó que terminara la voz.");
-                };
-                voiceUi.postDelayed(voiceDeadline,test?12_000:150_000);
                 return;
             }
         }
         status.setText("No hay una voz española instalada sin Internet.");
     }
+
+    private void enqueueVoice(LunaPlayback.Part part){
+        String id=part.id();
+        if(tts.speak(part.text(),TextToSpeech.QUEUE_FLUSH,null,id)!=TextToSpeech.SUCCESS){
+            finishVoice(id,false);
+            return;
+        }
+        boolean test=part.kind()==LunaPlayback.Kind.TEST;
+        status.setText(test?"Prueba en cola. Escucha el altavoz.":
+            "Lectura local: parte "+part.index()+" de "+part.total()+".");
+        voiceDeadline=()->{
+            if(!playback.current(id)||isDestroyed())return;
+            stopVoice();
+            status.setText("Android no confirmó que terminara la voz.");
+        };
+        voiceUi.postDelayed(voiceDeadline,test?12_000:150_000);
+    }
     @Override protected void onSaveInstanceState(Bundle out){
         // Persist only an opaque cache handle, never draft text or image bytes.
         if(pendingCamera!=null) out.putString(CAMERA_PENDING,pendingCamera.token());
+        if(pendingRestoreFile!=null||(restorePasswordDialog!=null&&restorePasswordDialog.isShowing()))
+            out.putBoolean(RESTORE_PROMPT_INTERRUPTED,true);
+        if(pendingBackup!=null||backupPickerOpen||
+            (archivePasswordDialog!=null&&archivePasswordDialog!=restorePasswordDialog&&archivePasswordDialog.isShowing()))
+            out.putBoolean(BACKUP_INTERRUPTED,true);
         super.onSaveInstanceState(out);
     }
+    @Override protected void onPostResume(){
+        super.onPostResume();restoreForeground=true;showPendingRestore();advanceBackup();
+    }
+    @Override protected void onPause(){restoreForeground=false;super.onPause();}
     @Override protected void onStart(){super.onStart();modelForeground=true;refreshDownload();}
     @Override protected void onStop(){modelForeground=false;modelUi.removeCallbacks(modelTick);dictation.stop();stopVoice();super.onStop();}
     @Override protected void onDestroy(){
         if(submitStop!=null&&submitStop.request())engine.cancel();
         if(isFinishing()) discardCamera();
-        clearPassword();
+        pendingRestoreFile=null;
+        if(archivePasswordDialog!=null)archivePasswordDialog.dismiss();
+        clearBackup();
         voiceUi.removeCallbacksAndMessages(null);
         if(tts!=null)tts.shutdown();
         WORK.execute(()->{engine.close();store.close();});
