@@ -1,0 +1,74 @@
+name: Installer · unsigned v4 release preflight
+on:
+  push:
+    branches: [luna-installer-v4-release-preflight]
+    paths: ['android-installer/**', '.github/workflows/luna-installer-v4-release-preflight.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    env:
+      CATALOG_PUBLIC_SPKI: 'MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAvJU54B05TkzSRaQxXlKvMC+FRvDryIsRu4ubAccRn45MF3CN8VcXD9fDci3mpxQ1B18oVMgbK4+cl9MZQNsJk14L2PK7Pp0ciCjL8Nz1dU8e9hO5HgOvirQOcXvpJR3Ih/BaQ6soLtnGNvC0b7GcxyPw+6VDn2cWIhNndi6LkJ75+Wl9TwGmVxPAQSEYx8JetqPW8lFDhVEa2CVkmeK+IYIHQ8vV2DO9RUktDV5gww1iK3wc+V/zxVwsqXGN0FV54sb3JPQB59x85ldhm9sEW5lMjuKyLLcS0IOmSVy9BfQYntXyptWgEogwIHr/8wDISgExwDR2i9OerELyJYB6O1EjCOZu6SGst67MV1RcBFQ9BbAF0Xt8GQT62wx0OsrnwCY3olsle1CYYxGoWrLYAU74XiohDiAXoNcz9Tc632H1NSPRpHrgUX0OPUR1rB2xAD9TWRCeI02BBrDhcoF7JMd0G2QwsufOygC50dnJgEzQgbQmgELsxValt2NV28q9AgMBAAE='
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+          cache-read-only: true
+      - name: Check release binary and exact first-party public catalog
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk=$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager -print | sort -V | tail -1)
+          "$sdk" 'platforms;android-35' 'build-tools;35.0.0'
+          test "$(git rev-parse HEAD^)" = 'efae83835231ea629017e03c9322dbc6c06a8e89'
+          git diff --quiet HEAD^ HEAD -- android-installer/app/src/main/AndroidManifest.xml android-installer/app/src/main/java/org/luna/installer/CatalogBoundTransport.kt android-installer/app/src/main/java/org/luna/installer/ManifestVerifier.kt android-installer/app/src/main/java/org/luna/installer/TrustedCatalog.kt
+          cat >"$RUNNER_TEMP/luna-maven.init.gradle" <<'GROOVY'
+          import org.gradle.api.artifacts.repositories.MavenArtifactRepository
+          gradle.settingsEvaluated { settings ->
+              [settings.pluginManagement.repositories, settings.dependencyResolutionManagement.repositories].each { repositories ->
+                  repositories.withType(MavenArtifactRepository).configureEach { repo ->
+                      if (repo.url.host in ['repo.maven.apache.org', 'repo1.maven.org']) {
+                          repo.setUrl('https://maven-central.storage-download.googleapis.com/maven2/')
+                      }
+                  }
+              }
+          }
+          GROOVY
+          args=(-p android-installer -I "$RUNNER_TEMP/luna-maven.init.gradle" --no-daemon --max-workers=2 "-PlunaManifestSpki=$CATALOG_PUBLIC_SPKI")
+          gradle "${args[@]}" :app:testDebugUnitTest :app:lintRelease :app:assembleRelease
+          apk=android-installer/app/build/outputs/apk/release/app-release-unsigned.apk
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          "$bt/aapt" dump badging "$apk" > "$RUNNER_TEMP/installer-badge.txt"
+          grep -F "package: name='org.luna.installer' versionCode='5' versionName='1.1.3'" "$RUNNER_TEMP/installer-badge.txt"
+          grep -Fx "targetSdkVersion:'35'" "$RUNNER_TEMP/installer-badge.txt"
+          if grep -Fq 'application-debuggable' "$RUNNER_TEMP/installer-badge.txt"; then exit 1; fi
+          "$bt/aapt" dump xmltree "$apk" AndroidManifest.xml > "$RUNNER_TEMP/installer-manifest.txt"
+          if grep -Fq 'networkSecurityConfig' "$RUNNER_TEMP/installer-manifest.txt"; then exit 1; fi
+          if "$bt/apksigner" verify "$apk"; then echo 'Unexpected signature'; exit 1; fi
+          cfg=$(find android-installer/app/build/generated/source/buildConfig/release -name BuildConfig.java -print)
+          grep -F 'CATALOG_V4_BRIDGE = true;' "$cfg"
+          grep -F "MANIFEST_SPKI = \"$CATALOG_PUBLIC_SPKI\"" "$cfg"
+          grep -F 'QA_SPKI = "";' "$cfg"
+          grep -F 'QA_CERT = "";' "$cfg"
+          du -b "$apk"
+          sha256sum "$apk"
+          echo 'LUNA_UNSIGNED_V4_PRODUCTION_CONFIGURATION=PASS'
+          LUNA_INSTALLER_PUBLIC_FEED_TEST=1 gradle "${args[@]}" :app:testDebugUnitTest --tests org.luna.installer.PreparedCatalogPublicTest
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          path = Path("android-installer/app/build/test-results/testDebugUnitTest/TEST-org.luna.installer.PreparedCatalogPublicTest.xml")
+          suite = ET.parse(path).getroot()
+          assert suite.get("tests") == "1" and suite.get("skipped") == "0" and suite.get("failures") == "0"
+          assert "LUNA_PUBLIC_BRIDGE_SIGNED_V3_READ=PASS" in suite.findtext("system-out","")
+          print("LUNA_PUBLIC_BRIDGE_SIGNED_V3_READ=PASS")
+          PY

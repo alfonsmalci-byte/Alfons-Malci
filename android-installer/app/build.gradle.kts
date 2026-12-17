@@ -8,8 +8,6 @@ fun safeProperty(key: String, regex: String): String {
     require(value.isEmpty() || value.matches(Regex(regex))) { "Invalid public build pin: $key" }
     return "\"" + value + "\""
 }
-val v4Bridge = providers.gradleProperty("lunaCatalogBridgeQa").orNull
-require(v4Bridge == null || v4Bridge == "true") { "Use -PlunaCatalogBridgeQa=true for the isolated bridge." }
 android {
     namespace = "org.luna.installer"
     compileSdk = 35
@@ -17,9 +15,9 @@ android {
         applicationId = "org.luna.installer"
         minSdk = 30
         targetSdk = 35
-        versionCode = if (v4Bridge == "true") 5 else 4
-        versionName = if (v4Bridge == "true") "1.1.3-bridge-qa" else "1.1.2"
-        buildConfigField("boolean", "CATALOG_V4_BRIDGE", (v4Bridge == "true").toString())
+        versionCode = 5
+        versionName = "1.1.3"
+        buildConfigField("boolean", "CATALOG_V4_BRIDGE", "true")
         buildConfigField("String", "MANIFEST_SPKI", safeProperty("lunaManifestSpki", "[A-Za-z0-9+/=]{200,3000}"))
         buildConfigField("String", "QA_SPKI", "\"\"")
         buildConfigField("String", "QA_CERT", "\"\"")
