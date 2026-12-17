@@ -9,6 +9,7 @@ import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.os.Bundle;
+import android.os.SystemClock;
 import java.io.EOFException;
 import java.io.File;
 import java.io.FileOutputStream;
@@ -36,11 +37,21 @@ public final class TransportProbe extends Instrumentation {
         try {
             Context target = getTargetContext();
             ConnectivityManager cm = target.getSystemService(ConnectivityManager.class);
-            Network n = cm.getActiveNetwork();
-            NetworkCapabilities caps = cm.getNetworkCapabilities(n);
-            check(n != null && !cm.isActiveNetworkMetered() && caps != null
-                  && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
-                  && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED), "real network not eligible");
+            Network n = null;
+            boolean foundNetwork = false, validated = false, metered = true;
+            long deadline = SystemClock.elapsedRealtime() + 75000;
+            do {
+                n = cm.getActiveNetwork();
+                foundNetwork = n != null;
+                NetworkCapabilities caps = n == null ? null : cm.getNetworkCapabilities(n);
+                validated = caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED);
+                metered = cm.isActiveNetworkMetered() || caps == null
+                        || !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED);
+                if (foundNetwork && validated && !metered) break;
+                SystemClock.sleep(1500);
+            } while (SystemClock.elapsedRealtime() < deadline);
+            check(foundNetwork && validated && !metered, "real network not eligible: present=" + foundNetwork
+                  + ", validated=" + validated + ", metered=" + metered);
 
             ClassLoader loader = target.getClassLoader();
             Class<?> type = loader.loadClass("org.luna.installer.TrustedCatalog");
