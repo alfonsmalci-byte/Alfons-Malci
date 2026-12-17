@@ -1,0 +1,276 @@
+--- a/android-autonoma/app/src/main/java/org/luna/autonoma/LocalStore.java
++++ b/android-autonoma/app/src/main/java/org/luna/autonoma/LocalStore.java
+@@ -156,17 +156,44 @@
+     // Worker thread only. The caller owns the streams and password buffer.
+     public void exportEncrypted(OutputStream output, char[] password)
+             throws IOException, GeneralSecurityException {
+-        checkPassword(password);
+-        byte[] plain = exportPayload();
+-        try {
+-            byte[] salt = random(SALT_BYTES);
+-            byte[] nonce = random(NONCE_BYTES);
+-            byte[] ciphertext = cipher(Cipher.ENCRYPT_MODE, password, salt, nonce).doFinal(plain);
++        try (PreparedBackup backup = prepareEncryptedBackup(password)) {
++            backup.writeTo(output);
++        }
++    }
++
++    static final class BackupLimit extends IOException {
++        BackupLimit() { super("El historial supera el límite de la copia"); }
++    }
++
++    // Only authenticated ciphertext is held while Android's document picker is open.
++    static final class PreparedBackup implements AutoCloseable {
++        private final byte[] salt, nonce, ciphertext;
++        private boolean closed;
++        private PreparedBackup(byte[] salt, byte[] nonce, byte[] ciphertext) {
++            this.salt=salt; this.nonce=nonce; this.ciphertext=ciphertext;
++        }
++        void writeTo(OutputStream output) throws IOException {
++            if (closed) throw new IOException("La copia preparada ya no está disponible");
+             output.write(MAGIC);
+             output.write(salt);
+             output.write(nonce);
+             output.write(ciphertext);
+             output.flush();
++        }
++        @Override public void close() {
++            closed=true;
++            Arrays.fill(ciphertext, (byte) 0);
++        }
++    }
++
++    PreparedBackup prepareEncryptedBackup(char[] password)
++            throws IOException, GeneralSecurityException {
++        checkPassword(password);
++        byte[] plain = exportPayload();
++        try {
++            byte[] salt = random(SALT_BYTES);
++            byte[] nonce = random(NONCE_BYTES);
++            return new PreparedBackup(salt, nonce, cipher(Cipher.ENCRYPT_MODE, password, salt, nonce).doFinal(plain));
+         } finally {
+             Arrays.fill(plain, (byte) 0);
+         }
+@@ -178,7 +205,7 @@
+              DataOutputStream payload = new DataOutputStream(bytes)) {
+             int entries = 0;
+             while (cursor.moveToNext()) {
+-                if (++entries > MAX_TURNS) throw new IOException("El historial supera el límite de la copia");
++                if (++entries > MAX_TURNS) throw new BackupLimit();
+                 byte[] uid = cursor.getString(0).getBytes(StandardCharsets.US_ASCII);
+                 byte[] prompt = cursor.getString(1).getBytes(StandardCharsets.UTF_8);
+                 byte[] reply = cursor.getString(2).getBytes(StandardCharsets.UTF_8);
+@@ -186,7 +213,7 @@
+                     if (uid.length != 36 || prompt.length == 0 || prompt.length > TEXT_BYTES
+                             || reply.length == 0 || reply.length > TEXT_BYTES
+                             || bytes.size() + 1 + 36 + 8 + prompt.length + reply.length + 1 > MAX_BACKUP_BYTES) {
+-                        throw new IOException("El historial supera el límite de la copia");
++                        throw new BackupLimit();
+                     }
+                     payload.writeByte(1);
+                     payload.write(uid);
+--- a/android-autonoma/app/src/main/java/org/luna/autonoma/MainActivity.java
++++ b/android-autonoma/app/src/main/java/org/luna/autonoma/MainActivity.java
+@@ -71,7 +71,12 @@
+     private final LunaPlayback playback=new LunaPlayback();
+     private Runnable voiceDeadline;
+     private String lastAnswer="";
+-    private char[] backupPassword;
++    private static final String BACKUP_INTERRUPTED="backup_interrupted";
++    private static final String BACKUP_RETRY="Exportación interrumpida. Vuelve a iniciar la copia.";
++    private LocalStore.PreparedBackup pendingBackup;
++    private Uri pendingBackupFile;
++    private boolean backupPickerOpen;
++    private AlertDialog archivePasswordDialog;
+     private AlertDialog restorePasswordDialog;
+     private Uri pendingRestoreFile;
+     private boolean restoreForeground;
+@@ -136,8 +141,10 @@
+             }
+         }));
+         boolean interrupted=saved!=null&&saved.getBoolean(RESTORE_PROMPT_INTERRUPTED);
++        boolean exportInterrupted=saved!=null&&saved.getBoolean(BACKUP_INTERRUPTED);
+         runTask(()->loadHistory(interrupted ?
+-            "Restauración interrumpida. Vuelve a elegir la copia. Luna no guardó la contraseña." : initialStatus()));
++            "Restauración interrumpida. Vuelve a elegir la copia. Luna no guardó la contraseña." :
++            exportInterrupted ? BACKUP_RETRY : initialStatus()));
+     }
+ 
+     private void addAction(LinearLayout row,Button item) {
+@@ -209,6 +216,7 @@
+                         dictationButton.setEnabled(true);modelSetup.setEnabled(true);
+                         if(finished&&afterSuccess!=null)afterSuccess.run();
+                         showPendingRestore();
++                        advanceBackup();
+                     }
+                 });
+             }
+@@ -972,7 +980,10 @@
+             .addCategory(Intent.CATEGORY_OPENABLE).setType(type).putExtra(Intent.EXTRA_LOCAL_ONLY,true);
+         if(create) intent.putExtra(Intent.EXTRA_TITLE,"luna-historial-cifrado.luna");
+         try {startActivityForResult(intent,request);}
+-        catch(android.content.ActivityNotFoundException e){clearPassword();status.setText("Android no tiene selector de archivos disponible.");}
++        catch(android.content.ActivityNotFoundException|SecurityException e){
++            if(request==BACKUP) clearBackup();
++            status.setText("Android no tiene un selector de archivos disponible.");
++        }
+     }
+     /** Restore asks only after Android has handed back a readable document URI. */
+     private void askArchivePassword(Uri restoreFile) {
+@@ -986,10 +997,12 @@
+             .setMessage((restoring?"Los chats se combinan sin borrar los que ya tienes.":"La copia solo incluye los chats.")
+                 +" No incluye encargos, datos privados confirmados, claves, modelos ni ajustes. Usa una contraseña de al menos 10 caracteres. Luna no la guardará.")
+             .setView(password).setNegativeButton("Cancelar",null).setPositiveButton("Continuar",null).create();
++        archivePasswordDialog=dialog;
+         if(restoring)restorePasswordDialog=dialog;
+         dialog.setOnDismissListener(ignored->{
+             password.setText("");
+             if(restorePasswordDialog==dialog)restorePasswordDialog=null;
++            if(archivePasswordDialog==dialog)archivePasswordDialog=null;
+         });
+         dialog.show();
+         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+@@ -1000,11 +1013,7 @@
+             password.setText("");
+             dialog.dismiss();
+             if(restoring) restoreArchive(restoreFile,chars);
+-            else {
+-                clearPassword();
+-                backupPassword=chars;
+-                pick(BACKUP,"application/octet-stream",true);
+-            }
++            else prepareBackup(chars);
+         });
+     }
+ 
+@@ -1031,8 +1040,50 @@
+             } finally {Arrays.fill(password,'\0');}
+         });
+     }
+-    private void clearPassword(){if(backupPassword!=null){Arrays.fill(backupPassword,'\0');backupPassword=null;}}
++    private void prepareBackup(char[] password) {
++        clearBackup();
++        status.setText("Preparando la copia cifrada…");
++        runTask(()->{
++            LocalStore.PreparedBackup backup;
++            try { backup=store.prepareEncryptedBackup(password); }
++            catch(LocalStore.BackupLimit limit) {
++                throw new LocalProblem("El historial supera el límite de la copia. No se creó ningún archivo.");
++            } finally { Arrays.fill(password,'\0'); }
++            runOnUiThread(()->{
++                if(isDestroyed()||isFinishing()) backup.close();
++                else pendingBackup=backup;
++            });
++        });
++    }
+ 
++    private void advanceBackup() {
++        if(pendingBackup==null||busy||!restoreForeground||isFinishing()||isDestroyed()) return;
++        if(pendingBackupFile!=null){
++            Uri uri=pendingBackupFile;
++            LocalStore.PreparedBackup backup=pendingBackup;
++            pendingBackup=null; pendingBackupFile=null;
++            runTask(()->{
++                try(LocalStore.PreparedBackup prepared=backup;
++                    OutputStream out=getContentResolver().openOutputStream(uri,"wt")){
++                    if(out==null)throw new IOException();
++                    prepared.writeTo(out);
++                } catch(IOException|SecurityException failure){
++                    // Providers may leave a partial document; never delete user documents automatically.
++                    throw new LocalProblem("No se guardó la copia cifrada. El archivo elegido puede estar incompleto.");
++                }
++                runOnUiThread(()->{if(!isDestroyed())status.setText("Copia cifrada guardada.");});
++            });
++        } else if(!backupPickerOpen){
++            backupPickerOpen=true;
++            pick(BACKUP,"application/octet-stream",true);
++        }
++    }
++
++    private void clearBackup(){
++        if(pendingBackup!=null)pendingBackup.close();
++        pendingBackup=null; pendingBackupFile=null; backupPickerOpen=false;
++    }
++
+     private void attachments() {
+         if(busy) return;
+         dictation.stop();
+@@ -1113,10 +1164,26 @@
+             showPendingRestore();
+             return;
+         }
+-        if(result!=RESULT_OK||data==null||data.getData()==null||busy){clearPassword();return;}
++        if(request==BACKUP) {
++            backupPickerOpen=false;
++            Uri selected=data==null?null:data.getData();
++            if(result!=RESULT_OK){
++                clearBackup();
++                status.setText("Copia cancelada.");
++            } else if(pendingBackup==null){
++                status.setText(BACKUP_RETRY);
++            } else if(selected==null||!"content".equals(selected.getScheme())){
++                clearBackup();
++                status.setText("Android no entregó un destino válido para la copia.");
++            } else {
++                pendingBackupFile=selected;
++                advanceBackup();
++            }
++            return;
++        }
++        if(result!=RESULT_OK||data==null||data.getData()==null||busy)return;
+         Uri uri=data.getData();
+-        if(!"content".equals(uri.getScheme())){clearPassword();return;}
+-        char[] password=backupPassword; backupPassword=null;
++        if(!"content".equals(uri.getScheme()))return;
+         if(request==MODEL) {status.setText("Verificando y copiando el modelo…");runTask(()->importModel(uri));}
+         else if(request==PDF||request==IMAGE) {
+             status.setText("Leyendo texto en el móvil…");
+@@ -1137,22 +1204,6 @@
+             if(document.isBlank()||document.indexOf('\0')>=0)throw new LocalProblem("El archivo no es texto UTF-8 breve.");
+             runOnUiThread(()->{if(!isDestroyed())appendPrivateDraft(document);});
+         });
+-        else if(request==BACKUP) {
+-            if(password==null){
+-                status.setText("Exportación interrumpida: vuelve a iniciar la copia. Luna no guardó la contraseña.");
+-                return;
+-            }
+-            runTask(()->{
+-                try {
+-                    try(OutputStream out=getContentResolver().openOutputStream(uri,"wt")){
+-                        if(out==null)throw new IOException();
+-                        store.exportEncrypted(out,password);
+-                    }
+-                    runOnUiThread(()->{if(!isDestroyed())status.setText("Copia cifrada guardada.");});
+-                } finally {Arrays.fill(password,'\0');}
+-            });
+-        }
+-        else if(password!=null) Arrays.fill(password,'\0');
+     }
+ 
+     private void importModel(Uri uri)throws Exception {
+@@ -1292,17 +1343,22 @@
+         if(pendingCamera!=null) out.putString(CAMERA_PENDING,pendingCamera.token());
+         if(pendingRestoreFile!=null||(restorePasswordDialog!=null&&restorePasswordDialog.isShowing()))
+             out.putBoolean(RESTORE_PROMPT_INTERRUPTED,true);
++        if(pendingBackup!=null||backupPickerOpen||
++            (archivePasswordDialog!=null&&archivePasswordDialog!=restorePasswordDialog&&archivePasswordDialog.isShowing()))
++            out.putBoolean(BACKUP_INTERRUPTED,true);
+         super.onSaveInstanceState(out);
+     }
+-    @Override protected void onPostResume(){super.onPostResume();restoreForeground=true;showPendingRestore();}
++    @Override protected void onPostResume(){
++        super.onPostResume();restoreForeground=true;showPendingRestore();advanceBackup();
++    }
+     @Override protected void onPause(){restoreForeground=false;super.onPause();}
+     @Override protected void onStart(){super.onStart();modelForeground=true;refreshDownload();}
+     @Override protected void onStop(){modelForeground=false;modelUi.removeCallbacks(modelTick);dictation.stop();stopVoice();super.onStop();}
+     @Override protected void onDestroy(){
+         if(isFinishing()) discardCamera();
+         pendingRestoreFile=null;
+-        if(restorePasswordDialog!=null)restorePasswordDialog.dismiss();
+-        clearPassword();
++        if(archivePasswordDialog!=null)archivePasswordDialog.dismiss();
++        clearBackup();
+         voiceUi.removeCallbacksAndMessages(null);
+         if(tts!=null)tts.shutdown();
+         WORK.execute(()->{engine.close();store.close();});
