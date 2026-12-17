@@ -1,0 +1,170 @@
+name: Luna · Android combined reproducibility and pair verification QA
+on:
+  push:
+    branches: [luna-cognitive-combined-repro-qa]
+    paths:
+      - '.github/workflows/luna-cognitive-combined-repro-qa.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verify-combined-ui:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+          cache-disabled: true
+          dependency-graph: disabled
+      - uses: actions/download-artifact@v4
+        with:
+          name: Luna-autonoma-sin-firmar
+          run-id: 48931142366
+          github-token: ${{ github.token }}
+          path: legacy
+      - run: bash android-autonoma/release/prepare-cognitive-engine.sh
+      - name: Build an isolated native APK with a disposable signing key
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD:android-autonoma)" = "63fc75d7e594992721cf6002988a8c03363a2f8a"
+          echo "LUNA_COMBINED_EXACT_APP_TREE_PASS"
+          sdk=$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager -print | sort -V | tail -1)
+          "$sdk" 'build-tools;35.0.0' 'platforms;android-35' 'cmake;3.22.1'
+          ndk="$ANDROID_HOME/ndk/28.2.13676358"
+          ndk_ready() {
+            test -x "$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" &&
+              grep -Eq '^Pkg[.]Revision[[:space:]]*=[[:space:]]*28[.]2[.]13676358[[:space:]]*$' "$ndk/source.properties"
+          }
+          if ! ndk_ready; then
+            if ! "$sdk" 'ndk;28.2.13676358' 2>&1 | tee "$RUNNER_TEMP/luna-ndk-install.log"; then
+              if ! grep -Fq 'Error on ZipFile unknown archive' "$RUNNER_TEMP/luna-ndk-install.log"; then exit 1; fi
+              echo 'NDK archive unreadable; retrying only this package once.'
+              sleep 5
+              "$sdk" 'ndk;28.2.13676358'
+            fi
+          fi
+          ndk_ready
+          cat >"$RUNNER_TEMP/luna-maven-repository.init.gradle" <<'GROOVY'
+          import org.gradle.api.artifacts.repositories.MavenArtifactRepository
+          gradle.settingsEvaluated { settings ->
+              [settings.pluginManagement.repositories, settings.dependencyResolutionManagement.repositories].each { repositories ->
+                  repositories.withType(MavenArtifactRepository).configureEach { repo ->
+                      if (repo.url.host in ['repo.maven.apache.org', 'repo1.maven.org']) {
+                          repo.setUrl('https://maven-central.storage-download.googleapis.com/maven2/')
+                      }
+                  }
+              }
+          }
+          GROOVY
+          python3 -m py_compile android-cognitive-qa/combined_upgrade_rehearsal.py
+          mkdir -p "$RUNNER_TEMP/cancel-java"
+          javac -d "$RUNNER_TEMP/cancel-java" android-autonoma/app/src/main/java/org/luna/autonoma/InferenceStop.java android-autonoma/tests/InferenceStopTest.java
+          java -cp "$RUNNER_TEMP/cancel-java" org.luna.autonoma.InferenceStopTest
+          javac -d "$RUNNER_TEMP/cancel-java" android-autonoma/app/src/main/java/org/luna/autonoma/LunaPlayback.java android-autonoma/tests/LunaPlaybackTest.java
+          java -cp "$RUNNER_TEMP/cancel-java" org.luna.autonoma.LunaPlaybackTest
+          python3 -m py_compile android-autonoma/tests/{export_preflight,history_restore,restore_picker,voice_integration}_android_qa.py
+          gradle -I "$RUNNER_TEMP/luna-maven-repository.init.gradle" --no-daemon --no-build-cache --max-workers=2 -p android-autonoma -PlunaCognitive=true -PlunaDirectAssetReleaseCandidate=true :app:assembleRelease
+          release_unsigned=android-autonoma/app/build/outputs/apk/release/app-release-unsigned.apk
+          release_sha=$(sha256sum "$release_unsigned" | cut -d' ' -f1)
+          echo "luna_combined_initial_unsigned_sha256=$release_sha"
+          tmp_build=$(mktemp -d "$RUNNER_TEMP/luna-rebuild.XXXXXX")
+            git archive HEAD android-autonoma | tar -xf - -C "$tmp_build"
+            ln -s "$PWD/android-autonoma/.luna-cognitive" "$tmp_build/android-autonoma/.luna-cognitive"
+            gradle -I "$RUNNER_TEMP/luna-maven-repository.init.gradle" --no-daemon --no-build-cache --max-workers=2 -p "$tmp_build/android-autonoma" -PlunaCognitive=true -PlunaDirectAssetReleaseCandidate=true :app:assembleRelease
+            rebuilt="$tmp_build/android-autonoma/app/build/outputs/apk/release/app-release-unsigned.apk"
+            printf 'luna_second_unsigned_sha256='
+            sha256sum "$rebuilt" | cut -d' ' -f1
+            python3 - "$release_unsigned" "$rebuilt" <<'PYDIFF'
+          import hashlib, sys, zipfile
+
+          def entries(name):
+              with zipfile.ZipFile(name) as archive:
+                  rows = {}
+                  for entry in archive.infolist():
+                      if entry.filename in rows:
+                          raise SystemExit("Duplicate ZIP entry")
+                      with archive.open(entry) as stream:
+                          digest = hashlib.file_digest(stream, "sha256").hexdigest()
+                      rows[entry.filename] = (
+                          digest, entry.file_size, entry.compress_size,
+                          entry.compress_type, entry.date_time, entry.header_offset,
+                      )
+                  return rows
+
+          a, b = map(entries, sys.argv[1:])
+          keys = a.keys() & b.keys()
+          by_bytes = sorted(name for name in keys if a[name][0] != b[name][0])
+          by_metadata = sorted(name for name in keys if a[name][1:] != b[name][1:])
+          changed_names = sorted(a.keys() ^ b.keys())
+          print(f"luna_rebuild_comparison payload={len(by_bytes)} metadata={len(by_metadata)} names={len(changed_names)} order_equal={list(a)==list(b)}")
+          for label, names in (("payload",by_bytes), ("metadata",by_metadata), ("names",changed_names)):
+              for name in names[:24]:
+                  print(f"{label} {name!r} first={a.get(name)} second={b.get(name)}")
+          PYDIFF
+            if [[ "$(sha256sum "$rebuilt" | cut -d' ' -f1)" != "$release_sha" ]]; then
+              echo 'Different workspace bytes are not eligible for signing.'
+              exit 1
+            fi
+          echo "LUNA_COMBINED_REPRODUCIBLE_UNSIGNED_PASS sha256=$release_sha bytes=$(stat -c %s "$release_unsigned")"
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          f="$RUNNER_TEMP/cancel-fixture"
+          mkdir -m 700 "$f"
+          export QA_ONLY_PASS=$(openssl rand -hex 24)
+          keytool -genkeypair -keystore "$f/qa.p12" -storetype PKCS12 -storepass:env QA_ONLY_PASS \
+            -keyalg RSA -keysize 2048 -validity 2 -alias cancelqa -dname 'CN=Luna cancel QA only'
+          "$bt/zipalign" -f -P 16 64 android-autonoma/app/build/outputs/apk/release/app-release-unsigned.apk "$f/aligned.apk"
+          "$bt/apksigner" sign --alignment-preserved true --ks "$f/qa.p12" --ks-key-alias cancelqa --ks-pass env:QA_ONLY_PASS --out "$f/CancelQa.apk" "$f/aligned.apk"
+          "$bt/apksigner" verify --min-sdk-version 35 "$f/CancelQa.apk"
+          "$bt/aapt" dump badging "$f/CancelQa.apk" > "$f/badge"
+          grep -F "native-code: 'arm64-v8a'" "$f/badge"
+          grep -F "package: name='org.luna.autonoma' versionCode='6'" "$f/badge"
+          if grep -Fq 'application-debuggable' "$f/badge"; then exit 1; fi
+          "$bt/zipalign" -c -P 16 64 "$f/CancelQa.apk"
+          echo "LUNA_COMBINED_RELEASE_NOT_DEBUGGABLE_PASS"
+          legacy=$(find legacy -type f -name app-release-unsigned.apk -print -quit)
+          test -s "$legacy"
+          printf '%s  %s\n' b72fddeaf9340fb0064e9d06598c1e89343acf0872a13c4405d6dc829c6bd0ca "$legacy" | sha256sum -c -
+          "$bt/aapt" dump badging "$legacy" > "$f/legacy-badge"
+          grep -F "native-code: 'arm64-v8a'" "$f/legacy-badge"
+          grep -F "package: name='org.luna.autonoma' versionCode='4'" "$f/legacy-badge"
+          if grep -Fq 'application-debuggable' "$f/legacy-badge"; then exit 1; fi
+          "$bt/apksigner" sign --ks "$f/qa.p12" --ks-key-alias cancelqa --ks-pass env:QA_ONLY_PASS --out "$f/LegacyQa.apk" "$legacy"
+          for apk in "$f/LegacyQa.apk" "$f/CancelQa.apk"; do
+            "$bt/apksigner" verify --min-sdk-version 35 --max-sdk-version 35 --print-certs "$apk" | grep -F 'Signer #1 certificate SHA-256 digest:'
+          done > "$f/signer-pair"
+          test "$(wc -l < "$f/signer-pair")" = 2
+          test "$(sort -u "$f/signer-pair" | wc -l)" = 1
+          sha256sum "$f/CancelQa.apk" | cut -d' ' -f1 > "$f/candidate.sha256"
+          cert=$(head -1 "$f/signer-pair" | awk '{print $NF}')
+          readarray -t pair_args <<ARGS
+          --tools
+          $bt
+          --baseline
+          $f/LegacyQa.apk
+          --candidate
+          $f/CancelQa.apk
+          --candidate-sha256
+          $(cat "$f/candidate.sha256")
+          --reviewed-unsigned
+          $release_unsigned
+          --reviewed-unsigned-sha256
+          $release_sha
+          --candidate-version
+          6
+          ARGS
+          python3 release/verify-luna-signed-pair.py "${pair_args[@]}" --certificate-sha256 "$cert"
+          original=32e93418e0026ebf80b5a80dced3cb7a165d47b91a1e19b4b99f38697ae5bc88
+          if python3 release/verify-luna-signed-pair.py "${pair_args[@]}" --certificate-sha256 "$original" > "$f/refused.log" 2>&1; then
+            echo "Disposable certificate accepted as original"; exit 1
+          fi
+          grep -Fx 'Luna preflight: Baseline certificate does not match the reviewed certificate' "$f/refused.log"
+          echo "LUNA_COMBINED_REFUSES_TEST_SIGNER_AS_ORIGINAL_PASS"
