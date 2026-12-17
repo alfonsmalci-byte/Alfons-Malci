@@ -1,0 +1,276 @@
+diff -ru a/android-autonoma/app/src/androidTest/java/org/luna/autonoma/CognitiveStoreInstrumentation.java b/android-autonoma/app/src/androidTest/java/org/luna/autonoma/CognitiveStoreInstrumentation.java
+--- a/android-autonoma/app/src/androidTest/java/org/luna/autonoma/CognitiveStoreInstrumentation.java
++++ b/android-autonoma/app/src/androidTest/java/org/luna/autonoma/CognitiveStoreInstrumentation.java
+@@ -72,7 +72,9 @@
+                 require(all.size() == 4 && "entrada existente".equals(all.get(3).prompt)
+                     && name.equals(all.get(1).prompt), "authenticated merge and preservation");
+             }
+-            result.putString("stream", "\nOK: SQLite Android reopen, bounded context, encrypted backup, dedup and tamper rejection.\n");
++            testOlderRestore(context, testPassword);
++            result.putString("stream", "\nOK: SQLite Android reopen, bounded context, encrypted backup, dedup and tamper rejection.\n"
++                + "LUNA_OLDER_HISTORY_RESTORE_COUNTS_PASS\n");
+             code = Activity.RESULT_OK;
+         } catch (Exception | AssertionError error) {
+             result.putString("stream", "\nFAILED: " + error + "\n");
+@@ -83,6 +85,81 @@
+         }
+         finish(code, result);
+     }
++    private static void testOlderRestore(Context context, char[] password) throws Exception {
++        String source = "cognitive-fixture-" + UUID.randomUUID();
++        String dest = "cognitive-fixture-" + UUID.randomUUID();
++        String conflict = "cognitive-fixture-" + UUID.randomUUID();
++        try {
++            byte[] copy;
++            List<LocalStore.Turn> before;
++            try (LocalStore destination = new LocalStore(context, dest);
++                 LocalStore archive = new LocalStore(context, source)) {
++                for (int i = 0; i < 40; i++) destination.add("actual " + i, "respuesta " + i);
++                before = destination.recent(40);
++                LocalStore.Turn duplicate = before.get(0);
++                android.content.ContentValues shared = new android.content.ContentValues();
++                shared.put("uid", duplicate.uid);
++                shared.put("prompt", duplicate.prompt);
++                shared.put("reply", duplicate.reply);
++                archive.getWritableDatabase().insertOrThrow("turns", null, shared);
++                archive.add("antiguo recuperado", "fuera del contexto del motor");
++                ByteArrayOutputStream out = new ByteArrayOutputStream();
++                archive.exportEncrypted(out, password);
++                copy = out.toByteArray();
++                LocalStore.RestoreResult first = destination.restoreEncrypted(new ByteArrayInputStream(copy), password);
++                require(first.added == 1 && first.existing == 1, "restore first counts");
++                LocalStore.RestoreResult again = destination.restoreEncrypted(new ByteArrayInputStream(copy), password);
++                require(again.added == 0 && again.existing == 2, "restore retry counts");
++                byte[] tampered = copy.clone(); tampered[tampered.length - 1] ^= 1;
++                try {
++                    destination.restoreEncrypted(new ByteArrayInputStream(tampered), password);
++                    throw new AssertionError("tampered old history accepted");
++                } catch (GeneralSecurityException expected) { }
++                try (LocalStore bad = new LocalStore(context, conflict)) {
++                    bad.add("no debe aparecer", "la transacción completa se revierte");
++                    shared.put("reply", "respuesta incompatible para el mismo identificador");
++                    bad.getWritableDatabase().insertOrThrow("turns", null, shared);
++                    ByteArrayOutputStream badOut = new ByteArrayOutputStream();
++                    bad.exportEncrypted(badOut, password);
++                    try {
++                        destination.restoreEncrypted(new ByteArrayInputStream(badOut.toByteArray()), password);
++                        throw new AssertionError("conflicting archive accepted");
++                    } catch (java.io.IOException expected) {
++                        require(expected.getMessage().contains("contradice"), "conflict diagnosed");
++                    }
++                }
++            }
++            try (LocalStore destination = new LocalStore(context, dest)) {
++                List<LocalStore.Turn> after = destination.recent(40);
++                require(after.size() == before.size(), "recent window size");
++                for (int i = 0; i < before.size(); i++) {
++                    LocalStore.Turn a = before.get(i), b = after.get(i);
++                    require(a.uid.equals(b.uid) && a.prompt.equals(b.prompt) && a.reply.equals(b.reply), "exact previous row " + i);
++                }
++                List<String[]> ctx = destination.recentContext();
++                require(ctx.size() == 2 && "actual 38".equals(ctx.get(0)[0]) &&
++                    "actual 39".equals(ctx.get(1)[0]), "older restore does not change model context");
++                LocalStore.HistoryPage page = destination.olderHistory(null);
++                require(page.turns.size() == 1 && page.olderThan == null &&
++                    "antiguo recuperado".equals(page.turns.get(0).prompt), "unknown turn visible only in older history");
++
++                for (int i = 40; i < 53; i++) destination.add("actual " + i, "respuesta " + i);
++                LocalStore.HistoryPage firstPage = destination.olderHistory(null);
++                require(firstPage.turns.size() == 12 && firstPage.olderThan != null &&
++                    "actual 1".equals(firstPage.turns.get(0).prompt) &&
++                    "actual 12".equals(firstPage.turns.get(11).prompt), "first page below latest 40");
++                LocalStore.HistoryPage secondPage = destination.olderHistory(firstPage.olderThan);
++                require(secondPage.turns.size() == 2 && secondPage.olderThan == null &&
++                    "antiguo recuperado".equals(secondPage.turns.get(0).prompt) &&
++                    "actual 0".equals(secondPage.turns.get(1).prompt), "keyset pagination includes negative id");
++            }
++        } finally {
++            context.deleteDatabase(source);
++            context.deleteDatabase(dest);
++            context.deleteDatabase(conflict);
++        }
++    }
++
+     private void compareAssets() {
+         Bundle result = new Bundle();
+         int code = Activity.RESULT_CANCELED;
+diff -ru a/android-autonoma/app/src/main/java/org/luna/autonoma/LocalStore.java b/android-autonoma/app/src/main/java/org/luna/autonoma/LocalStore.java
+--- a/android-autonoma/app/src/main/java/org/luna/autonoma/LocalStore.java
++++ b/android-autonoma/app/src/main/java/org/luna/autonoma/LocalStore.java
+@@ -33,6 +33,7 @@
+     private static final String TABLE = "turns";
+     private static final String DATABASE = "luna-local.db";
+     private static final int CONTEXT_TURNS = 2;
++    static final int VISIBLE_HISTORY_TURNS = 40;
+     private static final String[] COLS = {"uid", "prompt", "reply"};
+     private static final int TEXT_BYTES = 24 * 1024;
+     private static final int MAX_BACKUP_BYTES = 8 * 1024 * 1024;
+@@ -79,6 +80,40 @@
+         return result;
+     }
+ 
++    static final class HistoryPage {
++        final List<Turn> turns;
++        final Long olderThan;
++
++        HistoryPage(List<Turn> turns, Long olderThan) {
++            this.turns = Collections.unmodifiableList(turns);
++            this.olderThan = olderThan;
++        }
++    }
++
++    /** Read older rows without widening the model context or changing the transcript. */
++    HistoryPage olderHistory(Long beforeId) {
++        final int pageSize = 12;
++        String where = beforeId == null ? "" : "WHERE id < ? ";
++        String[] args = beforeId == null ? null : new String[]{Long.toString(beforeId)};
++        String sql = "SELECT id, uid, prompt, reply FROM turns " + where
++            + "ORDER BY id DESC LIMIT " + (pageSize + 1) + (beforeId == null ? " OFFSET " + VISIBLE_HISTORY_TURNS : "");
++        List<Turn> items = new ArrayList<>();
++        long oldest = 0;
++        Long next = null;
++        try (Cursor cursor = getReadableDatabase().rawQuery(sql, args)) {
++            while (cursor.moveToNext()) {
++                if (items.size() == pageSize) {
++                    next = oldest;
++                    break;
++                }
++                oldest = cursor.getLong(0);
++                items.add(new Turn(cursor.getString(1), cursor.getString(2), cursor.getString(3)));
++            }
++        }
++        Collections.reverse(items);
++        return new HistoryPage(items, next);
++    }
++
+     /** Separate the local prompt window from the longer on-screen transcript. */
+     List<String[]> recentContext() {
+         List<Turn> turns = recent(CONTEXT_TURNS);
+@@ -169,8 +204,18 @@
+         return bytes.toByteArray();
+     }
+ 
++    public static final class RestoreResult {
++        public final int added;
++        public final int existing;
++
++        private RestoreResult(int added, int existing) {
++            this.added = added;
++            this.existing = existing;
++        }
++    }
++
+     // Decrypt and validate the entire backup before modifying SQLite. Merge only.
+-    public void restoreEncrypted(InputStream input, char[] password)
++    public RestoreResult restoreEncrypted(InputStream input, char[] password)
+             throws IOException, GeneralSecurityException {
+         checkPassword(password);
+         DataInputStream source = new DataInputStream(input);
+@@ -190,11 +235,12 @@
+         } finally {
+             Arrays.fill(plain, (byte) 0);
+         }
+-        merge(recovered);
++        return merge(recovered);
+     }
+ 
+-    private void merge(List<Turn> recovered) throws IOException {
++    private RestoreResult merge(List<Turn> recovered) throws IOException {
+         SQLiteDatabase db = getWritableDatabase();
++        int added = 0;
+         db.beginTransaction();
+         try {
+             // Legacy backups have no clock or sequence shared with this database.
+@@ -222,11 +268,13 @@
+                 ContentValues entry = values(turn);
+                 if (archiveId < 0) entry.put("id", archiveId++);
+                 db.insertOrThrow(TABLE, null, entry);
++                added++;
+             }
+             db.setTransactionSuccessful();
+         } finally {
+             db.endTransaction();
+         }
++        return new RestoreResult(added, recovered.size() - added);
+     }
+ 
+     private static List<Turn> parsePayload(byte[] plain) throws IOException {
+diff -ru a/android-autonoma/app/src/main/java/org/luna/autonoma/MainActivity.java b/android-autonoma/app/src/main/java/org/luna/autonoma/MainActivity.java
+--- a/android-autonoma/app/src/main/java/org/luna/autonoma/MainActivity.java
++++ b/android-autonoma/app/src/main/java/org/luna/autonoma/MainActivity.java
+@@ -170,7 +170,7 @@
+     }
+ 
+     private void loadHistory(String detail) {
+-        List<LocalStore.Turn> turns=store.recent(40);
++        List<LocalStore.Turn> turns=store.recent(LocalStore.VISIBLE_HISTORY_TURNS);
+         runOnUiThread(()->{
+             if(isDestroyed()) return;
+             conversation.removeAllViews();
+@@ -318,7 +318,7 @@
+ 
+     private static long asMiB(long bytes) { return (bytes+1048575L)/1048576L; }
+     private void options() {
+-        CharSequence[] actions={"Modelos", "Aplicaciones y herramientas", "Diagnóstico", "Exportar copia de chats", "Restaurar copia de chats", "Probar voz sin conexión", "Datos privados confirmados", "Encargos privados"};
++        CharSequence[] actions={"Modelos", "Aplicaciones y herramientas", "Diagnóstico", "Exportar copia de chats", "Restaurar copia de chats", "Probar voz sin conexión", "Datos privados confirmados", "Encargos privados", "Historial anterior"};
+         new AlertDialog.Builder(this).setTitle("Luna").setItems(actions,(dlg,which)->{
+             if(which==0) showModelSetup();
+             if(which==1) connectionsMenu();
+@@ -339,9 +339,38 @@
+             if(which==5) playVoice("Prueba de voz: siete.",true);
+             if(which==6) openConfirmedFacts();
+             if(which==7) openPrivateJobs();
++            if(which==8) openOlderHistory(null);
+         }).show();
+     }
+ 
++    private void openOlderHistory(Long beforeId) {
++        runTask(()->{
++            LocalStore.HistoryPage page=store.olderHistory(beforeId);
++            runOnUiThread(()->{
++                if(isDestroyed()||isFinishing())return;
++                AlertDialog.Builder history=new AlertDialog.Builder(this).setTitle("Historial anterior")
++                    .setPositiveButton("Cerrar",null);
++                if(page.turns.isEmpty())history.setMessage("No hay más conversaciones antiguas.");
++                else {
++                    LinearLayout list=column();
++                    list.setPadding(px(20),px(8),px(20),px(8));
++                    for(LocalStore.Turn turn:page.turns) {
++                        TextView entry=new TextView(this);
++                        entry.setText("Tú: "+turn.prompt+"\nLuna: "+turn.reply);
++                        entry.setTextIsSelectable(true);
++                        entry.setPadding(0,px(6),0,px(6));
++                        list.addView(entry);
++                    }
++                    ScrollView window=new ScrollView(this);
++                    window.addView(list);
++                    history.setView(window);
++                    if(page.olderThan!=null)history.setNeutralButton("Más antiguos",(d,w)->openOlderHistory(page.olderThan));
++                }
++                history.show();
++            });
++        });
++    }
++
+     private static void privateFactInput(EditText field){
+         field.setSingleLine(true);
+         field.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+@@ -1057,14 +1086,16 @@
+                     }
+                     runOnUiThread(()->{if(!isDestroyed())status.setText("Copia cifrada guardada.");});
+                 } else {
++                    LocalStore.RestoreResult counts;
+                     try(InputStream in=getContentResolver().openInputStream(uri)){
+                         if(in==null)throw new IOException();
+-                        try {store.restoreEncrypted(in,password);}
++                        try {counts=store.restoreEncrypted(in,password);}
+                         catch(javax.crypto.AEADBadTagException invalid){
+                             throw new LocalProblem("Contraseña incorrecta o copia de chats dañada. No se modificó el historial.");
+                         }
+                     }
+-                    loadHistory("Copia autenticada y combinada con el historial local");
++                    loadHistory("Copia autenticada y combinada con el historial local · Añadidos: "+counts.added+
++                        " · Ya guardados: "+counts.existing+" · Menú: Historial anterior");
+                 }
+             } finally {Arrays.fill(password,'\0');}
+         });
