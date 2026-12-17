@@ -22,7 +22,7 @@ jobs:
         run: |
           python - <<'PYCODE'
           """One authorized Always Free Luna inference server. Refuses ambiguous preflight."""
-          import os, configparser, time, base64, json, re, ipaddress, urllib.request, subprocess
+          import os, configparser, time, base64, json, re, ipaddress, urllib.request, traceback
           import oci
           from oci.core import models as M
           
@@ -137,11 +137,11 @@ jobs:
                   raise RuntimeError("hay otras instancias: no duplicar")
               ads=identity.list_availability_domains(t).data
               vols=[]
-              for ad in ads:vols+=allrows(block.list_boot_volumes,ad.name,t)
+              for ad in ads:vols+=allrows(block.list_boot_volumes,availability_domain=ad.name,compartment_id=t)
               vols+=allrows(block.list_volumes,compartment_id=t)
               usable=[v for v in vols if v.lifecycle_state!="TERMINATED"]
               require(all(v.lifecycle_state=="AVAILABLE" for v in usable),"volumen no disponible")
-              require(sum(v.size_in_gbs for v in usable)+47<=200,"almacenamiento excede cuota gratuita")
+              require(sum(int(v.size_in_gbs) for v in usable)+47<=200,"almacenamiento excede cuota gratuita")
               require(not allrows(block.list_boot_volume_backups,compartment_id=t) and not allrows(block.list_volume_backups,compartment_id=t),"copias existentes: revisar coste")
               print("PREFLIGHT 0 INSTANCIAS; VOLUMENES PRESERVADOS",len(usable),flush=True)
               candidates=[]
@@ -193,5 +193,9 @@ jobs:
               try:main()
               except RuntimeError as e: print("BLOQUEO SEGURO",str(e),flush=True);raise SystemExit(2)
               except oci.exceptions.ServiceError as e:print("OCI ERROR",e.status,e.code,flush=True);raise SystemExit(2)
-              except Exception as e:print("ERROR CONTROLADO",type(e).__name__,flush=True);raise SystemExit(2)
+              except Exception as e:
+                  print("ERROR CONTROLADO",type(e).__name__,flush=True)
+                  for f in traceback.extract_tb(e.__traceback__):
+                      print("DIAGNOSTICO",f.name,f.lineno,flush=True)
+                  raise SystemExit(2)
           PYCODE
