@@ -61,7 +61,7 @@ public final class LocalStore extends SQLiteOpenHelper {
 
     /** Test fixtures use a distinct name; the production name and version stay unchanged. */
     LocalStore(Context context, String database) {
-        super(context.getApplicationContext(), database, null, 1);
+        super(context.getApplicationContext(), database, null, 1, SQLitePreservation.FAIL);
     }
 
     @Override public void onCreate(SQLiteDatabase db) {
