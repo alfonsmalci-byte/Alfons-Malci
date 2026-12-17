@@ -12,11 +12,11 @@ def main():
     offline(20)
     activity=installed_activity()
     restart(activity)
-    need(("Hola. Soy Luna.",), {APP}, timeout=25)
+    need(("Hola. Soy Luna.",), {APP}, timeout=25, prefix=True)
     before=read_history()
     assert before==[]
     send(FIRST)
-    need(("Generando con el modelo local",),{APP},timeout=120)
+    need(("Generando con el modelo local",),{APP},timeout=120,prefix=True)
     start=time.monotonic()
     click((STOP,),{APP})
     need((CANCELLED,),{APP},timeout=45)
