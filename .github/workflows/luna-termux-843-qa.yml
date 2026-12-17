@@ -15,6 +15,18 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 1
+      - name: Preparar motores libres del laboratorio Linux
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v tesseract >/dev/null || ! command -v espeak >/dev/null || ! command -v ffmpeg >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng espeak ffmpeg
+          fi
+          tesseract --version | head -n 1
+          tesseract --list-langs
+          espeak --version
+          ffmpeg -version | head -n 1
       - name: Preparar fuente exacta y QA sin datos reales
         shell: bash
         run: |
@@ -39,7 +51,38 @@ jobs:
           for name in test_recuperacion_huella_843.py test_recuperacion_objetos_843.py test_recuperacion_combinada_843.py test_restauracion_sellada_843.py test_restauracion_concurrencia_843.py test_restauracion_cursores_843.py test_inspeccion_cursor_843.py; do
             cp "termux/desarrollo/qa/$name" "$lab/qa/$name"
           done
+          cp -a "$lab/source" "$lab/candidate"
           ln -s /usr/bin/python3 "$lab/bin/python"
+          cat >"$lab/compose.py" <<'PY'
+          import ast, hashlib, pathlib, runpy, sys
+          lab=pathlib.Path(sys.argv[1])
+          q=lab/"qa"
+          root=lab/"candidate"
+          def transform(name):
+              return runpy.run_path(str(q/name))["candidate"]
+          groups={
+              "luna_recuperacion_datos.py": [
+                  "test_recuperacion_huella_843.py",
+                  "test_recuperacion_objetos_843.py",
+              ],
+              "automejora_luna.py": [
+                  "test_restauracion_sellada_843.py",
+                  "test_restauracion_concurrencia_843.py",
+                  "test_restauracion_cursores_843.py",
+                  "test_inspeccion_cursor_843.py",
+              ],
+          }
+          for filename, transforms in groups.items():
+              p=root/filename
+              before=p.read_text(encoding="utf-8")
+              after=before
+              for name in transforms:
+                  after=transform(name)(after)
+              assert after!=before
+              ast.parse(after)
+              p.write_text(after,encoding="utf-8")
+              print("QA_COMPOSED", filename, hashlib.sha256(after.encode()).hexdigest())
+          PY
           cat >"$lab/run.sh" <<'SH'
           set -uo pipefail
           cd "$1/source"
@@ -62,6 +105,13 @@ jobs:
           run CONCURRENCIA python3 -I "$1/qa/test_restauracion_concurrencia_843.py"
           run CURSORES python3 -I "$1/qa/test_restauracion_cursores_843.py" "$1/source"
           run INSPECCION python3 -I "$1/qa/test_inspeccion_cursor_843.py" "$1/source"
+          if python3 -I "$1/compose.py" "$1"; then
+            cd "$1/candidate"
+            run CANDIDATE python3 -m unittest discover -v
+          else
+            echo "QA_COMPOSITION=FAIL"
+            failures=$((failures+1))
+          fi
           echo "QA_FAILURE_GROUPS=$failures"
           test "$failures" -eq 0
           SH
