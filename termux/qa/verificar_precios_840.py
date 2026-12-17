@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline integration audit for signed-off source snapshot 8.0.40, not an update."""
+"""Offline integration audit for pinned source snapshot 8.0.40, not an update."""
 import argparse
 import hashlib
 from pathlib import Path
