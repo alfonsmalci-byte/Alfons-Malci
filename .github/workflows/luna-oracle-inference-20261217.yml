@@ -1,0 +1,197 @@
+name: Luna Termux Oracle Inference
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/luna-oracle-inference-20261217.yml']
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: luna-termux-oracle-inference
+  cancel-in-progress: false
+jobs:
+  provision:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Install official OCI SDK
+        run: pip install --quiet oci
+      - name: Provision only within verified free limits
+        env:
+          OCI_CONFIG: ${{ secrets.OCI_CONFIG }}
+          OCI_PRIVATE_KEY: ${{ secrets.OCI_PRIVATE_KEY }}
+        run: |
+          python - <<'PYCODE'
+          """One authorized Always Free Luna inference server. Refuses ambiguous preflight."""
+          import os, configparser, time, base64, json, re, ipaddress, urllib.request, subprocess
+          import oci
+          from oci.core import models as M
+          
+          NAME="luna-termux-inferencia"
+          SHAPE="VM.Standard.A1.Flex"
+          KEY="ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJ7zclZRiy/WLfSyq9a0JMTIH8QJUnk19mKa2/qg0fLz"
+          MODEL_REPO="bartowski/Qwen_Qwen3-4B-Instruct-2507-GGUF"
+          MODEL_FILE="Qwen3-4B-Instruct-2507-Q4_K_M.gguf"
+          LLAMA_COMMIT="07ff000551fffd99a4d481c1dc5b05abdbce7fb4"
+          def require(cond, msg):
+              if not cond: raise RuntimeError(msg)
+          def allrows(fn, *args, **kw):
+              return oci.pagination.list_call_get_all_results(fn,*args,**kw).data
+          def setup():
+              p=configparser.ConfigParser(interpolation=None);p.read_string(os.environ["OCI_CONFIG"])
+              c=dict(p["DEFAULT"]);c.pop("key_file",None);c["key_content"]=os.environ["OCI_PRIVATE_KEY"]
+              oci.config.validate_config(c);return c
+          def safe_ingress(net, subnet):
+              ssh=False
+              for sid in subnet.security_list_ids:
+                  for rule in net.get_security_list(sid).data.ingress_security_rules:
+                      if rule.protocol in ("1","58"):continue
+                      if rule.protocol=="6" and rule.tcp_options and rule.tcp_options.destination_port_range:
+                          port=rule.tcp_options.destination_port_range
+                          if port.min==22 and port.max==22:
+                              ssh=True;continue
+                      # Refuse any broad public access, never alter existing rules.
+                      try:
+                          n=ipaddress.ip_network(rule.source,strict=False)
+                      except ValueError:return False
+                      if not n.is_private:return False
+              return ssh
+          def model_metadata():
+              url="https://huggingface.co/api/models/"+MODEL_REPO+"?blobs=true"
+              req=urllib.request.Request(url,headers={"User-Agent":"Luna-Termux-Provision/1"})
+              with urllib.request.urlopen(req,timeout=25) as f:
+                  d=json.loads(f.read(4*1024*1024))
+              rev=d.get("sha","");require(re.fullmatch(r"[a-f0-9]{40}",rev),"revision modelo no verificada")
+              f=next((x for x in d.get("siblings",[]) if x.get("rfilename")==MODEL_FILE),None)
+              require(f and f.get("lfs"),"archivo modelo sin huella LFS")
+              sha=f["lfs"].get("sha256","");size=f["lfs"].get("size",0)
+              require(re.fullmatch(r"[a-f0-9]{64}",sha) and 1_000_000_000<size<4_000_000_000,"huella/tamano modelo no verificados")
+              return rev,sha,size
+          def user_data(rev,sha):
+              # No public inference port; use the owner's SSH tunnel. Never read old disks.
+              script=r"""#!/bin/bash
+          set -euo pipefail
+          exec > >(tee -a /var/log/luna-inferencia-init.log /dev/console) 2>&1
+          trap 'echo LUNA_INFERENCIA_BOOTSTRAP_FALLO' ERR
+          echo LUNA_INFERENCIA_BOOTSTRAP_INICIO
+          # Host key from OCI console, not trust-on-first-use.
+          if test -f /etc/ssh/ssh_host_ed25519_key.pub; then
+            echo "LUNA_HOST_KEY $(cat /etc/ssh/ssh_host_ed25519_key.pub | cut -d' ' -f1,2)"
+          fi
+          dnf -y install git gcc gcc-c++ cmake make libcurl-devel curl
+          id luna-infer >/dev/null 2>&1 || useradd --system --create-home --shell /sbin/nologin luna-infer
+          install -d -o luna-infer -g luna-infer -m 0750 /opt/luna-inferencia
+          cd /opt/luna-inferencia
+          runuser -u luna-infer -- git init llama.cpp
+          runuser -u luna-infer -- git -C llama.cpp remote add origin https://github.com/ggml-org/llama.cpp.git
+          runuser -u luna-infer -- git -C llama.cpp fetch --depth 1 origin @COMMIT@
+          runuser -u luna-infer -- git -C llama.cpp checkout --detach FETCH_HEAD
+          test "$(git -c safe.directory=/opt/luna-inferencia/llama.cpp -C llama.cpp rev-parse HEAD)" = "@COMMIT@"
+          runuser -u luna-infer -- cmake -S llama.cpp -B llama.cpp/build -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=ON -DLLAMA_CURL=OFF -DLLAMA_BUILD_TESTS=OFF
+          runuser -u luna-infer -- cmake --build llama.cpp/build --config Release -j2 --target llama-server
+          runuser -u luna-infer -- curl -fL --retry 2 --connect-timeout 20 --max-time 1800 --output model.gguf.part https://huggingface.co/@REPO@/resolve/@REV@/@FILE@
+          echo "@SHA@  model.gguf.part" | sha256sum -c -
+          mv model.gguf.part model.gguf
+          cat > /etc/systemd/system/luna-inferencia.service <<'UNIT'
+          [Unit]
+          Description=Luna Termux inference, private loopback
+          After=network.target
+          [Service]
+          User=luna-infer
+          Group=luna-infer
+          WorkingDirectory=/opt/luna-inferencia
+          ExecStart=/opt/luna-inferencia/llama.cpp/build/bin/llama-server -m /opt/luna-inferencia/model.gguf --host 127.0.0.1 --port 8089 --alias luna-oracle -c 4096 -t 2 -np 1
+          Restart=on-failure
+          RestartSec=10
+          NoNewPrivileges=true
+          PrivateTmp=true
+          ProtectSystem=strict
+          ProtectHome=true
+          [Install]
+          WantedBy=multi-user.target
+          UNIT
+          systemctl daemon-reload
+          systemctl enable --now luna-inferencia.service
+          for i in $(seq 1 36); do
+            if curl -fsS --max-time 5 http://127.0.0.1:8089/health >/dev/null; then
+              if curl -fsS --max-time 180 http://127.0.0.1:8089/v1/chat/completions -H 'Content-Type: application/json' -d '{"model":"luna-oracle","messages":[{"role":"user","content":"Responde únicamente con el número 7."}],"max_tokens":12,"temperature":0}' | python3 -c 'import json,sys; v=json.load(sys.stdin)["choices"][0]["message"]["content"].strip(); sys.exit(0 if v in ("7","7.") else 1)'; then
+                echo LUNA_INFERENCIA_PRUEBA_REAL_OK
+              else
+                echo LUNA_INFERENCIA_PRUEBA_NO_CONFIRMADA
+              fi
+              exit 0
+            fi
+            sleep 5
+          done
+          echo LUNA_INFERENCIA_SALUD_NO_CONFIRMADA
+          exit 1
+          """
+              for a,b in {"@COMMIT@":LLAMA_COMMIT,"@REPO@":MODEL_REPO,"@REV@":rev,"@FILE@":MODEL_FILE,"@SHA@":sha}.items():script=script.replace(a,b)
+              return base64.b64encode(script.encode()).decode()
+          def main():
+              c=setup();t=c["tenancy"];identity=oci.identity.IdentityClient(c);compute=oci.core.ComputeClient(c);net=oci.core.VirtualNetworkClient(c);block=oci.core.BlockstorageClient(c);limits=oci.limits.LimitsClient(c)
+              require(any(x.is_home_region and x.region_name==c["region"] for x in identity.list_region_subscriptions(t).data),"region no principal")
+              require(not any(x.lifecycle_state=="ACTIVE" for x in allrows(identity.list_compartments,t,compartment_id_in_subtree=True,access_level="ACCESSIBLE")),"otros compartimentos activos: revisar cuota total")
+              active=[x for x in allrows(compute.list_instances,t) if x.lifecycle_state not in ("TERMINATED","TERMINATING")]
+              if active:
+                  if len(active)==1 and active[0].display_name==NAME: print("YA EXISTE LUNA",active[0].lifecycle_state);return
+                  raise RuntimeError("hay otras instancias: no duplicar")
+              ads=identity.list_availability_domains(t).data
+              vols=[]
+              for ad in ads:vols+=allrows(block.list_boot_volumes,ad.name,t)
+              vols+=allrows(block.list_volumes,compartment_id=t)
+              usable=[v for v in vols if v.lifecycle_state!="TERMINATED"]
+              require(all(v.lifecycle_state=="AVAILABLE" for v in usable),"volumen no disponible")
+              require(sum(v.size_in_gbs for v in usable)+47<=200,"almacenamiento excede cuota gratuita")
+              require(not allrows(block.list_boot_volume_backups,compartment_id=t) and not allrows(block.list_volume_backups,compartment_id=t),"copias existentes: revisar coste")
+              print("PREFLIGHT 0 INSTANCIAS; VOLUMENES PRESERVADOS",len(usable),flush=True)
+              candidates=[]
+              for ad in ads:
+                  def avail(name):return limits.get_resource_availability("compute",name,t,availability_domain=ad.name).data.available
+                  if avail("standard-a1-core-count")<2 or avail("standard-a1-memory-count")<12:continue
+                  if not any(x.shape==SHAPE for x in allrows(compute.list_shapes,compartment_id=t,availability_domain=ad.name)):continue
+                  for v in allrows(net.list_vcns,t):
+                      if v.lifecycle_state!="AVAILABLE" or "luna" not in (v.display_name or "").lower():continue
+                      for sub in allrows(net.list_subnets,compartment_id=t,vcn_id=v.id):
+                          if sub.lifecycle_state!="AVAILABLE" or sub.prohibit_public_ip_on_vnic or sub.availability_domain not in (None,ad.name):continue
+                          rt=net.get_route_table(sub.route_table_id).data
+                          if not any(rule.destination=="0.0.0.0/0" and "internetgateway" in rule.network_entity_id for rule in rt.route_rules):continue
+                          if safe_ingress(net,sub):candidates.append((ad,sub))
+              require(candidates,"sin red Luna existente con SSH y cuota A1 segura")
+              ad,sub=candidates[0]
+              # Select a free Oracle Linux platform image, NOT a boot volume.
+              imgs=allrows(compute.list_images,t,operating_system="Oracle Linux",operating_system_version="9",shape=SHAPE)
+              imgs=[i for i in imgs if i.lifecycle_state=="AVAILABLE" and (i.display_name or "").startswith("Oracle-Linux-9") and "GPU" not in i.display_name.upper() and "FIPS" not in i.display_name.upper() and not i.compartment_id]
+              require(imgs,"no se confirma imagen oficial Oracle Linux ARM")
+              img=max(imgs,key=lambda x:x.time_created)
+              rev,sha,size=model_metadata()
+              print("MODELO VERIFICADO",size,"bytes; 2 OCPU / 12 GB; 47 GB nuevos",flush=True)
+              details=M.LaunchInstanceDetails(
+                  availability_domain=ad.name,compartment_id=t,display_name=NAME,shape=SHAPE,
+                  shape_config=M.LaunchInstanceShapeConfigDetails(ocpus=2,memory_in_gbs=12),
+                  source_details=M.InstanceSourceViaImageDetails(image_id=img.id,boot_volume_size_in_gbs=47,boot_volume_vpus_per_gb=10),
+                  create_vnic_details=M.CreateVnicDetails(subnet_id=sub.id,assign_public_ip=True),
+                  metadata={"ssh_authorized_keys":KEY,"user_data":user_data(rev,sha)},
+              )
+              # One request only; never retry capacity or create paid alternatives.
+              try:
+                  ins=compute.launch_instance(details,opc_retry_token="luna-termux-inferencia-20261217-v1",retry_strategy=oci.retry.NoneRetryStrategy()).data
+              except oci.exceptions.ServiceError as e:
+                  print("LANZAMIENTO RECHAZADO",e.status,e.code,flush=True)
+                  if "capacity" in e.message.lower():print("CAPACIDAD FISICA AGOTADA",flush=True)
+                  return
+              print("INSTANCIA SOLICITADA",ins.lifecycle_state,flush=True)
+              for _ in range(24):
+                  ins=compute.get_instance(ins.id).data
+                  if ins.lifecycle_state=="RUNNING":
+                      print("INSTANCIA RUNNING",ins.shape,ins.shape_config.ocpus,ins.shape_config.memory_in_gbs,flush=True)
+                      print("Instalacion neuronal pendiente de verificar; no se confirma por estado RUNNING.",flush=True)
+                      return
+                  if ins.lifecycle_state in ("TERMINATED","TERMINATING"):break
+                  time.sleep(10)
+              print("ESTADO FINAL",ins.lifecycle_state,flush=True)
+          if __name__=="__main__":
+              try:main()
+              except RuntimeError as e: print("BLOQUEO SEGURO",str(e),flush=True);raise SystemExit(2)
+              except oci.exceptions.ServiceError as e:print("OCI ERROR",e.status,e.code,flush=True);raise SystemExit(2)
+              except Exception as e:print("ERROR CONTROLADO",type(e).__name__,flush=True);raise SystemExit(2)
+          PYCODE
