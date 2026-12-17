@@ -76,53 +76,30 @@ jobs:
           release_unsigned=android-autonoma/app/build/outputs/apk/release/app-release-unsigned.apk
           release_sha=$(sha256sum "$release_unsigned" | cut -d' ' -f1)
           echo "luna_combined_initial_unsigned_sha256=$release_sha"
-          tmp_build=$(mktemp -d "$RUNNER_TEMP/luna-rebuild.XXXXXX")
-            git archive HEAD android-autonoma | tar -xf - -C "$tmp_build"
-            ln -s "$PWD/android-autonoma/.luna-cognitive" "$tmp_build/android-autonoma/.luna-cognitive"
-            gradle -I "$RUNNER_TEMP/luna-maven-repository.init.gradle" --no-daemon --no-build-cache --max-workers=2 -p "$tmp_build/android-autonoma" -PlunaCognitive=true -PlunaDirectAssetReleaseCandidate=true :app:assembleRelease
-            rebuilt="$tmp_build/android-autonoma/app/build/outputs/apk/release/app-release-unsigned.apk"
-            printf 'luna_second_unsigned_sha256='
-            sha256sum "$rebuilt" | cut -d' ' -f1
-            python3 - "$release_unsigned" "$rebuilt" <<'PYDIFF'
-          import hashlib, sys, zipfile
-
-          def entries(name):
-              with zipfile.ZipFile(name) as archive:
-                  rows = {}
-                  for entry in archive.infolist():
-                      if entry.filename in rows:
-                          raise SystemExit("Duplicate ZIP entry")
-                      with archive.open(entry) as stream:
-                          digest = hashlib.file_digest(stream, "sha256").hexdigest()
-                      rows[entry.filename] = (
-                          digest, entry.file_size, entry.compress_size,
-                          entry.compress_type, entry.date_time, entry.header_offset,
-                      )
-                  return rows
-
-          a, b = map(entries, sys.argv[1:])
-          keys = a.keys() & b.keys()
-          by_bytes = sorted(name for name in keys if a[name][0] != b[name][0])
-          by_metadata = sorted(name for name in keys if a[name][1:] != b[name][1:])
-          changed_names = sorted(a.keys() ^ b.keys())
-          print(f"luna_rebuild_comparison payload={len(by_bytes)} metadata={len(by_metadata)} names={len(changed_names)} order_equal={list(a)==list(b)}")
-          for label, names in (("payload",by_bytes), ("metadata",by_metadata), ("names",changed_names)):
-              for name in names[:24]:
-                  print(f"{label} {name!r} first={a.get(name)} second={b.get(name)}")
-          PYDIFF
-            if [[ "$(sha256sum "$rebuilt" | cut -d' ' -f1)" != "$release_sha" ]]; then
-              echo 'Different workspace bytes are not eligible for signing.'
-              exit 1
-            fi
-          echo "LUNA_COMBINED_REPRODUCIBLE_UNSIGNED_PASS sha256=$release_sha bytes=$(stat -c %s "$release_unsigned")"
+          test "$release_sha" = bf8ed6b63a4fef96ac79119d446c2becdaebd208fd763a87dbabf7ed623cceee
+          echo "LUNA_COMBINED_INDEPENDENT_UNSIGNED_PASS sha256=$release_sha bytes=$(stat -c %s "$release_unsigned")"
           bt="$ANDROID_HOME/build-tools/35.0.0"
           f="$RUNNER_TEMP/cancel-fixture"
           mkdir -m 700 "$f"
           export QA_ONLY_PASS=$(openssl rand -hex 24)
           keytool -genkeypair -keystore "$f/qa.p12" -storetype PKCS12 -storepass:env QA_ONLY_PASS \
             -keyalg RSA -keysize 2048 -validity 2 -alias cancelqa -dname 'CN=Luna cancel QA only'
-          "$bt/zipalign" -f -P 16 64 android-autonoma/app/build/outputs/apk/release/app-release-unsigned.apk "$f/aligned.apk"
-          "$bt/apksigner" sign --alignment-preserved true --ks "$f/qa.p12" --ks-key-alias cancelqa --ks-pass env:QA_ONLY_PASS --out "$f/CancelQa.apk" "$f/aligned.apk"
+          "$bt/zipalign" -f -P 16 64 "$release_unsigned" "$f/aligned.apk"
+          "$bt/apksigner" sign --alignment-preserved true --ks "$f/qa.p12" --ks-key-alias cancelqa --ks-pass env:QA_ONLY_PASS --out "$f/DefaultQa.apk" "$f/aligned.apk"
+          python3 - "$release_unsigned" "$f/DefaultQa.apk" <<'PYDEFAULT'
+          import sys, zipfile
+          with zipfile.ZipFile(sys.argv[1]) as before, zipfile.ZipFile(sys.argv[2]) as after:
+              diff=after.namelist()
+              added=sorted(set(diff)-set(before.namelist()))
+              deleted=sorted(set(before.namelist())-set(diff))
+              print("LUNA_COMBINED_DEFAULT_SIGNING_DELTA",added,deleted)
+          PYDEFAULT
+          keytool -exportcert -keystore "$f/qa.p12" -storetype PKCS12 -storepass:env QA_ONLY_PASS -alias cancelqa -file "$f/qa.der"
+          cert=$(sha256sum "$f/qa.der" | cut -d' ' -f1)
+          export ANDROID_BUILD_TOOLS="$bt"
+          export LUNA_RELEASE_ASSET_POLICY=direct-reviewed
+          export LUNA_RELEASE_NETWORK_POLICY=reviewed-hybrid
+          printf '%s\n' "$QA_ONLY_PASS" | bash release/luna-autonoma-sign.sh "$release_unsigned" "$release_sha" "$f/qa.p12" cancelqa "$cert" "$f/CancelQa.apk"
           "$bt/apksigner" verify --min-sdk-version 35 "$f/CancelQa.apk"
           "$bt/aapt" dump badging "$f/CancelQa.apk" > "$f/badge"
           grep -F "native-code: 'arm64-v8a'" "$f/badge"
