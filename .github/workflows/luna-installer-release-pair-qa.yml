@@ -1,0 +1,96 @@
+name: Installer · original-signature handoff preflight
+on:
+  push:
+    branches: [luna-installer-release-pair-qa]
+    paths: ['release/verify-installer-signed-pair.py', '.github/workflows/luna-installer-release-pair-qa.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 14
+    env:
+      CATALOG_PUBLIC_SPKI: 'MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAvJU54B05TkzSRaQxXlKvMC+FRvDryIsRu4ubAccRn45MF3CN8VcXD9fDci3mpxQ1B18oVMgbK4+cl9MZQNsJk14L2PK7Pp0ciCjL8Nz1dU8e9hO5HgOvirQOcXvpJR3Ih/BaQ6soLtnGNvC0b7GcxyPw+6VDn2cWIhNndi6LkJ75+Wl9TwGmVxPAQSEYx8JetqPW8lFDhVEa2CVkmeK+IYIHQ8vV2DO9RUktDV5gww1iK3wc+V/zxVwsqXGN0FV54sb3JPQB59x85ldhm9sEW5lMjuKyLLcS0IOmSVy9BfQYntXyptWgEogwIHr/8wDISgExwDR2i9OerELyJYB6O1EjCOZu6SGst67MV1RcBFQ9BbAF0Xt8GQT62wx0OsrnwCY3olsle1CYYxGoWrLYAU74XiohDiAXoNcz9Tc632H1NSPRpHrgUX0OPUR1rB2xAD9TWRCeI02BBrDhcoF7JMd0G2QwsufOygC50dnJgEzQgbQmgELsxValt2NV28q9AgMBAAE='
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+          cache-read-only: true
+      - name: Confirm owner pin from public predecessor; reject disposable key for production
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk=$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager -print | sort -V | tail -1)
+          "$sdk" 'platforms;android-35' 'build-tools;35.0.0'
+          git diff --quiet 4690d6baaa3045f5e056680c48e21191de0b5331 HEAD -- android-installer
+          cat >"$RUNNER_TEMP/luna-maven.init.gradle" <<'GROOVY'
+          import org.gradle.api.artifacts.repositories.MavenArtifactRepository
+          gradle.settingsEvaluated { settings ->
+              [settings.pluginManagement.repositories, settings.dependencyResolutionManagement.repositories].each { repositories ->
+                  repositories.withType(MavenArtifactRepository).configureEach { repo ->
+                      if (repo.url.host in ['repo.maven.apache.org', 'repo1.maven.org']) {
+                          repo.setUrl('https://maven-central.storage-download.googleapis.com/maven2/')
+                      }
+                  }
+              }
+          }
+          GROOVY
+          gradle -p android-installer -I "$RUNNER_TEMP/luna-maven.init.gradle" --no-daemon --max-workers=2 "-PlunaManifestSpki=$CATALOG_PUBLIC_SPKI" :app:assembleRelease
+          apk=android-installer/app/build/outputs/apk/release/app-release-unsigned.apk
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          qa="$RUNNER_TEMP/luna-installer-pair"
+          install -d -m 700 "$qa"
+          curl --silent --show-error --fail --location --max-redirs 3 --proto '=https' --proto-redir '=https' --max-filesize 20000000 --max-time 60 'https://github.com/alfonsmalci-byte/Alfons-Malci/releases/download/luna-installer-v1.1.2/LUNA-Installer.apk' -o "$qa/old.apk"
+          printf '%s  %s\n' 47ebee1add6a001e869cda691fe60d9536faaf486c99fc40f1f494192f6a0d11 "$qa/old.apk" | sha256sum -c -
+          "$bt/aapt" dump badging "$qa/old.apk" >"$qa/badge.txt"
+          grep -F "package: name='org.luna.installer' versionCode='4' versionName='1.1.2'" "$qa/badge.txt"
+          export QA_PASS=$(openssl rand -hex 24)
+          trap 'rm -f -- "$qa/qa.p12"' EXIT
+          keytool -genkeypair -storetype PKCS12 -keystore "$qa/qa.p12" -storepass:env QA_PASS -alias qa -keyalg RSA -keysize 2048 -validity 2 -dname 'CN=Pair QA disposable'
+          "$bt/zipalign" -f -P 16 4 "$apk" "$qa/aligned.apk"
+          "$bt/apksigner" sign --ks "$qa/qa.p12" --ks-key-alias qa --ks-pass env:QA_PASS --alignment-preserved true --v1-signing-enabled false --v4-signing-enabled false --out "$qa/test.apk" "$qa/aligned.apk"
+          "$bt/zipalign" -c -P 16 4 "$qa/test.apk"
+          python3 -I - "$bt" "$apk" "$qa" <<'PY'
+          import runpy, sys, zipfile
+          from pathlib import Path
+          bt,apk,qa=map(Path,sys.argv[1:])
+          ns=runpy.run_path("release/verify-installer-signed-pair.py")
+          assert apk.stat().st_size==ns["UNSIGNED_BYTES"]
+          assert ns["file_sha"](apk)==ns["UNSIGNED_SHA"]
+          for api in ("30","35"):
+              assert ns["sig"](bt,qa/"old.apk",api)==ns["PIN"]
+              assert ns["sig"](bt,qa/"test.apk",api)!=ns["PIN"]
+          count=ns["same_payload"](apk,qa/"test.apk")
+          assert count > 0
+          for mutation in ("bytes","extra","duplicate","reverse"):
+              a,b=(qa/(n+".apk") for n in ("simple",mutation))
+              with zipfile.ZipFile(a,"w") as z:
+                  z.writestr("a",b"aa");z.writestr("b",b"bb")
+              with zipfile.ZipFile(b,"w") as z:
+                  if mutation=="reverse":
+                      z.writestr("b",b"bb");z.writestr("a",b"aa")
+                  else:
+                      z.writestr("a",b"zz" if mutation=="bytes" else b"aa");z.writestr("b",b"bb")
+                      if mutation=="duplicate":z.writestr("a",b"aa")
+                      if mutation=="extra":z.writestr("extra",b"cc")
+              try:
+                  ns["same_payload"](a,b)
+              except ValueError:
+                  continue
+              raise AssertionError(mutation)
+          print(f"LUNA_INSTALLER_PUBLIC_PREDECESSOR_AND_PAIR_CONTROLS=PASS entries={count}")
+          PY
+          if python3 -I release/verify-installer-signed-pair.py --tools "$bt" --reviewed-unsigned "$apk" --signed-installer "$qa/test.apk" >"$qa/verify.log" 2>&1; then
+            echo 'Unexpectedly accepted a disposable signer' >&2
+            exit 1
+          fi
+          grep -Fx 'Installer preflight: Signer does not match installed Installer 1.1.2' "$qa/verify.log"
+          echo 'LUNA_INSTALLER_DISPOSABLE_PRODUCTION_REFUSED=PASS'
