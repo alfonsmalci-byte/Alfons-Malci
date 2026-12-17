@@ -1,0 +1,77 @@
+--- a/.github/workflows/luna-oracle-inference-20261217.yml
++++ b/.github/workflows/luna-oracle-inference-20261217.yml
+@@ -1,15 +1,19 @@
+ name: Luna Termux Oracle Inference
+ on:
+-  push:
+-    branches: [main]
+-    paths: ['.github/workflows/luna-oracle-inference-20261217.yml']
+   workflow_dispatch:
++    inputs:
++      provision:
++        description: 'Authorize one Always Free launch after quota and cooldown review'
++        type: boolean
++        required: true
++        default: false
+ permissions: {}
+ concurrency:
+   group: luna-termux-oracle-inference
+   cancel-in-progress: false
+ jobs:
+   provision:
++    if: ${{ inputs.provision == true }}
+     runs-on: ubuntu-latest
+     timeout-minutes: 12
+     steps:
+@@ -117,10 +121,11 @@
+             if curl -fsS --max-time 5 http://127.0.0.1:8089/health >/dev/null; then
+               if curl -fsS --max-time 180 http://127.0.0.1:8089/v1/chat/completions -H 'Content-Type: application/json' -d '{"model":"luna-oracle","messages":[{"role":"user","content":"Responde únicamente con el número 7."}],"max_tokens":12,"temperature":0}' | python3 -c 'import json,sys; v=json.load(sys.stdin)["choices"][0]["message"]["content"].strip(); sys.exit(0 if v in ("7","7.") else 1)'; then
+                 echo LUNA_INFERENCIA_PRUEBA_REAL_OK
++                exit 0
+               else
+                 echo LUNA_INFERENCIA_PRUEBA_NO_CONFIRMADA
++                exit 1
+               fi
+-              exit 0
+             fi
+             sleep 5
+           done
+@@ -129,14 +134,27 @@
+           """
+               for a,b in {"@COMMIT@":LLAMA_COMMIT,"@REPO@":MODEL_REPO,"@REV@":rev,"@FILE@":filename,"@SHA@":sha}.items():script=script.replace(a,b)
+               return base64.b64encode(script.encode()).decode()
++          def require_cooldown(now):
++              from datetime import datetime, timezone
++              if now.tzinfo is None or now.utcoffset() is None:
++                  raise RuntimeError("reloj UTC no verificable")
++              if now.astimezone(timezone.utc) < datetime(2026, 12, 17, 6, 22, 46, tzinfo=timezone.utc):
++                  raise RuntimeError("enfriamiento OCI vigente: no consultar ni lanzar")
+           def main():
++              from datetime import datetime, timezone
++              require_cooldown(datetime.now(timezone.utc))
+               c=setup();t=c["tenancy"];identity=oci.identity.IdentityClient(c);compute=oci.core.ComputeClient(c);net=oci.core.VirtualNetworkClient(c);block=oci.core.BlockstorageClient(c);limits=oci.limits.LimitsClient(c)
+               require(any(x.is_home_region and x.region_name==c["region"] for x in identity.list_region_subscriptions(t).data),"region no principal")
+               require(not any(x.lifecycle_state=="ACTIVE" for x in allrows(identity.list_compartments,t,compartment_id_in_subtree=True,access_level="ACCESSIBLE")),"otros compartimentos activos: revisar cuota total")
+-              active=[x for x in allrows(compute.list_instances,t) if x.lifecycle_state not in ("TERMINATED","TERMINATING")]
++              active=[x for x in allrows(compute.list_instances,t) if x.lifecycle_state!="TERMINATED"]
+               if active:
+-                  if len(active)==1 and active[0].display_name==NAME: print("YA EXISTE LUNA",active[0].lifecycle_state);return
+-                  raise RuntimeError("hay otras instancias: no duplicar")
++                  require(len(active)==1 and active[0].display_name==NAME,"hay otras instancias: no duplicar")
++                  existing=active[0]
++                  require(existing.lifecycle_state=="RUNNING","instancia Luna existente no RUNNING: no duplicar ni reiniciar")
++                  cfg=getattr(existing,"shape_config",None)
++                  require(getattr(existing,"shape",None)==SHAPE and getattr(cfg,"ocpus",None)==2 and getattr(cfg,"memory_in_gbs",None)==12,"instancia Luna existente con configuracion no verificada")
++                  print("YA EXISTE LUNA RUNNING; REQUIERE VERIFICACION INDEPENDIENTE DE CUOTA, DISCO, SSH E INFERENCIA",flush=True)
++                  raise SystemExit(5)
+               ads=identity.list_availability_domains(t).data
+               vols=[]
+               for ad in ads:vols+=allrows(block.list_boot_volumes,availability_domain=ad.name,compartment_id=t)
+@@ -194,6 +212,7 @@
+                   if ins.lifecycle_state in ("TERMINATED","TERMINATING"):break
+                   time.sleep(10)
+               print("ESTADO FINAL",ins.lifecycle_state,flush=True)
++              raise SystemExit(4)
+           if __name__=="__main__":
+               try:main()
+               except RuntimeError as e: print("BLOQUEO SEGURO",str(e),flush=True);raise SystemExit(2)
