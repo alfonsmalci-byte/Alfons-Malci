@@ -1,0 +1,203 @@
+name: Installer non-debuggable v3 to v4 · loopback QA
+on:
+  push:
+    branches: [luna-installer-bridge-release-qa]
+    paths: ['android-installer-bootstrap-qa/catalogue.py', '.github/workflows/luna-installer-bridge-release-qa.yml']
+permissions:
+  contents: read
+jobs:
+  emulated-catalog:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 24
+    env:
+      PYTHONPATH: ${{ github.workspace }}/installer-test-tools/android-installer-qa:${{ github.workspace }}/installer-test-tools/android-control-qa
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 8eb639c8b639e32210bcbaee9310ae4acfeadddd
+          path: installer-baseline
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: f868f443e0631a50a3abed63e1317f4807f41e89
+          path: installer-test-tools
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+          cache-disabled: true
+      - name: Compile isolated APKs with the same throwaway signer and local TLS trust
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk=$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager -print | sort -V | tail -1)
+          dirname "$sdk" >> "$GITHUB_PATH"
+          printf '%s\n' "$ANDROID_HOME/platform-tools" "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
+          "$sdk" 'platforms;android-35' 'build-tools;35.0.0'
+          test "$(git -C installer-baseline rev-parse HEAD)" = '8eb639c8b639e32210bcbaee9310ae4acfeadddd'
+          base=installer-baseline/android-installer
+          candidate=android-installer
+          fixture="$RUNNER_TEMP/bridge-catalog"
+          install -d -m 700 "$fixture"
+          export QA_PASS=$(openssl rand -hex 24)
+          trap 'rm -f "$fixture/installer.p12"' EXIT
+          keytool -genkeypair -keystore "$fixture/installer.p12" -storetype PKCS12 -storepass:env QA_PASS \
+            -alias qa -keyalg RSA -keysize 2048 -validity 2 -dname 'CN=Android catalog local QA'
+          pin=$(keytool -exportcert -keystore "$fixture/installer.p12" -storepass:env QA_PASS -alias qa | sha256sum | cut -d' ' -f1)
+          printf '%s\n' "$pin" > "$fixture/installer-cert.txt"
+          python3 android-installer-bootstrap-qa/catalogue.py overlay "$fixture" "$base" "$candidate" "$pin"
+          # Only in disposable runner workspaces: promote the isolated CA from the
+          # debug overlay to a release manifest. No user key, system CA or public network.
+          python3 - "$base" "$candidate" <<'PYTLS'
+          import pathlib, shutil, sys, xml.etree.ElementTree as ET
+          android = 'http://schemas.android.com/apk/res/android'
+          ET.register_namespace("android", android)
+          for directory in sys.argv[1:]:
+              app = pathlib.Path(directory) / "app/src"
+              raw = app / "release/res/raw"
+              xml = app / "release/res/xml"
+              raw.mkdir(parents=True, exist_ok=True)
+              xml.mkdir(parents=True, exist_ok=True)
+              shutil.copyfile(app / "debug/res/raw/luna_catalog_qa_ca.pem", raw / "luna_catalog_qa_ca.pem")
+              (xml / "luna_catalog_qa_network.xml").write_text(
+                  '<network-security-config><base-config cleartextTrafficPermitted="false"><trust-anchors>'
+                  '<certificates src="@raw/luna_catalog_qa_ca"/></trust-anchors></base-config>'
+                  '</network-security-config>', encoding="utf-8")
+              manifest = app / "release/AndroidManifest.xml"
+              if manifest.exists():
+                  raise RuntimeError("Unexpected release manifest")
+              doc = ET.Element("manifest")
+              ET.SubElement(doc, "application", {"{" + android + "}networkSecurityConfig": "@xml/luna_catalog_qa_network"})
+              ET.ElementTree(doc).write(manifest, encoding="utf-8", xml_declaration=True)
+          PYTLS
+          spki=$(cat "$fixture/spki.b64")
+          cat >"$RUNNER_TEMP/luna-maven-repository.init.gradle" <<'GROOVY'
+          import org.gradle.api.artifacts.repositories.MavenArtifactRepository
+          gradle.settingsEvaluated { settings ->
+              [settings.pluginManagement.repositories, settings.dependencyResolutionManagement.repositories].each { repositories ->
+                  repositories.withType(MavenArtifactRepository).configureEach { repo ->
+                      if (repo.url.host in ['repo.maven.apache.org', 'repo1.maven.org']) {
+                          repo.setUrl('https://maven-central.storage-download.googleapis.com/maven2/')
+                      }
+                  }
+              }
+          }
+          GROOVY
+          args=(-I "$RUNNER_TEMP/luna-maven-repository.init.gradle" --no-daemon --max-workers=2 "-PlunaManifestSpki=$spki")
+          gradle "${args[@]}" -p "$base" :app:assembleRelease
+          gradle "${args[@]}" -p "$candidate" -PlunaCatalogBridgeQa=true :app:assembleRelease
+          BT="$ANDROID_HOME/build-tools/35.0.0"
+          sign() {
+            "$BT/apksigner" sign --ks "$fixture/installer.p12" --ks-key-alias qa --ks-pass env:QA_PASS \
+                --v1-signing-enabled false --v4-signing-enabled false --out "$1" "$2"
+            dig=$("$BT/apksigner" verify --min-sdk-version 35 --max-sdk-version 35 --print-certs "$1" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
+            test "$dig" = "$pin"
+            "$BT/aapt" dump badging "$1" > "$1.badge"
+            grep -F "package: name='org.luna.installer' versionCode='$3'" "$1.badge"
+            if grep -Fq 'application-debuggable' "$1.badge"; then exit 1; fi
+            printf 'luna_bridge_fixture_non_debuggable=%s\n' "$3"
+          }
+          sign "$fixture/base.apk" "$base/app/build/outputs/apk/release/app-release-unsigned.apk" 4
+          sign "$fixture/LUNA-Installer.apk" "$candidate/app/build/outputs/apk/release/app-release-unsigned.apk" 5
+          # Rebuild the v3-only baseline behavior with a newer version code.
+          python3 - "$base/app/build.gradle.kts" <<'PY'
+          import pathlib, sys
+          path = pathlib.Path(sys.argv[1])
+          s = path.read_text()
+          for old, new in [('versionCode = 4', 'versionCode = 6'),
+                           ('versionName = "1.1.2"', 'versionName = "1.1.4-recovery-qa"')]:
+              if s.count(old) != 1:
+                  raise RuntimeError("Unexpected baseline version declaration")
+              s = s.replace(old, new)
+          path.write_text(s)
+          PY
+          gradle "${args[@]}" -p "$base" :app:assembleRelease
+          sign "$fixture/recovery.apk" "$base/app/build/outputs/apk/release/app-release-unsigned.apk" 6
+          python3 android-installer-bootstrap-qa/catalogue.py prepare "$fixture"
+      - name: Boot a clean Android 15 emulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          IMAGE='system-images;android-35;google_apis;x86_64'
+          sdkmanager "$IMAGE" 'platform-tools' emulator
+          export ANDROID_USER_HOME="$RUNNER_TEMP/luna-android-user"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          printf 'no\n' | avdmanager create avd --name luna-qa --package "$IMAGE" --path "$ANDROID_AVD_HOME/luna-qa.avd" --force
+          avdmanager list avd
+          test -f "$ANDROID_AVD_HOME/luna-qa.ini"
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx luna-qa
+          # Download tooling before isolation; no physical, veth, or bridge interface
+          # is added to the namespace where emulator and its adb server run.
+          sudo ip netns add luna-qa
+          sudo ip -n luna-qa link set lo up
+          sudo ip -n luna-qa -brief link show
+          test "$(sudo ip -n luna-qa -o link show | wc -l)" = 1
+          if sudo ip -n luna-qa route get 192.0.2.1; then exit 1; fi
+          if sudo ip -n luna-qa -6 route get 2001:db8::1; then exit 1; fi
+          echo 'luna_host_netns_no_egress=PASS'
+          mkdir -p "$RUNNER_TEMP/luna-netns-bin"
+          cat >"$RUNNER_TEMP/luna-netns-bin/adb" <<'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          exec sudo nsenter --net=/run/netns/luna-qa --setgid "$(id -g)" --setuid "$(id -u)" -- \
+            /usr/bin/env HOME="$HOME" "$ANDROID_HOME/platform-tools/adb" "$@"
+          SH
+          chmod +x "$RUNNER_TEMP/luna-netns-bin/adb"
+          echo "$RUNNER_TEMP/luna-netns-bin" >> "$GITHUB_PATH"
+          export PATH="$RUNNER_TEMP/luna-netns-bin:$PATH"
+          nohup sudo nsenter --net=/run/netns/luna-qa --setgid "$(id -g)" --setuid "$(id -u)" -- \
+            /usr/bin/env HOME="$HOME" ANDROID_USER_HOME="$ANDROID_USER_HOME" ANDROID_EMULATOR_HOME="$ANDROID_EMULATOR_HOME" ANDROID_AVD_HOME="$ANDROID_AVD_HOME" \
+            "$ANDROID_HOME/emulator/emulator" -avd luna-qa -partition-size 4096 -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -memory 4096 > "$RUNNER_TEMP/emulator.log" 2>&1 < /dev/null &
+          timeout 240 adb wait-for-device || { tail -80 "$RUNNER_TEMP/emulator.log"; exit 1; }
+          for i in $(seq 1 90); do
+            if [[ $(adb shell getprop sys.boot_completed | tr -d '\r') == 1 ]]; then
+              adb shell getprop ro.build.version.sdk
+              adb shell getprop ro.product.cpu.abilist
+              exit 0
+            fi
+            sleep 3
+          done
+          tail -80 "$RUNNER_TEMP/emulator.log"
+          exit 1
+      - name: Upgrade only through Installer catalog and check v4 absence, presence and rejection
+        shell: bash
+        run: |
+          set -euo pipefail
+          fixture="$RUNNER_TEMP/bridge-catalog"
+          log="$fixture/server.log"
+          server=android-installer-bootstrap-qa/catalogue.py
+          sudo nsenter --net=/run/netns/luna-qa --setgid "$(id -g)" --setuid "$(id -u)" -- \
+            /usr/bin/python3 "$server" serve "$fixture" > "$log" 2>&1 &
+          trap 'cat "$log"; adb logcat -d -b crash -v brief' ERR
+          for i in $(seq 1 50); do
+            if grep -Fxq 'luna_bridge_tls_ready' "$log"; then break; fi
+            sleep 0.2
+          done
+          grep -Fx 'luna_bridge_tls_ready' "$log"
+          adb shell cmd connectivity airplane-mode enable
+          adb shell svc wifi disable
+          adb shell svc data disable
+          adb reverse tcp:8443 tcp:8443
+          adb install --no-incremental "$fixture/base.apk"
+          python3 "$server" verify "$fixture" "$ANDROID_HOME/build-tools/35.0.0"
+          cat "$log"
+      - name: Stop isolated emulator
+        if: always()
+        shell: bash
+        run: |
+          if sudo ip netns list | grep -q '^luna-qa\b'; then
+            "$RUNNER_TEMP/luna-netns-bin/adb" emu kill || true
+            "$RUNNER_TEMP/luna-netns-bin/adb" kill-server || true
+            sudo ip netns delete luna-qa
+          fi

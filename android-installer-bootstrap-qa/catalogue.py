@@ -177,11 +177,20 @@ def verify(fixture, sdk):
             raise RuntimeError(f"Native update code {before_code}->{expected_code}, got {installed_version()}: "
                                + repr(limited_snapshot())) from err
 
+    def exact_installed(name):
+        paths = adb("shell", "pm", "path", APP).splitlines()
+        if len(paths) != 1 or not re.fullmatch(r"package:/data/app/[A-Za-z0-9._~/=-]+/base[.]apk", paths[0]):
+            raise RuntimeError("Expected one APK on the disposable emulator")
+        if adb("shell", "sha256sum", paths[0][len("package:"):]).split()[0] != hashlib.sha256((fixture / name).read_bytes()).hexdigest():
+            raise RuntimeError("The installed APK differs from the verified release fixture")
+        print(f"luna_bridge_exact_installed={name}", flush=True)
+
     pin = (fixture / "installer-cert.txt").read_text().strip()
     if (adb("shell", "getprop", "ro.kernel.qemu").strip() != "1"
             or adb("shell", "getprop", "ro.build.version.sdk").strip() != "35"
             or installed_version() != 4 or signing_cert(sdk) != pin):
         raise RuntimeError("Not the disposable signed Android 15 baseline")
+    exact_installed("base.apk")
     adb("shell", "input", "keyevent", "82")
     for setting in ("window_animation_scale", "transition_animation_scale", "animator_duration_scale"):
         adb("shell", "settings", "put", "global", setting, "0")
@@ -225,6 +234,7 @@ def verify(fixture, sdk):
     if installed_version() != 4:
         raise RuntimeError("Bridge installed before native confirmation")
     approve_update(4, 5)
+    exact_installed("LUNA-Installer.apk")
     done = find(("Done",), SYSTEM_INSTALL, timeout=5)
     if done is not None:
         tap(done)
@@ -265,6 +275,7 @@ def verify(fixture, sdk):
     if installed_version() != 5:
         raise RuntimeError("Recovery installed before native confirmation")
     approve_update(5, 6)
+    exact_installed("recovery.apk")
     done = find(("Done",), SYSTEM_INSTALL, timeout=5)
     if done is not None:
         tap(done)
