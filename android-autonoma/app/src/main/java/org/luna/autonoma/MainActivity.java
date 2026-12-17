@@ -60,7 +60,8 @@ public final class MainActivity extends Activity {
     private ScrollView scroll;
     private TextView status;
     private EditText prompt;
-    private Button send, menu, dictationButton, modelSetup;
+    private Button send, menu, dictationButton, modelSetup, stopInference;
+    private InferenceStop submitStop;
     private LocalStore store;
     private LocalEngine engine;
     private LunaDictation dictation;
@@ -126,6 +127,9 @@ public final class MainActivity extends Activity {
         send=button("Enviar",this::submit);
         addAction(row,send);
         root.addView(row);
+        stopInference=button("Detener respuesta local",this::stopCurrentInference);
+        stopInference.setVisibility(View.GONE);
+        root.addView(stopInference,new LinearLayout.LayoutParams(-1,-2));
         tts=new TextToSpeech(this,result->voiceUi.post(()->{
             if(!isDestroyed()&&tts!=null&&result==TextToSpeech.SUCCESS){
                 voiceReady=tts.setOnUtteranceProgressListener(voiceListener())==TextToSpeech.SUCCESS;
@@ -192,13 +196,16 @@ public final class MainActivity extends Activity {
             boolean succeeded=false;
             try { work.run(); succeeded=true; }
             catch(Exception|LinkageError failure) {
-                String safe=failure instanceof LocalProblem ? failure.getMessage() :
+                String safe=failure instanceof InferenceStop.Stopped ?
+                    "Respuesta local detenida. El borrador sigue aquí." :
+                    failure instanceof LocalProblem ? failure.getMessage() :
                     "No se completó la operación. Revisa el archivo, el modelo o los recursos del teléfono.";
                 runOnUiThread(()->{if(!isDestroyed()){status.setText(safe);}});
             } finally {
                 boolean finished=succeeded;
                 runOnUiThread(()->{
                     if(!isDestroyed()){
+                        submitStop=null;stopInference.setVisibility(View.GONE);
                         busy=false;send.setEnabled(true);menu.setEnabled(true);
                         dictationButton.setEnabled(true);modelSetup.setEnabled(true);
                         if(finished&&afterSuccess!=null)afterSuccess.run();
@@ -225,6 +232,30 @@ public final class MainActivity extends Activity {
         });
     }
 
+    private void showStoppableStage(InferenceStop stop,LocalEngine.Stage stage) {
+        stop.check();
+        runOnUiThread(()->{
+            if(isDestroyed()||submitStop!=stop||!busy||!stop.pending())return;
+            stopInference.setEnabled(true);
+            stopInference.setVisibility(View.VISIBLE);
+            status.setText(switch(stage){
+                case OPENING -> "Preparando el modelo local…";
+                case GENERATING -> "Generando con el modelo local…";
+                case CLOSING -> "Liberando el modelo local…";
+            });
+        });
+    }
+
+    private void stopCurrentInference() {
+        InferenceStop stop=submitStop;
+        if(stop==null||!stop.request())return;
+        // Only the bundled native path is cancellable here. cancel() uses its
+        // existing JNI atomic flag; no network or LiteRT invocation is introduced.
+        engine.cancel();
+        stopInference.setEnabled(false);
+        status.setText("Deteniendo la respuesta local…");
+    }
+
     private void submit() {
         if(busy) return;
         String text=prompt.getText().toString().strip();
@@ -232,6 +263,8 @@ public final class MainActivity extends Activity {
         dictation.stop();
         status.setText("Procesando en el móvil…");
         final boolean containsAttachment=draftHasAttachment;
+        final InferenceStop stop=bundledModel?new InferenceStop():null;
+        submitStop=stop;
         final boolean allowExternal=!bundledModel&&FREE_ACCOUNT_POLICY_VERIFIED&&!containsAttachment&&pref().getBoolean(FREE_OPT_IN,false)
             && vault.has("openrouter");
         runTask(()->{
@@ -242,8 +275,9 @@ public final class MainActivity extends Activity {
             LunaBrain.Answerer local=null;
             if(bundledModel) {
                 local=input->{
+                    stop.check();
                     checkBattery();
-                    return engine.generateBundled(input,this::showInferenceStage);
+                    return engine.generateBundled(input,stage->showStoppableStage(stop,stage));
                 };
             } else if(model.isFile()) {
                 local=input->{
@@ -260,16 +294,21 @@ public final class MainActivity extends Activity {
             String known=profile.getString("display_name",null);
             // Stored history has no attachment provenance. Learn only from the current typed draft.
             String introduced=LunaContext.introducedNameFromDraft(text,containsAttachment);
-            if(introduced!=null&&!introduced.equals(known)){
-                if(!profile.edit().putString("display_name",introduced).commit())
-                    throw new LocalProblem("No se pudo guardar tu nombre en este móvil.");
-                known=introduced;
-            }
-            String simple=LunaContext.profileReply(text,known,introduced);
+            boolean updateName=introduced!=null&&!introduced.equals(known);
+            String simple=LunaContext.profileReply(text,updateName?introduced:known,introduced);
             LunaBrain.Result answer;
             try{answer=simple!=null?new LunaBrain.Result(simple,LunaBrain.Route.IDENTITY):
                     LunaBrain.answer(text,recent,local,external);}
-            catch(IOException issue){throw new LocalProblem(issue.getMessage()==null?"No se pudo responder. Conservé el borrador.":issue.getMessage());}
+            catch(IOException issue){
+                if(stop!=null)stop.check();
+                throw new LocalProblem(issue.getMessage()==null?"No se pudo responder. Conservé el borrador.":issue.getMessage());
+            }catch(java.util.concurrent.CancellationException issue){
+                if(stop!=null)stop.check();
+                throw issue;
+            }
+            if(stop!=null)stop.claimSave();
+            if(updateName&&!profile.edit().putString("display_name",introduced).commit())
+                throw new LocalProblem("No se pudo guardar tu nombre en este móvil.");
             store.add(text,answer.text);
             runOnUiThread(()->{
                 if(!isDestroyed()&&prompt.getText().toString().strip().equals(text)){
@@ -1211,6 +1250,7 @@ public final class MainActivity extends Activity {
     @Override protected void onStart(){super.onStart();modelForeground=true;refreshDownload();}
     @Override protected void onStop(){modelForeground=false;modelUi.removeCallbacks(modelTick);dictation.stop();stopVoice();super.onStop();}
     @Override protected void onDestroy(){
+        if(submitStop!=null&&submitStop.request())engine.cancel();
         if(isFinishing()) discardCamera();
         clearPassword();
         voiceUi.removeCallbacksAndMessages(null);
