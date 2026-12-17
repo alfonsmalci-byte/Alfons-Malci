@@ -1,0 +1,101 @@
+name: Installer · real Android network range preflight
+on:
+  push:
+    branches: [luna-installer-bound-network-qa]
+    paths: ['android-installer-bound-qa/**', '.github/workflows/luna-installer-bound-network-qa.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    env:
+      CATALOG_PUBLIC_SPKI: 'MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAvJU54B05TkzSRaQxXlKvMC+FRvDryIsRu4ubAccRn45MF3CN8VcXD9fDci3mpxQ1B18oVMgbK4+cl9MZQNsJk14L2PK7Pp0ciCjL8Nz1dU8e9hO5HgOvirQOcXvpJR3Ih/BaQ6soLtnGNvC0b7GcxyPw+6VDn2cWIhNndi6LkJ75+Wl9TwGmVxPAQSEYx8JetqPW8lFDhVEa2CVkmeK+IYIHQ8vV2DO9RUktDV5gww1iK3wc+V/zxVwsqXGN0FV54sb3JPQB59x85ldhm9sEW5lMjuKyLLcS0IOmSVy9BfQYntXyptWgEogwIHr/8wDISgExwDR2i9OerELyJYB6O1EjCOZu6SGst67MV1RcBFQ9BbAF0Xt8GQT62wx0OsrnwCY3olsle1CYYxGoWrLYAU74XiohDiAXoNcz9Tc632H1NSPRpHrgUX0OPUR1rB2xAD9TWRCeI02BBrDhcoF7JMd0G2QwsufOygC50dnJgEzQgbQmgELsxValt2NV28q9AgMBAAE='
+      INSTALLER_UNSIGNED_SHA: 'e0c3719afbce5bdc882cbe6c3d42ceec1dc9f248d6834e68e2dd6554b42b6a37'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+          cache-read-only: true
+      - name: Rebuild pinned unsigned Installer and sign with one throwaway test key
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk=$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager -print | sort -V | tail -1)
+          dirname "$sdk" >> "$GITHUB_PATH"
+          printf '%s\n' "$ANDROID_HOME/platform-tools" "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
+          "$sdk" 'platforms;android-35' 'build-tools;35.0.0'
+          git diff --quiet 4690d6baaa3045f5e056680c48e21191de0b5331 HEAD -- android-installer
+          cat >"$RUNNER_TEMP/luna-maven.init.gradle" <<'GROOVY'
+          import org.gradle.api.artifacts.repositories.MavenArtifactRepository
+          gradle.settingsEvaluated { settings ->
+              [settings.pluginManagement.repositories, settings.dependencyResolutionManagement.repositories].each { repositories ->
+                  repositories.withType(MavenArtifactRepository).configureEach { repo ->
+                      if (repo.url.host in ['repo.maven.apache.org', 'repo1.maven.org']) {
+                          repo.setUrl('https://maven-central.storage-download.googleapis.com/maven2/')
+                      }
+                  }
+              }
+          }
+          GROOVY
+          gradle -p android-installer -I "$RUNNER_TEMP/luna-maven.init.gradle" --no-daemon --max-workers=2 "-PlunaManifestSpki=$CATALOG_PUBLIC_SPKI" :app:assembleRelease
+          apk=android-installer/app/build/outputs/apk/release/app-release-unsigned.apk
+          printf '%s  %s\n' "$INSTALLER_UNSIGNED_SHA" "$apk" | sha256sum -c -
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          jar="$ANDROID_HOME/platforms/android-35/android.jar"
+          qa="$RUNNER_TEMP/luna-bound-fixture"
+          install -d -m 700 "$qa" "$qa/classes" "$qa/dex"
+          export QA_PASS=$(openssl rand -hex 24)
+          trap 'rm -f -- "$qa/qa.p12"' EXIT
+          keytool -genkeypair -storetype PKCS12 -keystore "$qa/qa.p12" -storepass:env QA_PASS -alias qa -keyalg RSA -keysize 2048 -validity 2 -dname 'CN=Isolated transport QA'
+          sign() {
+            "$bt/apksigner" sign --ks "$qa/qa.p12" --ks-key-alias qa --ks-pass env:QA_PASS --v1-signing-enabled false --v4-signing-enabled false --out "$1" "$2"
+            "$bt/apksigner" verify --min-sdk-version 35 --max-sdk-version 35 "$1"
+          }
+          sign "$qa/installer.apk" "$apk"
+          "$bt/aapt" dump badging "$qa/installer.apk" > "$qa/installer-badge.txt"
+          grep -F "package: name='org.luna.installer' versionCode='5'" "$qa/installer-badge.txt"
+          if grep -Fq 'application-debuggable' "$qa/installer-badge.txt"; then exit 1; fi
+          javac --release 11 -cp "$jar" -d "$qa/classes" android-installer-bound-qa/TransportProbe.java
+          mapfile -t classes < <(find "$qa/classes" -name '*.class' -print)
+          "$bt/d8" --min-api 30 --lib "$jar" --output "$qa/dex" "${classes[@]}"
+          "$bt/aapt" package -f -M android-installer-bound-qa/AndroidManifest.xml -I "$jar" -F "$qa/test-unaligned.apk"
+          zip -j -q "$qa/test-unaligned.apk" "$qa/dex/classes.dex"
+          "$bt/zipalign" -f 4 "$qa/test-unaligned.apk" "$qa/test-unsigned.apk"
+          sign "$qa/probe.apk" "$qa/test-unsigned.apk"
+      - name: Android 15 reads only the official catalog and immutable public Files APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          image='system-images;android-35;google_apis;x86_64'
+          sdkmanager "$image" 'platform-tools' emulator
+          export ANDROID_USER_HOME="$RUNNER_TEMP/luna-bound-avd-home"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          printf 'no\n' | avdmanager create avd --name luna-bound --package "$image" --path "$ANDROID_AVD_HOME/luna-bound.avd" --force
+          emulator -list-avds | grep -Fx luna-bound
+          emulator -avd luna-bound -no-window -no-audio -no-snapshot -gpu swiftshader_indirect -no-boot-anim > "$RUNNER_TEMP/luna-emulator.log" 2>&1 &
+          trap 'adb emu kill >/dev/null 2>&1 || true' EXIT
+          timeout 260s adb wait-for-device
+          timeout 260s bash -c 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = 1 ]; do sleep 3; done'
+          adb shell input keyevent 82
+          test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = 35
+          qa="$RUNNER_TEMP/luna-bound-fixture"
+          adb install "$qa/installer.apk"
+          adb install "$qa/probe.apk"
+          # The tested app has the original TLS stack and catalog public key. The only
+          # files tested on the network are the fixed official catalog and the public asset.
+          timeout 150s adb shell am instrument -w org.luna.installer.transportqa/.TransportProbe | tee "$qa/test.log"
+          grep -Fx 'LUNA_REAL_ANDROID_BOUND_RANGE_AND_PUBLIC_FILE_CERT=PASS' "$qa/test.log"
+          grep -Fx 'INSTRUMENTATION_CODE: -1' "$qa/test.log"
