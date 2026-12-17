@@ -74,3 +74,59 @@ jobs:
           echo "LUNA_COMBINED_INDEPENDENT_UNSIGNED_PASS sha256=$release_sha bytes=$(stat -c %s "$release_unsigned")"
           base64 -d android-cognitive-qa/custody-cloud-records-2216.json.gz.b64 | gzip -d > "$RUNNER_TEMP/cloud-records.json"
           python3 -I android-cognitive-qa/apk_record_map.py "$release_unsigned" "$RUNNER_TEMP/cloud-records.json"
+
+      - name: Seal only the two reviewed archive byte ranges
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          apk=android-autonoma/app/build/outputs/apk/release/app-release-unsigned.apk
+          printf '%s  %s\n' 96693da5bdc97a3a9cf3724affbfa0389d80e7f14cb5ee50254315d836d20c0b "$apk" | sha256sum --status -c
+          python3 -I - "$apk" "$RUNNER_TEMP/ranges.bin" <<'PY'
+          import hashlib,sys
+          p,out=sys.argv[1:]
+          with open(p,"rb") as f,open(out,"xb") as o:
+              for offset,length,sha in [
+                  (13376597,2379793,"1fb5f125abd24fccef87df97288970a3e9289b577ba0b43bf7ca07c688b4025f"),
+                  (513426232,32558,"a5cf22014696468297e83027a4080233d82158295cefb6acf56cc85445c5ee61"),
+              ]:
+                  f.seek(offset)
+                  data=f.read(length)
+                  assert len(data)==length and hashlib.sha256(data).hexdigest()==sha
+                  o.write(data)
+          PY
+          cat >"$RUNNER_TEMP/receipt.pem" <<'PEM'
+          -----BEGIN CERTIFICATE-----
+          MIIEQzCCAqugAwIBAgIUVuAfUW/xhD33CwrASsNG9xD/ZQ8wDQYJKoZIhvcNAQEL
+          BQAwMTEvMC0GA1UEAwwmTHVuYSByZXZpZXdlZCBBUEsgcmVjb3JkIHRyYW5zZmVy
+          IG9ubHkwHhcNMjYxMjE3MjI0MDQ1WhcNMjYxMjE5MjI0MDQ1WjAxMS8wLQYDVQQD
+          DCZMdW5hIHJldmlld2VkIEFQSyByZWNvcmQgdHJhbnNmZXIgb25seTCCAaIwDQYJ
+          KoZIhvcNAQEBBQADggGPADCCAYoCggGBAKj2lDaLJf2AAnx8q4aXzNbY4OlQ1ofJ
+          C/qI3ynq8EOIoXAZl2uJVqTWMU+0zhaoJLvUONqRY06H47WurVAcRYopwAzXZDFU
+          r81uGJoWOoxoaGK8yRw9jydKyKrUS5BbhvacquHMaOitZd1iOh8j1fRxKZ9nqcGH
+          /OT8i2xSlw+jC7tw8YQl8j8qM/3HlAeHg1kwxEmSUYRXAr+Dx73VYXmgOW8qT5p5
+          8nACgmKZjQEBmHbXJVin81KtxgH/JElkKTlCQe6cypRlN2cH0e0teSg75f6CVOtN
+          WCf3KWuGdi6NHwE6PhHIXFFjlU76iXe8I35qQjh9RLCo26HN701t6SQr8P3jBNy6
+          hqpkZnZnMrvI0XEmnYPXqgwEWGCFEexTaGzTwUd7TMLL0gZytSciAnKTQDyEf0jL
+          4S/9+8GRxR00k0UGdUOc8yNYg1yNueqwDrEmxc+AFiIC4jQ1jbDK4XIvVOtEBO/B
+          ct24wG4RagL71PpcmlbYsaWYvVtW/6Wt5wIDAQABo1MwUTAdBgNVHQ4EFgQUiHpu
+          TrCDzMrDcE+eud/l7IlC8sswHwYDVR0jBBgwFoAUiHpuTrCDzMrDcE+eud/l7IlC
+          8sswDwYDVR0TAQH/BAUwAwEB/zANBgkqhkiG9w0BAQsFAAOCAYEABLjO9OQYotWG
+          KB7tclNohB5tMfOEARnC5VURCq9KEQMmnls9z8ZRGAo0w4Ly4Gei328QAuSv+Udz
+          hHdZtutpLqFvJUynO7DI4Fnie2nFLoF//NNKVXLPJDA8NYwIfn6r7ZRI0nFHEP/M
+          cLurNfbTFFMeVNNgmJzRanpZ7ByinT4UNSsyyU2fTCgzg5XrRzrkr5VbTnNMLdu1
+          HwaOP2tc03AlXwuf+hdgg5397dCbaZYltl/tedcgcrOlaSG5CqSZMFcxgF0KizT+
+          ADpDYapKrnx5AOv7q45JQ/Kof54JjFAr8OTIdJ6HMNRjiABn6Alx0OSM0QjDKIm8
+          OxvltIi6XBPOCv3AVjsc5nhKL4Q7I39ztuyseaq0PM9nAMZb7AIQo0Piv7kfgRXG
+          CJs5VoZ/QECX9B5LUTz+GEWfgAOMbLCVpSHSnISJ7IdKlMqPeT85HbsdLImaP4IJ
+          SCUlS5EvH7jSaDjox3hPaeP1Zb8yKEEEVsw1ezcFR+Q0Iuw7tTkN
+          -----END CERTIFICATE-----
+          PEM
+          openssl cms -encrypt -binary -aes-256-gcm -in "$RUNNER_TEMP/ranges.bin" -outform DER -out "$RUNNER_TEMP/luna-reviewed-ranges.cms" -recip "$RUNNER_TEMP/receipt.pem" -keyopt rsa_padding_mode:oaep
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: luna-reviewed-records-ciphertext
+          path: ${{ runner.temp }}/luna-reviewed-ranges.cms
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
