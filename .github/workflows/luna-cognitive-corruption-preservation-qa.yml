@@ -1,8 +1,5 @@
 name: Luna · preserve corrupted chat database (isolated Android QA)
-on:
-  push:
-    branches: [luna-cognitive-preserve-corrupt-qa]
-    paths: ['.github/workflows/luna-cognitive-corruption-preservation-qa.yml']
+on: workflow_dispatch
 permissions:
   contents: read
 jobs:
@@ -12,7 +9,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 2
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-java@v4
         with:
@@ -31,14 +28,14 @@ jobs:
           d="$RUNNER_TEMP/luna-sqlite-qa"
           mkdir "$d"
           java_dir=android-autonoma/app/src/main/java/org/luna/autonoma
-          test "$(git rev-parse HEAD^)" = 064d512d464503f8c992d94f4f95d3fb63f97ca3
+          git cat-file -e 064d512d464503f8c992d94f4f95d3fb63f97ca3^{commit}
           export QA_ONLY_PASS=$(openssl rand -hex 24)
           keytool -genkeypair -keystore "$d/qa.p12" -storetype PKCS12 -storepass:env QA_ONLY_PASS \
             -keyalg RSA -keysize 2048 -validity 2 -alias historyqa -dname 'CN=Luna history QA only'
           for mode in baseline fixed; do
             p="$d/$mode"
             mkdir -p "$p/classes" "$p/dex"
-            git show HEAD^:"$java_dir/LocalStore.java" > "$p/LocalStore.java"
+            git show 064d512d464503f8c992d94f4f95d3fb63f97ca3:"$java_dir/LocalStore.java" > "$p/LocalStore.java"
             ver=1
             if [[ "$mode" == fixed ]]; then
               cp "$java_dir/"{LocalStore,SQLitePreservation}.java "$p/"

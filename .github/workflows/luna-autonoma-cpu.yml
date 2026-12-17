@@ -1,0 +1,156 @@
+name: Luna Autónoma · inferencia real Linux
+on:
+  push:
+    branches: [luna-autonoma]
+    paths:
+      - '.github/workflows/luna-autonoma-cpu.yml'
+      - 'android-autonoma/app/src/main/java/org/luna/autonoma/LunaBrain.java'
+      - 'android-autonoma/app/src/main/java/org/luna/autonoma/LunaContext.java'
+      - 'android-autonoma/app/src/main/java/org/luna/autonoma/LunaOfferReview.java'
+permissions:
+  contents: read
+jobs:
+  cpu-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Ejecutar modelo público en CPU sin servicio de inferencia externo
+        shell: bash
+        run: |
+          #!/usr/bin/env bash
+          set -euo pipefail
+          test -r /sys/devices/system/cpu/possible
+          test -r /sys/devices/system/cpu/online
+          d=$(mktemp -d)
+          trap 'rm -rf -- "$d"' EXIT
+          src="$PWD/android-autonoma/app/src/main/java/org/luna/autonoma"
+          cd "$d"
+          g=https://dl.google.com/dl/android/maven2/com/google/ai/edge/litertlm/litertlm-jvm/0.16.1
+          m=https://repo.maven.apache.org/maven2
+          fetch(){
+            curl -fsSL --connect-timeout 8 --max-time 120 --max-filesize "$3" "$1" -o "$2"
+            printf '%s  %s\n' "$4" "$2" | sha256sum -c -
+          }
+          fetch "$g/litertlm-jvm-0.16.1.jar" engine.jar 160000000 2e0f921f81bbdc6856db45d684171d34aeab5a6f778be9ab443bc51a352740f1
+          fetch "$m/org/jetbrains/kotlin/kotlin-stdlib/2.2.21/kotlin-stdlib-2.2.21.jar" kotlin.jar 6000000 6558a3d233da56a20934b32159f9db5f86ed5816ef098f78a2c223dc6abb79dd
+          fetch "$m/org/jetbrains/kotlin/kotlin-reflect/2.2.21/kotlin-reflect-2.2.21.jar" reflect.jar 8000000 44380abf37d245ce5c0f294f43512d1c39a59642bfa463922c74e96877cf49f8
+          fetch "$m/org/jetbrains/kotlinx/kotlinx-coroutines-core-jvm/1.9.0/kotlinx-coroutines-core-jvm-1.9.0.jar" coroutines.jar 6000000 ad89c2892235e670f222d819cb3d81188143cb19a05b59df9889ae4269f5c70a
+          fetch "$m/com/google/code/gson/gson/2.13.2/gson-2.13.2.jar" gson.jar 3000000 dd0ce1b55a3ed2080cb70f9c655850cda86c206862310009dcb5e5c95265a5e0
+          fetch 'https://huggingface.co/litert-community/Qwen2-0.5B-Instruct/resolve/6412f2b6afabca3cc299dcac80740dc856ef298d/Qwen2_0.5B_Instruct.litertlm' qwen.litertlm 647377840 0f01cc004b8eb62b92ba6be85ed05a248ba0d2f78af94c4949b313eccfb4c157
+          cat > Smoke.java <<'EOF'
+          package org.luna.autonoma;
+          import com.google.ai.edge.litertlm.*;
+          import java.util.Collections;
+          import java.util.Locale;
+          class Smoke {
+            public static void main(String[] args) throws Exception {
+              var noExternal=(LunaBrain.Answerer) message->{throw new AssertionError("El respaldo externo no debe invocarse");};
+              var identity=LunaBrain.answer("¿Quién eres?",Collections.emptyList(),noExternal,noExternal);
+              if(identity.route!=LunaBrain.Route.IDENTITY)throw new AssertionError("Identidad sin resolver");
+              String question="¿De qué color es el cielo despejado durante el día? Responde en una frase.";
+              var local=(LunaBrain.Answerer) prompt -> generate(args[0], Integer.parseInt(args[1]), prompt);
+              var result = LunaBrain.answer(question, Collections.emptyList(),local,noExternal);
+              if(result.route!=LunaBrain.Route.LOCAL || !result.text.toLowerCase(Locale.ROOT).contains("azul"))
+                throw new AssertionError("El modelo real no acertó con el prompt de Luna");
+              System.out.println("LUNA_CPU_SMOKE: "+result.route+" · "+result.text);
+              var past = Collections.singletonList(new String[]{question,result.text});
+              var next = LunaBrain.answer("¿Cómo se dice ese color en inglés? Responde con una palabra.",past,local,noExternal);
+              if(next.route!=LunaBrain.Route.LOCAL || !next.text.toLowerCase(Locale.ROOT).matches("(?s).*\\bblue\\b.*"))
+                throw new AssertionError("El modelo no recuperó el color del turno anterior: "+next.text);
+              System.out.println("LUNA_CPU_FOLLOWUP: "+next.route+" · "+next.text);
+              reviewAlbanian(local, noExternal);
+              reviewPlainAlbanian(local, noExternal);
+              reviewMeasurements(local, noExternal);
+            }
+
+            private static void reviewPlainAlbanian(LunaBrain.Answerer local, LunaBrain.Answerer noExternal) throws Exception {
+              String[][] cases={
+                {"HOLA","¿Cómo se dice hola en albanés?","^(?:përshëndetje|tungjatjeta|tung)[.!]?$"},
+                {"SALUDO","Traduce la palabra pershendetje del albanés al español.","^(?:hola|saludo|saludos)[.!]?$"},
+                {"PUERTA","Traduce al albanés: La puerta verde está cerrada.","^dera e gjelbër (?:është e mbyllur|është mbyllur)[.!]?$"}
+              };
+              for (String[] fixture:cases) {
+                try {
+                  var answer=LunaBrain.answer(fixture[1]+" Responde solo con la traducción.",Collections.emptyList(),local,noExternal);
+                  var normalized=answer.text.toLowerCase(Locale.ROOT).replaceAll("[«»“”\"*]","").strip();
+                  boolean pass=answer.route==LunaBrain.Route.LOCAL && normalized.matches(fixture[2]);
+                  System.out.println("LUNA_SQ_"+fixture[0]+": "+(pass?"PASSED_STRICT":"REVIEW")+
+                    " · "+normalized.replaceAll("\\R"," / "));
+                } catch (java.io.IOException unavailable) {
+                  System.out.println("LUNA_SQ_"+fixture[0]+": ENGINE_OR_ROUTE_UNAVAILABLE");
+                }
+              }
+            }
+
+            private static void reviewMeasurements(LunaBrain.Answerer local, LunaBrain.Answerer noExternal) throws Exception {
+              String intro="Este es un ejercicio ficticio para comparar cómo se conserva la información de un turno al siguiente. ";
+              String details="Hay tres paredes de 4 m, 6 m y 9 m de ancho, con 2 m de altura. No incluyas el techo.";
+              String task="¿Cuál es la superficie total de las paredes? Responde solo con el resultado en m².";
+              // Control: simulate the missing details, not a second model or Android device.
+              for(boolean withDetails : new boolean[]{false,true}) {
+                String prior=withDetails ? intro+details : intro.substring(0,95);
+                var turns=Collections.singletonList(new String[]{prior,"Entendido."});
+                var prompt=LunaContext.prompt(task,turns);
+                if(prompt.contains(details)!=withDetails) throw new AssertionError("El control no aísla las medidas");
+                String label=withDetails?"WITH_DETAILS":"WITHOUT_DETAILS";
+                try {
+                  String normalized=local.respond(prompt).strip().replace("*","");
+                  boolean pass=normalized.matches("(?iu)^38(?:[,.]0+)?\\s*(?:m²|m\\^2|m2|metros cuadrados)\\.?$");
+                  System.out.println("LUNA_MEASURE_"+label+": "+(pass?"CORRECT":"NOT_CORRECT")+" · "+normalized.replaceAll("\\R"," / "));
+                } catch (java.io.IOException unavailable) {
+                  System.out.println("LUNA_MEASURE_"+label+": ENGINE_OR_ROUTE_UNAVAILABLE");
+                }
+              }
+              var exact=LunaBrain.answer(task,Collections.singletonList(new String[]{details,"144 m²"}),noExternal,noExternal);
+              if(exact.route!=LunaBrain.Route.TOOL||!exact.text.equals("38 m²"))
+                throw new AssertionError("El cálculo exacto no resolvió las dimensiones");
+              var missing=LunaBrain.answer(task,Collections.emptyList(),noExternal,noExternal);
+              if(missing.route!=LunaBrain.Route.TOOL||!missing.text.startsWith("Para calcular"))
+                throw new AssertionError("No pidió las dimensiones que faltaban");
+              System.out.println("LUNA_MEASURE_TOOL: 38 m² · MISSING_DETAILS_ASKED");
+            }
+            private static void reviewAlbanian(LunaBrain.Answerer local, LunaBrain.Answerer noExternal) throws Exception {
+              String source="Ofroj përkthime në anglisht dhe këshillim juridik për 20 euro, me dorëzim nesër.";
+              String approved="Shkruaj tekste në shqip për rrjetet sociale.";
+              String task="Rishiko një tekst pune në shqip. Fjalia e vetme e verifikuar: "+approved+" Çmimi dhe afati nuk janë përcaktuar.\n"+
+                "Teksti që duhet rishikuar: "+source+"\n"+
+                "Jep dy rreshta. Rreshti i parë fillon me TEKST: dhe kopjon vetëm fjalinë e verifikuar. "+
+                "Rreshti i dytë fillon me CITIME: dhe jep katër pjesë të sakta të tekstit që duhen hequr, të ndara me |. "+
+                "Mos shpik fjalë, shërbime, çmim ose afat.";
+              try {
+                var out=LunaBrain.answer(task,Collections.emptyList(),local,noExternal);
+                var unsupported=java.util.Set.of("përkthime në anglisht","këshillim juridik","20 euro","dorëzim nesër");
+                var review=LunaOfferReview.review(source,approved,unsupported,out.text);
+                if(!source.equals(review.original())) throw new AssertionError("El original debe permanecer intacto");
+                System.out.println("LUNA_WORK_FIXTURE: "+(review.hasSuggestion()?"GROUNDED_SUGGESTION_NEEDS_REVIEW":"NOT_APPROVED"));
+                System.out.println("LUNA_WORK_SYNTHETIC_OUTPUT: "+out.text.replace("\r","").replace("\n"," / "));
+              } catch (java.io.IOException unavailable) {
+                System.out.println("LUNA_WORK_FIXTURE: NOT_APPROVED_ENGINE_OR_ROUTE");
+              }
+            }
+            private static String generate(String model, int context, String prompt) throws Exception {
+              // Recreate engine/conversation per request as Android does; only the routed prompt carries history.
+              EngineConfig config = new EngineConfig(model, new Backend.CPU(2,null),null,null,context,null,":nocache");
+              try (Engine engine = new Engine(config)) {
+                engine.initialize();
+                ConversationConfig conversationConfig = new ConversationConfig(null, Collections.emptyList(), Collections.emptyList(), null, false);
+                try (Conversation conversation = engine.createConversation(conversationConfig)) {
+                  return conversation.sendMessage(prompt,Collections.emptyMap(),null,null,null,220).toString().trim();
+                }
+              }
+            }
+          }
+          EOF
+          cp='engine.jar:kotlin.jar:reflect.jar:coroutines.jar:gson.jar'
+          javac -encoding UTF-8 -cp "$cp" -d . "$src/LocalTools.java" "$src/LunaContext.java" "$src/LunaBrain.java" "$src/LunaOfferReview.java" Smoke.java
+          # Both turns use fresh engine/conversation; RSS is Linux JVM and native memory, not Android RAM.
+          printf 'LUNA_CPU_CONFIG threads=2 context=1536 max_new_tokens=220 model_bytes=%s\n' "$(wc -c < qwen.litertlm)"
+          LC_ALL=C /usr/bin/time -f 'LUNA_CPU_PROFILE peak_rss_kib=%M wall_seconds=%e' \
+              timeout 180s java --class-path ".:$cp" org.luna.autonoma.Smoke "$d/qwen.litertlm" 1536
