@@ -179,8 +179,11 @@ jobs:
                   ins=compute.launch_instance(details,opc_retry_token="luna-termux-inferencia-20261217-v1",retry_strategy=oci.retry.NoneRetryStrategy()).data
               except oci.exceptions.ServiceError as e:
                   print("LANZAMIENTO RECHAZADO",e.status,e.code,flush=True)
+                  msg=re.sub(r"ocid1[.][A-Za-z0-9._-]+","[id]",str(e.message))
+                  msg=re.sub(r"[A-Za-z0-9+/=]{40,}","[dato]",msg)
+                  print("CAUSA OCI",msg[:400],flush=True)
                   if "capacity" in e.message.lower():print("CAPACIDAD FISICA AGOTADA",flush=True)
-                  return
+                  raise SystemExit(3)
               print("INSTANCIA SOLICITADA",ins.lifecycle_state,flush=True)
               for _ in range(24):
                   ins=compute.get_instance(ins.id).data
