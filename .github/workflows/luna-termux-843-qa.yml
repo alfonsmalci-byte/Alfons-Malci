@@ -1,0 +1,78 @@
+name: Luna Termux 8.0.43 - QA aislada
+on:
+  push:
+    branches: [luna-termux-801-entrega]
+    paths: [.github/workflows/luna-termux-843-qa.yml]
+permissions:
+  contents: read
+jobs:
+  qa:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Preparar fuente exacta y QA sin datos reales
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$RUNNER_TEMP/luna-843-lab"
+          mkdir -m 700 "$lab" "$lab/source" "$lab/qa" "$lab/home" "$lab/bin"
+          python3 - "$lab" <<'PY'
+          import base64, hashlib, io, pathlib, re, sys, tarfile
+          root=pathlib.Path(sys.argv[1])
+          blob=base64.b64decode(pathlib.Path("termux/desarrollo/fuente-8.0.43.tar.gz.b64").read_bytes().strip(), validate=True)
+          assert hashlib.sha256(blob).hexdigest()=="2769f0af1c51bc2c2afb2ed004d0bcf670c3637387f211a33c4c8f4513e4665d"
+          with tarfile.open(fileobj=io.BytesIO(blob),mode="r:gz") as t:
+              entries=t.getmembers()
+              assert len(entries)==112
+              assert len({m.name for m in entries})==112
+              assert all(m.isfile() and re.fullmatch(r"[a-zA-Z0-9_]+[.]py",m.name) for m in entries)
+              assert sum(m.size for m in entries)<10_000_000
+              for m in entries:
+                  (root/"source"/m.name).write_bytes(t.extractfile(m).read())
+          print("LUNA_BASE_843_SHA_OK: 112 Python")
+          PY
+          for name in test_recuperacion_huella_843.py test_recuperacion_objetos_843.py test_recuperacion_combinada_843.py test_restauracion_sellada_843.py test_restauracion_concurrencia_843.py test_restauracion_cursores_843.py test_inspeccion_cursor_843.py; do
+            cp "termux/desarrollo/qa/$name" "$lab/qa/$name"
+          done
+          ln -s /usr/bin/python3 "$lab/bin/python"
+          cat >"$lab/run.sh" <<'SH'
+          set -uo pipefail
+          cd "$1/source"
+          export PATH="$1/bin:/usr/bin:/bin"
+          failures=0
+          run() {
+            local label="$1"; shift
+            if "$@"; then
+              echo "QA_$label=PASS"
+            else
+              echo "QA_$label=FAIL"
+              failures=$((failures+1))
+            fi
+          }
+          run BASELINE python3 -m unittest discover -v
+          run HUELLA python3 -I "$1/qa/test_recuperacion_huella_843.py" "$1/source/luna_recuperacion_datos.py"
+          run OBJETOS python3 -I "$1/qa/test_recuperacion_objetos_843.py" "$1/source"
+          run COMBINADA python3 -I "$1/qa/test_recuperacion_combinada_843.py" "$1/source/luna_recuperacion_datos.py"
+          run SELLADA python3 -I "$1/qa/test_restauracion_sellada_843.py" "$1/source"
+          run CONCURRENCIA python3 -I "$1/qa/test_restauracion_concurrencia_843.py"
+          run CURSORES python3 -I "$1/qa/test_restauracion_cursores_843.py" "$1/source"
+          run INSPECCION python3 -I "$1/qa/test_inspeccion_cursor_843.py" "$1/source"
+          echo "QA_FAILURE_GROUPS=$failures"
+          test "$failures" -eq 0
+          SH
+      - name: Ejecutar en namespace sin red externa, como usuario no root
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$RUNNER_TEMP/luna-843-lab"
+          sudo unshare --net -- /bin/bash -c '
+            set -e
+            /usr/sbin/ip link set lo up
+            test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" PATH=/usr/bin:/bin LANG=C.UTF-8 PYTHONDONTWRITEBYTECODE=1 /bin/bash "$2/run.sh" "$2"
+          ' _ "$(id -un)" "$lab"
