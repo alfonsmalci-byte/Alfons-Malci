@@ -143,7 +143,7 @@ jobs:
               vols+=allrows(block.list_volumes,compartment_id=t)
               usable=[v for v in vols if v.lifecycle_state!="TERMINATED"]
               require(all(v.lifecycle_state=="AVAILABLE" for v in usable),"volumen no disponible")
-              require(sum(int(v.size_in_gbs) for v in usable)+47<=200,"almacenamiento excede cuota gratuita")
+              require(sum(int(v.size_in_gbs) for v in usable)+50<=200,"almacenamiento excede cuota gratuita")
               require(not allrows(block.list_boot_volume_backups,compartment_id=t) and not allrows(block.list_volume_backups,compartment_id=t),"copias existentes: revisar coste")
               print("PREFLIGHT 0 INSTANCIAS; VOLUMENES PRESERVADOS",len(usable),flush=True)
               candidates=[]
@@ -166,11 +166,11 @@ jobs:
               require(imgs,"no se confirma imagen oficial Oracle Linux ARM")
               img=max(imgs,key=lambda x:x.time_created)
               rev,sha,size,filename=model_metadata()
-              print("MODELO VERIFICADO",size,"bytes; 2 OCPU / 12 GB; 47 GB nuevos",flush=True)
+              print("MODELO VERIFICADO",size,"bytes; 2 OCPU / 12 GB; 50 GB nuevos",flush=True)
               details=M.LaunchInstanceDetails(
                   availability_domain=ad.name,compartment_id=t,display_name=NAME,shape=SHAPE,
                   shape_config=M.LaunchInstanceShapeConfigDetails(ocpus=2,memory_in_gbs=12),
-                  source_details=M.InstanceSourceViaImageDetails(image_id=img.id,boot_volume_size_in_gbs=47,boot_volume_vpus_per_gb=10),
+                  source_details=M.InstanceSourceViaImageDetails(image_id=img.id,boot_volume_size_in_gbs=50,boot_volume_vpus_per_gb=10),
                   create_vnic_details=M.CreateVnicDetails(subnet_id=sub.id,assign_public_ip=True),
                   metadata={"ssh_authorized_keys":KEY,"user_data":user_data(rev,sha,filename)},
               )
