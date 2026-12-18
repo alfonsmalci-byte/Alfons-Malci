@@ -1,0 +1,230 @@
+"""P1 lab: persistent service intent, not a production or runit adapter.
+All files and services in tests are synthetic. Trusted private directory required.
+"""
+import fcntl
+import json
+import os
+import signal
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+
+class Blocked(RuntimeError):
+    pass
+
+
+def atomic(path, value):
+    fd, name = tempfile.mkstemp(dir=path.parent, prefix='.intent-')
+    with os.fdopen(fd, 'w') as stream:
+        json.dump(value, stream, sort_keys=True)
+        stream.flush()
+        os.fsync(stream.fileno())
+    os.replace(name, path)
+    fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def pairs(items):
+    out = {}
+    for key, value in items:
+        if key in out:
+            raise Blocked('duplicate key')
+        out[key] = value
+    return out
+
+
+def read_intent(path, services):
+    with path.open('rb') as stream:
+        raw = stream.read(4097)
+    if len(raw) > 4096:
+        raise Blocked('oversized intent')
+    try:
+        doc = json.loads(raw, object_pairs_hook=pairs)
+    except (ValueError, UnicodeError) as exc:
+        raise Blocked('invalid intent') from exc
+    if (type(doc) is not dict or set(doc) != {'phase', 'desired'}
+            or doc['phase'] not in ('stopping', 'repairing', 'verified', 'done')
+            or type(doc['desired']) is not dict or set(doc['desired']) != set(services)
+            or any(type(v) is not bool for v in doc['desired'].values())):
+        raise Blocked('invalid intent schema')
+    return doc
+
+
+def coordinate(root, services, repair, verify, stopped, hook=lambda _: None):
+    """One operation per journal. External, bounded adapters are preconditions.
+    Caller must provide shared service gate and exclusive repair gate in stopped/repair.
+    Ambiguous writes require the separate strict recovery journal; no automatic replay.
+    """
+    path = root / 'intent.json'
+    with (root / 'coordinator.lock').open('rb') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise Blocked('coordinator busy') from exc
+        if path.exists():
+            doc = read_intent(path, services)
+        else:
+            desired = {key: svc.desired() for key, svc in services.items()}
+            if any(type(v) is not bool for v in desired.values()):
+                raise Blocked('unknown desired state')
+            doc = {'phase': 'stopping', 'desired': desired}
+            atomic(path, doc)
+        if doc['phase'] == 'done':
+            return
+        if doc['phase'] == 'repairing':
+            raise Blocked('ambiguous repair; strict recovery required')
+        if doc['phase'] == 'stopping':
+            for key, svc in services.items():
+                svc.down()
+                hook('down:' + key)
+            if not stopped():
+                raise Blocked('stop not verified')
+            doc['phase'] = 'repairing'
+            atomic(path, doc)
+            repair()
+            if not verify():
+                raise Blocked('repair not verified')
+            doc['phase'] = 'verified'
+            atomic(path, doc)
+            hook('verified')
+        if not verify():
+            raise Blocked('baseline no longer verified')
+        for key, svc in services.items():
+            if doc['desired'][key]:
+                svc.up()
+            else:
+                svc.down()
+            hook('restart:' + key)
+            if svc.desired() is not doc['desired'][key] or not svc.healthy(doc['desired'][key]):
+                raise Blocked('restart not verified: ' + key)
+        doc['phase'] = 'done'
+        atomic(path, doc)
+
+
+class Synthetic:
+    def __init__(self, path):
+        self.path = path
+
+    def state(self):
+        return json.loads(self.path.read_text())
+
+    def desired(self):
+        return self.state()['desired']
+
+    def healthy(self, wanted):
+        return self.state()['running'] is wanted
+
+    def down(self):
+        data = self.state()
+        data.update(desired=False, running=False)
+        atomic(self.path, data)
+
+    def up(self):
+        data = self.state()
+        data.update(desired=True, running=not data['fail'])
+        atomic(self.path, data)
+
+
+def exercise(root, crash=None):
+    services = {key: Synthetic(root / (key + '.json')) for key in ('a', 'b')}
+    def repair():
+        path = root / 'writes'
+        atomic(path, json.loads(path.read_text()) + 1)
+    def hook(point):
+        if point == crash:
+            os.kill(os.getpid(), signal.SIGKILL)
+    coordinate(root, services, repair, lambda: (root / 'valid').exists(),
+               lambda: all(s.healthy(False) for s in services.values()), hook)
+
+
+class Tests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        (self.root / 'coordinator.lock').touch(mode=0o600)
+        (self.root / 'valid').touch()
+        atomic(self.root / 'writes', 0)
+        self.state('a', True, False)  # enabled, temporarily between processes
+        self.state('b', False, False)  # explicitly disabled
+
+    def state(self, name, desired, running, fail=False):
+        atomic(self.root / (name + '.json'), dict(desired=desired, running=running, fail=fail))
+
+    def run_crash(self, point):
+        proc = subprocess.run([sys.executable, __file__, 'crash', str(self.root), point], timeout=5)
+        self.assertEqual(proc.returncode, -signal.SIGKILL)
+
+    def writes(self):
+        return json.loads((self.root / 'writes').read_text())
+
+    def test_between_processes_not_disabled(self):
+        exercise(self.root)
+        self.assertTrue(Synthetic(self.root / 'a.json').healthy(True))
+        self.assertFalse(Synthetic(self.root / 'b.json').desired())
+        self.assertEqual(self.writes(), 1)
+
+    def test_kill_after_first_down(self):
+        self.run_crash('down:a')
+        self.assertEqual(self.writes(), 0)
+        exercise(self.root)
+        self.assertTrue(Synthetic(self.root / 'a.json').healthy(True))
+        self.assertFalse(Synthetic(self.root / 'b.json').desired())
+        self.assertEqual(self.writes(), 1)
+
+    def test_kill_after_verified(self):
+        self.run_crash('verified')
+        exercise(self.root)
+        self.assertEqual(self.writes(), 1)
+
+    def test_failed_second_restart_does_not_repeat_repair(self):
+        self.state('b', True, True, True)
+        with self.assertRaisesRegex(Blocked, 'restart not verified: b'):
+            exercise(self.root)
+        self.assertEqual(self.writes(), 1)
+        self.state('b', True, False)
+        exercise(self.root)
+        self.assertEqual(self.writes(), 1)
+        self.assertTrue(Synthetic(self.root / 'b.json').healthy(True))
+
+    def test_unknown_policy_no_writes(self):
+        self.state('a', None, False)
+        with self.assertRaisesRegex(Blocked, 'unknown desired state'):
+            exercise(self.root)
+        self.assertEqual(self.writes(), 0)
+        self.assertFalse((self.root / 'intent.json').exists())
+
+    def test_ambiguous_repair_not_replayed(self):
+        (self.root / 'valid').unlink()
+        with self.assertRaisesRegex(Blocked, 'repair not verified'):
+            exercise(self.root)
+        with self.assertRaisesRegex(Blocked, 'ambiguous repair'):
+            exercise(self.root)
+        self.assertEqual(self.writes(), 1)
+        self.assertFalse(Synthetic(self.root / 'a.json').desired())
+
+    def test_exclusive_coordinator(self):
+        with (self.root / 'coordinator.lock').open('rb') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            with self.assertRaisesRegex(Blocked, 'coordinator busy'):
+                exercise(self.root)
+        self.assertEqual(self.writes(), 0)
+
+    def test_corrupt_intent_no_writes(self):
+        (self.root / 'intent.json').write_text('{"phase":"verified","phase":"done"}')
+        with self.assertRaisesRegex(Blocked, 'duplicate key'):
+            exercise(self.root)
+        self.assertEqual(self.writes(), 0)
+
+
+if __name__ == '__main__':
+    if len(sys.argv) > 1 and sys.argv[1] == 'crash':
+        exercise(Path(sys.argv[2]), sys.argv[3])
+    else:
+        unittest.main()
