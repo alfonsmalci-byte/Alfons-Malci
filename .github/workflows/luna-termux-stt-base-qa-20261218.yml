@@ -1,0 +1,106 @@
+name: Luna Termux - QA STT Base real aislada
+on:
+  push:
+    branches: [luna-termux-801-entrega]
+    paths: ['.github/workflows/luna-termux-stt-base-qa-20261218.yml']
+permissions:
+  contents: read
+jobs:
+  stt:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - name: Preflight, fuente y pesos públicos fijos; inferencia sin red
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          work=$(mktemp -d "$RUNNER_TEMP/luna-stt.XXXXXX")
+          trap 'rm -rf -- "$work"' EXIT
+          test "$(awk '/MemAvailable:/{print $2}' /proc/meminfo)" -ge 2097152
+          test "$(df -Pk "$work" | awk 'NR==2{print $4}')" -ge 2097152
+          export GIT_TERMINAL_PROMPT=0 GIT_CONFIG_GLOBAL=/dev/null
+          if ! command -v espeak >/dev/null || ! command -v ffmpeg >/dev/null; then
+            sudo apt-get update -q
+            sudo apt-get install -y --no-install-recommends espeak ffmpeg
+          fi
+          for cmd in git curl cmake c++ espeak ffmpeg python3 unshare runuser; do command -v "$cmd"; done
+          test -x /usr/bin/time
+          git init -q "$work/engine"
+          git -C "$work/engine" fetch --no-tags --depth=1 https://github.com/ggml-org/whisper.cpp.git 96ec4d9823e9d0211944172da35f9f29134af990
+          git -C "$work/engine" checkout -q --detach FETCH_HEAD
+          test "$(git -C "$work/engine" rev-parse HEAD)" = 96ec4d9823e9d0211944172da35f9f29134af990
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 120 --max-filesize 160000000 -o "$work/base.bin" https://huggingface.co/ggerganov/whisper.cpp/resolve/fb5ed9369c26eaf08392504d8446da431e0fffb9/ggml-base.bin
+          echo "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe  $work/base.bin" | sha256sum -c -
+          echo QA_STT_WEIGHTS_SHA256=PASS
+          cat >"$work/qa.sh" <<'BASH'
+          set -euo pipefail
+          cd "$1"
+          test "$(ip -o link show | wc -l)" -eq 1
+          cmake -S engine -B build -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF -DGGML_CUDA=OFF -DGGML_VULKAN=OFF -DWHISPER_CURL=OFF -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_EXAMPLES=ON -DBUILD_SHARED_LIBS=OFF
+          cmake --build build --target whisper-cli -j2
+          test -x build/bin/whisper-cli
+          test -f engine/samples/jfk.wav
+          echo QA_STT_CPU_BUILD=PASS
+          python3 qa.py
+          BASH
+          cat >"$work/qa.py" <<'PY'
+          import os, pathlib, resource, subprocess, time, unicodedata, re
+          root = pathlib.Path.cwd()
+          cli = root / 'build/bin/whisper-cli'
+          model = root / 'base.bin'
+          cases = [
+              ('jfk', 'en', 'and so my fellow americans ask not what your country can do for you ask what you can do for your country', 0.30),
+              ('synth_es', 'es', 'hola buenos dias la casa es grande', 0.50),
+              ('synth_en', 'en', 'hello good morning the house is big', 0.50),
+              ('synth_it', 'it', 'ciao buongiorno la casa è grande', 0.50),
+              ('synth_sq', 'sq', 'mirëmëngjes shtëpia është e madhe', 0.50),
+              ('synth_ro', 'ro', 'bună dimineața casa este mare', 0.50),
+          ]
+          def words(s):
+              s = unicodedata.normalize('NFKD', s.casefold())
+              return re.findall(r'[^\W_]+', ''.join(c for c in s if not unicodedata.combining(c)))
+          def distance(a,b):
+              row = list(range(len(b)+1))
+              for i,x in enumerate(a,1):
+                  new=[i]
+                  for j,y in enumerate(b,1):
+                      new.append(min(new[-1]+1,row[j]+1,row[j-1]+(x!=y)))
+                  row=new
+              return row[-1]
+          failures = []
+          for name, lang, phrase, limit in cases:
+              try:
+                  wav = root / (name+'.wav')
+                  if name == 'jfk':
+                      wav = root/'engine/samples/jfk.wav'
+                  else:
+                      src=root/(name+'.source.wav')
+                      ogg=root/(name+'.ogg')
+                      subprocess.run(['espeak','-v',lang,'-s','135','-w',str(src),phrase],check=True,timeout=15)
+                      subprocess.run(['ffmpeg','-nostdin','-v','error','-n','-i',str(src),'-c:a','libopus','-ar','48000',str(ogg)],check=True,timeout=20)
+                      subprocess.run(['ffmpeg','-nostdin','-v','error','-xerror','-n','-i',str(ogg),'-ac','1','-ar','16000','-c:a','pcm_s16le',str(wav)],check=True,timeout=20)
+                  out=root/name
+                  def limit_memory():
+                      resource.setrlimit(resource.RLIMIT_AS,(1024**3,1024**3))
+                  start=time.monotonic()
+                  with (root/(name+'.log')).open('wb') as log:
+                      subprocess.run(['/usr/bin/time','-f','%M','-o',str(root/(name+'.rss')),str(cli),'-m',str(model),'-f',str(wav),'-l',lang,'-ng','-t','2','-nt','-otxt','-of',str(out)],check=True,timeout=90,stdout=log,stderr=log,preexec_fn=limit_memory)
+                  transcript=(root/(name+'.txt')).read_text(encoding='utf-8').strip()
+                  expected=words(phrase)
+                  actual=words(transcript)
+                  wer=distance(expected,actual)/len(expected)
+                  rss=int((root/(name+'.rss')).read_text().strip())
+                  passed=bool(actual) and wer<=limit
+                  print(f'QA_STT_CASE {name} reference_words={len(expected)} output_words={len(actual)} edits={distance(expected,actual)} WER={wer:.3f} threshold={limit} max_RSS_KiB={rss} seconds={time.monotonic()-start:.2f} result={"PASS" if passed else "FAIL"}',flush=True)
+                  print('QA_STT_SYNTH_OR_PUBLIC_TRANSCRIPT',name,repr(transcript),flush=True)
+                  if not passed: failures.append(name)
+              except Exception as exc:
+                  print('QA_STT_CASE_ERROR',name,type(exc).__name__,str(exc)[:300],flush=True)
+                  failures.append(name)
+          print('QA_STT_FAILURES='+','.join(failures),flush=True)
+          if failures: raise SystemExit(1)
+          print('QA_STT_BASE_LINUX_CPU_OFFLINE=PASS',flush=True)
+          PY
+          sudo unshare --net -- bash -c 'set -e; ip link set lo up; exec runuser -u "$1" -- env -i HOME="$2" PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin LC_ALL=C.UTF-8 bash "$2/qa.sh" "$2"' _ "$(id -un)" "$work"
