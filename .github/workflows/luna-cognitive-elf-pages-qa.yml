@@ -1,0 +1,76 @@
+name: Luna · verify reviewed Android ELF alignment
+on:
+  push:
+    branches: [luna-cognitive-elf-pages-qa]
+    paths:
+      - '.github/workflows/luna-cognitive-elf-pages-qa.yml'
+permissions:
+  contents: read
+jobs:
+  verify-reviewed-elf:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+          cache-disabled: true
+          dependency-graph: disabled
+      - run: bash android-autonoma/release/prepare-cognitive-engine.sh
+      - name: Build and check the exact reviewed APK without signing
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD:android-autonoma)" = "2c51fc11f6e0834e991f9be1ccb6699cf0ae0467"
+          echo "LUNA_COMBINED_EXACT_APP_TREE_PASS"
+          sdk=$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager -print | sort -V | tail -1)
+          "$sdk" 'build-tools;35.0.0' 'platforms;android-35' 'cmake;3.22.1'
+          ndk="$ANDROID_HOME/ndk/28.2.13676358"
+          ndk_ready() {
+            test -x "$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" &&
+              grep -Eq '^Pkg[.]Revision[[:space:]]*=[[:space:]]*28[.]2[.]13676358[[:space:]]*$' "$ndk/source.properties"
+          }
+          if ! ndk_ready; then
+            if ! "$sdk" 'ndk;28.2.13676358' 2>&1 | tee "$RUNNER_TEMP/luna-ndk-install.log"; then
+              if ! grep -Fq 'Error on ZipFile unknown archive' "$RUNNER_TEMP/luna-ndk-install.log"; then exit 1; fi
+              echo 'NDK archive unreadable; retrying only this package once.'
+              sleep 5
+              "$sdk" 'ndk;28.2.13676358'
+            fi
+          fi
+          ndk_ready
+          cat >"$RUNNER_TEMP/luna-maven-repository.init.gradle" <<'GROOVY'
+          import org.gradle.api.artifacts.repositories.MavenArtifactRepository
+          gradle.settingsEvaluated { settings ->
+              [settings.pluginManagement.repositories, settings.dependencyResolutionManagement.repositories].each { repositories ->
+                  repositories.withType(MavenArtifactRepository).configureEach { repo ->
+                      if (repo.url.host in ['repo.maven.apache.org', 'repo1.maven.org']) {
+                          repo.setUrl('https://maven-central.storage-download.googleapis.com/maven2/')
+                      }
+                  }
+              }
+          }
+          GROOVY
+          python3 -m unittest discover -s release -p test_check_luna_elf_pages.py -v
+          gradle -I "$RUNNER_TEMP/luna-maven-repository.init.gradle" --no-daemon --no-build-cache --max-workers=2 -p android-autonoma -PlunaCognitive=true -PlunaDirectAssetReleaseCandidate=true :app:assembleRelease
+          release_unsigned=android-autonoma/app/build/outputs/apk/release/app-release-unsigned.apk
+          release_sha=$(sha256sum "$release_unsigned" | cut -d' ' -f1)
+          echo "luna_combined_initial_unsigned_sha256=$release_sha"
+          test "$release_sha" = 96693da5bdc97a3a9cf3724affbfa0389d80e7f14cb5ee50254315d836d20c0b
+          test "$(stat -c %s "$release_unsigned")" = 513458790
+          echo "LUNA_COMBINED_INDEPENDENT_UNSIGNED_PASS sha256=$release_sha bytes=$(stat -c %s "$release_unsigned")"
+          python3 -I release/check_luna_elf_pages.py "$release_unsigned"
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          "$tools/zipalign" -f -P 16 64 "$release_unsigned" "$RUNNER_TEMP/luna-aligned-unsigned.apk"
+          "$tools/zipalign" -c -P 16 64 "$RUNNER_TEMP/luna-aligned-unsigned.apk"
+          python3 -I release/check_luna_elf_pages.py "$RUNNER_TEMP/luna-aligned-unsigned.apk"
+          model_offset=$(python3 -I android-cognitive-asset-qa/apk_zip_slice.py "$RUNNER_TEMP/luna-aligned-unsigned.apk")
+          test "$model_offset" = 20166976
+          echo "LUNA_ELF_AND_ZIP_LAYOUT_PASS offset=$model_offset"
