@@ -25,8 +25,6 @@ import android.view.View;
 import android.view.WindowInsets;
 import android.widget.*;
 import java.io.*;
-import java.nio.ByteBuffer;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
@@ -125,7 +123,7 @@ public final class MainActivity extends Activity {
         prompt.setPadding(px(12),px(9),px(12),px(9));
         prompt.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_MULTI_LINE|InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
         prompt.setMaxLines(5);
-        prompt.setFilters(new InputFilter[]{new InputFilter.LengthFilter(1600)});
+        prompt.setFilters(new InputFilter[]{new InputFilter.LengthFilter(LocalAttachmentText.MAX_DRAFT)});
         root.addView(prompt,new LinearLayout.LayoutParams(-1,-2));
         LinearLayout row=new LinearLayout(this);
         dictation=new LunaDictation(this,status::setText,this::appendDraft);
@@ -1158,17 +1156,17 @@ public final class MainActivity extends Activity {
     }
 
     private void showMedia(LocalMedia.ReadResult result) {
+        showPrivateAttachment(result.text,result.clipped);
+    }
+
+    private void showPrivateAttachment(String text,boolean alreadyClipped) {
         runOnUiThread(()->{
             if(isDestroyed()) return;
-            if(result.text.isBlank()){status.setText("No se encontró texto legible. Conservé el borrador.");return;}
-            String draft=prompt.getText().toString();
-            int capacity=1600-(draft.isBlank()?0:draft.length()+2);
-            if(capacity<=0){status.setText("No hay espacio en el borrador. Conservé el texto actual.");return;}
-            int end=Math.min(capacity,result.text.length());
-            if(end<result.text.length()&&Character.isHighSurrogate(result.text.charAt(end-1)))end--;
-            if(end<=0){status.setText("No hay espacio para adjuntar texto.");return;}
-            appendPrivateDraft(result.text.substring(0,end));
-            if(result.clipped||end<result.text.length())status.setText("Añadí solo un fragmento. Revísalo antes de enviar.");
+            if(text.isBlank()){status.setText("No se encontró texto legible. Conservé el borrador.");return;}
+            LocalAttachmentText.Fragment fragment=LocalAttachmentText.fit(prompt.getText().toString(),text,alreadyClipped);
+            if(fragment.text().isEmpty()){status.setText("No hay espacio en el borrador. Conservé el texto actual.");return;}
+            appendPrivateDraft(fragment.text());
+            if(fragment.clipped())status.setText("Añadí solo un fragmento. Revísalo antes de enviar.");
         });
     }
 
@@ -1228,18 +1226,13 @@ public final class MainActivity extends Activity {
                                                    LocalMedia.readImage(getApplicationContext(),uri)));
         }
         else if(request==TXT) runTask(()->{
-            byte[] dataBytes;
+            String document;
             try(InputStream in=getContentResolver().openInputStream(uri)){
-                if(in==null)throw new IOException();
-                dataBytes=new byte[6001];
-                int used=0,n;
-                while(used<dataBytes.length && (n=in.read(dataBytes,used,dataBytes.length-used))>0)used+=n;
-                if(used>6000)throw new LocalProblem("El documento es demasiado largo.");
-                dataBytes=Arrays.copyOf(dataBytes,used);
+                document=LocalAttachmentText.read(in);
+            } catch(LocalAttachmentText.FormatError error) {
+                throw new LocalProblem(error.getMessage());
             }
-            String document=StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(dataBytes)).toString().strip();
-            if(document.isBlank()||document.indexOf('\0')>=0)throw new LocalProblem("El archivo no es texto UTF-8 breve.");
-            runOnUiThread(()->{if(!isDestroyed())appendPrivateDraft(document);});
+            showPrivateAttachment(document,false);
         });
     }
 
@@ -1292,7 +1285,7 @@ public final class MainActivity extends Activity {
     private void appendDraft(String text) {
         String draft=prompt.getText().toString();
         String full=draft.isBlank()?text:draft+"\n\n"+text;
-        if(full.length()>1600){status.setText("No cabe en el borrador. Conservé el texto actual.");return;}
+        if(full.length()>LocalAttachmentText.MAX_DRAFT){status.setText("No cabe en el borrador. Conservé el texto actual.");return;}
         prompt.setText(full); prompt.setSelection(full.length());
         status.setText("Añadido al borrador. Revísalo antes de enviar.");
     }
