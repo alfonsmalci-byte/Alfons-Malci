@@ -5,6 +5,7 @@ import fcntl
 import json
 import os
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -39,8 +40,24 @@ def pairs(items):
     return out
 
 
+def private_file(path, label):
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError as exc:
+        raise Blocked('unsafe ' + label) from exc
+    try:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1):
+            raise Blocked('unsafe ' + label)
+        return os.fdopen(fd, 'rb')
+    except BaseException:
+        os.close(fd)
+        raise
+
+
 def read_intent(path, services):
-    with path.open('rb') as stream:
+    with private_file(path, 'intent') as stream:
         raw = stream.read(4097)
     if len(raw) > 4096:
         raise Blocked('oversized intent')
@@ -64,12 +81,12 @@ def coordinate(root, services, repair, verify, stopped, hook=lambda _: None):
     Ambiguous writes require the separate strict recovery journal; no automatic replay.
     """
     path = root / 'intent.json'
-    with (root / 'coordinator.lock').open('rb') as lock:
+    with private_file(root / 'coordinator.lock', 'coordinator lock') as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
             raise Blocked('coordinator busy') from exc
-        if path.exists():
+        if os.path.lexists(path):
             doc = read_intent(path, services)
         else:
             desired = {key: svc.desired() for key, svc in services.items()}
@@ -328,8 +345,60 @@ class Tests(unittest.TestCase):
             self.custom()
         self.assertEqual(self.writes(), 1)
 
+    def test_intent_symlink_is_not_trusted(self):
+        target = self.root / 'other.json'
+        atomic(target, {'phase': 'stopping', 'desired': {'a': True, 'b': True}})
+        link = self.root / 'intent.json'
+        link.symlink_to(target)
+        with self.assertRaisesRegex(Blocked, 'unsafe intent'):
+            self.custom()
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(self.writes(), 0)
+
+    def test_dangling_intent_is_not_replaced(self):
+        link = self.root / 'intent.json'
+        link.symlink_to(self.root / 'absent')
+        with self.assertRaisesRegex(Blocked, 'unsafe intent'):
+            self.custom()
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(self.writes(), 0)
+
+    def test_intent_metadata_rejected(self):
+        path = self.root / 'intent.json'
+        atomic(path, {'phase': 'stopping', 'desired': {'a': True, 'b': True}})
+        path.chmod(0o644)
+        with self.assertRaisesRegex(Blocked, 'unsafe intent'):
+            self.custom()
+        path.chmod(0o600)
+        os.link(path, self.root / 'alias')
+        with self.assertRaisesRegex(Blocked, 'unsafe intent'):
+            self.custom()
+        self.assertEqual(self.writes(), 0)
+
+    def test_intent_fifo_fails_without_waiting(self):
+        os.mkfifo(self.root / 'intent.json', 0o600)
+        proc = subprocess.run([sys.executable, __file__, 'crash', str(self.root), 'never'],
+                              capture_output=True, timeout=2)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn(b'unsafe intent', proc.stderr)
+        self.assertEqual(self.writes(), 0)
+
+    def test_unsafe_coordinator_lock_rejected(self):
+        path = self.root / 'coordinator.lock'
+        path.chmod(0o644)
+        with self.assertRaisesRegex(Blocked, 'unsafe coordinator lock'):
+            self.custom()
+        path.chmod(0o600)
+        target = self.root / 'other.lock'
+        path.rename(target)
+        path.symlink_to(target)
+        with self.assertRaisesRegex(Blocked, 'unsafe coordinator lock'):
+            self.custom()
+        self.assertEqual(self.writes(), 0)
+
     def test_corrupt_intent_no_writes(self):
         (self.root / 'intent.json').write_text('{"phase":"verified","phase":"done"}')
+        (self.root / 'intent.json').chmod(0o600)
         with self.assertRaisesRegex(Blocked, 'duplicate key'):
             exercise(self.root)
         self.assertEqual(self.writes(), 0)
