@@ -27,6 +27,40 @@ public final class LunaBrainTest {
         check(LunaContext.profileReply("¿Y cómo me llamo yo?","Ana",null).contains("Ana"));
         check(LunaContext.profileReply("¿Y cómo te llamas tú?","Ana",null)==null);
         check(LunaContext.profileReply("Yo soy Ana","Ana",null).equals("Sí. Tú eres Ana y yo soy Luna."));
+        String shortGreeting="¡Hola! ¿Cómo estás?";
+        var first=LunaBrain.answer("Que tal",List.of(),input->shortGreeting,forbidden);
+        check(first.text.equals(shortGreeting)); // an opening can legitimately be a greeting
+        var opened=Collections.singletonList(new String[]{"Que tal",first.text});
+        for(String followup:List.of("Bien gracias","Estoy bien y tú ?")){
+            AtomicInteger calls=new AtomicInteger();
+            var handled=LunaBrain.answer(followup,opened,input->{
+                int call=calls.incrementAndGet();
+                check(input.contains(followup));
+                if(call==1)return shortGreeting;
+                check(input.contains("Que tal"));
+                check(!input.contains(shortGreeting));
+                return "Me alegro de que estés bien.";
+            },forbidden);
+            check(calls.get()==2&&handled.route==LunaBrain.Route.LOCAL&&
+                handled.text.equals("Me alegro de que estés bien."));
+            try{
+                LunaBrain.answer(followup,opened,input->shortGreeting,null);
+                throw new AssertionError("A repeated opening was accepted");
+            }catch(IOException expected){
+                check(expected.getMessage().contains("Conservé tu borrador"));
+            }
+        }
+        check(LunaBrain.answer("Traduce al español: Hello, how are you?",
+            opened,input->shortGreeting,forbidden).text.equals(shortGreeting));
+        for (String shortAnswer:List.of("Sí","7","Verde")){
+            AtomicInteger turns=new AtomicInteger();
+            var earlier=Collections.singletonList(new String[]{"Otro dato",shortAnswer});
+            check(LunaBrain.answer("Confirma el dato breve",earlier,input->{
+                turns.incrementAndGet();
+                return shortAnswer;
+            },forbidden).text.equals(shortAnswer));
+            check(turns.get()==1);
+        }
         AtomicInteger echoes=new AtomicInteger();
         check(LunaBrain.answer("¿Qué hago hoy?",recent,input -> echoes.incrementAndGet()==1?
             "Anterior Luna: no entiendo tu pregunta." : "Prueba a elegir una tarea.",forbidden).route==LunaBrain.Route.LOCAL);
