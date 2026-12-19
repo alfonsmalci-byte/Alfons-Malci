@@ -83,17 +83,17 @@ def coordinate(root, services, repair, verify, stopped, hook=lambda _: None):
             for key, svc in services.items():
                 svc.down()
                 hook('down:' + key)
-            if not stopped():
+            if stopped() is not True:
                 raise Blocked('stop not verified')
             doc['phase'] = 'repairing'
             atomic(path, doc)
             repair()
-            if not verify():
+            if verify() is not True:
                 raise Blocked('repair not verified')
             doc['phase'] = 'verified'
             atomic(path, doc)
             hook('verified')
-        if not verify():
+        if verify() is not True:
             raise Blocked('baseline no longer verified')
         for key, svc in services.items():
             if doc['desired'][key]:
@@ -101,8 +101,12 @@ def coordinate(root, services, repair, verify, stopped, hook=lambda _: None):
             else:
                 svc.down()
             hook('restart:' + key)
-            if svc.desired() is not doc['desired'][key] or not svc.healthy(doc['desired'][key]):
+            if svc.desired() is not doc['desired'][key] or svc.healthy(doc['desired'][key]) is not True:
                 raise Blocked('restart not verified: ' + key)
+        # Recheck the whole group after the last restart, not just each service in turn.
+        for key, svc in services.items():
+            if svc.desired() is not doc['desired'][key] or svc.healthy(doc['desired'][key]) is not True:
+                raise Blocked('final health not verified: ' + key)
         doc['phase'] = 'done'
         atomic(path, doc)
 
@@ -215,6 +219,56 @@ class Tests(unittest.TestCase):
             with self.assertRaisesRegex(Blocked, 'coordinator busy'):
                 exercise(self.root)
         self.assertEqual(self.writes(), 0)
+
+    def custom(self, verify=lambda: True, stopped=None, configure=lambda _: None):
+        services = {key: Synthetic(self.root / (key + '.json')) for key in ('a', 'b')}
+        configure(services)
+        def repair():
+            atomic(self.root / 'writes', self.writes() + 1)
+        coordinate(self.root, services, repair, verify,
+                   stopped if stopped is not None else
+                   lambda: all(s.healthy(False) is True for s in services.values()))
+
+    def phase(self):
+        return json.loads((self.root / 'intent.json').read_text())['phase']
+
+    def test_truthy_stop_failure_does_not_authorize_write(self):
+        with self.assertRaisesRegex(Blocked, 'stop not verified'):
+            self.custom(stopped=lambda: {'ok': False})
+        self.assertEqual(self.writes(), 0)
+        self.assertEqual(self.phase(), 'stopping')
+
+    def test_truthy_repair_failure_does_not_authorize_restart(self):
+        with self.assertRaisesRegex(Blocked, 'repair not verified'):
+            self.custom(verify=lambda: (False, 'invalid baseline'))
+        self.assertEqual(self.writes(), 1)
+        self.assertEqual(self.phase(), 'repairing')
+        self.assertFalse(Synthetic(self.root / 'a.json').desired())
+
+    def test_truthy_health_failure_is_not_done(self):
+        def configure(services):
+            original = services['a'].healthy
+            services['a'].healthy = lambda wanted: {'ok': False} if wanted else original(wanted)
+        with self.assertRaisesRegex(Blocked, 'restart not verified: a'):
+            self.custom(configure=configure)
+        self.assertEqual(self.phase(), 'verified')
+        self.assertEqual(self.writes(), 1)
+
+    def test_first_service_fails_during_second_restart(self):
+        self.state('b', True, True)
+        def configure(services):
+            original = services['b'].up
+            def second_up():
+                original()
+                self.state('a', True, False)
+            services['b'].up = second_up
+        with self.assertRaisesRegex(Blocked, 'final health not verified: a'):
+            self.custom(configure=configure)
+        self.assertEqual(self.phase(), 'verified')
+        self.assertEqual(self.writes(), 1)
+        self.custom()
+        self.assertEqual(self.phase(), 'done')
+        self.assertEqual(self.writes(), 1)
 
     def test_corrupt_intent_no_writes(self):
         (self.root / 'intent.json').write_text('{"phase":"verified","phase":"done"}')
