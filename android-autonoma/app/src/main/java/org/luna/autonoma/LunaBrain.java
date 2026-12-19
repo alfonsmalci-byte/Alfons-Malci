@@ -98,9 +98,11 @@ final class LunaBrain {
                        ?LunaContext.withoutRepeatedReply(recent,response)
                        :(loop||copy)?recent:Collections.emptyList();
                    if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();
-                   String retry=(generic||LunaContext.echoesShortSocialContinuation(user,response))
-                       &&LunaContext.shortSocialContinuation(user)
-                       ?LunaContext.shortSocialRetry(user):LunaContext.prompt(request,correctionHistory);
+                   String retry=LunaContext.shortSocialOpeningQuestion(user)
+                       ?LunaContext.shortSocialOpeningRetry(user)
+                       :(generic||LunaContext.echoesShortSocialContinuation(user,response))
+                           &&LunaContext.shortSocialContinuation(user)
+                           ?LunaContext.shortSocialRetry(user):LunaContext.prompt(request,correctionHistory);
                    response=clean(local.respond(retry));
                    if(copiesRequest(user,response)||copy&&copiesRequest(request,response))throw new PersistentCopy();
                    if(unresponsive(user,response,recent))
@@ -163,7 +165,7 @@ final class LunaBrain {
 
     private static boolean unresponsive(String user,String reply,List<String[]> recent){
         return repeated(user,reply,recent)||echoesContext(reply)||loopsInside(reply)||copiesRequest(user,reply)
-            ||LunaContext.echoesShortSocialContinuation(user,reply)
+            ||LunaContext.echoesShortSocialContinuation(user,reply)||LunaContext.echoesShortSocialOpening(user,reply)
             ||LunaContext.isGenericSalutation(user,reply);
     }
 

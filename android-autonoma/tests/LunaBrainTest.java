@@ -31,6 +31,24 @@ public final class LunaBrainTest {
         var first=LunaBrain.answer("Que tal",List.of(),input->shortGreeting,forbidden);
         check(first.text.equals(shortGreeting)); // an opening can legitimately be a greeting
         var opened=Collections.singletonList(new String[]{"Que tal",first.text});
+        for (String opener : List.of("Que tal", "¿Qué tal?", "¿Cómo estás?")) {
+            AtomicInteger openingCalls=new AtomicInteger();
+            var recovered=LunaBrain.answer(opener,recent,input->{
+                if(openingCalls.incrementAndGet()==1)return opener;
+                check(input.endsWith("Usuario: "+opener+"\nLuna:"));
+                check(!input.contains("ANTERIOR_PRIVADO"));
+                return "Estoy bien, gracias por preguntar.";
+            },forbidden);
+            check(openingCalls.get()==2&&recovered.route==LunaBrain.Route.LOCAL&&
+                recovered.text.equals("Estoy bien, gracias por preguntar."));
+            AtomicInteger persist=new AtomicInteger();
+            try {
+                LunaBrain.answer(opener,recent,input->{persist.incrementAndGet();return opener;},null);
+                throw new AssertionError("saved the echoed opening");
+            } catch(java.io.IOException expected) {
+                check(persist.get()==2&&expected.getMessage().contains("borrador"));
+            }
+        }
         for(String followup:List.of("Bien gracias","Estoy bien y tú ?")){
             AtomicInteger calls=new AtomicInteger();
             var handled=LunaBrain.answer(followup,opened,input->{

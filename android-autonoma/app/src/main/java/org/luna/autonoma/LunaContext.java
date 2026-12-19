@@ -117,6 +117,21 @@ public final class LunaContext {
         return shortSocialContinuation(user) && key(user).equals(key(reply));
     }
 
+    static boolean shortSocialOpeningQuestion(String user) {
+        return user != null && user.length() <= 100 &&
+            key(user).matches("(?:hola (?:luna )?)?(?:que tal|como estas|como vas)");
+    }
+
+    static boolean echoesShortSocialOpening(String user, String reply) {
+        return shortSocialOpeningQuestion(user) && key(user).equals(key(reply));
+    }
+
+    static String shortSocialOpeningRetry(String user) {
+        return "Responde en español, en primera persona y con una frase breve. " +
+            "El usuario te pregunta cómo estás. Contesta en vez de copiar su pregunta.\n" +
+            "Usuario: " + user.strip() + "\nLuna:";
+    }
+
     static String shortSocialRetry(String user) {
         return "Es tu turno en la conversación. Responde en primera persona, brevemente, " +
             "sin volver a saludar y sin hacer preguntas.\nUsuario: " + user.strip() + "\nLuna:";
