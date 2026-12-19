@@ -112,6 +112,16 @@ jobs:
                            { candidate, _, _ -> candidate == url }).resume(offset)
                    } else CatalogBoundTransport(ctx, url, release.size).resume(offset)
                }''')
+          # Compose has identical visible labels on different cards. A QA-only
+          # accessibility name observes the exact button without changing onClick.
+          activity = root / "MainActivity.kt"
+          swap(activity, "import androidx.compose.ui.Modifier",
+               "import androidx.compose.ui.Modifier\nimport androidx.compose.ui.semantics.contentDescription\nimport androidx.compose.ui.semantics.semantics")
+          swap(activity, "if (offer.available) Button(onClick = { select(offer.entry) }, enabled = allowed) {",
+               '''if (offer.available) Button(onClick = { select(offer.entry) }, enabled = allowed,
+                   modifier = if (BuildConfig.CATALOG_V4_BRIDGE && offer.entry.id == "luna") {
+                       Modifier.semantics { contentDescription = "QA instalar Luna Autónoma" }
+                   } else Modifier) {''')
           PYCORE
           # Only in disposable runner workspaces: promote the isolated CA from the
           # debug overlay to a release manifest. No user key, system CA or public network.

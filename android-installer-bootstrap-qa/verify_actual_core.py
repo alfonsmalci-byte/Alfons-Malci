@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 
 import core_rehearsal as core
-from catalogue_rehearsal import fresh_catalog, get_offer
+from catalogue_rehearsal import fresh_catalog, one_swipe
 from installer_upgrade import activity, expect
 from ui_rehearsal import APP, SYSTEM_INSTALL, adb, find, label, launch, need, snapshot, tap
 
@@ -94,10 +94,32 @@ def verify_actual_core(fixture, sdk):
         return [s[len(marker):] for s in log.read_text().splitlines() if s.startswith(marker)]
     def select():
         fresh_catalog(activity())
-        tap(get_offer(TITLE))
+        for attempt in range(6):
+            choices = [n for n in snapshot() if n.get("package") == APP
+                       and n.get("enabled") == "true" and n.get("clickable") == "true"
+                       and n.get("content-desc", "").strip() == "QA instalar Luna Autónoma"]
+            if len(choices) > 1:
+                raise RuntimeError("Ambiguous QA Luna install action")
+            if choices:
+                tap(choices[0])
+                return
+            if attempt < 5:
+                one_swipe()
+        raise RuntimeError("The uniquely identified Luna install action is not visible")
+
+    def assets():
+        return [s.rsplit(":", 1)[-1] for s in log.read_text().splitlines()
+                if s.startswith("luna_bridge_request=") and s.endswith(".apk")]
+
+    def expect_luna_request(before):
+        expect(lambda: len(assets()) > before, "No asset requested after tapping Luna", timeout=30)
+        assert assets()[before:] == ["Luna.apk"], f"Wrong asset selected: {assets()[before:]!r}"
+
 
     assert requests() == []
+    before = len(assets())
     select()
+    expect_luna_request(before)
     need(("Descarga rechazada:",), {APP}, prefix=True, timeout=60)
     expect(lambda: states().count("Descarga rechazada") == 1, "Interruption not in history", timeout=25)
     saved = partial_bytes()
@@ -106,7 +128,9 @@ def verify_actual_core(fixture, sdk):
     assert 0 < saved <= cut and requests() == [f"200:0:{cut}:{size}"]
     assert identity() == (7, uid) and core.read_history() == previous
 
+    before = len(assets())
     select()
+    expect_luna_request(before)
     need(("Update",), SYSTEM_INSTALL, timeout=130)
     assert requests() == [f"200:0:{cut}:{size}", f"206:{saved}:{size}:{size}"]
     assert identity() == (7, uid), "App was replaced before native consent"
