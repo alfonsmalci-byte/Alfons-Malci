@@ -1,0 +1,80 @@
+name: Luna Termux 8.0.43 - vinculacion de restauracion QA
+on:
+  push:
+    branches: [luna-termux-801-entrega]
+    paths: [.github/workflows/luna-termux-baseline-binding-843-qa.yml]
+permissions:
+  contents: read
+jobs:
+  qa:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Dependencias libres solo en runner
+        run: |
+          set -euo pipefail
+          if ! command -v tesseract >/dev/null || ! command -v espeak >/dev/null || ! command -v ffmpeg >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng espeak ffmpeg
+          fi
+      - name: Preparar copia privada y fijar las fuentes
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$RUNNER_TEMP/luna-binding-843"
+          mkdir -m 700 "$lab" "$lab/home" "$lab/qa" "$lab/bin" "$lab/tmp"
+          ln -s /usr/bin/python3 "$lab/bin/python"
+          cp termux/desarrollo/fuente-8.0.43.tar.gz.b64 "$lab/source.b64"
+          cp termux/LUNA-Actualizacion-8.0.43.txt "$lab/package.txt"
+          echo "5fa5a52402d9a467ef8ed060811738d617d685acfa858ae82d69cfbe4f70a06e  $lab/package.txt" | sha256sum -c -
+          for spec in qa_baseline_binding_843.py:e53dccf95374f5eadcd8fe0d3c8dce458a0afe65 qa_prepare_product_lock_843.py:88c73d8c9140c860e58fbcad7cc8aee814dc26e4 ensayo_entrega_memoria_844.py:d7388f93c9d01722bd608716aaf6c9d08f0e9ccc
+          do
+            name="${spec%%:*}"; blob="${spec#*:}"
+            cp "termux/desarrollo/qa/$name" "$lab/qa/$name"
+            test "$(git hash-object "$lab/qa/$name")" = "$blob"
+          done
+          cat >"$lab/run.sh" <<'SH'
+          set -euo pipefail
+          lab="$1"
+          export PATH="$lab/bin:/usr/bin:/bin"
+          export TMPDIR="$lab/tmp"
+          python3 -I "$lab/qa/qa_baseline_binding_843.py" prepare "$lab" "$lab/qa"
+          python3 -W error::ResourceWarning -I "$lab/qa/qa_baseline_binding_843.py" baseline "$lab/source"
+          python3 -W error::ResourceWarning -I "$lab/qa/qa_baseline_binding_843.py" candidate "$lab/candidate"
+          cd "$lab/source"
+          python3 -m unittest discover -v
+          echo QA_BASE_SUITE_PASS
+          cd "$lab/candidate"
+          python3 -m unittest discover -v
+          echo QA_BINDING_SUITE_PASS
+          python3 - "$lab" <<'PY'
+          import pathlib, sys
+          q=pathlib.Path(sys.argv[1])/"qa"
+          p=q/"ensayo_entrega_memoria_844.py"
+          s=p.read_text(encoding="utf-8")
+          old='allowed={"automejora_luna.py","telegram_luna.py","luna_recuperacion_datos.py","luna_reparacion_segura.py","sabiduria_luna.py","test_memoria_exclusion_luna.py"}'
+          new='allowed={"automejora_luna.py","sabiduria_luna.py"}'
+          assert s.count(old)==1
+          s=s.replace(old,new,1)
+          compile(s,"qa-binding-install","exec")
+          (q/"qa_binding_install.py").write_text(s,encoding="utf-8")
+          PY
+          python3 -I "$lab/qa/qa_binding_install.py" install "$lab"
+          echo QA_BINDING_INSTALL_COPY_PASS
+          SH
+      - name: Ejecutar solo loopback y usuario no root
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$RUNNER_TEMP/luna-binding-843"
+          sudo unshare --net -- /bin/bash -c '
+            set -e
+            /usr/sbin/ip link set lo up
+            test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" PATH=/usr/bin:/bin LANG=C.UTF-8 PYTHONDONTWRITEBYTECODE=1 /bin/bash "$2/run.sh" "$2"
+          ' _ "$(id -un)" "$lab"
