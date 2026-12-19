@@ -16,18 +16,25 @@ def check_reply(user, raw, prior):
         raise AssertionError("empty reply or echo")
     if prior and re.match(r'^hola(?: alfons)? (?:como estas|que tal)\b', reply):
         raise AssertionError("greeting loop")
+    words = reply.split()
+    for size in range(3, min(32, len(words) // 3) + 1):
+        if words[-size:] * 3 == words[-3 * size:]:
+            raise AssertionError("repeated phrase at end of reply")
     if reply in prior:
         raise AssertionError("repeated reply in conversation")
     return reply
 
 
 def main():
-    assert adb("shell", "getprop", "ro.kernel.qemu").strip()=="1"
-    assert adb("shell", "getprop", "ro.build.version.sdk").strip()=="35"
+    if adb("shell", "getprop", "ro.kernel.qemu").strip() != "1":
+        raise RuntimeError("requires disposable Android 15 emulator")
+    if adb("shell", "getprop", "ro.build.version.sdk").strip() != "35":
+        raise RuntimeError("requires disposable Android 15 emulator")
     activity=installed_activity()
     restart(activity)
     initial=read_history()
-    assert initial, "expected synthetic history from the upgrade rehearsal"
+    if not initial:
+        raise AssertionError("missing synthetic upgrade history")
     rows=initial
     prior=set()
     for i, user in enumerate(("Que tal", "Bien gracias", "Estoy bien y tu")):
@@ -40,13 +47,15 @@ def main():
             time.sleep(2)
         else:
             raise AssertionError(f"no persisted model reply for turn {i+1}")
-        assert updated[:-1]==rows and updated[-1][2]==user
+        if updated[:-1] != rows or updated[-1][2] != user:
+            raise AssertionError("unexpected conversation transition")
         prior.add(check_reply(user, updated[-1][3], prior))
         rows=updated
     require_no_model_copy()
     restart(activity)
     need((rows[-1][3],), {APP}, timeout=35)
-    assert read_history()==rows and rows[:len(initial)]==initial
+    if read_history() != rows or rows[:len(initial)] != initial:
+        raise AssertionError("history changed after restart")
     print("LUNA_GREETING_ANDROID_NO_REPEATED_OPENING_AND_HISTORY_PASS",flush=True)
 
 
