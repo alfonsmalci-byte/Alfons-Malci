@@ -2,6 +2,7 @@
 One operation per synthetic sandbox; caller must quiesce all services.
 No production paths, service changes, network or automatic replay.
 """
+import contextlib
 import json
 import os
 import re
@@ -17,6 +18,7 @@ import qa_repair_journal_843 as journal
 from qa_journal_integrated_843 import StrictTransaction
 from qa_journal_schema_843 import unique
 from qa_operation_binding_843 import Blocked, manifest, reconcile
+from qa_service_gate_843 import lease
 
 
 def measure(folder):
@@ -97,6 +99,36 @@ class BoundDisk(StrictTransaction):
         with self.lock():
             return reconcile(self.read_intent(), requested, self.read, self.recover_locked,
                              lambda: measure(self.live), lambda: False)
+
+
+    @contextlib.contextmanager
+    def service_lease(self, requested, expected, *, side='new'):
+        """Fixture admission only. Caller supplies independently approved ID,
+        manifest and side; old-side admission is an explicit rollback policy.
+        The shared gate stays held for the caller's entire service lifetime.
+        Never repair, write the journal, or trust the legacy marker here.
+        """
+        if side not in ('old', 'new') or type(expected) is not str or not re.fullmatch('[0-9a-f]{64}', expected):
+            raise Blocked('invalid startup authorization')
+
+        def no_recovery():
+            raise Blocked('pending repair requires exclusive coordinator')
+
+        def verify():
+            with self.lock():
+                intent = self.read_intent()
+                if intent[side] != expected:
+                    raise Blocked('startup baseline not authorized')
+                result = reconcile(intent, requested, self.read, no_recovery,
+                                   lambda: measure(self.live), lambda: False)
+                allowed = 'restart_required' if side == 'new' else 'rolled_back_blocked'
+                if result != allowed:
+                    raise Blocked('terminal phase not authorized')
+                self.archive(self.read(), side)
+                return True
+
+        with lease(self.root, verify=verify) as fd:
+            yield fd
 
 
 def exercise(root, boundary):
@@ -194,6 +226,94 @@ class QA(unittest.TestCase):
                                  'rolled_back_blocked')
                 self.assertEqual(tx.resume('a'*32), 'rolled_back_blocked')
                 self.assertEqual(tuple((tx.live / n).read_bytes() for n in journal.NAMES), journal.OLD)
+
+    def setup_gate(self):
+        (self.root / 'gate.lock').touch(mode=0o600)
+        # A stale positive marker must not authorize service startup.
+        (self.root / 'state').write_bytes(b'verified\n')
+        return manifest(measure(self.tx.live)), manifest(measure(self.tx.base))
+
+    def test_pending_never_admits_or_repairs_from_service(self):
+        old, new = self.setup_gate()
+        self.crash('replace-0')
+        before, raw = self.state(), self.tx.journal.read_bytes()
+        for side, expected in (('old', old), ('new', new)):
+            with self.assertRaisesRegex(Blocked, 'exclusive coordinator'):
+                with self.tx.service_lease('a'*32, expected, side=side):
+                    self.fail('mixed code admitted')
+        self.assertEqual(self.state(), before)
+        self.assertEqual(self.tx.journal.read_bytes(), raw)
+
+    def test_committed_admission_keeps_writer_gate_for_use(self):
+        old, new = self.setup_gate()
+        self.crash('committed')
+        raw = self.tx.journal.read_bytes()
+        with self.tx.service_lease('a'*32, new):
+            with self.tx.service_lease('a'*32, new):
+                with self.assertRaises(BlockingIOError):
+                    with lease(self.root, repair=True):
+                        self.fail('writer admitted')
+            with self.assertRaises(BlockingIOError):
+                with lease(self.root, repair=True):
+                    self.fail('writer admitted after one exit')
+            self.assertEqual(self.state(), journal.NEW)
+        with lease(self.root, repair=True):
+            self.assertEqual(self.tx.journal.read_bytes(), raw)
+
+    def test_startup_rejects_stale_id_wrong_baseline_and_wrong_side(self):
+        old, new = self.setup_gate()
+        self.crash('committed')
+        for op, digest, side in (('b'*32, new, 'new'), ('a'*32, 'f'*64, 'new'), ('a'*32, old, 'old')):
+            with self.assertRaises(Blocked):
+                with self.tx.service_lease(op, digest, side=side):
+                    self.fail('unauthorized startup')
+        self.assertEqual(self.state(), journal.NEW)
+
+    def test_rollback_requires_explicit_old_policy(self):
+        old, new = self.setup_gate()
+        self.crash('replace-0')
+        with lease(self.root, repair=True):
+            self.assertEqual(self.tx.resume('a'*32), 'rolled_back_blocked')
+        raw = self.tx.journal.read_bytes()
+        with self.assertRaises(Blocked):
+            with self.tx.service_lease('a'*32, new):
+                self.fail('rollback implicitly admitted')
+        with self.tx.service_lease('a'*32, old, side='old'):
+            self.assertEqual(self.state(), journal.OLD)
+        self.assertEqual(self.tx.journal.read_bytes(), raw)
+
+    def test_committed_startup_rejects_live_and_snapshot_tampering(self):
+        old, new = self.setup_gate()
+        self.crash('committed')
+        raw = self.tx.journal.read_bytes()
+        (self.tx.live / 'b.py').write_bytes(b'tampered')
+        with self.assertRaises(Blocked):
+            with self.tx.service_lease('a'*32, new):
+                self.fail('tampered live admitted')
+        (self.tx.live / 'b.py').write_bytes(journal.NEW[1])
+        (self.tx.store / ('a'*32) / 'new' / 'b.py').write_bytes(b'tampered')
+        with self.assertRaises(ValueError):
+            with self.tx.service_lease('a'*32, new):
+                self.fail('tampered snapshot admitted')
+        self.assertEqual(self.state(), journal.NEW)
+        self.assertEqual(self.tx.journal.read_bytes(), raw)
+
+    def test_missing_journal_and_busy_locks_block(self):
+        old, new = self.setup_gate()
+        self.crash('intent')
+        with self.assertRaises(Blocked):
+            with self.tx.service_lease('a'*32, new):
+                self.fail('missing journal admitted')
+        with lease(self.root, repair=True):
+            with self.assertRaises(BlockingIOError):
+                with self.tx.service_lease('a'*32, new):
+                    self.fail('exclusive writer active')
+        with self.tx.lock():
+            with self.assertRaises(BlockingIOError):
+                with self.tx.service_lease('a'*32, new):
+                    self.fail('transaction active')
+        self.assertFalse(self.tx.journal.exists())
+        self.assertEqual(self.state(), journal.OLD)
 
     def test_failed_verifier_not_success(self):
         self.assertEqual(self.tx.start('a'*32, manifest(measure(self.tx.live)), manifest(measure(self.tx.base)), lambda: False), 'rolled_back_blocked')

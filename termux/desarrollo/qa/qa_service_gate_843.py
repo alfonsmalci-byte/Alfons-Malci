@@ -15,7 +15,9 @@ import unittest
 
 
 @contextlib.contextmanager
-def lease(root, *, repair=False):
+def lease(root, *, repair=False, verify=None):
+    if repair and verify is not None:
+        raise ValueError('verification callback is for service startup only')
     root = Path(root)
     # The lock inode is provisioned once in a private directory, never removed.
     fd = os.open(root / 'gate.lock', os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -28,8 +30,14 @@ def lease(root, *, repair=False):
         # A service must keep its lease across the check AND every use of code.
         # This marker substitutes the strict journal + baseline verification;
         # an unknown state fails closed. A real gate needs both verifications.
-        if not repair and (root / 'state').read_bytes() != b'verified\n':
-            raise ValueError('unreconciled fixture')
+        if not repair:
+            if verify is None:
+                # Legacy marker for the original flock-only tests, not production.
+                ready = (root / 'state').read_bytes() == b'verified\n'
+            else:
+                ready = verify()
+            if ready is not True:
+                raise ValueError('unreconciled fixture')
         yield fd
     finally:
         os.close(fd)
