@@ -1,5 +1,6 @@
 package org.luna.autonoma;
 
+import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -49,9 +50,62 @@ final class GroundedComparison {
         + "/comparar valor: 500 céntimos, 40 min, sin interrupción; "
         + "A: 235 céntimos, 30 min, no interrumpe, valor 2; B: 500 céntimos, 35 min, no interrumpe, valor 4.";
 
+
+    private static final String EUROS = "([0-9]{1,7}(?:[.,][0-9]{1,2})?)\\s+euros?";
+    private static final Pattern WORDING_START = Pattern.compile(
+        "(?iu)^compara\\s+estas\\s+opciones[.:]\\s+presupuesto\\s+m[aá]ximo\\b");
+    private static final Pattern WORDING_HEADER = Pattern.compile(
+        "(?iu)^compara\\s+estas\\s+opciones[.:]\\s+presupuesto\\s+m[aá]ximo\\s+(?:de\\s+)?"
+        + EUROS + "\\s+y\\s+([0-9]{1,7})\\s+minutos?,\\s*"
+        + "(sin interrupciones|con interrupciones permitidas)\\.\\s*elige\\s+"
+        + "(la de mayor valor|la m[aá]s barata|la m[aá]s r[aá]pida)\\s*:\\s*");
+    private static final Pattern WORDING_OPTION = Pattern.compile(
+        "(?iu)^([a-z][a-z0-9_-]{0,15})\\s*:?\\s+"
+        + "(?:cuesta\\s+" + EUROS + "|coste desconocido),\\s*"
+        + "(?:tarda\\s+([0-9]{1,7})\\s+minutos?|duraci[oó]n desconocida),\\s*"
+        + "(no interrumpe|interrumpe|interrupci[oó]n desconocida)\\s+y\\s+"
+        + "(?:tiene valor\\s+([0-9]{1,9})|valor desconocido)\\.?$");
+    private static final String WORDING_HELP = "No pude comparar con precisión. "
+        + "Indica el presupuesto en euros, el límite en minutos, si permites interrupciones "
+        + "y el objetivo. Para cada opción indica coste, minutos, si interrumpe y valor; "
+        + "si falta un dato, puedes decir «coste desconocido», «duración desconocida», "
+        + "«interrupción desconocida» o «valor desconocido».";
+
+    private static Integer euroCents(String input) {
+        return input == null ? null : new BigDecimal(input.replace(',', '.')).movePointRight(2).intValueExact();
+    }
+
+    /** Controlled Spanish input; never extract a partial set of facts from arbitrary prose. */
+    private static String wordingRoute(String input) {
+        if (!WORDING_START.matcher(input).find()) return null;
+        if (input.length() > 900) return WORDING_HELP;
+        var header = WORDING_HEADER.matcher(input);
+        if (!header.find()) return WORDING_HELP;
+        String[] parts = input.substring(header.end()).split("\\s*;\\s*", -1);
+        if (parts.length < 2 || parts.length > 5) return WORDING_HELP;
+        String objective = header.group(4).toLowerCase(Locale.ROOT);
+        Goal goal = objective.equals("la de mayor valor") ? Goal.MAX_VALUE
+            : objective.endsWith("barata") ? Goal.MIN_COST : Goal.MIN_TIME;
+        var options = new ArrayList<Option>();
+        for (String part : parts) {
+            var line = WORDING_OPTION.matcher(part);
+            if (!line.matches()) return WORDING_HELP;
+            String interrupts = line.group(4).toLowerCase(Locale.ROOT);
+            options.add(new Option(line.group(1), euroCents(line.group(2)),
+                line.group(3) == null ? null : Integer.valueOf(line.group(3)),
+                interrupts.endsWith("desconocida") ? null : "interrumpe".equals(interrupts),
+                line.group(5) == null ? null : Integer.valueOf(line.group(5))));
+        }
+        var limits = new Limits(euroCents(header.group(1)), Integer.parseInt(header.group(2)),
+            header.group(3).toLowerCase(Locale.ROOT).startsWith("sin"), goal);
+        return decideAndDescribe(options, limits);
+    }
+
     /** Null leaves ordinary chat unchanged; a malformed explicit command stays local. */
     static String route(String input) {
-        if (input == null || !COMMAND.matcher(input.stripLeading()).find()) return null;
+        if (input == null) return null;
+        input = input.strip();
+        if (!COMMAND.matcher(input).find()) return wordingRoute(input);
         if (input.length() > 900) return HELP;
         String[] parts = input.strip().split("\\s*;\\s*", -1);
         if (parts.length < 3 || parts.length > 6) return HELP;
@@ -74,8 +128,12 @@ final class GroundedComparison {
         }
         var limits = new Limits(Integer.parseInt(header.group(2)), Integer.parseInt(header.group(3)),
             header.group(4).toLowerCase(Locale.ROOT).startsWith("sin"), goal);
+        return decideAndDescribe(options, limits);
+    }
+
+    private static String decideAndDescribe(List<Option> options, Limits limits) {
         try {
-            return describe(compare(options, limits), options, goal);
+            return describe(compare(options, limits), options, limits.goal());
         } catch (IllegalArgumentException duplicate) {
             return "Cada opción necesita un identificador distinto. No hice una elección.";
         }

@@ -63,6 +63,14 @@ def main(apk):
          ("Y: coste por encima del límite.", "Z: coste por encima del límite."))
     turn(activity, explicit.replace("Y: 500", "Y: ?"), "Elijo X:", ("Y: coste sin indicar.",))
     turn(activity, explicit.replace("500 centimos", "5 euros"), "No pude comparar", ("céntimos",))
+    wording = ("Compara estas opciones. Presupuesto maximo de 5 euros y 40 minutos, "
+               "sin interrupciones. Elige la de mayor valor: "
+               "X cuesta 2,35 euros, tarda 30 minutos, no interrumpe y tiene valor 2; "
+               "Y cuesta 5 euros, tarda 35 minutos, no interrumpe y tiene valor 4; "
+               "Z cuesta 5.01 euros, tarda 20 minutos, no interrumpe y tiene valor 9.")
+    turn(activity, wording, "Elijo Y:", ("265 céntimos más frente a X", "5 min más frente a X"))
+    turn(activity, wording.replace("Y cuesta 5 euros", "Y cuesta 1.200 euros"),
+         "No pude comparar con precisión", ("presupuesto en euros",))
     # A plain existing tool must still work without preparing a model.
     turn(activity, "calcula 6+7", "= 13", ())
     guest()
