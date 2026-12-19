@@ -1,0 +1,155 @@
+"""P1 integration in a disposable copy: real restoration method -> existing journal.
+No live installation, release, services or network. Callbacks measure real bytes;
+run the full candidate regression separately. One operation per lab directory.
+"""
+import hashlib
+import json
+import os
+from pathlib import Path
+import runpy
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+
+OP = "a"*32
+
+def prepare_journal(qa, dest):
+    dest.mkdir(mode=0o700)
+    sys.path.insert(0, str(qa))
+    import qa_absent_original_843 as absent
+    absent.prepare(dest)
+    # Parameterize the existing fixtures, not a second transaction engine.
+    absent.change(dest, "qa_operation_binding_843.py",
+        "def manifest(records):\n    if type(records) is not dict or set(records) != {'a.py', 'b.py'}:",
+        "NAMES = ('a.py', 'b.py')\n\n\ndef manifest(records):\n    if type(records) is not dict or set(records) != set(NAMES):")
+    absent.change(dest, "qa_journal_schema_843.py", "len(data) > 16384", "len(data) > 65536")
+    absent.change(dest, "qa_journal_integrated_843.py", "MAX_JOURNAL = 16384", "MAX_JOURNAL = 65536")
+
+def configure(lab, root):
+    sys.path.insert(0, str(lab/"journal"))
+    sys.path.insert(0, str(lab/"candidate"))
+    import automejora_luna as m
+    import qa_repair_journal_843 as journal
+    import qa_journal_schema_843 as schema
+    import qa_operation_binding_843 as binding
+    import qa_bound_disk_843 as disk
+    from qa_service_gate_843 import lease
+    obj = m.SistemaAutomejora.__new__(m.SistemaAutomejora)
+    obj.root = root/"live"
+    obj.baseline = root/"base"
+    obj.backups = root/"copias"
+    obj._evento = lambda *a: None
+    names = tuple(sorted(p.name for p in (lab/"source").glob("*.py")
+                         if obj._relativa_segura(p.name) and obj._solo_codigo(p.name)
+                         and not p.name.startswith("test_")))
+    assert 2 <= len(names) <= 112 and all(Path(n).name == n for n in names)
+    journal.NAMES = schema.NAMES = binding.NAMES = names
+    return m, obj, names, disk, lease, schema, binding
+
+def sha(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+def initialize(lab, root):
+    m, obj, names, disk, lease, schema, binding = configure(lab, root)
+    for p in (obj.root, obj.baseline, obj.backups):
+        p.mkdir(mode=0o700)
+    for n in names:
+        shutil.copy2(lab/"source"/n, obj.baseline/n)
+        if n != names[1]:
+            shutil.copy2(lab/"source"/n, obj.root/n)
+    with (obj.root/names[0]).open("ab") as f:
+        f.write(b"\n# synthetic prior revision\n")
+    (obj.root/"memoria_telegram_offset.json").write_bytes(b"124\n")
+    (obj.root/"memoria_telegram.json").write_bytes(b'{"synthetic":[]}')
+    (root/"gate.lock").touch(mode=0o600)
+    (root/"consumer.lock").touch(mode=0o600)
+    expected = {n:sha(obj.baseline/n) for n in names}
+    (obj.baseline/"manifest.json").write_text(json.dumps({"files":expected}))
+    assert obj._baseline_valida()
+    print("QA_REAL_ALLOWLIST_COUNT", len(names), flush=True)
+    records = {n:{"old":{"sha":"a"*64,"mode":384},"new":{"sha":"b"*64,"mode":384}} for n in names}
+    raw = json.dumps({"id":OP,"phase":"pending","files":records}).encode()
+    assert schema.parse(raw)["files"] == records
+    print("QA_REAL_JOURNAL_BYTES",len(raw),"OLD_LIMIT",16384,flush=True)
+
+def repair(lab, root, kill):
+    m, obj, names, disk, lease, schema, binding = configure(lab, root)
+    expected = json.loads((obj.baseline/"manifest.json").read_text())["files"]
+    old = binding.manifest(disk.measure(obj.root))
+    obj._archivos_codigo = lambda: [(n,obj.root/n) for n in names if (obj.root/n).is_file()]
+    # The complete candidate method still builds and verifies its private staging
+    # directory; this test adapter replaces only its legacy write callback.
+    def verify(path, **kw):
+        return (all(sha(path/n)==expected[n] for n in names),"byte check in isolated copy")
+    obj.verificar_directorio = verify
+    def apply(live, staged, selected, backups, verify_live):
+        assert live == obj.root and backups == obj.backups
+        assert tuple(sorted(selected)) == names
+        assert all(sha(staged/n)==expected[n] for n in names)
+        tx = disk.BoundDisk(root)
+        tx.base = staged
+        new = binding.manifest(disk.measure(staged,False))
+        def hook(point):
+            if kill and point=="replace-1":
+                os.kill(os.getpid(),signal.SIGKILL)
+        with lease(root,repair=True):
+            result = tx.start(OP,old,new,lambda:verify_live()[0] is True,hook)
+        return result=="restart_required",result
+    m.aplicar_restauracion = apply
+    ok, detail = obj.restaurar_codigo()
+    assert ok is True, detail
+
+def check(lab, root, interrupted):
+    m, obj, names, disk, lease, schema, binding = configure(lab, root)
+    tx = disk.BoundDisk(root)
+    expected = binding.manifest(disk.measure(obj.baseline,False))
+    if interrupted:
+        assert tx.read()["phase"]=="pending"
+        try:
+            with tx.service_lease(OP,expected,consumer=True):
+                raise AssertionError("pending journal admitted")
+        except binding.Blocked:
+            pass
+        with lease(root,repair=True):
+            assert tx.resume(OP)=="rolled_back_blocked"
+            assert tx.resume(OP)=="rolled_back_blocked"
+        assert not (obj.root/names[1]).exists()
+        assert (obj.root/names[0]).read_bytes().endswith(b"# synthetic prior revision\n")
+        assert sha(tx.store/OP/"rolled_back_new"/names[1])==sha(obj.baseline/names[1])
+    else:
+        assert tx.resume(OP)=="restart_required"
+        with tx.service_lease(OP,expected,consumer=True):
+            assert all(sha(obj.root/n)==sha(obj.baseline/n) for n in names)
+            try:
+                with tx.service_lease(OP,expected,consumer=True):
+                    raise AssertionError("second consumer admitted")
+            except BlockingIOError:
+                pass
+    assert (obj.root/"memoria_telegram_offset.json").read_bytes()==b"124\n"
+    assert (obj.root/"memoria_telegram.json").read_bytes()==b'{"synthetic":[]}'
+
+def main(lab, qa):
+    prepare_journal(qa,lab/"journal")
+    for mode in ("success","interrupt"):
+        with tempfile.TemporaryDirectory(dir=lab,prefix="compose-") as tmp:
+            root=Path(tmp)
+            for phase in ("initialize","repair","check"):
+                p=subprocess.run([sys.executable,"-W","error::ResourceWarning",__file__,
+                                  phase,str(lab),str(root),mode],timeout=120)
+                assert p.returncode==(-signal.SIGKILL if phase=="repair" and mode=="interrupt" else 0),(phase,p.returncode)
+            print("QA_REAL_RESTORE_JOURNAL_"+mode.upper()+"_PASS",flush=True)
+
+if __name__=="__main__":
+    action=sys.argv[1]
+    if action=="main":
+        main(Path(sys.argv[2]),Path(sys.argv[3]))
+    elif action=="initialize":
+        initialize(Path(sys.argv[2]),Path(sys.argv[3]))
+    elif action=="repair":
+        repair(Path(sys.argv[2]),Path(sys.argv[3]),sys.argv[4]=="interrupt")
+    elif action=="check":
+        check(Path(sys.argv[2]),Path(sys.argv[3]),sys.argv[4]=="interrupt")
+    else:
+        raise SystemExit("unknown action")
