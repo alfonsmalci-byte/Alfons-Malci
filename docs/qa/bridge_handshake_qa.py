@@ -6,6 +6,9 @@ Run: python3 bridge_handshake_qa.py
 import json
 import re
 import secrets
+from threading import Barrier, Lock
+from concurrent.futures import ThreadPoolExecutor
+from time import monotonic
 import unittest
 
 VERSION = 1
@@ -90,27 +93,37 @@ def accept(raw, *, expected_nonce, authenticated_peer_role, local_role):
 
 
 class Exchange:
-    """One local outstanding challenge. Cancel on timeout, disconnect or failure."""
-    def __init__(self, role):
+    """One challenge per connection, consumed atomically and bounded by local time."""
+    def __init__(self, role, *, clock=monotonic):
         self.role = role
         self.pending = None
+        self.deadline = None
+        self._clock = clock
+        self._lock = Lock()
 
     def begin(self):
-        if self.pending is not None:
-            raise InvalidHandshake("challenge already outstanding")
-        self.pending, raw = request(self.role)
-        return raw
+        with self._lock:
+            now = self._clock()
+            if self.pending is not None and now < self.deadline:
+                raise InvalidHandshake("challenge already outstanding")
+            self.pending, raw = request(self.role)
+            self.deadline = now + 10
+            return raw
 
     def cancel(self):
-        self.pending = None
+        with self._lock:
+            self.pending = self.deadline = None
 
     def finish(self, raw, *, authenticated_peer_role):
-        nonce = self.pending
-        self.cancel()
-        if nonce is None:
-            raise InvalidHandshake("no outstanding challenge")
-        return accept(raw, expected_nonce=nonce, local_role=self.role,
-                      authenticated_peer_role=authenticated_peer_role)
+        with self._lock:
+            nonce, deadline = self.pending, self.deadline
+            self.pending = self.deadline = None
+            if nonce is None:
+                raise InvalidHandshake("no outstanding challenge")
+            if self._clock() >= deadline:
+                raise InvalidHandshake("challenge expired")
+            return accept(raw, expected_nonce=nonce, local_role=self.role,
+                          authenticated_peer_role=authenticated_peer_role)
 
 
 class BridgeContractTests(unittest.TestCase):
@@ -123,6 +136,30 @@ class BridgeContractTests(unittest.TestCase):
     def finish(self, raw=None, peer="termux"):
         return self.client.finish(self.reply if raw is None else raw,
                                   authenticated_peer_role=peer)
+
+    def test_expired_response_rejected_at_deadline(self):
+        now = [0]
+        client = Exchange("android", clock=lambda: now[0])
+        reply = respond(client.begin(), local_role="termux", authenticated_peer_role="android")
+        now[0] = 10
+        with self.assertRaisesRegex(InvalidHandshake, "expired"):
+            client.finish(reply, authenticated_peer_role="termux")
+        client.begin()
+
+    def test_concurrent_response_consumed_once(self):
+        ready = Barrier(2)
+
+        def consumer():
+            ready.wait(timeout=2)
+            try:
+                self.finish()
+            except InvalidHandshake:
+                return False
+            return True
+
+        with ThreadPoolExecutor(2) as pool:
+            results = [pool.submit(consumer) for _ in range(2)]
+            self.assertCountEqual([r.result(timeout=3) for r in results], [True, False])
 
     def test_roundtrip(self):
         self.assertEqual(self.finish(), {"health.read"})
