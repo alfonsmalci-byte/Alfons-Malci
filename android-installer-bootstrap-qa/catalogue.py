@@ -7,13 +7,19 @@ import json
 import pathlib
 import re
 import shutil
+import socket
 import ssl
+import threading
 import subprocess
 import time
 
 PREFIX = "/alfonsmalci-byte/Alfons-Malci/releases/download/"
 APK_URL = PREFIX + "qa-installer-bridge/LUNA-Installer.apk"
 RECOVERY_URL = PREFIX + "qa-installer-recovery/LUNA-Installer.apk"
+CORE_URL = PREFIX + "qa-bridge-core-132/Luna.apk"
+CUT = 20 * 1024**2
+LEGACY_LIMIT = 96 * 1024**2
+CORE_LIMIT = 512 * 1024**2
 ACTUAL_PIN = "b4583044dc7372b2adfa504ac1ce87b6c03dfa0741628cbeb93a2ae369baf9e0"
 
 
@@ -44,7 +50,26 @@ def overlay(fixture, baseline, candidate, pin):
         shutil.copyfile(src, dst)
 
 
-def prepare(fixture):
+def core_offer(fixture):
+    """Build the v4-only test row from the actual fixture, not declared metadata.
+
+    The caller must independently verify package, version and signer with
+    verify_signed_pair.py before staging the disposable file.
+    """
+    apk = fixture / "Luna.apk"
+    if apk.is_symlink() or not apk.is_file():
+        raise ValueError("Missing disposable Luna APK")
+    with apk.open("rb") as stream:
+        size = apk.stat().st_size
+        if not LEGACY_LIMIT < size <= CORE_LIMIT:
+            raise ValueError("APK must exceed the v3 limit and fit the v4 Luna limit")
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    return dict(id="luna", title="Luna Autónoma QA", packageName="org.luna.autonoma",
+                versionCode=8, versionName="1.3.2", apkSize=size, asset="Luna.apk",
+                tag="qa-bridge-core-132", apkSha256=digest)
+
+
+def prepare(fixture, actual=False):
     apk = (fixture / "LUNA-Installer.apk").read_bytes()
     if not 1000 < len(apk) < 96*1024*1024:
         raise RuntimeError("Bridge test APK is outside v3 bounds")
@@ -63,6 +88,8 @@ def prepare(fixture):
     ]
     metadata_only = row("luna", "Luna Autónoma QA", "org.luna.autonoma", 6, "1.3.0-cognitive-test", 513445678,
                         "Luna.apk", "qa-luna-metadata-only")
+    if actual:
+        metadata_only = core_offer(fixture)
     recovery = (fixture / "recovery.apk").read_bytes()
     if not 1000 < len(recovery) < 96*1024*1024:
         raise RuntimeError("Recovery test APK is outside v3 bounds")
@@ -82,14 +109,25 @@ def prepare(fixture):
         (fixture / f"{name}.sig").write_bytes(sig)
     key.unlink()
     (fixture / "mode").write_text("v4-present", encoding="utf-8")
+    if actual:
+        (fixture / "actual-core").write_text("1.3.2\n", encoding="utf-8")
 
 
 def serve(fixture):
+    actual = (fixture / "actual-core").is_file()
+    core = fixture / "Luna.apk"
+    size = core.stat().st_size if actual else 0
+    cut_lock = threading.Lock()
+    interrupted = False
+
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
             mode = (fixture / "mode").read_text(encoding="utf-8").strip()
             leaf = self.path.rsplit("/", 1)[-1]
             print(f"luna_bridge_request={mode}:{leaf}", flush=True)
+            if self.path == CORE_URL and mode == "v4-present" and actual:
+                self.send_core()
+                return
             data = None
             if self.path == APK_URL and mode == "v4-present":
                 data = (fixture / "LUNA-Installer.apk").read_bytes()
@@ -118,6 +156,45 @@ def serve(fixture):
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
+
+        def send_core(self):
+            nonlocal interrupted
+            header = self.headers.get("Range")
+            start, end, status = 0, size, 200
+            if header is not None:
+                match = re.fullmatch(r"bytes=([0-9]{1,10})-", header)
+                if not match or not 1 <= int(match[1]) < size:
+                    self.send_response(416)
+                    self.send_header("Content-Range", f"bytes */{size}")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                start, status = int(match[1]), 206
+            else:
+                with cut_lock:
+                    if not interrupted:
+                        interrupted = True
+                        end = CUT
+            self.send_response(status)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(size-start))
+            if status == 206:
+                self.send_header("Content-Range", f"bytes {start}-{size-1}/{size}")
+            self.end_headers()
+            print(f"luna_bridge_bytes={status}:{start}:{end}:{size}", flush=True)
+            with core.open("rb") as source:
+                source.seek(start)
+                remaining = end-start
+                while remaining:
+                    data = source.read(min(remaining, 65536))
+                    if not data:
+                        raise IOError("Unexpected EOF of disposable APK")
+                    self.wfile.write(data)
+                    remaining -= len(data)
+            if end != size:
+                self.wfile.flush()
+                self.connection.shutdown(socket.SHUT_RDWR)
+                self.close_connection = True
 
         def log_message(self, fmt, *args):
             pass
@@ -298,8 +375,8 @@ if __name__ == "__main__":
     a = p.parse_args()
     if a.step == "overlay" and len(a.values) == 3:
         overlay(a.fixture, pathlib.Path(a.values[0]), pathlib.Path(a.values[1]), a.values[2])
-    elif a.step == "prepare" and not a.values:
-        prepare(a.fixture)
+    elif a.step == "prepare" and a.values in ([], ["actual-core"]):
+        prepare(a.fixture, actual=bool(a.values))
     elif a.step == "serve" and not a.values:
         serve(a.fixture)
     elif a.step == "verify" and len(a.values) == 1:
