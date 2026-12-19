@@ -139,6 +139,10 @@ def measure(folder, allow_absent=True):
 
     def validate_live(self, j):
         super().validate_live(j)
+        # Verify the full new snapshot before ANY rollback write when absence
+        # is involved, including when a later path needs to be moved.
+        if any(j['files'][n]['old'] == {'absent': True} for n in journal.NAMES):
+            self.archive(j, 'new')
         folder = self.store / j['id'] / 'rolled_back_new'
         if os.path.lexists(folder):
             if not stat.S_ISDIR(folder.lstat().st_mode):
@@ -218,6 +222,61 @@ def measure(folder, allow_absent=True):
         self.assertEqual(self.tx.resume('a'*32), 'rolled_back_blocked')
         self.assertEqual(manifest(measure(self.tx.live)), old)
         self.assertEqual((self.tx.store / ('a'*32) / 'rolled_back_new' / 'a.py').read_bytes(), journal.NEW[0])
+
+    def test_corrupt_new_snapshot_blocks_before_first_rollback_write(self):
+        (self.tx.live / 'b.py').rename(self.root / 'initial-b')
+        self.crash('replace-1')
+        (self.tx.store / ('a'*32) / 'new' / 'b.py').write_bytes(b'bad')
+        with self.assertRaisesRegex(ValueError, 'snapshot not verified'):
+            self.tx.resume('a'*32)
+        self.assertEqual(self.state(), journal.NEW)
+        self.assertEqual(self.tx.read()['phase'], 'pending')
+
+    def test_sigkill_after_rollback_move_before_terminal_journal(self):
+        old, new = self.missing_original()
+        self.setup_gate()
+        self.crash('replace-0')
+        child = (
+            "import os, signal, sys; "
+            "from qa_bound_disk_843 import BoundDisk; "
+            "from qa_service_gate_843 import lease; "
+            "tx=BoundDisk(sys.argv[1]); "
+            "gate=lease(tx.root, repair=True); gate.__enter__(); "
+            "tx.recover(lambda p: os.kill(os.getpid(),signal.SIGKILL) if p=='rollback-0' else None)"
+        )
+        p = subprocess.run([sys.executable, '-c', child, str(self.root)],
+                           cwd=Path(__file__).parent, timeout=10)
+        self.assertEqual(p.returncode, -signal.SIGKILL)
+        self.assertEqual(self.tx.read()['phase'], 'pending')
+        self.assertFalse((self.tx.live / 'a.py').exists())
+        with self.assertRaises(Blocked):
+            with self.tx.service_lease('a'*32, old, side='old'):
+                self.fail('pending journal admitted')
+        with lease(self.root, repair=True):
+            self.assertEqual(self.tx.resume('a'*32), 'rolled_back_blocked')
+        with self.tx.service_lease('a'*32, old, side='old'):
+            self.assertEqual(manifest(measure(self.tx.live)), old)
+            self.assertEqual((self.tx.live / journal.CURSOR).read_bytes(), b'125\\n')
+        self.assertEqual((self.tx.store / ('a'*32) / 'rolled_back_new' / 'a.py').read_bytes(), journal.NEW[0])
+
+    def test_absence_schema_strict_old_side_only(self):
+        from qa_journal_schema_843 import example, parse
+        for side, rec, accepted in (
+            ('old', {'absent': True}, True),
+            ('new', {'absent': True}, False),
+            ('old', {'absent': 1}, False),
+            ('old', {'absent': False}, False),
+            ('old', {'absent': True, 'mode': 0}, False),
+        ):
+            with self.subTest(side=side, rec=rec):
+                j = example()
+                j['files']['a.py'][side] = rec
+                raw = json.dumps(j).encode()
+                if accepted:
+                    self.assertEqual(parse(raw), j)
+                else:
+                    with self.assertRaises(ValueError):
+                        parse(raw)
 
     def test_failed_verifier_not_success(self):''')
 
