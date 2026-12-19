@@ -48,7 +48,9 @@ def read_intent(path, services):
         doc = json.loads(raw, object_pairs_hook=pairs)
     except (ValueError, UnicodeError) as exc:
         raise Blocked('invalid intent') from exc
-    if (type(doc) is not dict or set(doc) != {'phase', 'desired'}
+    if (type(doc) is not dict or set(doc) not in ({'phase', 'desired'}, {'phase', 'desired', 'attempts'})
+            or type(doc.get('attempts', 0)) is not int
+            or not 0 <= doc.get('attempts', 0) <= 3
             or doc['phase'] not in ('stopping', 'repairing', 'verified', 'done')
             or type(doc['desired']) is not dict or set(doc['desired']) != set(services)
             or any(type(v) is not bool for v in doc['desired'].values())):
@@ -79,6 +81,11 @@ def coordinate(root, services, repair, verify, stopped, hook=lambda _: None):
             return
         if doc['phase'] == 'repairing':
             raise Blocked('ambiguous repair; strict recovery required')
+        # Reserve a pass before any service action, including across crashes.
+        if doc.get('attempts', 0) >= 3:
+            raise Blocked('retry budget exhausted; inspect journal')
+        doc['attempts'] = doc.get('attempts', 0) + 1
+        atomic(path, doc)
         if doc['phase'] == 'stopping':
             for key, svc in services.items():
                 svc.down()
@@ -268,6 +275,23 @@ class Tests(unittest.TestCase):
         self.assertEqual(self.writes(), 1)
         self.custom()
         self.assertEqual(self.phase(), 'done')
+        self.assertEqual(self.writes(), 1)
+
+    def test_stop_budget(self):
+        for _ in range(3):
+            with self.assertRaisesRegex(Blocked, 'stop not verified'):
+                self.custom(stopped=lambda: False)
+        with self.assertRaisesRegex(Blocked, 'budget exhausted'):
+            self.custom()
+        self.assertEqual(self.writes(), 0)
+
+    def test_restart_budget(self):
+        self.state('a', True, False, fail=True)
+        for _ in range(3):
+            with self.assertRaises(Blocked):
+                self.custom()
+        with self.assertRaisesRegex(Blocked, 'budget exhausted'):
+            self.custom()
         self.assertEqual(self.writes(), 1)
 
     def test_corrupt_intent_no_writes(self):
