@@ -37,7 +37,7 @@ public final class LunaBrainTest {
                 int call=calls.incrementAndGet();
                 check(input.contains(followup));
                 if(call==1)return shortGreeting;
-                check(input.contains("Que tal"));
+                check(input.endsWith("Luna:"));
                 check(!input.contains(shortGreeting));
                 return "Me alegro de que estés bien.";
             },forbidden);
@@ -49,6 +49,12 @@ public final class LunaBrainTest {
             }catch(IOException expected){
                 check(expected.getMessage().contains("Conservé tu borrador"));
             }
+            AtomicInteger shortEcho=new AtomicInteger();
+            check(LunaBrain.answer(followup,opened,input->shortEcho.incrementAndGet()==1 ? followup :
+                "Gracias por decírmelo.",null).text.equals("Gracias por decírmelo."));
+            check(shortEcho.get()==2);
+            check(LunaContext.isGenericSalutation(followup,
+                "¡Hola! ¿Cómo estás? Estoy bien gracias. ¿En qué puedo ayudarte hoy?"));
         }
         check(LunaBrain.answer("Traduce al español: Hello, how are you?",
             opened,input->shortGreeting,forbidden).text.equals(shortGreeting));
