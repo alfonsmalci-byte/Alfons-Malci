@@ -1,6 +1,7 @@
 """P1 lab: persistent service intent, not a production or runit adapter.
 All files and services in tests are synthetic. Trusted private directory required.
 """
+import contextlib
 import fcntl
 import json
 import os
@@ -11,6 +12,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from qa_service_gate_843 import lease
 
 
 class Blocked(RuntimeError):
@@ -77,7 +79,7 @@ def read_intent(path, services):
 
 def coordinate(root, services, repair, verify, stopped, hook=lambda _: None):
     """One operation per journal. External, bounded adapters are preconditions.
-    Caller must provide shared service gate and exclusive repair gate in stopped/repair.
+    Services must use the shared gate; repair callbacks must not reacquire it.
     Ambiguous writes require the separate strict recovery journal; no automatic replay.
     """
     path = root / 'intent.json'
@@ -113,16 +115,21 @@ def coordinate(root, services, repair, verify, stopped, hook=lambda _: None):
             for key, svc in services.items():
                 svc.down()
                 hook('down:' + key)
-            if stopped() is not True:
-                raise Blocked('stop not verified')
-            doc['phase'] = 'repairing'
-            atomic(path, doc)
-            repair()
-            if verify() is not True:
-                raise Blocked('repair not verified')
-            doc['phase'] = 'verified'
-            atomic(path, doc)
-            hook('verified')
+            with contextlib.ExitStack() as stack:
+                try:
+                    stack.enter_context(lease(root, repair=True))
+                except (OSError, ValueError) as exc:
+                    raise Blocked('repair gate unavailable') from exc
+                if stopped() is not True:
+                    raise Blocked('stop not verified')
+                doc['phase'] = 'repairing'
+                atomic(path, doc)
+                repair()
+                if verify() is not True:
+                    raise Blocked('repair not verified')
+                doc['phase'] = 'verified'
+                atomic(path, doc)
+                hook('verified')
         if verify() is not True:
             raise Blocked('baseline no longer verified')
         for key, svc in services.items():
@@ -186,6 +193,8 @@ class Tests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         (self.root / 'coordinator.lock').touch(mode=0o600)
+        (self.root / 'gate.lock').touch(mode=0o600)
+        (self.root / 'state').write_bytes(b'verified\n')
         (self.root / 'valid').touch()
         atomic(self.root / 'writes', 0)
         self.state('a', True, False)  # enabled, temporarily between processes
@@ -402,6 +411,69 @@ class Tests(unittest.TestCase):
         with self.assertRaisesRegex(Blocked, 'duplicate key'):
             exercise(self.root)
         self.assertEqual(self.writes(), 0)
+
+
+    def gate_probe(self):
+        proc = subprocess.run([sys.executable, str(Path(__file__).with_name('qa_service_gate_843.py')),
+                               '--child', str(self.root), 'service'], input='quit\n',
+                              capture_output=True, text=True, timeout=5, check=True)
+        return proc.stdout.strip()
+
+    def test_live_consumer_blocks_repair_even_if_stop_claims_success(self):
+        import select
+        proc = subprocess.Popen([sys.executable, str(Path(__file__).with_name('qa_service_gate_843.py')),
+                                 '--child', str(self.root), 'service'], stdin=subprocess.PIPE,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            self.assertTrue(select.select([proc.stdout], [], [], 5)[0])
+            self.assertEqual(proc.stdout.readline().strip(), 'HELD')
+            with self.assertRaisesRegex(Blocked, 'repair gate unavailable'):
+                self.custom(stopped=lambda: True)
+            self.assertEqual(self.writes(), 0)
+            self.assertEqual(self.phase(), 'stopping')
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+            proc.communicate(timeout=5)
+        self.custom()
+        self.assertEqual(self.writes(), 1)
+
+    def test_gate_spans_stop_check_write_verification_and_durable_phase(self):
+        services = {key: Synthetic(self.root / (key + '.json')) for key in ('a', 'b')}
+        def stopped():
+            self.assertEqual(self.gate_probe(), 'BLOCKED')
+            return True
+        def repair():
+            self.assertEqual(self.gate_probe(), 'BLOCKED')
+            atomic(self.root / 'writes', self.writes() + 1)
+        def verify():
+            if self.phase() == 'repairing':
+                self.assertEqual(self.gate_probe(), 'BLOCKED')
+            return True
+        def hook(point):
+            if point == 'verified':
+                self.assertEqual(self.phase(), 'verified')
+                self.assertEqual(self.gate_probe(), 'BLOCKED')
+            if point == 'restart:a':
+                self.assertEqual(self.gate_probe(), 'HELD')
+        coordinate(self.root, services, repair, verify, stopped, hook)
+        self.assertEqual(self.phase(), 'done')
+        self.assertEqual(self.writes(), 1)
+
+    def test_missing_gate_fails_closed(self):
+        (self.root / 'gate.lock').rename(self.root / 'old-gate.lock')
+        with self.assertRaisesRegex(Blocked, 'repair gate unavailable'):
+            self.custom()
+        self.assertEqual(self.writes(), 0)
+        self.assertEqual(self.phase(), 'stopping')
+
+    def test_verified_crash_releases_gate_without_replay(self):
+        self.run_crash('verified')
+        self.assertEqual(self.phase(), 'verified')
+        self.assertEqual(self.gate_probe(), 'HELD')
+        self.custom()
+        self.assertEqual(self.writes(), 1)
+        self.assertEqual(self.phase(), 'done')
 
 
 if __name__ == '__main__':
