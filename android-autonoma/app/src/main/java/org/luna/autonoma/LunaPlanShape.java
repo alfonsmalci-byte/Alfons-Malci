@@ -48,9 +48,10 @@ final class LunaPlanShape {
     String retryPrompt(String user, List<String[]> recent, String options) {
         if (options == null) return LunaContext.prompt(user + "\nResponde de nuevo: da " + count
             + " opciones muy breves. Última línea: Elijo [etiqueta] porque [motivo]; desventaja: [efecto concreto].", recent);
-        return "Completa este plan, sin reescribir sus opciones. Devuelve una sola línea en español: "
-            + "Elijo [etiqueta] porque [motivo]; desventaja: [efecto concreto].\nPetición: "
-            + user + "\nOpciones ya dadas:\n" + options;
+        return "Devuelve una sola línea en español. Elige una de las opciones, explica por qué "
+            + "y una desventaja real. No repitas la lista ni inventes datos.\n"
+            + "Formato: Elijo [etiqueta] porque [motivo]; desventaja: [efecto concreto].\n"
+            + options;
     }
 
     /** Return existing options safe to retain, not a purported semantic evaluation. */

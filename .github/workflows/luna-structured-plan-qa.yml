@@ -102,6 +102,18 @@ jobs:
           javac -d "$RUNNER_TEMP/luna-plan-unit" "$src"/{LunaBrain,LunaContext,LocalTools,LunaPlanShape}.java android-autonoma/tests/{LunaBrainTest,LunaPlanShapeTest}.java
           java -cp "$RUNNER_TEMP/luna-plan-unit" org.luna.autonoma.LunaBrainTest
           java -cp "$RUNNER_TEMP/luna-plan-unit" org.luna.autonoma.LunaPlanShapeTest
+          # QA-only visibility into generated synthetic fixtures; never install or retain this APK.
+          python3 - <<'PY'
+          import pathlib
+          file = pathlib.Path("android-autonoma/app/src/main/java/org/luna/autonoma/LunaBrain.java")
+          source = file.read_text()
+          anchor = "        String revised = clean(local.respond(plan.retryPrompt(user,recent,options)));"
+          assert source.count(anchor) == 1
+          trace = '''        android.util.Log.i("LunaPlanQA", "first=" + (first == null ? "" : first.replace("\\n", " | ")) + " options_retained=" + (options != null));
+          String revised = clean(local.respond(plan.retryPrompt(user,recent,options)));
+          android.util.Log.i("LunaPlanQA", "retry=" + revised.replace("\\n", " | "));'''
+          file.write_text(source.replace(anchor,trace,1))
+          PY
           gradle -I "$RUNNER_TEMP/luna-maven-repository.init.gradle" --no-daemon --no-build-cache --max-workers=2 -p android-autonoma -PlunaCognitive=true -PlunaDirectAssetReleaseCandidate=true :app:assembleRelease
           bt="$ANDROID_HOME/build-tools/35.0.0"
           "$bt/zipalign" -f -P 16 64 android-autonoma/app/build/outputs/apk/release/app-release-unsigned.apk "$f/8.aligned.apk"
@@ -262,6 +274,7 @@ jobs:
                       break
                   if i and i % 8 == 0:
                       if any("Conservé tu borrador" in label(n) for n in nodes()):
+                          print(adb("logcat", "-d", "-s", "LunaPlanQA:I", "*:S"), flush=True)
                           raise AssertionError(f"{name}: retained draft after an incomplete plan")
                   time.sleep(2)
               else:
@@ -274,6 +287,7 @@ jobs:
               require_no_model_copy()
               offline()
               shape(reply, labels)
+              print(adb("logcat", "-d", "-s", "LunaPlanQA:I", "*:S"), flush=True)
               print(f"LUNA_COMPLETE_PLAN_{name.upper()}_ONE_SUBMISSION_PASS", flush=True)
           PY
       - name: Stop isolated emulator
