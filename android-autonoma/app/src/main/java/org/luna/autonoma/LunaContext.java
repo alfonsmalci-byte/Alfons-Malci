@@ -166,6 +166,7 @@ public final class LunaContext {
             return "Sí. Tú eres la persona que me escribe y yo soy Luna, una IA en tu móvil.";
         }
         if (ES.contains(intent)
+                || intent.matches("^me puedes decir como te (?:llamas|llames)$")
                 || intent.matches("^no [\\p{L}]{1,24} soy yo tu como te llamas$")
                 || intent.matches("^[\\p{L}]{1,24} y a ti como te llaman$")) return NAME;
         if (intent.equals("de donde eres") || intent.equals("de donde eres tu")
@@ -196,7 +197,7 @@ public final class LunaContext {
         if(user==null||user.length()>120)return null;
         String intent=key(user);
         String question=intent.replaceFirst("^(?:ok|vale|bien) ", "");
-        if(question.matches("^(?:y )?(?:como me llamo(?: yo)?|cual es mi nombre|como me llaman(?: a mi)?|sabes como me llamo(?: yo)?)$"))
+        if(question.matches("^(?:y )?(?:(?:yo )?como me llamo(?: yo)?|cual es mi nombre|como me llaman(?: a mi)?|sabes (?:como me llamo(?: yo)?|mi nombre))$"))
             return known==null?"Todavía no tengo tu nombre guardado. Puedes escribir «Me llamo …».":"Me dijiste que te llamas "+known+". Yo soy Luna.";
         if(known!=null && intent.equals("yo soy "+key(known)))return "Sí. Tú eres "+known+" y yo soy Luna.";
         return null;

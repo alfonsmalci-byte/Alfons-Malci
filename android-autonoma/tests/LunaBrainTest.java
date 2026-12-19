@@ -27,6 +27,13 @@ public final class LunaBrainTest {
         check(LunaContext.profileReply("¿Y cómo me llamo yo?","Ana",null).contains("Ana"));
         check(LunaContext.profileReply("¿Y cómo te llamas tú?","Ana",null)==null);
         check(LunaContext.profileReply("Ok, sabes cómo me llamó yo?","Ana",null).contains("Ana"));
+        for(String wording:List.of("Y yo como me llamó?", "¿Sabes mi nombre?")){
+            check(LunaContext.profileReply(wording,"Ana",null).equals("Me dijiste que te llamas Ana. Yo soy Luna."));
+            check(LunaContext.profileReply(wording,null,null).contains("no tengo tu nombre guardado"));
+            check(LunaContext.introducedName(wording)==null);
+        }
+        check(LunaBrain.answer("Me puedes decir cómo te llames?",recent,forbidden,forbidden).route==LunaBrain.Route.IDENTITY);
+        check(LunaContext.profileReply("Me puedes decir cómo te llames?","Ana",null)==null);
         check(LunaContext.profileReply("Ok, sabes cómo me llamó yo?",null,null).contains("Me llamo"));
         check(LunaContext.profileReply("Ok, cómo te llamas tú?","Ana",null)==null);
         check(LunaContext.profileReply("Traduce: ok, sabes cómo me llamo yo?","Ana",null)==null);
@@ -35,6 +42,7 @@ public final class LunaBrainTest {
             var actual=LunaBrain.answer(wording,recent,forbidden,forbidden);
             check(actual.route==LunaBrain.Route.TOOL);
             check(actual.text.contains("cálculos")&&actual.text.contains("PDF con texto"));
+            check(actual.text.contains("No hago búsquedas automáticas desde el chat."));
         }
         check(!LunaContext.asksCapabilities("¿Qué más puedes hacer con este archivo?"));
         check(!LunaContext.asksCapabilities("Traduce: y qué más puedes hacer?"));
