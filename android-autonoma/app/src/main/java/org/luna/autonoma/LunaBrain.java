@@ -66,6 +66,8 @@ final class LunaBrain {
         String tool=LocalTools.routeWithHistory(user,recent);
         if(tool!=null)return new Result(tool,Route.TOOL);
         if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();
+        String comparison=GroundedComparison.route(user);
+        if(comparison!=null)return new Result(comparison,Route.TOOL);
         IOException localFailure=null;
         if(local!=null){
             try{

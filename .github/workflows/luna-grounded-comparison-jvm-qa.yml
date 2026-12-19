@@ -1,0 +1,34 @@
+name: Luna · Grounded comparison JVM QA
+on:
+  push:
+    branches: [luna-cognitive-structured-plan-qa]
+    paths:
+      - '.github/workflows/luna-grounded-comparison-jvm-qa.yml'
+      - 'android-autonoma/app/src/main/java/org/luna/autonoma/GroundedComparison.java'
+      - 'android-autonoma/app/src/main/java/org/luna/autonoma/LunaBrain.java'
+      - 'android-autonoma/tests/GroundedComparison*.java'
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Compile and check comparison and existing brain routing
+        shell: bash
+        run: |
+          set -euo pipefail
+          src=android-autonoma/app/src/main/java/org/luna/autonoma
+          dest="$RUNNER_TEMP/luna-grounded-jvm"
+          mkdir -p "$dest"
+          javac --release 17 -Xlint:all,-serial -Werror -d "$dest" "$src"/{LunaBrain,LunaContext,LocalTools,LunaPlanShape,GroundedComparison}.java android-autonoma/tests/{GroundedComparisonTest,GroundedComparisonChatTest,LunaBrainTest,LunaPlanShapeTest}.java
+          for test in GroundedComparisonTest GroundedComparisonChatTest LunaBrainTest LunaPlanShapeTest; do
+            java -cp "$dest" "org.luna.autonoma.$test"
+          done

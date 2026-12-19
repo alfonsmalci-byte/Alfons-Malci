@@ -1,8 +1,7 @@
 name: Luna · Structured replies with a bounded local retry
+# Historical open-plan experiment; do not replay automatically for explicit-tool changes.
 on:
-  push:
-    branches: [luna-cognitive-structured-plan-qa]
-    paths: ['.github/workflows/luna-structured-plan-qa.yml', 'android-autonoma/app/src/main/java/org/luna/autonoma/LunaPlanShape.java', 'android-autonoma/app/src/main/java/org/luna/autonoma/LunaBrain.java', 'android-autonoma/tests/LunaPlanShapeTest.java']
+  workflow_dispatch:
 permissions:
   contents: read
   actions: read
@@ -99,7 +98,7 @@ jobs:
           grep -F "versionName (lunaCognitive ? '1.3.2-plan-qa' : '1.2.1')" "$file"
           mkdir -p "$RUNNER_TEMP/luna-plan-unit"
           src=android-autonoma/app/src/main/java/org/luna/autonoma
-          javac -d "$RUNNER_TEMP/luna-plan-unit" "$src"/{LunaBrain,LunaContext,LocalTools,LunaPlanShape}.java android-autonoma/tests/{LunaBrainTest,LunaPlanShapeTest}.java
+          javac -d "$RUNNER_TEMP/luna-plan-unit" "$src"/{LunaBrain,LunaContext,LocalTools,LunaPlanShape,GroundedComparison}.java android-autonoma/tests/{LunaBrainTest,LunaPlanShapeTest}.java
           java -cp "$RUNNER_TEMP/luna-plan-unit" org.luna.autonoma.LunaBrainTest
           java -cp "$RUNNER_TEMP/luna-plan-unit" org.luna.autonoma.LunaPlanShapeTest
           # QA-only visibility into generated synthetic fixtures; never install or retain this APK.

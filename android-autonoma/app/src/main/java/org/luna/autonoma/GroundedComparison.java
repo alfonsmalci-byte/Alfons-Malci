@@ -4,6 +4,8 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Locale;
+import java.util.regex.Pattern;
 
 /**
  * Compares facts actually supplied to the tool. Missing information is not a
@@ -35,6 +37,107 @@ final class GroundedComparison {
     record Result(List<String> best, List<Exclusion> excluded, List<Tradeoff> tradeoffs) {}
 
     private GroundedComparison() {}
+    private static final Pattern COMMAND = Pattern.compile("(?iu)^/comparar(?:\\s|$)");
+    private static final Pattern HEADER = Pattern.compile(
+        "(?iu)^/comparar\\s+(valor|coste|tiempo)\\s*:\\s*([0-9]{1,9})\\s+c[eé]ntimos\\s*,\\s*"
+        + "([0-9]{1,7})\\s+min\\s*,\\s*(sin interrupci[oó]n|permite interrupci[oó]n)$");
+    private static final Pattern LINE = Pattern.compile(
+        "(?iu)^([a-z][a-z0-9_-]{0,15})\\s*:\\s*([0-9]{1,9}|\\?)\\s+c[eé]ntimos\\s*,\\s*"
+        + "([0-9]{1,7}|\\?)\\s+min\\s*,\\s*(no interrumpe|interrumpe|\\?)\\s*,\\s*valor\\s+([0-9]{1,9}|\\?)$");
+    private static final String HELP =
+        "No pude comparar esas opciones. Usa céntimos y minutos, con «?» si no sabes un dato. Ejemplo: "
+        + "/comparar valor: 500 céntimos, 40 min, sin interrupción; "
+        + "A: 235 céntimos, 30 min, no interrumpe, valor 2; B: 500 céntimos, 35 min, no interrumpe, valor 4.";
+
+    /** Null leaves ordinary chat unchanged; a malformed explicit command stays local. */
+    static String route(String input) {
+        if (input == null || !COMMAND.matcher(input.stripLeading()).find()) return null;
+        if (input.length() > 900) return HELP;
+        String[] parts = input.strip().split("\\s*;\\s*", -1);
+        if (parts.length < 3 || parts.length > 6) return HELP;
+        var header = HEADER.matcher(parts[0]);
+        if (!header.matches()) return HELP;
+        Goal goal = switch (header.group(1).toLowerCase(Locale.ROOT)) {
+            case "valor" -> Goal.MAX_VALUE;
+            case "coste" -> Goal.MIN_COST;
+            default -> Goal.MIN_TIME;
+        };
+        var options = new ArrayList<Option>();
+        for (int i = 1; i < parts.length; i++) {
+            var line = LINE.matcher(parts[i]);
+            if (!line.matches()) return HELP;
+            String interrupts = line.group(4).toLowerCase(Locale.ROOT);
+            options.add(new Option(line.group(1), integerOrUnknown(line.group(2)),
+                integerOrUnknown(line.group(3)),
+                "?".equals(interrupts) ? null : "interrumpe".equals(interrupts),
+                integerOrUnknown(line.group(5))));
+        }
+        var limits = new Limits(Integer.parseInt(header.group(2)), Integer.parseInt(header.group(3)),
+            header.group(4).toLowerCase(Locale.ROOT).startsWith("sin"), goal);
+        try {
+            return describe(compare(options, limits), options, goal);
+        } catch (IllegalArgumentException duplicate) {
+            return "Cada opción necesita un identificador distinto. No hice una elección.";
+        }
+    }
+
+    private static Integer integerOrUnknown(String value) {
+        return "?".equals(value) ? null : Integer.valueOf(value);
+    }
+
+    private static String describe(Result result, List<Option> options, Goal goal) {
+        var out = new StringBuilder();
+        if (result.best().isEmpty()) out.append("Ninguna opción cumple los límites con los datos disponibles.");
+        else if (result.best().size() > 1)
+            out.append("Empate: ").append(String.join(", ", result.best()))
+               .append(". Los datos no justifican elegir una sola opción.");
+        else {
+            String name = result.best().get(0);
+            Option best = options.stream().filter(o -> o.name().equals(name)).findFirst().orElseThrow();
+            out.append("Elijo ").append(name).append(": cumple los límites y tiene ")
+               .append(switch (goal) {
+                   case MAX_VALUE -> "el mayor valor indicado (" + best.value() + ")";
+                   case MIN_COST -> "el menor coste";
+                   case MIN_TIME -> "el menor tiempo";
+               })
+               .append(". Consecuencia: cuesta ").append(best.cents())
+               .append(" céntimos y requiere ").append(best.minutes()).append(" min");
+            if (!result.tradeoffs().isEmpty()) {
+                var differences = new ArrayList<String>();
+                for (Tradeoff tradeoff : result.tradeoffs()) {
+                    String difference = switch (tradeoff.field()) {
+                        case COST -> tradeoff.additionalUnits() + " céntimos más";
+                        case TIME -> tradeoff.additionalUnits() + " min más";
+                        case VALUE -> tradeoff.additionalUnits() + " puntos de valor menos";
+                        case INTERRUPTION -> throw new IllegalStateException("Unexpected comparison field");
+                    };
+                    differences.add(difference + " frente a " + tradeoff.option());
+                }
+                out.append(" (").append(String.join("; ", differences)).append(")");
+            }
+            out.append(".");
+        }
+        for (Exclusion exclusion : result.excluded()) {
+            var reasons = new ArrayList<String>();
+            for (Block block : exclusion.blocks()) {
+                String field = switch (block.field()) {
+                    case COST -> "coste";
+                    case TIME -> "tiempo";
+                    case VALUE -> "valor";
+                    case INTERRUPTION -> "interrupción";
+                };
+                reasons.add(switch (block.reason()) {
+                    case MISSING -> field + " sin indicar";
+                    case OVER_LIMIT -> field + " por encima del límite";
+                    case DISALLOWED -> "interrumpe";
+                });
+            }
+            out.append("\n").append(exclusion.option()).append(": ")
+               .append(String.join(", ", reasons)).append(".");
+        }
+        return out.toString();
+    }
+
     private static boolean negative(Integer value) { return value != null && value < 0; }
 
     static Result compare(List<Option> options, Limits limits) {
