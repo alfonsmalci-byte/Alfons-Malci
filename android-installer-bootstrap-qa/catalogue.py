@@ -341,6 +341,13 @@ def verify(fixture, sdk):
         raise RuntimeError("Synthetic history or daily schedule lost after restart")
     print("luna_catalog_v4_absence_fallback_complete_companions_invalid_fail_closed=PASS", flush=True)
 
+    if (fixture / "actual-core").is_file():
+        from verify_actual_core import verify_actual_core
+        verify_actual_core(fixture, sdk)
+        if sqlite_history() != rows or not notification_granted() or not source_allowed():
+            raise RuntimeError("Installer history or permissions changed after the Luna update")
+        return
+
     # Serve a valid higher-code v3-only recovery through v4 while the bridge is
     # installed. Recovery needs a valid v4; an invalid v4 never silently falls back.
     mode(fixture, "recover")
