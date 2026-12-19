@@ -34,8 +34,11 @@ public final class LunaBrainTest {
         for (String opener : List.of("Que tal", "¿Qué tal?", "¿Cómo estás?")) {
             AtomicInteger openingCalls=new AtomicInteger();
             var recovered=LunaBrain.answer(opener,recent,input->{
-                if(openingCalls.incrementAndGet()==1)return opener;
-                check(input.endsWith("Usuario: "+opener+"\nLuna:"));
+                if(openingCalls.incrementAndGet()==1){
+                    check(input.equals("Hola, Luna. ¿Cómo estás hoy?"));
+                    return input;
+                }
+                check(input.equals("Cuéntame cómo estás hoy en una frase breve."));
                 check(!input.contains("ANTERIOR_PRIVADO"));
                 return "Estoy bien, gracias por preguntar.";
             },forbidden);

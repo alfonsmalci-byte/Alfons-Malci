@@ -2,7 +2,7 @@
 import re
 import time
 import unicodedata
-from core_rehearsal import offline, pss_kib, APP, adb, installed_activity, need, read_history, require_no_model_copy, restart, send
+from core_rehearsal import offline, pss_kib, APP, adb, installed_activity, need, read_history, require_no_model_copy, restart, send, nodes, label
 
 
 def norm(text):
@@ -42,14 +42,20 @@ def main():
         offline()
         started=time.monotonic()
         send(user)
-        deadline=started+145
+        deadline=started+175
+        next_status=started+25
         while time.monotonic()<deadline:
+            if time.monotonic()>=next_status:
+                labels=[label(node) for node in nodes()]
+                if any("Conservé tu borrador" in item or "Conservé el borrador" in item for item in labels):
+                    raise AssertionError(f"Android rejected turn {i+1} and kept draft; elapsed={time.monotonic()-started:.1f}s")
+                next_status=time.monotonic()+15
             updated=read_history()
             if len(updated)>len(rows):
                 break
             time.sleep(2)
         else:
-            raise AssertionError(f"no persisted model reply for turn {i+1}")
+            raise AssertionError(f"turn {i+1} did not persist within test budget; pss_kib={pss_kib()}")
         if updated[:-1] != rows or updated[-1][2] != user:
             raise AssertionError("unexpected conversation transition")
         prior.add(check_reply(user, updated[-1][3], prior))

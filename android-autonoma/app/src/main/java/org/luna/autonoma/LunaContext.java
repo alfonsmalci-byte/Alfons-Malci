@@ -123,13 +123,21 @@ public final class LunaContext {
     }
 
     static boolean echoesShortSocialOpening(String user, String reply) {
-        return shortSocialOpeningQuestion(user) && key(user).equals(key(reply));
+        if (!shortSocialOpeningQuestion(user)) return false;
+        String answer = key(reply);
+        return answer.equals(key(user)) || answer.matches("que tal|como estas|como vas")
+            || answer.equals(key(shortSocialOpeningPrompt()))
+            || answer.equals(key(shortSocialOpeningRetry()));
     }
 
-    static String shortSocialOpeningRetry(String user) {
-        return "Responde en español, en primera persona y con una frase breve. " +
-            "El usuario te pregunta cómo estás. Contesta en vez de copiar su pregunta.\n" +
-            "Usuario: " + user.strip() + "\nLuna:";
+    // The local backend already applies its model's user/assistant template. A
+    // standalone greeting needs no unrelated history or nested role labels.
+    static String shortSocialOpeningPrompt() {
+        return "Hola, Luna. ¿Cómo estás hoy?";
+    }
+
+    static String shortSocialOpeningRetry() {
+        return "Cuéntame cómo estás hoy en una frase breve.";
     }
 
     static String shortSocialRetry(String user) {
