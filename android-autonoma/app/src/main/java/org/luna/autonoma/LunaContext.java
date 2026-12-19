@@ -148,9 +148,9 @@ public final class LunaContext {
     /** Exact capability questions only; quoted requests and task-specific questions are not intercepted. */
     static boolean asksCapabilities(String user) {
         if (user == null || user.length() > 200) return false;
-        String intent = key(user);
+        String intent = key(user).replaceFirst("^(?:(?:ok|vale|bien) )?(?:y )?", "");
         return ES_CAPABILITIES.contains(intent)
-            || (intent.startsWith("y ") && ES_CAPABILITIES.contains(intent.substring(2)));
+            || intent.matches("que (?:mas )?puedes ha[cs]er(?: por mi| para mi)?");
     }
 
     /** Exact, narrowly scoped identity route; null means use the normal router. */
@@ -195,8 +195,9 @@ public final class LunaContext {
         if(introduced!=null)return "Entendido, "+introduced+". Tú eres "+introduced+" y yo soy Luna.";
         if(user==null||user.length()>120)return null;
         String intent=key(user);
-        if(intent.matches("^(?:y )?(?:como me llamo(?: yo)?|cual es mi nombre|como me llaman(?: a mi)?|sabes como me llamo(?: yo)?)$"))
-            return known==null?"Todavía no me has dicho tu nombre. Puedes escribir «Me llamo …».":"Me dijiste que te llamas "+known+". Yo soy Luna.";
+        String question=intent.replaceFirst("^(?:ok|vale|bien) ", "");
+        if(question.matches("^(?:y )?(?:como me llamo(?: yo)?|cual es mi nombre|como me llaman(?: a mi)?|sabes como me llamo(?: yo)?)$"))
+            return known==null?"Todavía no tengo tu nombre guardado. Puedes escribir «Me llamo …».":"Me dijiste que te llamas "+known+". Yo soy Luna.";
         if(known!=null && intent.equals("yo soy "+key(known)))return "Sí. Tú eres "+known+" y yo soy Luna.";
         return null;
     }

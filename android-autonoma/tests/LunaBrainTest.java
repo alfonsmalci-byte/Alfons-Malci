@@ -26,6 +26,18 @@ public final class LunaBrainTest {
         check(LunaContext.profileReply("¿Cómo me llamo?","Ana",null).contains("Ana"));
         check(LunaContext.profileReply("¿Y cómo me llamo yo?","Ana",null).contains("Ana"));
         check(LunaContext.profileReply("¿Y cómo te llamas tú?","Ana",null)==null);
+        check(LunaContext.profileReply("Ok, sabes cómo me llamó yo?","Ana",null).contains("Ana"));
+        check(LunaContext.profileReply("Ok, sabes cómo me llamó yo?",null,null).contains("Me llamo"));
+        check(LunaContext.profileReply("Ok, cómo te llamas tú?","Ana",null)==null);
+        check(LunaContext.profileReply("Traduce: ok, sabes cómo me llamo yo?","Ana",null)==null);
+        check(LunaContext.introducedName("Ok, sabes cómo me llamó yo?")==null);
+        for(String wording:List.of("Y que más puedes haser?","Vale, ¿qué más puedes hacer?")){
+            var actual=LunaBrain.answer(wording,recent,forbidden,forbidden);
+            check(actual.route==LunaBrain.Route.TOOL);
+            check(actual.text.contains("cálculos")&&actual.text.contains("PDF con texto"));
+        }
+        check(!LunaContext.asksCapabilities("¿Qué más puedes hacer con este archivo?"));
+        check(!LunaContext.asksCapabilities("Traduce: y qué más puedes hacer?"));
         check(LunaContext.profileReply("Yo soy Ana","Ana",null).equals("Sí. Tú eres Ana y yo soy Luna."));
         String shortGreeting="¡Hola! ¿Cómo estás?";
         var first=LunaBrain.answer("Que tal",List.of(),input->shortGreeting,forbidden);
