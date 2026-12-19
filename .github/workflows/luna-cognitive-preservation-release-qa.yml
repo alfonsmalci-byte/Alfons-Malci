@@ -1,7 +1,7 @@
-name: Luna · verify corrected combined release and chat history
+name: Luna · Android 1.3.1 dialogue and in-place upgrade QA
 on:
   push:
-    branches: [luna-cognitive-preserve-corrupt-qa]
+    branches: [luna-cognitive-short-greeting-qa]
     paths: ['.github/workflows/luna-cognitive-preservation-release-qa.yml']
 permissions:
   contents: read
@@ -85,7 +85,7 @@ jobs:
           "$bt/apksigner" verify --min-sdk-version 35 "$f/CancelQa.apk"
           "$bt/aapt" dump badging "$f/CancelQa.apk" > "$f/badge"
           grep -F "native-code: 'arm64-v8a'" "$f/badge"
-          grep -F "package: name='org.luna.autonoma' versionCode='6'" "$f/badge"
+          grep -F "package: name='org.luna.autonoma' versionCode='7'" "$f/badge"
           if grep -Fq 'application-debuggable' "$f/badge"; then exit 1; fi
           "$bt/zipalign" -c -P 16 64 "$f/CancelQa.apk"
           echo "LUNA_COMBINED_RELEASE_NOT_DEBUGGABLE_PASS"
@@ -203,7 +203,7 @@ jobs:
           [[ "$old_uid" =~ ^package:org\.luna\.autonoma[[:space:]]uid:[0-9]+$ ]]
           timeout 150 adb install --no-incremental -r "$f/CancelQa.apk"
           test "$(shell pm list packages -U org.luna.autonoma | tr -d '\r')" = "$old_uid"
-          shell dumpsys package org.luna.autonoma | grep -E "versionCode=6([[:space:]]|$)"
+          shell dumpsys package org.luna.autonoma | grep -E "versionCode=7([[:space:]]|$)"
           installed=$(shell pm path org.luna.autonoma | tr -d '\r')
           [[ "$installed" =~ ^package:/data/app/[A-Za-z0-9_~./=+-]+/base[.]apk$ ]]
           device_sha=$(timeout 45 adb shell su 0 sha256sum "${installed#package:}" | tr -d '\r' | cut -d" " -f1)
@@ -223,6 +223,11 @@ jobs:
           f="$RUNNER_TEMP/cancel-fixture"
           timeout 240 python3 -u android-autonoma/tests/upgrade_release_backup_qa.py "$f/legacy-history.json" | tee "$f/live-backup.log"
           grep -Fx LUNA_RELEASE_UPGRADE_REAL_BACKUP_AND_IDEMPOTENT_RESTORE_PASS "$f/live-backup.log"
+      - name: Check greeting continuation and persistence with the bundled model offline
+        shell: bash
+        run: |
+          set -euo pipefail
+          timeout 540 python3 -u android-cognitive-qa/short_greeting_rehearsal.py
       - name: Confirm the full release reports corruption and preserves synthetic history
         shell: bash
         run: |
