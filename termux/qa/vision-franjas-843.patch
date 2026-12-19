@@ -1,0 +1,95 @@
+--- a/luna_autoconfiguracion.py
++++ b/luna_autoconfiguracion.py
+@@ -16,16 +16,22 @@
+ def evidencia_sonda():
+     d=_leer(ruta_estado());ahora=time.time()
+     return {tipo:d.get(campo) for tipo,campo,epoch in (("texto","estado","epoch"),("vision","vision_estado","vision_epoch"))
+-            if isinstance(d.get(epoch),(int,float)) and 0<=ahora-d[epoch]<=2*INTERVALO}
++            if isinstance(d.get(epoch),(int,float)) and 0<=ahora-d[epoch]<=2*INTERVALO
++            and (tipo!="vision" or d.get("vision_protocolo")==2)}
++
++_COLORES=(('rojo',(240,15,15)),('verde',(10,210,10)),('azul',(10,20,240)))
++
++def _imagen_franjas(colores):
++    if len(colores)!=5:raise ValueError("Se requieren cinco franjas.")
++    rgb=dict(_COLORES)
+ 
+-def _imagen_color(rgb):
+     def chunk(tipo,datos):return struct.pack('!I',len(datos))+tipo+datos+struct.pack('!I',zlib.crc32(tipo+datos)&0xffffffff)
+-    fila=b'\0'+bytes(rgb)*160
++    fila=b'\0'+b''.join(bytes(rgb[color])*32 for color in colores)
+     return b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('!2I5B',160,160,8,2,0,0,0))+chunk(b'IDAT',zlib.compress(fila*160))+chunk(b'IEND',b'')
+ 
+ def resumen_sonda():
+     d=evidencia_sonda();estado=d.get('texto')
+-    if estado=='aprobada':return 'OpenRouter: prueba sintética de generación gratuita aprobada. Visión: '+str(d.get('vision','pendiente'))+'.'
++    if estado=='aprobada':return 'OpenRouter: prueba sintética de generación gratuita aprobada. Sonda sintética de visión: '+str(d.get('vision','pendiente'))+'.'
+     if estado=='fallo':return 'OpenRouter: última prueba gratuita no aprobada; no se usó otro modelo.'
+     return 'OpenRouter: prueba gratuita todavía no confirmada.'
+ 
+@@ -59,14 +65,15 @@
+                 anterior['estado']=estado
+                 escribir_atomico(p,json.dumps(anterior).encode(),0o600)
+             if ahora-float(anterior.get('vision_epoch',0))>=INTERVALO and anterior.get('estado')=='aprobada':
+-                anterior.update(vision_epoch=ahora,vision_estado='en curso')
++                anterior.update(vision_epoch=ahora,vision_estado='en curso',vision_protocolo=2)
+                 escribir_atomico(p,json.dumps(anterior).encode(),0o600)
+-                color,rgb=secrets.choice((('rojo',(240,15,15)),('verde',(10,210,10)),('azul',(10,20,240))))
+-                imagen=base64.b64encode(_imagen_color(rgb)).decode('ascii')
++                colores=tuple(secrets.choice(_COLORES)[0] for _ in range(5))
++                imagen=base64.b64encode(_imagen_franjas(colores)).decode('ascii')
+                 estado='fallo'
+                 try:
+-                    texto=motor._completar(proveedor,'openrouter/free',[{'role':'user','content':[{'type':'text','text':'Responde exclusivamente con el color dominante de la imagen: rojo, verde o azul.'},{'type':'image_url','image_url':{'url':'data:image/png;base64,'+imagen}}]}],limite=32,timeout=40)
+-                    if texto.strip().lower().rstrip('.')==color:estado='aprobada'
++                    texto=motor._completar(proveedor,'openrouter/free',[{'role':'user','content':[{'type':'text','text':'Indica exactamente los cinco colores de las franjas verticales, de izquierda a derecha, separados por comas. Usa solo rojo, verde o azul; puede haber repeticiones.'},{'type':'image_url','image_url':{'url':'data:image/png;base64,'+imagen}}]}],limite=32,timeout=40)
++                    if tuple(item.strip() for item in texto.strip().lower().removesuffix('.').split(','))==colores:
++                        estado='aprobada'
+                 except Exception:pass
+                 anterior['vision_estado']=estado
+                 escribir_atomico(p,json.dumps(anterior).encode(),0o600)
+--- a/luna_auditoria_capacidades.py
++++ b/luna_auditoria_capacidades.py
+@@ -253,7 +253,7 @@
+  ("Recuperación segura","local",reparacion),("Medición de recursos","dispositivo",recursos)]
+ NO_PROBADAS=[
+  ("Conversación y selección de modelos externos","espera sonda gratuita; otros proveedores no verificados"),
+- ("Visión de modelos externos","espera sonda sintética gratuita"),
++ ("Sonda sintética de visión OpenRouter","no acredita modelos concretos, OCR ni fotos privadas"),
+  ("Transcripción de voz","requiere audio y proveedor autorizado"),
+  ("Relaciones neuronales externas","sin enviar recuerdos a proveedores"),
+  ("Vuelos y precios comerciales","no se consume cuota"),
+@@ -278,7 +278,16 @@
+             from luna_autoconfiguracion import evidencia_sonda
+             pruebas=evidencia_sonda()
+             for f in d.get("casos",[]):
+-                clave={"Conversación y selección de modelos externos":"texto","Visión de modelos externos":"vision"}.get(f.get("nombre"))
++                if f.get("nombre")=="Visión de modelos externos":
++                    f.update(nombre="Sonda sintética de visión OpenRouter",estado="pendiente",
++                             detalle="la sonda anterior no acredita visión; falta la comprobación de cinco franjas")
++                clave={"Conversación y selección de modelos externos":"texto","Sonda sintética de visión OpenRouter":"vision"}.get(f.get("nombre"))
++                if clave=="vision":
++                    if pruebas.get(clave)=="aprobada":
++                        f.update(estado="ok",detalle="cinco franjas sintéticas reconocidas; no acredita modelos concretos, OCR ni fotos privadas")
++                    elif pruebas.get(clave)=="fallo":
++                        f.update(estado="pendiente",detalle="sonda sintética no aprobada; no se usó fallback de pago")
++                    continue
+                 if clave and pruebas.get(clave)=="aprobada":
+                     f.update(estado="ok",detalle="OpenRouter gratuito: sonda sintética real aprobada; resto de motores no verificados")
+                 elif clave and pruebas.get(clave)=="fallo":
+--- a/test_luna_autoconfiguracion_842.py
++++ b/test_luna_autoconfiguracion_842.py
+@@ -26,11 +26,11 @@
+         def fn(url,**kwargs):
+             if url.endswith('/key'):return {'data':{'is_free_tier':False}}
+             if url.endswith('/models'):return {'data':[{'id':'openrouter/free'}]}
+-            calls.append(kwargs['cuerpo']);respuesta='rojo' if isinstance(calls[-1]['messages'][0]['content'],list) else '7';return {'choices':[{'message':{'content':respuesta},'finish_reason':'stop'}]}
++            calls.append(kwargs['cuerpo']);respuesta='rojo, rojo, rojo, rojo, rojo' if isinstance(calls[-1]['messages'][0]['content'],list) else '7';return {'choices':[{'message':{'content':respuesta},'finish_reason':'stop'}]}
+         m=self.motor(fn);salud=m.comprobar_salud()
+         with tempfile.TemporaryDirectory() as t,patch.object(a,'ruta_estado',return_value=Path(t)/'estado.json'),patch('luna_cerebro_local.modo',return_value='nube'),patch.object(a.secrets,'choice',return_value=('rojo',(240,15,15))):
+             a.sonda_periodica(m,salud);a.sonda_periodica(m,salud);self.assertIn('aprobada',a.resumen_sonda())
+-            self.assertNotIn('fake-key',(Path(t)/'estado.json').read_text())
++            self.assertNotIn('fake-key',(Path(t)/'estado.json').read_text());self.assertEqual(a.evidencia_sonda().get('vision'),'aprobada')
+         self.assertEqual(len(calls),2);self.assertEqual(calls[1]['model'],'openrouter/free');self.assertIn('data:image/png;base64,',calls[1]['messages'][0]['content'][1]['image_url']['url']);self.assertEqual(calls[0]['model'],'openrouter/free');self.assertEqual(calls[0]['provider']['max_price'],{'prompt':0,'completion':0});self.assertEqual(len(calls[0]['messages']),1)
+     def test_local_mode_never_probes(self):
+         fn=Mock();m=self.motor(fn);m._catalogos_confirmados['openrouter']=(0,['openrouter/free'])
