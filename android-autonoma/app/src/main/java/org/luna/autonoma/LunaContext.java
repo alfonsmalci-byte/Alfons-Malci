@@ -140,6 +140,22 @@ public final class LunaContext {
         return "Cuéntame cómo estás hoy en una frase breve.";
     }
 
+    /** Only optimize a self-contained reply immediately following actual small talk. */
+    static boolean shortSocialExchange(String user, List<String[]> recent) {
+        if (!shortSocialContinuation(user) || recent == null || recent.isEmpty()) return false;
+        String[] last = recent.get(recent.size() - 1);
+        return last != null && last.length >= 2 &&
+            (shortSocialOpeningQuestion(last[0]) || shortSocialContinuation(last[0]));
+    }
+
+    static String shortSocialTurn(String user, boolean retry) {
+        String current = clean(user, 100, true);
+        boolean asksBack = key(user).matches("(?:.* )?y tu");
+        String instruction = asksBack ? "Di cómo estás tú." : "Agradece o reconoce el mensaje.";
+        return (retry ? "Contesta de forma natural, sin copiar el mensaje." : "Responde sin volver a saludar.")
+            + " " + instruction + " Una frase, sin preguntas. Mensaje: «" + current + "»";
+    }
+
     static String shortSocialRetry(String user) {
         return "Es tu turno en la conversación. Responde en primera persona, brevemente, " +
             "sin volver a saludar y sin hacer preguntas.\nUsuario: " + user.strip() + "\nLuna:";

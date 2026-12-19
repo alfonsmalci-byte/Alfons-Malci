@@ -72,9 +72,11 @@ final class LunaBrain {
                 String response;
                 boolean repairedEmpty=false;
                 boolean socialOpening=LunaContext.shortSocialOpeningQuestion(user);
+                boolean socialExchange=LunaContext.shortSocialExchange(user,recent);
                 try {
                     response=clean(local.respond(socialOpening
-                        ?LunaContext.shortSocialOpeningPrompt():LunaContext.prompt(user,recent)));
+                        ?LunaContext.shortSocialOpeningPrompt()
+                        :socialExchange?LunaContext.shortSocialTurn(user,false):LunaContext.prompt(user,recent)));
                 } catch(EmptyAnswer empty) {
                     if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();
                     // The engine has already released its native session. Keep the
@@ -82,7 +84,8 @@ final class LunaBrain {
                     repairedEmpty=true;
                     String repairRequest="Responde de forma breve y concreta a esta solicitud: "+user;
                     response=clean(local.respond(socialOpening
-                        ?LunaContext.shortSocialOpeningRetry():LunaContext.prompt(repairRequest,recent)));
+                        ?LunaContext.shortSocialOpeningRetry()
+                        :socialExchange?LunaContext.shortSocialTurn(user,true):LunaContext.prompt(repairRequest,recent)));
                     // The corrective directive was never requested by the user. Catch its exact
                     // reproduction even when the underlying request is below the long-copy threshold.
                     if(fold(response).equals(fold(repairRequest)))throw new PersistentCopy();
@@ -103,6 +106,7 @@ final class LunaBrain {
                    if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();
                    String retry=socialOpening
                        ?LunaContext.shortSocialOpeningRetry()
+                       :socialExchange?LunaContext.shortSocialTurn(user,true)
                        :(generic||LunaContext.echoesShortSocialContinuation(user,response))
                            &&LunaContext.shortSocialContinuation(user)
                            ?LunaContext.shortSocialRetry(user):LunaContext.prompt(request,correctionHistory);

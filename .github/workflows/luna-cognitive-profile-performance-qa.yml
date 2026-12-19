@@ -110,6 +110,10 @@ jobs:
           # Instrument the ephemeral QA build only. Stage durations/counts, never messages.
           file.write_text(source[:start] + trace + source[end:])
           PY
+          mkdir -p "$RUNNER_TEMP/luna-dialogue-java"
+          src=android-autonoma/app/src/main/java/org/luna/autonoma
+          javac -d "$RUNNER_TEMP/luna-dialogue-java" "$src"/{LunaBrain,LunaContext,LocalTools}.java android-autonoma/tests/LunaBrainTest.java
+          java -cp "$RUNNER_TEMP/luna-dialogue-java" org.luna.autonoma.LunaBrainTest
           gradle -I "$RUNNER_TEMP/luna-maven-repository.init.gradle" --no-daemon --no-build-cache --max-workers=2 -p android-autonoma -PlunaCognitive=true -PlunaDirectAssetReleaseCandidate=true :app:assembleRelease
           bt="$ANDROID_HOME/build-tools/35.0.0"
           "$bt/zipalign" -f -P 16 64 android-autonoma/app/build/outputs/apk/release/app-release-unsigned.apk "$f/8.aligned.apk"
@@ -256,6 +260,7 @@ jobs:
           print("LUNA_BUNDLED_PROFILE_UPGRADE_AND_CAPABILITIES_PASS", flush=True)
           PY
           python3 -u - <<'PY'
+          import re
           import statistics
           import subprocess
           import sys
@@ -298,6 +303,10 @@ jobs:
           for stage in ("checksum_ms=", "phase=model_loaded", "phase=prefill_done", "phase=decode_done", "native_ms="):
               if trace.count(stage) < 3:
                   raise AssertionError(f"Missing timings for stage {stage}")
+          prefill = [int(value) for value in re.findall(r"phase=prefill_done elapsed_ms=\d+ tokens=(\d+)", trace)]
+          if len(prefill) < 3 or max(prefill) > 110:
+              raise AssertionError(f"Short exchange sent unnecessary context: {prefill}")
+          print(f"luna_validated_short_exchange_prefill_tokens={prefill}", flush=True)
           if len(samples) < 5:
               raise AssertionError("Insufficient PSS samples during real dialogue")
           print("LUNA_OFFLINE_PERFORMANCE_DIAGNOSTICS_PASS", flush=True)

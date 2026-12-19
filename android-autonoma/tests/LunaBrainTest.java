@@ -77,9 +77,10 @@ public final class LunaBrainTest {
             var handled=LunaBrain.answer(followup,opened,input->{
                 int call=calls.incrementAndGet();
                 check(input.contains(followup));
+                check(!input.contains(shortGreeting)&&!input.contains("Historial citado:"));
+                check(input.length()<190);
                 if(call==1)return shortGreeting;
-                check(input.endsWith("Luna:"));
-                check(!input.contains(shortGreeting));
+                check(input.contains("sin copiar el mensaje"));
                 return "Me alegro de que estés bien.";
             },forbidden);
             check(calls.get()==2&&handled.route==LunaBrain.Route.LOCAL&&
@@ -97,6 +98,11 @@ public final class LunaBrainTest {
             check(LunaContext.isGenericSalutation(followup,
                 "¡Hola! ¿Cómo estás? Estoy bien gracias. ¿En qué puedo ayudarte hoy?"));
         }
+        var substantive=Collections.singletonList(new String[]{"Qué opinas del presupuesto", "En total son 62 euros."});
+        check(LunaBrain.answer("Y tú",substantive,input->{
+            check(input.contains("62 euros")&&input.contains("Historial citado:"));
+            return "Necesitaría saber qué incluye para opinar.";
+        },forbidden).route==LunaBrain.Route.LOCAL);
         check(LunaBrain.answer("Traduce al español: Hello, how are you?",
             opened,input->shortGreeting,forbidden).text.equals(shortGreeting));
         for (String shortAnswer:List.of("Sí","7","Verde")){
