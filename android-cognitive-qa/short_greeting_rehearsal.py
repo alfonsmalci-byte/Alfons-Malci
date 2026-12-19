@@ -10,6 +10,17 @@ def norm(text):
     return ' '.join(re.findall(r'\w+', text))
 
 
+def check_reply(user, raw, prior):
+    reply = norm(raw)
+    if not reply or reply == norm(user):
+        raise AssertionError("empty reply or echo")
+    if prior and re.match(r'^hola(?: alfons)? (?:como estas|que tal)\b', reply):
+        raise AssertionError("greeting loop")
+    if reply in prior:
+        raise AssertionError("repeated reply in conversation")
+    return reply
+
+
 def main():
     assert adb("shell", "getprop", "ro.kernel.qemu").strip()=="1"
     assert adb("shell", "getprop", "ro.build.version.sdk").strip()=="35"
@@ -18,6 +29,7 @@ def main():
     initial=read_history()
     assert initial, "expected synthetic history from the upgrade rehearsal"
     rows=initial
+    prior=set()
     for i, user in enumerate(("Que tal", "Bien gracias", "Estoy bien y tu")):
         send(user)
         deadline=time.monotonic()+145
@@ -29,11 +41,7 @@ def main():
         else:
             raise AssertionError(f"no persisted model reply for turn {i+1}")
         assert updated[:-1]==rows and updated[-1][2]==user
-        reply=norm(updated[-1][3])
-        assert reply and reply!=norm(user), f"echo at turn {i+1}"
-        if i:
-            assert not reply.startswith(("hola como estas", "hola que tal")), f"greeting loop at turn {i+1}"
-            assert reply!=norm(rows[-1][3]), f"duplicate reply at turn {i+1}"
+        prior.add(check_reply(user, updated[-1][3], prior))
         rows=updated
     require_no_model_copy()
     restart(activity)
