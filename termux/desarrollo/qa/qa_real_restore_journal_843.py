@@ -24,8 +24,8 @@ def prepare_journal(qa, dest):
     absent.change(dest, "qa_operation_binding_843.py",
         "def manifest(records):\n    if type(records) is not dict or set(records) != {'a.py', 'b.py'}:",
         "NAMES = ('a.py', 'b.py')\n\n\ndef manifest(records):\n    if type(records) is not dict or set(records) != set(NAMES):")
-    absent.change(dest, "qa_journal_schema_843.py", "len(data) > 16384", "len(data) > 65536")
-    absent.change(dest, "qa_journal_integrated_843.py", "MAX_JOURNAL = 16384", "MAX_JOURNAL = 65536")
+    # Keep the existing 16 KiB bound; measured 52-path manifest fits it.
+    # Refuse any future expansion that exceeds the existing bound.
 
 def configure(lab, root):
     sys.path.insert(0, str(lab/"journal"))
@@ -71,10 +71,11 @@ def initialize(lab, root):
     print("QA_REAL_ALLOWLIST_COUNT", len(names), flush=True)
     records = {n:{"old":{"sha":"a"*64,"mode":384},"new":{"sha":"b"*64,"mode":384}} for n in names}
     raw = json.dumps({"id":OP,"phase":"pending","files":records}).encode()
+    assert len(raw) <= 16384
     assert schema.parse(raw)["files"] == records
     print("QA_REAL_JOURNAL_BYTES",len(raw),"OLD_LIMIT",16384,flush=True)
 
-def repair(lab, root, kill):
+def repair(lab, root, mode):
     m, obj, names, disk, lease, schema, binding = configure(lab, root)
     expected = json.loads((obj.baseline/"manifest.json").read_text())["files"]
     old = binding.manifest(disk.measure(obj.root))
@@ -82,7 +83,12 @@ def repair(lab, root, kill):
     # The complete candidate method still builds and verifies its private staging
     # directory; this test adapter replaces only its legacy write callback.
     def verify(path, **kw):
-        return (all(sha(path/n)==expected[n] for n in names),"byte check in isolated copy")
+        matches = all(sha(path/n)==expected[n] for n in names)
+        if mode == "live_rejected" and path == obj.root:
+            assert matches, "live verification must occur after all replacements"
+            print("QA_REAL_RESTORE_LIVE_VERIFIER_REJECTED", flush=True)
+            return False, "synthetic live verification failure"
+        return matches, "byte check in isolated copy"
     obj.verificar_directorio = verify
     def apply(live, staged, selected, backups, verify_live):
         assert live == obj.root and backups == obj.backups
@@ -92,24 +98,30 @@ def repair(lab, root, kill):
         tx.base = staged
         new = binding.manifest(disk.measure(staged,False))
         def hook(point):
-            if kill and point=="replace-1":
+            if mode=="interrupt" and point=="replace-1":
                 os.kill(os.getpid(),signal.SIGKILL)
         with lease(root,repair=True):
             result = tx.start(OP,old,new,lambda:verify_live()[0] is True,hook)
         return result=="restart_required",result
     m.aplicar_restauracion = apply
     ok, detail = obj.restaurar_codigo()
-    assert ok is True, detail
+    if mode == "live_rejected":
+        assert ok is False and detail == "rolled_back_blocked", detail
+    else:
+        assert ok is True, detail
 
-def check(lab, root, interrupted):
+def check(lab, root, mode):
     m, obj, names, disk, lease, schema, binding = configure(lab, root)
     tx = disk.BoundDisk(root)
     expected = binding.manifest(disk.measure(obj.baseline,False))
-    if interrupted:
-        assert tx.read()["phase"]=="pending"
+    if mode in ("interrupt", "live_rejected"):
+        if mode == "interrupt":
+            assert tx.read()["phase"]=="pending"
+        else:
+            assert tx.resume(OP)=="rolled_back_blocked"
         try:
             with tx.service_lease(OP,expected,consumer=True):
-                raise AssertionError("pending journal admitted")
+                raise AssertionError("unapproved journal admitted")
         except binding.Blocked:
             pass
         with lease(root,repair=True):
@@ -118,6 +130,16 @@ def check(lab, root, interrupted):
         assert not (obj.root/names[1]).exists()
         assert (obj.root/names[0]).read_bytes().endswith(b"# synthetic prior revision\n")
         assert sha(tx.store/OP/"rolled_back_new"/names[1])==sha(obj.baseline/names[1])
+        old = binding.manifest(disk.measure(obj.root))
+        assert old == tx.read_intent()["old"]
+        # Repeated repair is not authorized by a previous terminal operation.
+        try:
+            with tx.service_lease(OP,expected,consumer=True):
+                raise AssertionError("rejected new code admitted")
+        except binding.Blocked:
+            pass
+        with tx.service_lease(OP,old,side="old",consumer=True):
+            assert binding.manifest(disk.measure(obj.root)) == old
     else:
         assert tx.resume(OP)=="restart_required"
         with tx.service_lease(OP,expected,consumer=True):
@@ -132,7 +154,7 @@ def check(lab, root, interrupted):
 
 def main(lab, qa):
     prepare_journal(qa,lab/"journal")
-    for mode in ("success","interrupt"):
+    for mode in ("success","interrupt","live_rejected"):
         with tempfile.TemporaryDirectory(dir=lab,prefix="compose-") as tmp:
             root=Path(tmp)
             for phase in ("initialize","repair","check"):
@@ -148,8 +170,8 @@ if __name__=="__main__":
     elif action=="initialize":
         initialize(Path(sys.argv[2]),Path(sys.argv[3]))
     elif action=="repair":
-        repair(Path(sys.argv[2]),Path(sys.argv[3]),sys.argv[4]=="interrupt")
+        repair(Path(sys.argv[2]),Path(sys.argv[3]),sys.argv[4])
     elif action=="check":
-        check(Path(sys.argv[2]),Path(sys.argv[3]),sys.argv[4]=="interrupt")
+        check(Path(sys.argv[2]),Path(sys.argv[3]),sys.argv[4])
     else:
         raise SystemExit("unknown action")
