@@ -96,9 +96,30 @@ public final class LunaContext {
                 String rest = reply.substring(greeting.length() + 1);
                 // "Hola, ¿cómo estás?" is an opening, not an answer to a continuation.
                 if (HELP_FORMULA.contains(rest) || SMALL_TALK.contains(rest)) return true;
+                if (shortSocialContinuation(user)) {
+                    // In a social continuation, do not reopen the same question even
+                    // if the model adds an answer or offer after that opening.
+                    for (String opener : SMALL_TALK)
+                        if (rest.startsWith(opener + " ")) return true;
+                }
             }
         }
         return false;
+    }
+
+    // Narrow, self-contained social replies; never treat arbitrary short tasks as echoes.
+    static boolean shortSocialContinuation(String user) {
+        if (user == null || user.length() > 100) return false;
+        return key(user).matches("(?:(?:estoy )?(?:bien|muy bien|todo bien)(?: gracias)?(?: y tu)?|gracias|y tu)");
+    }
+
+    static boolean echoesShortSocialContinuation(String user, String reply) {
+        return shortSocialContinuation(user) && key(user).equals(key(reply));
+    }
+
+    static String shortSocialRetry(String user) {
+        return "Es tu turno en la conversación. Responde en primera persona, brevemente, " +
+            "sin volver a saludar y sin hacer preguntas.\nUsuario: " + user.strip() + "\nLuna:";
     }
 
     /** Exact capability questions only; quoted requests and task-specific questions are not intercepted. */
