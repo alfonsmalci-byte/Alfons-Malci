@@ -19,9 +19,11 @@ PREPARER_BLOB = "88c73d8c9140c860e58fbcad7cc8aee814dc26e4"
 # Replace exactly the existing method, retaining the existing repair function.
 # The same verified private staging directory is the source of the write.
 METHOD = '''    def restaurar_codigo(self) -> tuple[bool, str]:
+        manifiesto = leer_json(self.baseline / "manifest.json", {})
         if not self._baseline_valida():
             return False, "no existe una última versión buena válida"
-        manifiesto = leer_json(self.baseline / "manifest.json", {})
+        if leer_json(self.baseline / "manifest.json", {}) != manifiesto:
+            return False, "el manifiesto cambió durante la comprobación; sin restauración"
         archivos = manifiesto.get("files") if isinstance(manifiesto, dict) else None
         if not isinstance(archivos, dict) or not archivos:
             return False, "manifiesto de restauración inválido"
@@ -188,6 +190,21 @@ class QA(unittest.TestCase):
         self.assertEqual(self.live.read_bytes(), self.old)
         self.assert_private()
 
+    def test_manifest_and_baseline_change_after_initial_validation(self):
+        import json
+        validate = self.obj._baseline_valida
+        def changed():
+            ok = validate()
+            self.base.write_bytes(self.other)
+            self.manifest.write_text(json.dumps({"files": {self.name: digest(self.other)}}))
+            return ok
+        self.obj._baseline_valida = changed
+        self.obj.verificar_directorio = lambda *a, **k: (True, "synthetic callback")
+        ok, detail = self.obj.restaurar_codigo()
+        self.assertFalse(ok, detail)
+        self.assertEqual(self.live.read_bytes(), self.old)
+        self.assert_private()
+
     def test_valid_baseline_restored_and_backup_preserved(self):
         self.obj.verificar_directorio = lambda *a, **k: (True, "synthetic callback")
         ok, detail = self.obj.restaurar_codigo()
@@ -208,9 +225,10 @@ def test(root, baseline):
     sys.path.insert(0, str(root))
     result = unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromTestCase(QA))
     expected = {"test_baseline_changes_after_rehearsal", "test_staged_bytes_change_during_rehearsal",
-                "test_baseline_changes_after_initial_validation"} if baseline else set()
+                "test_baseline_changes_after_initial_validation",
+                "test_manifest_and_baseline_change_after_initial_validation"} if baseline else set()
     actual = {case._testMethodName for case, _ in result.failures}
-    assert result.testsRun == 5 and not result.errors and actual == expected, (actual, expected, result.errors)
+    assert result.testsRun == 6 and not result.errors and actual == expected, (actual, expected, result.errors)
     print("QA_BASELINE_BINDING_" + ("REPRODUCED" if baseline else "CANDIDATE_PASS"), flush=True)
 
 
