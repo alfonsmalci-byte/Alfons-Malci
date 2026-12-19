@@ -54,8 +54,11 @@ WRAPPER = '''    def _cuarentenar_codigo(self, nombre: str) -> tuple[bool, str]:
                 return False, "archivo conocido; requiere restauración verificada"
             # Do not trust a stale error from a previous inspection.
             try:
-                resultados = MotorPoliglota(self.root, ejecutor=self.ejecutor).analizar_proyecto()
-                invalido = any(r.ruta == nombre and r.estado == "error" for r in resultados)
+                archivo = ruta_segura(self.root, nombre)
+                if not archivo.is_file() or archivo.is_symlink() or archivo.stat().st_nlink != 1:
+                    return False, "archivo ausente o inseguro; no se movió"
+                resultado = MotorPoliglota(self.root, ejecutor=self.ejecutor).analizar_archivo(archivo)
+                invalido = resultado.ruta == nombre and resultado.estado == "error"
             except Exception:
                 return False, "no se confirmó que el archivo siga inválido"
             if not invalido:
@@ -185,10 +188,10 @@ class CoordinatorQA(unittest.TestCase):
         self.assertEqual(self.probe(), 0)
 
     def test_quarantine_with_consumer_is_deferred(self):
-        new = self.root / "nuevo.sql"; new.write_text("CREATE TABLE ;")
+        new = self.root / "nuevo.sql"; new.write_text("SELECT (")
         self.hold()
         self.assertFalse(self.obj._cuarentenar_codigo("nuevo.sql")[0])
-        self.assertEqual(new.read_text(), "CREATE TABLE ;")
+        self.assertEqual(new.read_text(), "SELECT (")
         self.assertFalse(self.obj.backups.exists())
 
     def test_stale_finding_does_not_move_valid_file(self):
@@ -197,18 +200,36 @@ class CoordinatorQA(unittest.TestCase):
         self.assertEqual(new.read_text(), "SELECT 1;")
         self.assertFalse(self.obj.backups.exists())
 
+    def test_balanced_invalid_sql_is_not_proven_by_structure_checker(self):
+        # The first CI attempt exposed this known limitation in .43:
+        # SQL structural validation is not a full grammar parser.
+        # Keep the original inputs and prove the conservative behavior.
+        import sqlite3
+        new = self.root / "nuevo.sql"
+        with sqlite3.connect(":memory:") as db:
+            for data in ("CREATE TABLE ;", "SELECT FROM ;"):
+                with self.subTest(data=data):
+                    with self.assertRaises(sqlite3.OperationalError):
+                        db.execute("EXPLAIN " + data)
+                    new.write_text(data)
+                    ok, reason = self.obj._cuarentenar_codigo("nuevo.sql")
+                    self.assertFalse(ok, reason)
+                    self.assertEqual(new.read_text(), data)
+        self.assertFalse(self.obj.backups.exists())
+
     def test_known_file_cannot_be_quarantined(self):
         self.assertFalse(self.obj._cuarentenar_codigo("luna.py")[0])
         self.assertEqual(self.file.read_text(), "x=1\n")
 
     def test_quarantine_preserves_both_invalid_files(self):
         new = self.root / "nuevo.sql"
-        for data in ("CREATE TABLE ;", "SELECT FROM ;"):
+        for data in ("SELECT (", "SELECT ]"):
             new.write_text(data)
-            self.assertTrue(self.obj._cuarentenar_codigo("nuevo.sql")[0])
+            ok, reason = self.obj._cuarentenar_codigo("nuevo.sql")
+            self.assertTrue(ok, reason)
             self.assertFalse(new.exists())
         self.assertEqual(sorted(p.read_text() for p in self.obj.backups.glob("cuarentena-*/nuevo.sql")),
-                         ["CREATE TABLE ;", "SELECT FROM ;"])
+                         ["SELECT (", "SELECT ]"])
         self.assertEqual(self.probe(), 0)
 
 if __name__ == "__main__":
