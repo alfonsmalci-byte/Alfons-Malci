@@ -92,8 +92,11 @@ public final class LunaContext {
         if(!afterIntro.equals(reply)&&HELP_FORMULA.contains(afterIntro))return true;
         if(reply.startsWith("luna ")&&HELP_FORMULA.contains(reply.substring(5)))return true;
         for(String greeting:SALUTATIONS){
-            if(reply.startsWith(greeting+" ")&&HELP_FORMULA.contains(reply.substring(greeting.length()+1)))
-                return true;
+            if (reply.startsWith(greeting + " ")) {
+                String rest = reply.substring(greeting.length() + 1);
+                // "Hola, ¿cómo estás?" is an opening, not an answer to a continuation.
+                if (HELP_FORMULA.contains(rest) || SMALL_TALK.contains(rest)) return true;
+            }
         }
         return false;
     }
