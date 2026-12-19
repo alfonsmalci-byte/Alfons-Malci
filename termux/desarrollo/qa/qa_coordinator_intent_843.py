@@ -78,6 +78,12 @@ def coordinate(root, services, repair, verify, stopped, hook=lambda _: None):
             doc = {'phase': 'stopping', 'desired': desired}
             atomic(path, doc)
         if doc['phase'] == 'done':
+            if verify() is not True:
+                raise Blocked('completed baseline changed')
+            for key, svc in services.items():
+                wanted = doc['desired'][key]
+                if svc.desired() is not wanted or svc.healthy(wanted) is not True:
+                    raise Blocked('completed service changed: ' + key)
             return
         if doc['phase'] == 'repairing':
             raise Blocked('ambiguous repair; strict recovery required')
@@ -103,7 +109,10 @@ def coordinate(root, services, repair, verify, stopped, hook=lambda _: None):
         if verify() is not True:
             raise Blocked('baseline no longer verified')
         for key, svc in services.items():
-            if doc['desired'][key]:
+            wanted = doc['desired'][key]
+            if svc.desired() is wanted and svc.healthy(wanted) is True:
+                continue
+            if wanted:
                 svc.up()
             else:
                 svc.down()
@@ -274,6 +283,31 @@ class Tests(unittest.TestCase):
         self.assertEqual(self.phase(), 'verified')
         self.assertEqual(self.writes(), 1)
         self.custom()
+        self.assertEqual(self.phase(), 'done')
+        self.assertEqual(self.writes(), 1)
+
+    def test_done_is_not_permanent_health_evidence(self):
+        self.custom()
+        self.state('a', True, False)
+        with self.assertRaisesRegex(Blocked, 'completed service changed'):
+            self.custom()
+        self.assertFalse(Synthetic(self.root / 'a.json').healthy(True))
+        self.assertEqual(self.writes(), 1)
+
+    def test_completed_baseline_rechecked(self):
+        self.custom()
+        with self.assertRaisesRegex(Blocked, 'completed baseline changed'):
+            self.custom(verify=lambda: False)
+        self.assertEqual(self.writes(), 1)
+
+    def test_retry_skips_healthy_service(self):
+        self.state('b', True, True, True)
+        with self.assertRaisesRegex(Blocked, 'restart not verified: b'):
+            self.custom()
+        self.state('b', True, False)
+        def configure(services):
+            services['a'].up = lambda: self.fail('duplicate service start')
+        self.custom(configure=configure)
         self.assertEqual(self.phase(), 'done')
         self.assertEqual(self.writes(), 1)
 
