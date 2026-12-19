@@ -9,7 +9,7 @@ jobs:
   qa:
     if: github.event.repository.private == false
     runs-on: ubuntu-24.04
-    timeout-minutes: 7
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -32,3 +32,55 @@ jobs:
             test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
             exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2" PATH=/usr/bin:/bin LANG=C.UTF-8 PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 -I "$3"
           ' _ "$(id -un)" "$RUNNER_TEMP/luna-absent-home" "$PWD/termux/desarrollo/qa/qa_absent_original_843.py"
+
+      - name: Reuse the journal fixture with a missing original and real runit
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$RUNNER_TEMP/luna-absent-runit"
+          mkdir -m 700 "$lab" "$lab/home" "$lab/deb" "$lab/bin" "$lab/qa"
+          (
+            cd "$lab/deb"
+            apt-get download runit
+            test "$(find . -maxdepth 1 -name 'runit_*.deb' | wc -l)" = 1
+            dpkg-deb -f runit_*.deb Version
+            dpkg-deb -x runit_*.deb "$lab/runit"
+          )
+          for cmd in runsv sv; do
+            bin="$lab/runit/usr/bin/$cmd"
+            test -f "$bin" && test -x "$bin"
+            ln -s "$bin" "$lab/bin/$cmd"
+          done
+          test "$(git hash-object termux/desarrollo/qa/qa_journal_runit_843.py)" = "3eaa270a20a6838aa1272c18acd8629ab0d99948"
+          cat >"$lab/rehearse.py" <<'PY'
+          import pathlib, runpy, subprocess, sys
+          lab = pathlib.Path(sys.argv[1])
+          repo = pathlib.Path(sys.argv[2])
+          source = repo / "termux/desarrollo/qa"
+          q = lab / "qa"
+          absent = runpy.run_path(str(source / "qa_absent_original_843.py"))
+          absent["prepare"](q)
+          fixture = q / "qa_journal_runit_843.py"
+          fixture.write_bytes((source / fixture.name).read_bytes())
+          change = absent["change"]
+          change(q, fixture.name,
+                 "    old, new = manifest(measure(tx.live)), manifest(measure(tx.base))",
+                 "    (tx.live / journal.NAMES[0]).rename(root / 'initial-a')\n    old, new = manifest(measure(tx.live)), manifest(measure(tx.base))")
+          change(q, fixture.name,
+                 "        return tuple((tx.live / n).read_bytes() for n in journal.NAMES)",
+                 "        return tuple((tx.live / n).read_bytes() if (tx.live / n).exists() else None for n in journal.NAMES)")
+          change(q, fixture.name,
+                 "        assert tx.read()['phase'] == 'rolled_back' and live() == journal.OLD",
+                 "        assert tx.read()['phase'] == 'rolled_back' and live() == (None, journal.OLD[1])\n        archived = tx.store / OP / 'rolled_back_new' / journal.NAMES[0]\n        assert archived.read_bytes() == journal.NEW[0]\n        assert (root / 'initial-a').read_bytes() == journal.OLD[0]\n        print('PASS absent original: introduced and original fixture bytes preserved')")
+          change(q, fixture.name,
+                 "    assert live() == (journal.OLD if side == 'old' else journal.NEW)",
+                 "    assert live() == ((None, journal.OLD[1]) if side == 'old' else journal.NEW)")
+          subprocess.run([sys.executable, "-W", "error::ResourceWarning", str(fixture), str(lab / "bin")],
+                         cwd=q, check=True, timeout=160)
+          print("QA_ABSENT_ORIGINAL_RUNIT_PASS", flush=True)
+          PY
+          sudo unshare --net -- /bin/bash -c '
+            set -e
+            test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" PATH=/usr/bin:/bin LANG=C.UTF-8 PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 -I "$2/rehearse.py" "$2" "$3"
+          ' _ "$(id -un)" "$lab" "$PWD"
