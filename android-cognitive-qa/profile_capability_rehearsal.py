@@ -58,7 +58,7 @@ def export_synthetic_history(observed):
         raise AssertionError("export changed the historical turns")
 
 
-def restore_synthetic_history(fresh, observed):
+def restore_synthetic_history(observed):
     open_picker()
     try:
         selected = wait_text(FILENAME, seconds=5, match="exact")
@@ -68,8 +68,7 @@ def restore_synthetic_history(fresh, observed):
     tap_row(selected)
     supply_password(PASS)
     wait_text(f"Añadidos: {len(observed)} · Ya guardados: 0", seconds=35)
-    rows = read_history()
-    if rows[:len(fresh)] != fresh or [row[1:] for row in rows[len(fresh):]] != [row[1:] for row in observed]:
+    if [row[1:] for row in read_history()] != [row[1:] for row in observed]:
         raise AssertionError("restored archive lost chat text, order, or stable turn IDs")
 
 
@@ -115,20 +114,15 @@ def main(root):
     restart(activity)
     if read_history():
         raise AssertionError("fresh fixture unexpectedly has history")
-    turn("Ok sabes como me llamo yo", UNKNOWN)
-    turn("Sabes mi nombre", UNKNOWN)
-    offline()
-    print("LUNA_PROFILE_UNKNOWN_DOES_NOT_GUESS_PASS", flush=True)
-
-    # The fresh profile is still unknown after old chat rows return. Keep both
-    # fresh control turns and check precisely the imported rows that follow them.
-    fresh = read_history()
-    restore_synthetic_history(fresh, archived)
+    # Restore into an empty database so the imported answer containing the name
+    # is also the latest turn. No fresh chat can mask accidental name inference.
+    restore_synthetic_history(archived)
     restored = read_history()
     restart(activity)
     if read_history() != restored:
         raise AssertionError("restored archive did not persist across app restart")
     turn("Ok sabes como me llamo yo", UNKNOWN)
+    turn("Sabes mi nombre", UNKNOWN)
     offline()
     print("LUNA_CHAT_ONLY_RESTORE_DOES_NOT_PROMOTE_PROFILE_PASS", flush=True)
 
