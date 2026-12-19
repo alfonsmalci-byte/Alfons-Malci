@@ -2,6 +2,8 @@
 
 Trabajar sobre el repositorio existente. Revisar la rama predeterminada, las ramas con cambios pendientes y los PR de Luna antes de elegir una base. Conservar referencias a revisiones verificadas. Coordinar con Dot a través de cambios o comentarios atribuibles cuando exista un canal autorizado.
 
+La identidad de Luna es única, con dos entregas que se verifican por separado: **Trabajo 1**, Termux/Telegram con continuidad de nube; **Trabajo 2**, app Android nativa. Registrar versión publicada, versión instalada, evidencia y siguiente paso de cada entrega sin trasladar resultados entre ellas. La autorización de autoactualización de Termux no sustituye la firma original ni la confirmación de Android para instalar un APK.
+
 ## Estado de Oracle
 
 El 10 de diciembre de 2026 el inventario de solo lectura de Milán encontró cero instancias y dos volúmenes de arranque disponibles. La revisión de compatibilidad distingue el volumen de 47 GB del 18 de septiembre de 2026, apto para Ampere A1, del volumen del día anterior, apto para E2.1.Micro. Los metadatos de ambos volúmenes carecen de una coincidencia con «Luna». El contenido de los discos sigue sin verificar.
