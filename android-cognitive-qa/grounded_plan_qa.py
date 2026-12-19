@@ -79,6 +79,22 @@ class GroundedPlanTests(unittest.TestCase):
         self.assertEqual(decide(s), (("B",), {"A": (), "B": (),
             "C": (("interruption", "required"),)}, (("A", "time", 7),)))
 
+    def test_change_only_one_fact_flips_the_valid_recommendation(self):
+        # Fictional phone settings. Numbers are supplied inputs, not benchmarks.
+        a = Option("A", 0, 10, False, 2)
+        b = Option("B", 0, 5, True, 3)
+        c = Option("C", 300, 2, False, 4)
+        control = Scenario((a, b, c), 0, 15)
+        changed = Scenario((a, Option("B", 0, 5, False, 3), c), 0, 15)
+        self.assertEqual(decide(control), (("A",), {"A": (),
+            "B": (("interruption", "required"),), "C": (("cost", "over_cap"),)}, ()))
+        self.assertEqual(decide(changed), (("B",), {"A": (), "B": (),
+            "C": (("cost", "over_cap"),)}, ()))
+        # In control the faster B is not feasible, but its 5-minute gap is a
+        # factual cost of the restriction if stated as a comparison. The
+        # oracle's feasible-only tradeoffs must not call B an available path.
+        self.assertEqual(control.options[0].minutes - control.options[1].minutes, 5)
+
     def test_study_plan_with_precise_budget_and_real_tradeoff(self):
         s = Scenario((Option("X", 235, 30, False, 2), Option("Y", 500, 35, False, 4),
                       Option("Z", 501, 20, False, 9)), 500, 40)
