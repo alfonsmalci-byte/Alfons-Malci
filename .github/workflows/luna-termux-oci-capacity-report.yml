@@ -69,12 +69,14 @@ jobs:
               identity = oci.identity.IdentityClient(c, retry_strategy=retry, timeout=(10, 25))
               compute = oci.core.ComputeClient(c, retry_strategy=retry, timeout=(10, 25))
               limits = oci.limits.LimitsClient(c, retry_strategy=retry, timeout=(10, 25))
+              print('REPORT_STAGE_HOME_REGION', flush=True)
               if c['region'] != 'eu-milan-1' or not any(
                   x.is_home_region and x.region_name == c['region']
                   for x in identity.list_region_subscriptions(t).data
               ):
                   print('REPORT_BLOCKED_REGION', flush=True)
                   return 2
+              print('REPORT_STAGE_AD_LIST', flush=True)
               ads = identity.list_availability_domains(t).data
               if not ads:
                   print('REPORT_BLOCKED_NO_AD', flush=True)
@@ -84,6 +86,7 @@ jobs:
                   def quota(name):
                       return limits.get_resource_availability(
                           'compute', name, t, availability_domain=ad.name).data.available
+                  print('REPORT_STAGE_QUOTA', ix, flush=True)
                   if quota('standard-a1-core-count') < 2 or quota('standard-a1-memory-count') < 12:
                       print('AD', ix, 'QUOTA_INSUFFICIENT', flush=True)
                       continue
@@ -93,6 +96,7 @@ jobs:
                           instance_shape=SHAPE, instance_shape_config=M.CapacityReportInstanceShapeConfig(
                               ocpus=2, memory_in_gbs=12))])
                   # A report is an observation, not a reservation or launch.
+                  print('REPORT_STAGE_CAPACITY_QUERY', ix, flush=True)
                   report = compute.create_compute_capacity_report(req, retry_strategy=retry).data
                   checked += 1
                   rows = report.shape_availabilities or []
@@ -108,7 +112,8 @@ jobs:
           try:
               sys.exit(main())
           except oci.exceptions.ServiceError as e:
-              print('OCI_REPORT_REJECTED', int(e.status), flush=True)
+              code = e.code if e.code in ('NotAuthorizedOrNotFound', 'NotAuthorized', 'NotFound', 'TooManyRequests', 'InvalidParameter', 'LimitExceeded', 'InternalError', 'ServiceUnavailable', 'MethodNotAllowed') else 'OTHER'
+              print('OCI_REPORT_REJECTED', int(e.status), code, flush=True)
               sys.exit(2)
           except Exception as e:
               print('OCI_REPORT_BLOCKED', type(e).__name__, flush=True)
