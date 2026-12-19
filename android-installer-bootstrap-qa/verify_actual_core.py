@@ -60,7 +60,7 @@ def states():
         try:
             with sqlite3.connect(db.as_uri() + "?mode=ro") as connection:
                 return [row[0] for row in connection.execute(
-                    "SELECT state FROM events WHERE code=8 ORDER BY _id")]
+                    "SELECT state FROM events WHERE pkg=? AND code=8 ORDER BY _id", (CORE,))]
         except sqlite3.Error:
             return []
 
@@ -125,9 +125,29 @@ def verify_actual_core(fixture, sdk):
     before = len(assets())
     select()
     expect_luna_request(before)
-    need(("Descarga rechazada:",), {APP}, prefix=True, timeout=60)
-    expect(lambda: states().count("Descarga rechazada") == 1, "Interruption not in history", timeout=25)
+    try:
+        expect(lambda: states().count("Descarga rechazada") == 1,
+               "Interruption not in the exact Luna history", timeout=45)
+    except RuntimeError as err:
+        try:
+            partial = partial_bytes()
+        except (RuntimeError, ValueError):
+            partial = None
+        raise RuntimeError(f"Luna interruption not observed: states={states()!r} partial_bytes={partial!r}") from err
     saved = partial_bytes()
+    print(f"luna_bridge_interruption_recorded=PASS partial_bytes={saved}", flush=True)
+
+    # The LazyColumn status is at the head; do not restart and erase it.
+    sizes = re.findall(r"(\d+)x(\d+)", adb("shell", "wm", "size"))
+    w, h = map(int, sizes[-1])
+    for step in range(7):
+        if find(("Descarga rechazada:",), {APP}, prefix=True, timeout=2) is not None:
+            break
+        if step < 6:
+            adb("shell", "input", "swipe", str(w//2), str(h*27//100), str(w//2), str(h*79//100), "450")
+    else:
+        raise RuntimeError(f"Luna interruption saved but header not visible; partial_bytes={saved} states={states()!r}")
+    print("luna_bridge_interruption_visible=PASS", flush=True)
     size = (fixture / "Luna.apk").stat().st_size
     cut = 20 * 1024**2
     assert 0 < saved <= cut and requests() == [f"200:0:{cut}:{size}"]
