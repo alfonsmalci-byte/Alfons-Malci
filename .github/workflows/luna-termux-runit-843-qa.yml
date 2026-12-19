@@ -54,8 +54,14 @@ jobs:
             dpkg-deb -x runit_*.deb "$lab/runit"
           )
           for cmd in runsv sv; do
-            bin="$(find "$lab/runit" -type f -name "$cmd" -print -quit)"
-            test -n "$bin" && test -x "$bin"
+            # Avoid non-executable namesakes, e.g. shell completion files.
+            bin="$lab/runit/usr/bin/$cmd"
+            if ! test -f "$bin" || ! test -x "$bin"; then
+              echo "Missing expected executable: $cmd" >&2
+              find "$lab/runit" -name "$cmd" -ls >&2
+              exit 1
+            fi
+            ls -l "$bin"
             ln -s "$bin" "$lab/bin/$cmd"
           done
           cp termux/desarrollo/qa/qa_runit_repair_843.py "$lab/qa/"
