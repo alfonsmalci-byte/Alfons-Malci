@@ -69,6 +69,8 @@ final class LunaBrain {
         IOException localFailure=null;
         if(local!=null){
             try{
+                LunaPlanShape plan = LunaPlanShape.detect(user);
+                if (plan != null) return answerPlan(user,recent,local,plan);
                 String response;
                 boolean repairedEmpty=false;
                 boolean socialOpening=LunaContext.shortSocialOpeningQuestion(user);
@@ -129,6 +131,22 @@ final class LunaBrain {
         }
         if(localFailure!=null)throw localFailure;
         throw new IOException("Prepara el modelo en la app. Sin modelo o respaldo gratuito autorizado no se genera una respuesta.");
+    }
+
+    private static Result answerPlan(String user,List<String[]> recent,Answerer local,LunaPlanShape plan)
+        throws Exception {
+        String first = null;
+        try { first = clean(local.respond(plan.firstPrompt(user,recent))); }
+        catch (EmptyAnswer ignored) { /* Use the same one-retry budget as ordinary local chat. */ }
+        if (first != null && !unresponsive(user,first,recent) && plan.complete(first))
+            return new Result(first,Route.LOCAL);
+        if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException();
+        String options = first != null && !unresponsive(user,first,recent) ? plan.optionsOnly(first) : null;
+        String revised = clean(local.respond(plan.retryPrompt(user,recent,options)));
+        String combined = options == null || plan.complete(revised) ? revised : options + "\n" + revised;
+        if (!plan.complete(combined) || unresponsive(user,combined,recent))
+            throw new IOException("No pude completar las opciones y su elección. Conservé tu borrador.");
+        return new Result(combined,Route.LOCAL);
     }
 
     private static String capabilityReport(boolean localFileVisible,boolean externalPermittedForTurn) {
