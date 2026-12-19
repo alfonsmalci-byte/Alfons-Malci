@@ -2,7 +2,7 @@
 import re
 import time
 import unicodedata
-from core_rehearsal import APP, adb, installed_activity, need, read_history, require_no_model_copy, restart, send
+from core_rehearsal import offline, pss_kib, APP, adb, installed_activity, need, read_history, require_no_model_copy, restart, send
 
 
 def norm(text):
@@ -30,6 +30,7 @@ def main():
         raise RuntimeError("requires disposable Android 15 emulator")
     if adb("shell", "getprop", "ro.build.version.sdk").strip() != "35":
         raise RuntimeError("requires disposable Android 15 emulator")
+    offline()
     activity=installed_activity()
     restart(activity)
     initial=read_history()
@@ -38,8 +39,10 @@ def main():
     rows=initial
     prior=set()
     for i, user in enumerate(("Que tal", "Bien gracias", "Estoy bien y tu")):
+        offline()
+        started=time.monotonic()
         send(user)
-        deadline=time.monotonic()+145
+        deadline=started+145
         while time.monotonic()<deadline:
             updated=read_history()
             if len(updated)>len(rows):
@@ -50,12 +53,19 @@ def main():
         if updated[:-1] != rows or updated[-1][2] != user:
             raise AssertionError("unexpected conversation transition")
         prior.add(check_reply(user, updated[-1][3], prior))
+        elapsed=time.monotonic()-started
+        offline()
+        memory=pss_kib()
+        if memory <= 0:
+            raise RuntimeError("missing PSS sample")
+        print(f"turn={i+1} persisted_seconds={elapsed:.2f} pss_kib={memory}", flush=True)
         rows=updated
     require_no_model_copy()
     restart(activity)
     need((rows[-1][3],), {APP}, timeout=35)
     if read_history() != rows or rows[:len(initial)] != initial:
         raise AssertionError("history changed after restart")
+    offline()
     print("LUNA_GREETING_ANDROID_NO_REPEATED_OPENING_AND_HISTORY_PASS",flush=True)
 
 
