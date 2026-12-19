@@ -15,21 +15,32 @@ import unittest
 
 
 @contextlib.contextmanager
-def lease(root, *, repair=False, verify=None):
-    if repair and verify is not None:
-        raise ValueError('verification callback is for service startup only')
-    root = Path(root)
-    # The lock inode is provisioned once in a private directory, never removed.
-    fd = os.open(root / 'gate.lock', os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK)
+def _inode_lease(path, exclusive):
+    # Provision once in a private directory; never unlink or replace while used.
+    fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK)
     try:
         info = os.fstat(fd)
         if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
                 or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1):
             raise ValueError('unsafe gate inode')
-        fcntl.flock(fd, (fcntl.LOCK_EX if repair else fcntl.LOCK_SH) | fcntl.LOCK_NB)
-        # A service must keep its lease across the check AND every use of code.
-        # This marker substitutes the strict journal + baseline verification;
-        # an unknown state fails closed. A real gate needs both verifications.
+        fcntl.flock(fd, (fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH) | fcntl.LOCK_NB)
+        yield fd
+    finally:
+        os.close(fd)
+
+
+@contextlib.contextmanager
+def lease(root, *, repair=False, verify=None, consumer=False):
+    if repair and (verify is not None or consumer):
+        raise ValueError('verification and consumer admission are for service startup only')
+    root = Path(root)
+    # All actors take the repair gate first. Only the local Telegram consumer
+    # also takes the separate exclusive inode; ordinary services may coexist.
+    # The final consumer must retain both descriptors for its whole lifetime.
+    with contextlib.ExitStack() as stack:
+        fd = stack.enter_context(_inode_lease(root / 'gate.lock', repair))
+        if consumer:
+            stack.enter_context(_inode_lease(root / 'consumer.lock', True))
         if not repair:
             if verify is None:
                 # Legacy marker for the original flock-only tests, not production.
@@ -39,9 +50,6 @@ def lease(root, *, repair=False, verify=None):
             if ready is not True:
                 raise ValueError('unreconciled fixture')
         yield fd
-    finally:
-        os.close(fd)
-
 
 def child(root, mode):
     if mode == 'probe':
@@ -52,7 +60,7 @@ def child(root, mode):
         print((Path(root) / 'state').read_text().strip(), flush=True)
         return
     try:
-        with lease(root, repair=mode == 'repair'):
+        with lease(root, repair=mode == 'repair', consumer=mode == 'consumer'):
             print('HELD', flush=True)
             if sys.stdin.readline() == 'check\n':
                 print((Path(root) / 'state').read_text().strip(), flush=True)
@@ -67,6 +75,7 @@ class QA(unittest.TestCase):
         self.root = Path(self.tmp.name)
         self.lock = self.root / 'gate.lock'
         self.lock.touch(mode=0o600)
+        (self.root / 'consumer.lock').touch(mode=0o600)
         self.state = self.root / 'state'
         self.state.write_bytes(b'verified\n')
 
@@ -155,6 +164,51 @@ class QA(unittest.TestCase):
         with self.assertRaises(OSError):
             with lease(self.root, repair=True):
                 self.fail('symlink lock')
+
+
+    def test_only_one_consumer_ordinary_services_allowed(self):
+        a = self.start('consumer', 'HELD')
+        b = self.start('service', 'HELD')
+        self.finish(self.start('consumer', 'BLOCKED'))
+        self.finish(a)
+        self.finish(self.start('consumer', 'HELD'))
+        self.finish(b)
+
+    def test_consumer_kill_releases_leadership_not_other_services(self):
+        a = self.start('consumer', 'HELD')
+        b = self.start('service', 'HELD')
+        self.finish(self.start('consumer', 'BLOCKED'))
+        a.kill()
+        self.assertEqual(a.wait(timeout=5), -signal.SIGKILL)
+        self.finish(self.start('consumer', 'HELD'))
+        with self.assertRaises(BlockingIOError):
+            with lease(self.root, repair=True):
+                self.fail('repair entered during ordinary service')
+        self.finish(b)
+        self.finish(self.start('repair', 'HELD'))
+
+    def test_consumer_lock_missing_or_unsafe_fails_closed(self):
+        lock = self.root / 'consumer.lock'
+        lock.rename(self.root / 'retained-consumer-lock')
+        self.finish(self.start('consumer', 'BLOCKED'))
+        lock.symlink_to(self.root / 'retained-consumer-lock')
+        self.finish(self.start('consumer', 'BLOCKED'))
+        lock.unlink()  # synthetic link only
+        (self.root / 'retained-consumer-lock').rename(lock)
+        lock.chmod(0o644)
+        self.finish(self.start('consumer', 'BLOCKED'))
+        lock.chmod(0o600)
+        os.link(lock, self.root / 'consumer-alias')
+        self.finish(self.start('consumer', 'BLOCKED'))
+        (self.root / 'consumer-alias').unlink()  # synthetic link only
+        self.finish(self.start('consumer', 'HELD'))
+
+    def test_repair_excludes_consumer_and_releases_gate_on_rejection(self):
+        a = self.start('repair', 'HELD')
+        self.finish(self.start('consumer', 'BLOCKED'))
+        self.finish(a)
+        self.finish(self.start('consumer', 'HELD'))
+        self.finish(self.start('repair', 'HELD'))
 
 
 if __name__ == '__main__':

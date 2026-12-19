@@ -102,10 +102,11 @@ class BoundDisk(StrictTransaction):
 
 
     @contextlib.contextmanager
-    def service_lease(self, requested, expected, *, side='new'):
+    def service_lease(self, requested, expected, *, side='new', consumer=False):
         """Fixture admission only. Caller supplies independently approved ID,
         manifest and side; old-side admission is an explicit rollback policy.
         The shared gate stays held for the caller's entire service lifetime.
+        A local Telegram consumer also holds its separate exclusive lease.
         Never repair, write the journal, or trust the legacy marker here.
         """
         if side not in ('old', 'new') or type(expected) is not str or not re.fullmatch('[0-9a-f]{64}', expected):
@@ -127,7 +128,7 @@ class BoundDisk(StrictTransaction):
                 self.archive(self.read(), side)
                 return True
 
-        with lease(self.root, verify=verify) as fd:
+        with lease(self.root, verify=verify, consumer=consumer) as fd:
             yield fd
 
 

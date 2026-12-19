@@ -19,7 +19,7 @@ def consumer(root, operation, expected, side, hold=False):
         with (root / name).open('a') as out:
             out.write(value + '\n')
     try:
-        with tx.service_lease(operation, expected, side=side):
+        with tx.service_lease(operation, expected, side=side, consumer=True):
             # Admission is read-only for repair metadata. Never recover here.
             mark('health', side)
             if hold:
@@ -55,6 +55,7 @@ def fixture(root, boundary):
     for directory in ('live', 'base', 'copias', 'service'):
         (root / directory).mkdir()
     (root / 'gate.lock').touch(mode=0o600)
+    (root / 'consumer.lock').touch(mode=0o600)
     (root / 'state').write_bytes(b'verified\n')  # stale legacy marker
     tx = BoundDisk(root)
     for n, x, y in zip(journal.NAMES, journal.OLD, journal.NEW):
@@ -175,6 +176,17 @@ def scenarios(root, tx, old, new, driver, boundary):
     raw = tx.journal.read_bytes()
     start(expected, side, hold=True)
     wait_for(lambda: lines(root, 'held') == ['yes'])
+    # A second launch can bypass the supervisor. Admission must still be unique.
+    before = (live(), tx.journal.read_bytes(), (tx.live / journal.CURSOR).read_bytes(),
+              lines(root, 'health'), lines(root, 'held'), lines(root, 'events'), lines(root, 'done'))
+    count = len(lines(root, 'blocked'))
+    contender = subprocess.run([sys.executable, str(SELF), '--consume', str(root),
+                                OP, expected, side, 'batch'], timeout=5)
+    assert contender.returncode == 0
+    assert len(lines(root, 'blocked')) == count + 1, 'second consumer admitted while first holds leadership'
+    assert before == (live(), tx.journal.read_bytes(), (tx.live / journal.CURSOR).read_bytes(),
+                      lines(root, 'health'), lines(root, 'held'), lines(root, 'events'), lines(root, 'done'))
+    print('PASS unique local consumer: second valid launch rejected without effects')
     try:
         with lease(root, repair=True):
             raise AssertionError('repair admitted while final consumer is alive')
