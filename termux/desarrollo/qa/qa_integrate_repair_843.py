@@ -74,13 +74,13 @@ def stage(lab):
     if digest(auto) != AUTO_SHA or digest(repair) != REPAIR_SHA:
         raise ValueError("unexpected source revision")
     g = literals(q / "qa_restore_consumer_guard_843.py",
-                 {"ORIGINAL_CALL", "CANDIDATE_CALL", "CANDIDATE_HELPER"})
+                 {"ORIGINAL_CALL", "CANDIDATE_HELPER"})
     c = literals(q / "qa_quarantine_843.py", {"ORIGINAL", "CANDIDATE"})
     auto = auto.decode()
     auto = replace_once(auto,
         "from luna_reparacion_segura import BASES,revisar_sqlite,lock_obsoleto,aplicar_restauracion,ruta_segura",
         "from luna_reparacion_segura import BASES,revisar_sqlite,lock_obsoleto,aplicar_restauracion_exclusiva,ruta_segura,abrir_lock_telegram")
-    auto = replace_once(auto, g["ORIGINAL_CALL"], g["CANDIDATE_CALL"])
+    auto = replace_once(auto, g["ORIGINAL_CALL"], replace_once(g["ORIGINAL_CALL"], "aplicar_restauracion(", "aplicar_restauracion_exclusiva("))
     body = replace_once(c["CANDIDATE"], "def _cuarentenar_codigo(", "def _cuarentenar_codigo_sin_consumidor(")
     auto = replace_once(auto, c["ORIGINAL"], WRAPPER + body)
     repair = repair.decode() + "\n\n" + g["CANDIDATE_HELPER"] + "\n"
