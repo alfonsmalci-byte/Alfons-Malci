@@ -1,0 +1,156 @@
+name: Luna Termux 8.0.43 - diario y runit QA
+on:
+  push:
+    branches: [luna-termux-801-entrega]
+    paths: [.github/workflows/luna-termux-journal-runit-843-qa.yml]
+permissions:
+  contents: read
+jobs:
+  qa:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Dependencias libres solo en runner
+        run: |
+          set -euo pipefail
+          if ! command -v tesseract >/dev/null || ! command -v espeak >/dev/null || ! command -v ffmpeg >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng espeak ffmpeg
+          fi
+      - name: Preparar laboratorio con fuentes y QA fijadas
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$RUNNER_TEMP/luna-journal-runit-843-lab"
+          mkdir -m 700 "$lab" "$lab/home" "$lab/qa" "$lab/bin" "$lab/tmp"
+          ln -s /usr/bin/python3 "$lab/bin/python"
+          cp termux/desarrollo/fuente-8.0.43.tar.gz.b64 "$lab/source.b64"
+          cp termux/LUNA-Actualizacion-8.0.43.txt "$lab/package.txt"
+          echo "5fa5a52402d9a467ef8ed060811738d617d685acfa858ae82d69cfbe4f70a06e  $lab/package.txt" | sha256sum -c -
+          for spec in \
+            qa_product_lock_843.py:10f4913e9329d5a9d51e7176a2493f1eb9ceb002 \
+            qa_prepare_product_lock_843.py:88c73d8c9140c860e58fbcad7cc8aee814dc26e4 \
+            qa_restore_consumer_guard_843.py:d82406ac8d1d79f7db36916df691b4f7e6088612 \
+            qa_quarantine_843.py:4288baff248ec3828bdf1b79ed9907484da4b222 \
+            qa_integrate_repair_843.py:447b23c8b69f339d67fa85c7a835132d4f33eaca \
+            ensayo_entrega_memoria_844.py:d7388f93c9d01722bd608716aaf6c9d08f0e9ccc
+          do
+            name="${spec%%:*}"; blob="${spec#*:}"
+            cp "termux/desarrollo/qa/$name" "$lab/qa/$name"
+            test "$(git hash-object "$lab/qa/$name")" = "$blob"
+          done
+          # Reuse the previously reviewed disk journal and supervisor fixtures.
+          for spec in \
+            qa_repair_journal_843.py:b71e22de91a7b5a0504926102af2fb15d6cd39c9 \
+            qa_journal_schema_843.py:dbf52f83f59dac48e0f54508493bcafc164eeb4b \
+            qa_journal_integrated_843.py:861b745ee5641b52cdf9e47f07438eef6f824f45 \
+            qa_operation_binding_843.py:19f4cb2debcb51a2a9ba4e6369c51e18b86e888f \
+            qa_service_gate_843.py:a08ae61eb796658adbbc6d5a5136ad5cec9f530e \
+            qa_bound_disk_843.py:ab0fb7b08a912be76cdbbfcce4283a6688038f31 \
+            qa_journal_runit_843.py:3eaa270a20a6838aa1272c18acd8629ab0d99948
+          do
+            name="${spec%%:*}"; blob="${spec#*:}"
+            cp "termux/desarrollo/qa/$name" "$lab/qa/$name"
+            test "$(git hash-object "$lab/qa/$name")" = "$blob"
+          done
+          # Extract Ubuntu runit binaries without installing or starting system services.
+          mkdir "$lab/deb"
+          (
+            cd "$lab/deb"
+            apt-get download runit
+            test "$(find . -maxdepth 1 -name 'runit_*.deb' | wc -l)" = 1
+            dpkg-deb -f runit_*.deb Version
+            dpkg-deb -x runit_*.deb "$lab/runit"
+          )
+          for cmd in runsv sv; do
+            # Avoid non-executable namesakes, e.g. shell completion files.
+            bin="$lab/runit/usr/bin/$cmd"
+            if ! test -f "$bin" || ! test -x "$bin"; then
+              echo "Missing expected executable: $cmd" >&2
+              find "$lab/runit" -name "$cmd" -ls >&2
+              exit 1
+            fi
+            ls -l "$bin"
+            ln -s "$bin" "$lab/bin/$cmd"
+          done
+          cp termux/desarrollo/qa/qa_runit_repair_843.py "$lab/qa/"
+          test "$(git hash-object "$lab/qa/qa_runit_repair_843.py")" = "5502867471c717d3fc0d9e979fbf54e47b2dcd9f"
+          cat >"$lab/prepare.py" <<'PY'
+          import base64, hashlib, pathlib, runpy, sys, shutil
+          lab=pathlib.Path(sys.argv[1])
+          q=lab/"qa"
+          prep=runpy.run_path(str(q/"qa_prepare_product_lock_843.py"))
+          raw=base64.b64decode(b"".join((lab/"source.b64").read_bytes().split()),validate=True)
+          files=prep["read_archive"](raw,prep["SOURCE_SHA"],112,900876)
+          (lab/"source").mkdir(mode=0o700)
+          for n,b in files.items():
+              (lab/"source"/n).write_bytes(b)
+          print("QA_BASE_SOURCE_SHA256",hashlib.sha256(raw).hexdigest(),len(files))
+          staged=prep["prepare"](lab/"source.b64",q/"qa_product_lock_843.py")
+          shutil.copytree(staged,lab/"candidate")
+          # Solo en laboratorio, numerar la variante para el ensayo de motor.
+          # No es el candidato de memoria anterior y nunca se publica.
+          p=lab/"candidate"/"sabiduria_luna.py"
+          s=p.read_text(encoding="utf-8")
+          old='NUCLEO_VERSION = "8.0.43"'
+          assert s.count(old)==1
+          p.write_text(s.replace(old,'NUCLEO_VERSION = "8.0.44"',1),encoding="utf-8")
+          assert {n for n,b in files.items() if (lab/"candidate"/n).read_bytes()!=b}=={"telegram_luna.py","luna_reparacion_segura.py","sabiduria_luna.py"}
+          # Reusar ensayo original, con allowlist distinta SOLO en el fixture QA.
+          p=q/"ensayo_entrega_memoria_844.py"
+          s=p.read_text(encoding="utf-8")
+          old='allowed={"automejora_luna.py","telegram_luna.py","luna_recuperacion_datos.py","luna_reparacion_segura.py","sabiduria_luna.py","test_memoria_exclusion_luna.py"}'
+          new='allowed={"automejora_luna.py","telegram_luna.py","luna_reparacion_segura.py","sabiduria_luna.py"}'
+          assert s.count(old)==1
+          s=s.replace(old,new,1)
+          compile(s,"qa-lock-install","exec")
+          (q/"qa_lock_install.py").write_text(s,encoding="utf-8")
+          PY
+          cat >"$lab/run.sh" <<'SH'
+          set -euo pipefail
+          lab="$1"
+          export PATH="$lab/bin:/usr/bin:/bin"
+          export TMPDIR="$lab/tmp"
+          python3 -I "$lab/prepare.py" "$lab"
+          python3 -I "$lab/qa/qa_product_lock_843.py" --check-source "$lab/source"
+          python3 -W error::ResourceWarning -I "$lab/qa/qa_product_lock_843.py"
+          python3 -W error::ResourceWarning -I "$lab/qa/qa_prepare_product_lock_843.py" --check-repair "$lab/candidate/luna_reparacion_segura.py"
+          python3 -W error::ResourceWarning -I "$lab/qa/qa_restore_consumer_guard_843.py" --repair "$lab/candidate/luna_reparacion_segura.py"
+          python3 -W error::ResourceWarning -I "$lab/qa/qa_quarantine_843.py" --source "$lab/source.b64"
+          python3 -I "$lab/qa/qa_integrate_repair_843.py" stage "$lab"
+          python3 -W error::ResourceWarning -I "$lab/qa/qa_integrate_repair_843.py" test "$lab"
+          echo QA_COORDINATOR_COMPOSITION_PASS
+          python3 -W error::ResourceWarning -I "$lab/qa/qa_runit_repair_843.py" "$lab"
+          echo QA_RUNIT_REAL_FIXTURE_PASS
+          # Distinct synthetic transaction fixture: kill the repair process,
+          # verify the durable journal, and admit only authorized consumers.
+          python3 -W error::ResourceWarning "$lab/qa/qa_journal_integrated_843.py"
+          python3 -W error::ResourceWarning "$lab/qa/qa_operation_binding_843.py"
+          python3 -W error::ResourceWarning "$lab/qa/qa_bound_disk_843.py"
+          python3 -W error::ResourceWarning "$lab/qa/qa_journal_runit_843.py" "$lab/bin"
+          echo QA_JOURNAL_RUNIT_REAL_PASS
+          cd "$lab/source"
+          python3 -m unittest discover -v
+          echo QA_BASE_SUITE_PASS
+          cd "$lab/candidate"
+          python3 -m unittest discover -v
+          echo QA_COORDINATOR_SUITE_PASS
+          python3 -I "$lab/qa/qa_lock_install.py" install "$lab"
+          echo QA_COORDINATOR_INSTALL_COPY_PASS
+          SH
+      - name: Ejecutar solo loopback y usuario no root
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$RUNNER_TEMP/luna-journal-runit-843-lab"
+          sudo unshare --net -- /bin/bash -c '
+            set -e
+            /usr/sbin/ip link set lo up
+            test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" PATH=/usr/bin:/bin LANG=C.UTF-8 PYTHONDONTWRITEBYTECODE=1 /bin/bash "$2/run.sh" "$2"
+          ' _ "$(id -un)" "$lab"
