@@ -253,6 +253,47 @@ jobs:
           adb exec-out su 0 cat "$p" > "$d/observed-corrupt-fixture.db"
           cmp "$d/damaged-fixture.db" "$d/observed-corrupt-fixture.db"
           echo 'LUNA_RELEASE_PRESERVED_CORRUPT_CHAT_BYTES_AND_SHOWED_STATUS=PASS'
+      - name: Retain only unsigned material matching the verified build
+        shell: bash
+        run: |
+          set -euo pipefail
+          f="$RUNNER_TEMP/cancel-fixture"
+          raw=android-autonoma/app/build/outputs/apk/release/app-release-unsigned.apk
+          printf '%s  %s\n' 126019449c56f2cec900b8e3b3b457b2dee4c498cbe976c01c311aee12363c52 "$raw" | sha256sum -c -
+          unsigned="$f/aligned.apk"
+          signed="$f/CancelQa.apk"
+          start=$(python3 android-cognitive-asset-qa/apk_zip_slice.py "$unsigned")
+          signed_start=$(python3 android-cognitive-asset-qa/apk_zip_slice.py "$signed")
+          test "$start" = "$signed_start"
+          test "$((start % 64))" = 0
+          model=491400032
+          end=$((start + model))
+          total=$(stat -c %s "$unsigned")
+          test "$((total - model))" -lt 28000000
+          out="$RUNNER_TEMP/luna-c7-unsigned-slices"
+          mkdir -m 700 "$out"
+          head -c "$start" "$unsigned" > "$out/luna-prefix.bin"
+          tail -c "+$((end + 1))" "$unsigned" > "$out/luna-suffix.bin"
+          { cat "$out/luna-prefix.bin"; dd if="$signed" iflag=skip_bytes,count_bytes skip="$start" count="$model" bs=4M status=none; cat "$out/luna-suffix.bin"; } | cmp "$unsigned" -
+          {
+            printf 'revision=%s\nmodel_offset=%s\nmodel_bytes=%s\naligned_unsigned_bytes=%s\n' "$GITHUB_SHA" "$start" "$model" "$total"
+            printf 'raw_unsigned_sha256=%s\n' "$(sha256sum "$raw" | cut -d' ' -f1)"
+            printf 'aligned_unsigned_sha256=%s\n' "$(sha256sum "$unsigned" | cut -d' ' -f1)"
+            printf 'model_sha256=%s\n' 74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db
+            (cd "$out"; sha256sum luna-prefix.bin luna-suffix.bin)
+          } > "$out/manifest.txt"
+          cat "$out/manifest.txt"
+      - name: Retain verified unsigned slices for local signing preparation
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: luna-c7-verified-unsigned-slices
+          path: |
+            ${{ runner.temp }}/luna-c7-unsigned-slices/luna-prefix.bin
+            ${{ runner.temp }}/luna-c7-unsigned-slices/luna-suffix.bin
+            ${{ runner.temp }}/luna-c7-unsigned-slices/manifest.txt
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
       - name: Stop isolated emulator
         if: always()
         shell: bash
