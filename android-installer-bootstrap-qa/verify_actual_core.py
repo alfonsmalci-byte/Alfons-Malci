@@ -94,10 +94,15 @@ def verify_actual_core(fixture, sdk):
         return [s[len(marker):] for s in log.read_text().splitlines() if s.startswith(marker)]
     def select():
         fresh_catalog(activity())
+        observed = []
         for attempt in range(6):
-            choices = [n for n in snapshot() if n.get("package") == APP
-                       and n.get("enabled") == "true" and n.get("clickable") == "true"
-                       and n.get("content-desc", "").strip() == "QA instalar Luna Autónoma"]
+            nodes = [n for n in snapshot() if n.get("package") == APP and label(n)]
+            observed.append([(label(n).strip(), n.get("enabled"), n.get("bounds")) for n in nodes
+                             if label(n).strip() == TITLE or
+                             re.search(r"QA instalar|certificado instalado|posterior|1[.]3[.]2|Descargar e instalar",
+                                       label(n), re.I)])
+            choices = [n for n in nodes if n.get("enabled") != "false"
+                       and label(n).strip() == "QA instalar Luna Autónoma"]
             if len(choices) > 1:
                 raise RuntimeError("Ambiguous QA Luna install action")
             if choices:
@@ -105,7 +110,7 @@ def verify_actual_core(fixture, sdk):
                 return
             if attempt < 5:
                 one_swipe()
-        raise RuntimeError("The uniquely identified Luna install action is not visible")
+        raise RuntimeError("The exact Luna action is not visible; synthetic card observations: " + repr(observed))
 
     def assets():
         return [s.rsplit(":", 1)[-1] for s in log.read_text().splitlines()

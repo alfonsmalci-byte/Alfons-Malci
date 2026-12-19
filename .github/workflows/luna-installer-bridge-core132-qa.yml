@@ -112,16 +112,12 @@ jobs:
                            { candidate, _, _ -> candidate == url }).resume(offset)
                    } else CatalogBoundTransport(ctx, url, release.size).resume(offset)
                }''')
-          # Compose has identical visible labels on different cards. A QA-only
-          # accessibility name observes the exact button without changing onClick.
+          # Label the actual Luna card's original click action visibly in this QA build.
+          # Some Compose versions do not export the merged contentDescription to UiAutomator.
           activity = root / "MainActivity.kt"
-          swap(activity, "import androidx.compose.ui.Modifier",
-               "import androidx.compose.ui.Modifier\nimport androidx.compose.ui.semantics.contentDescription\nimport androidx.compose.ui.semantics.semantics")
-          swap(activity, "if (offer.available) Button(onClick = { select(offer.entry) }, enabled = allowed) {",
-               '''if (offer.available) Button(onClick = { select(offer.entry) }, enabled = allowed,
-                   modifier = if (BuildConfig.CATALOG_V4_BRIDGE && offer.entry.id == "luna") {
-                       Modifier.semantics { contentDescription = "QA instalar Luna Autónoma" }
-                   } else Modifier) {''')
+          swap(activity, 'Text("Descargar e instalar")',
+               '''Text(if (BuildConfig.CATALOG_V4_BRIDGE && offer.entry.id == "luna")
+                      "QA instalar Luna Autónoma" else "Descargar e instalar")''')
           PYCORE
           # Only in disposable runner workspaces: promote the isolated CA from the
           # debug overlay to a release manifest. No user key, system CA or public network.
