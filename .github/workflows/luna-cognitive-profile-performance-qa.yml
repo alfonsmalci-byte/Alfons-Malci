@@ -100,6 +100,10 @@ jobs:
           sed -i 's/versionCode (lunaCognitive ? 7 : 4)/versionCode (lunaCognitive ? 8 : 4)/' "$file"
           grep -F 'versionCode (lunaCognitive ? 8 : 4)' "$file"
           sed -i "s/1\.3\.1-cognitive-test/1.3.2-cognitive-qa/" "$file"
+          mkdir -p "$RUNNER_TEMP/luna-dialogue-java"
+          src=android-autonoma/app/src/main/java/org/luna/autonoma
+          javac -d "$RUNNER_TEMP/luna-dialogue-java" "$src"/{LunaBrain,LunaContext,LocalTools}.java android-autonoma/tests/LunaBrainTest.java
+          java -cp "$RUNNER_TEMP/luna-dialogue-java" org.luna.autonoma.LunaBrainTest
           python3 - <<'PY'
           from pathlib import Path
           file = Path("android-autonoma/app/src/main/java/org/luna/autonoma/BundledGguf.java")
@@ -113,11 +117,20 @@ jobs:
           trace = trace.replace('BuildConfig.DEBUG && BuildConfig.LUNA_DIRECT_ASSET_QA', 'true')
           # Instrument the ephemeral QA build only. Stage durations/counts, never messages.
           file.write_text(source[:start] + trace + source[end:])
+          brain = file.with_name("LunaBrain.java")
+          source = brain.read_text()
+          signature = "    private static boolean unresponsive(String user,String reply,List<String[]> recent){"
+          trace = '''
+                  if (LunaContext.shortSocialContinuation(user)) {
+                      android.util.Log.i("LunaAssetQA", "social_guard repeat=" + repeated(user,reply,recent)
+                          + " context=" + echoesContext(reply) + " loop=" + loopsInside(reply)
+                          + " copy=" + copiesRequest(user,reply)
+                          + " echo=" + LunaContext.echoesShortSocialContinuation(user,reply)
+                          + " generic=" + LunaContext.isGenericSalutation(user,reply));
+                  }'''
+          assert source.count(signature) == 1
+          brain.write_text(source.replace(signature, signature + trace, 1))
           PY
-          mkdir -p "$RUNNER_TEMP/luna-dialogue-java"
-          src=android-autonoma/app/src/main/java/org/luna/autonoma
-          javac -d "$RUNNER_TEMP/luna-dialogue-java" "$src"/{LunaBrain,LunaContext,LocalTools}.java android-autonoma/tests/LunaBrainTest.java
-          java -cp "$RUNNER_TEMP/luna-dialogue-java" org.luna.autonoma.LunaBrainTest
           gradle -I "$RUNNER_TEMP/luna-maven-repository.init.gradle" --no-daemon --no-build-cache --max-workers=2 -p android-autonoma -PlunaCognitive=true -PlunaDirectAssetReleaseCandidate=true :app:assembleRelease
           bt="$ANDROID_HOME/build-tools/35.0.0"
           "$bt/zipalign" -f -P 16 64 android-autonoma/app/build/outputs/apk/release/app-release-unsigned.apk "$f/8.aligned.apk"
@@ -300,7 +313,7 @@ jobs:
               trace = adb("logcat", "-d", "-s", "LunaAssetQA:I", "*:S")
               # Only the deliberately added timings and native phase counts are printed.
               for line in trace.splitlines():
-                  if any(key in line for key in ("checksum_ms=", "native_ms=", "phase=")):
+                  if any(key in line for key in ("checksum_ms=", "native_ms=", "phase=", "social_guard ")):
                       print(line)
               if samples:
                   print(f"luna_sample_count={len(samples)} observed_max_pss_kib={max(samples)} median_pss_kib={statistics.median(samples)}")

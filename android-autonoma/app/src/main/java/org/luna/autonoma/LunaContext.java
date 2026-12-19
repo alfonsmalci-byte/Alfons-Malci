@@ -151,9 +151,13 @@ public final class LunaContext {
     static String shortSocialTurn(String user, boolean retry) {
         String current = clean(user, 100, true);
         boolean asksBack = key(user).matches("(?:.* )?y tu");
-        String instruction = asksBack ? "Di cómo estás tú." : "Agradece o reconoce el mensaje.";
+        // Resolve “¿y tú?” to its actual question rather than quoting a phrase
+        // the small model can echo. The user asked about Luna, not for thanks.
+        if (asksBack) return retry
+            ? "Luna, describe cómo te encuentras hoy. Contesta en primera persona, sin hacer preguntas."
+            : "Yo estoy bien. ¿Y tú, Luna, cómo te encuentras ahora? Contéstame en una frase, sin saludar.";
         return (retry ? "Contesta de forma natural, sin copiar el mensaje." : "Responde sin volver a saludar.")
-            + " " + instruction + " Una frase, sin preguntas. Mensaje: «" + current + "»";
+            + " Agradece o reconoce el mensaje. Una frase, sin preguntas. Mensaje: «" + current + "»";
     }
 
     static String shortSocialRetry(String user) {

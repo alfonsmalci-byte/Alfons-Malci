@@ -76,11 +76,17 @@ public final class LunaBrainTest {
             AtomicInteger calls=new AtomicInteger();
             var handled=LunaBrain.answer(followup,opened,input->{
                 int call=calls.incrementAndGet();
-                check(input.contains(followup));
+                boolean asksBack=followup.startsWith("Estoy");
+                if(asksBack) {
+                    check(!input.contains(followup)&&input.contains("cómo te encuentras"));
+                    if(call==2)check(input.contains("primera persona"));
+                } else {
+                    check(input.contains(followup));
+                    if(call==2)check(input.contains("sin copiar el mensaje"));
+                }
                 check(!input.contains(shortGreeting)&&!input.contains("Historial citado:"));
                 check(input.length()<190);
                 if(call==1)return shortGreeting;
-                check(input.contains("sin copiar el mensaje"));
                 return "Me alegro de que estés bien.";
             },forbidden);
             check(calls.get()==2&&handled.route==LunaBrain.Route.LOCAL&&
