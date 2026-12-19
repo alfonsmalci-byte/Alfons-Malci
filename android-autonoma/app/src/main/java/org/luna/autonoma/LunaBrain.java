@@ -93,9 +93,10 @@ final class LunaBrain {
                        ?"Realiza esta tarea y da el resultado, sin copiar el enunciado: "
                        :loop?"Responde brevemente a la solicitud original, sin repetir frases: "
                        :"Da una respuesta concreta a esta pregunta, sin saludos ni plantillas: ")+user;
-                   List<String[]> correctionHistory=repeated(user,response,recent)
+                   boolean generic=LunaContext.isGenericSalutation(user,response);
+                   List<String[]> correctionHistory=(repeated(user,response,recent)||generic)
                        ?LunaContext.withoutRepeatedReply(recent,response)
-                       :(loop||copy||LunaContext.isGenericSalutation(user,response))?recent:Collections.emptyList();
+                       :(loop||copy)?recent:Collections.emptyList();
                    if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();
                    response=clean(local.respond(LunaContext.prompt(request,correctionHistory)));
                    if(copiesRequest(user,response)||copy&&copiesRequest(request,response))throw new PersistentCopy();
