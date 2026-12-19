@@ -274,6 +274,46 @@ jobs:
           offline()
           print(f"LUNA_CLEAN_ANDROID_UI_CANCEL_AND_DRAFT_PASS elapsed_s={elapsed:.2f}", flush=True)
           PY
+      - name: Preserve only reproducible unsigned slices from the tested APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          f="$RUNNER_TEMP/cognitive-profile"
+          apk="$f/8.aligned.apk"
+          signed="$f/8.apk"
+          expected=e93f6e405c9b303d66210e9084ea42fe04e967e667bb34b4d867d1340f4fb041
+          printf '%s  %s\n' "$expected" "$apk" | sha256sum -c -
+          offset=$(python3 android-cognitive-asset-qa/apk_zip_slice.py "$apk")
+          signed_offset=$(python3 android-cognitive-asset-qa/apk_zip_slice.py "$signed")
+          test "$offset" = "$signed_offset"
+          test "$((offset % 64))" = 0
+          model=android-autonoma/.luna-cognitive/assets/luna-cognitive/qwen2.5-0.5b-instruct-q4_k_m.gguf
+          size=$(stat -c %s "$model")
+          total=$(stat -c %s "$apk")
+          test "$size" -eq 491400032
+          test "$((total - size))" -lt 28000000
+          out="$RUNNER_TEMP/luna-c8-unsigned-slices"
+          mkdir -m 700 "$out"
+          head -c "$offset" "$apk" > "$out/luna-prefix.bin"
+          tail -c "+$((offset + size + 1))" "$apk" > "$out/luna-suffix.bin"
+          { cat "$out/luna-prefix.bin" "$model" "$out/luna-suffix.bin"; } | cmp "$apk" -
+          {
+            printf 'revision=%s\nmodel_offset=%s\nmodel_bytes=%s\naligned_unsigned_bytes=%s\n' "$GITHUB_SHA" "$offset" "$size" "$total"
+            printf 'aligned_unsigned_sha256=%s\nmodel_sha256=%s\n' "$expected" 74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db
+            (cd "$out"; sha256sum luna-prefix.bin luna-suffix.bin)
+          } > "$out/manifest.txt"
+          cat "$out/manifest.txt"
+      - name: Retain verified unsigned QA slices, not a release or installable file
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: luna-c8-verified-unsigned-slices
+          path: |
+            ${{ runner.temp }}/luna-c8-unsigned-slices/luna-prefix.bin
+            ${{ runner.temp }}/luna-c8-unsigned-slices/luna-suffix.bin
+            ${{ runner.temp }}/luna-c8-unsigned-slices/manifest.txt
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
       - name: Stop isolated emulator
         if: always()
         shell: bash
