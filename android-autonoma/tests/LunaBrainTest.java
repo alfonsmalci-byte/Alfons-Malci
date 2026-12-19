@@ -98,8 +98,8 @@ public final class LunaBrainTest {
             check(LunaContext.isGenericSalutation(followup,
                 "¡Hola! ¿Cómo estás? Estoy bien gracias. ¿En qué puedo ayudarte hoy?"));
         }
-        var substantive=Collections.singletonList(new String[]{"Qué opinas del presupuesto", "En total son 62 euros."});
-        check(LunaBrain.answer("Y tú",substantive,input->{
+        var budgetContext=Collections.singletonList(new String[]{"Qué opinas del presupuesto", "En total son 62 euros."});
+        check(LunaBrain.answer("Y tú",budgetContext,input->{
             check(input.contains("62 euros")&&input.contains("Historial citado:"));
             return "Necesitaría saber qué incluye para opinar.";
         },forbidden).route==LunaBrain.Route.LOCAL);
