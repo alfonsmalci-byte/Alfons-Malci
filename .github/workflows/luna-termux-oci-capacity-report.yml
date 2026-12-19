@@ -1,0 +1,116 @@
+name: Luna Termux OCI capacity report only
+on:
+  push:
+    branches: [luna-termux-801-entrega]
+    paths: ['.github/workflows/luna-termux-oci-capacity-report.yml']
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: luna-termux-oracle-inference
+  cancel-in-progress: false
+jobs:
+  report:
+    if: github.repository == 'alfonsmalci-byte/Alfons-Malci' && github.ref == 'refs/heads/luna-termux-801-entrega' && github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Install official SDK (no account access)
+        run: python -m pip install --quiet 'oci==2.195.0'
+      - name: Report only, never allocate or reserve capacity
+        env:
+          OCI_CONFIG: ${{ secrets.OCI_CONFIG }}
+          OCI_PRIVATE_KEY: ${{ secrets.OCI_PRIVATE_KEY }}
+        run: |
+          python - <<'PY'
+          import configparser, os, sys
+          from types import SimpleNamespace as N
+          import oci
+          from oci.core import models as M
+
+          SHAPE = 'VM.Standard.A1.Flex'
+          def classify(row):
+              cfg = getattr(row, 'instance_shape_config', None)
+              if (row.instance_shape != SHAPE or cfg is None or
+                      cfg.ocpus != 2 or cfg.memory_in_gbs != 12):
+                  return 'UNCONFIRMED'
+              status = row.availability_status
+              count = row.available_count
+              if status == 'AVAILABLE' and type(count) is int and count > 0:
+                  return 'AVAILABLE'
+              if status in ('OUT_OF_HOST_CAPACITY', 'HARDWARE_NOT_SUPPORTED'):
+                  return status
+              return 'UNCONFIRMED'
+
+          def selftest():
+              def row(status='AVAILABLE', count=1, cpu=2, ram=12, shape=SHAPE):
+                  return N(instance_shape=shape, instance_shape_config=N(ocpus=cpu, memory_in_gbs=ram),
+                           availability_status=status, available_count=count)
+              cases = [(row(), 'AVAILABLE'), (row(count=0), 'UNCONFIRMED'),
+                       (row(count=None), 'UNCONFIRMED'), (row(count=True), 'UNCONFIRMED'),
+                       (row(cpu=1), 'UNCONFIRMED'), (row(ram=24), 'UNCONFIRMED'),
+                       (row(shape='other'), 'UNCONFIRMED'),
+                       (row(status='OUT_OF_HOST_CAPACITY', count=0), 'OUT_OF_HOST_CAPACITY'),
+                       (row(status='HARDWARE_NOT_SUPPORTED', count=0), 'HARDWARE_NOT_SUPPORTED'),
+                       (row(status='UNKNOWN_ENUM_VALUE'), 'UNCONFIRMED')]
+              for sample, expected in cases:
+                  assert classify(sample) == expected
+              print('CAPACITY_CLASSIFIER_10_PASS', flush=True)
+
+          def main():
+              selftest()
+              p = configparser.ConfigParser(interpolation=None)
+              p.read_string(os.environ['OCI_CONFIG'])
+              c = dict(p['DEFAULT'])
+              c.pop('key_file', None)
+              c['key_content'] = os.environ['OCI_PRIVATE_KEY']
+              oci.config.validate_config(c)
+              t = c['tenancy']
+              retry = oci.retry.NoneRetryStrategy()
+              identity = oci.identity.IdentityClient(c, retry_strategy=retry, timeout=(10, 25))
+              compute = oci.core.ComputeClient(c, retry_strategy=retry, timeout=(10, 25))
+              limits = oci.limits.LimitsClient(c, retry_strategy=retry, timeout=(10, 25))
+              if c['region'] != 'eu-milan-1' or not any(
+                  x.is_home_region and x.region_name == c['region']
+                  for x in identity.list_region_subscriptions(t).data
+              ):
+                  print('REPORT_BLOCKED_REGION', flush=True)
+                  return 2
+              ads = identity.list_availability_domains(t).data
+              if not ads:
+                  print('REPORT_BLOCKED_NO_AD', flush=True)
+                  return 2
+              checked = 0
+              for ix, ad in enumerate(ads, 1):
+                  def quota(name):
+                      return limits.get_resource_availability(
+                          'compute', name, t, availability_domain=ad.name).data.available
+                  if quota('standard-a1-core-count') < 2 or quota('standard-a1-memory-count') < 12:
+                      print('AD', ix, 'QUOTA_INSUFFICIENT', flush=True)
+                      continue
+                  req = M.CreateComputeCapacityReportDetails(
+                      availability_domain=ad.name, compartment_id=t,
+                      shape_availabilities=[M.CreateCapacityReportShapeAvailabilityDetails(
+                          instance_shape=SHAPE, instance_shape_config=M.CapacityReportInstanceShapeConfig(
+                              ocpus=2, memory_in_gbs=12))])
+                  # A report is an observation, not a reservation or launch.
+                  report = compute.create_compute_capacity_report(req, retry_strategy=retry).data
+                  checked += 1
+                  rows = report.shape_availabilities or []
+                  if not rows:
+                      print('AD', ix, 'UNCONFIRMED_EMPTY', flush=True)
+                  for row in rows:
+                      status = classify(row)
+                      count = row.available_count if type(row.available_count) is int else 'unknown'
+                      print('AD', ix, 'A1_2_12', status, 'COUNT', count, flush=True)
+              print('REPORT_FINISHED', checked, 'NO_LAUNCH_NO_RESERVATION', flush=True)
+              return 0 if checked else 2
+
+          try:
+              sys.exit(main())
+          except oci.exceptions.ServiceError as e:
+              print('OCI_REPORT_REJECTED', int(e.status), flush=True)
+              sys.exit(2)
+          except Exception as e:
+              print('OCI_REPORT_BLOCKED', type(e).__name__, flush=True)
+              sys.exit(2)
+          PY
