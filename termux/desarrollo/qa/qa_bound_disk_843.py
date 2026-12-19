@@ -83,7 +83,7 @@ class BoundDisk(StrictTransaction):
                 for i, name in enumerate(journal.NAMES):
                     journal.atomic(self.live / name, *payload[name])
                     hook('replace-' + str(i))
-                if not verify() or manifest(measure(self.live)) != new:
+                if verify() is not True or manifest(measure(self.live)) != new:
                     raise Blocked('verification failed')
             except Exception:
                 self.recover_locked()
@@ -178,6 +178,22 @@ class QA(unittest.TestCase):
             self.tx.start('a'*32, old, new, lambda: True)
         self.assertFalse(self.tx.intent_path().exists())
         self.assertEqual(self.state(), journal.OLD)
+
+    def test_non_boolean_verifier_cannot_commit(self):
+        for result in (1, "failed", (False, "offline"), {"ok": False}):
+            with self.subTest(result=result), tempfile.TemporaryDirectory() as d:
+                root = Path(d)
+                for name in ('live', 'base', 'copias'):
+                    (root / name).mkdir()
+                tx = BoundDisk(root)
+                for name, old, new in zip(journal.NAMES, journal.OLD, journal.NEW):
+                    (tx.live / name).write_bytes(old)
+                    (tx.base / name).write_bytes(new)
+                self.assertEqual(tx.start('a'*32, manifest(measure(tx.live)),
+                                          manifest(measure(tx.base)), lambda: result),
+                                 'rolled_back_blocked')
+                self.assertEqual(tx.resume('a'*32), 'rolled_back_blocked')
+                self.assertEqual(tuple((tx.live / n).read_bytes() for n in journal.NAMES), journal.OLD)
 
     def test_failed_verifier_not_success(self):
         self.assertEqual(self.tx.start('a'*32, manifest(measure(self.tx.live)), manifest(measure(self.tx.base)), lambda: False), 'rolled_back_blocked')
