@@ -31,6 +31,26 @@ def instrument(text):
     return text
 
 
+def instrument_native(text):
+    marker = '    if (count <= 0) throw std::runtime_error("El mensaje y el historial superan el contexto GGUF.");\n'
+    if text.count(marker) != 1 or '"LunaQaRetry"' in text:
+        raise ValueError("Unexpected native source for disposable trace")
+    action = '''#ifdef __ANDROID__
+    // Only the isolated fixture uses these fixed words. Never log the prompt.
+    __android_log_print(ANDROID_LOG_INFO, "LunaQaRetry",
+                        "native=1 name=%d color=%d object=%d setting=%d input_tokens=%d",
+                        int(prompt.find("Elira") != std::string::npos),
+                        int(prompt.find("azul") != std::string::npos),
+                        int(prompt.find("linterna") != std::string::npos),
+                        int(prompt.find("rio") != std::string::npos), count);
+#endif
+'''
+    return text.replace(marker, marker + action)
+
+
 if __name__ == "__main__":
-    path = pathlib.Path(sys.argv[1])
-    path.write_text(instrument(path.read_text(encoding="utf-8")), encoding="utf-8")
+    java, cpp = (pathlib.Path(arg) for arg in sys.argv[1:])
+    java_text = instrument(java.read_text(encoding="utf-8"))
+    cpp_text = instrument_native(cpp.read_text(encoding="utf-8"))
+    java.write_text(java_text, encoding="utf-8")
+    cpp.write_text(cpp_text, encoding="utf-8")

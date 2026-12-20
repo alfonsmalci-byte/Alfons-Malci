@@ -5,13 +5,14 @@ import re
 import sys
 
 from core_rehearsal import (APP, FIRST, SECOND, adb, infer, installed_activity, need,
-                            offline, read_history, require_no_model_copy, restart, semantic)
+                            offline, read_history, require_no_model_copy, restart, semantic, words)
 from explicit_comparison_rehearsal import guest, main as comparison, turn
 
 
 TRACE = re.compile(r"(?:empty=1|guard=1 context=(?:true|false) repeat=(?:true|false) "
                    r"loop=(?:true|false) copy=(?:true|false) generic=(?:true|false) "
-                   r"recent=\d+ retained=\d+ chars=\d+)")
+                   r"recent=\d+ retained=\d+ chars=\d+|"
+                   r"native=1 name=[01] color=[01] object=[01] setting=[01] input_tokens=\d+)")
 
 
 def trace_since(previous, phase):
@@ -19,7 +20,10 @@ def trace_since(previous, phase):
     events = [line.strip() for line in lines if TRACE.fullmatch(line.strip())]
     if len(events) < previous:
         raise AssertionError("QA retry trace rotated unexpectedly")
-    print(f"luna_qa_retry_phase={phase} events={events[previous:]!r}", flush=True)
+    new = events[previous:]
+    print(f"luna_qa_retry_phase={phase} events={new!r}", flush=True)
+    if phase != "baseline" and not any(line.startswith("native=1 ") for line in new):
+        raise AssertionError("No native prompt trace for the synthetic inference")
     return len(events)
 
 
@@ -44,6 +48,10 @@ def main(apk):
     if len(second) != len(first) + 1 or second[:-1] != first:
         raise AssertionError("Second neural answer changed earlier turns")
     verdict = semantic(second[-2:])
+    delivered = words(second[-1][3])
+    bits = {field: token in delivered for field, token in
+            (("name", "elira"), ("color", "azul"), ("object", "linterna"), ("setting", "rio"))}
+    print(f"luna_chat_fact_presence={bits!r}", flush=True)
     print(f"luna_chat_semantic={verdict!r}", flush=True)
     # Check provenance even when generation fails semantic acceptance. The
     # final combined gate still rejects such a build.
