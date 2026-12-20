@@ -1,20 +1,20 @@
 #!/usr/bin/env python3
-"""Verify the bundled local model still works after comparison turns, on disposable Android."""
+"""Verify tool, local model, and confirmed profile separation on disposable Android."""
 import pathlib
 import sys
 
 from core_rehearsal import (APP, FIRST, SECOND, infer, installed_activity, need,
                             offline, read_history, require_no_model_copy, restart, semantic)
-from explicit_comparison_rehearsal import guest, main as comparison
+from explicit_comparison_rehearsal import guest, main as comparison, turn
 
 
 def main(apk):
-    comparison(apk)
+    comparison(apk, cash_flow=True)
     guest()
     activity = installed_activity()
     previous = read_history()
-    if len(previous) != 7:
-        raise AssertionError("Expected the seven completed comparison/control turns")
+    if len(previous) != 10:
+        raise AssertionError("Expected ten tool/control turns, including three cash-flow cases")
     need(("Modelo incluido · sin Internet",), {APP}, prefix=True, timeout=30)
     first = infer(FIRST, 190, diagnose=True)
     if len(first) != len(previous) + 1 or first[:-1] != previous:
@@ -32,10 +32,19 @@ def main(apk):
     restart(activity)
     if read_history() != second:
         raise AssertionError("Combined history did not survive reopen")
+    # The model's story character is not an explicit declaration by the owner.
+    turn(activity, "Ok sabes como me llamo yo", "Todavía no tengo tu nombre guardado.", (),
+         forbidden=("Elira",))
+    turn(activity, "Me llamo Marta", "Tú eres Marta", (), forbidden=("Elira",))
+    turn(activity, "Sabes mi nombre", "Me dijiste que te llamas Marta.", ("Yo soy Luna.",),
+         forbidden=("Elira",))
+    final = read_history()
+    if len(final) != 15 or final[:len(second)] != second:
+        raise AssertionError("Confirmed profile changed previous chat or did not record its three turns")
     require_no_model_copy()
     guest()
     offline()
-    print("LUNA_COMPARISON_AND_BUNDLED_MODEL_SAME_CHAT_PASS", flush=True)
+    print("LUNA_CASH_FLOW_BUNDLED_CHAT_PROFILE_SAME_APK_PASS", flush=True)
 
 
 if __name__ == "__main__":
