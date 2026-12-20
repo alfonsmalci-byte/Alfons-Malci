@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import contextlib
 import pathlib
 import re
 import shlex
@@ -104,20 +105,57 @@ def send(prompt):
     return started
 
 
-def read_history():
-    # Process-stable SQLite page + WAL, using su only on the confirmed throwaway emulator.
+def _decode_history(main, wal):
+    if main is None:
+        if wal:
+            raise sqlite3.DatabaseError("WAL exists without a database")
+        return []
+    if not main.startswith(b"SQLite format 3\0"):
+        raise sqlite3.DatabaseError("No complete SQLite header")
+    if wal and (len(wal) < 32 or wal[:4] not in (b"\x37\x7f\x06\x82", b"\x37\x7f\x06\x83")):
+        raise sqlite3.DatabaseError("No complete WAL header")
     with tempfile.TemporaryDirectory(prefix="luna-cog-synthetic-") as work:
         path = pathlib.Path(work) / "luna-local.db"
+        path.write_bytes(main)
+        if wal:
+            pathlib.Path(str(path) + "-wal").write_bytes(wal)
+        with contextlib.closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+            if db.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
+                raise sqlite3.DatabaseError("Copied database did not pass quick_check")
+            return db.execute("SELECT id,uid,prompt,reply FROM turns ORDER BY id").fetchall()
+
+
+def _stable_history(capture, *, attempts=4, pause=time.sleep):
+    # Main/WAL are separate ADB transfers and can straddle a checkpoint.
+    last_error = None
+    for _ in range(attempts):
+        first = capture()
+        if first == capture():
+            try:
+                return _decode_history(*first)
+            except sqlite3.DatabaseError as exc:
+                last_error = exc
+        pause(0.10)
+    raise RuntimeError("Unable to read a stable and valid SQLite snapshot in the emulator") from last_error
+
+
+def read_history():
+    # QA only: callers validate their disposable emulator; no app file is changed.
+    def capture():
+        result = []
         for suffix in ("", "-wal"):
             p = subprocess.run(("adb", "exec-out", "su", "0", "cat",
                                 PRIVATE + "/databases/luna-local.db" + suffix),
                                capture_output=True, timeout=15)
-            if p.returncode == 0 and p.stdout and (suffix or p.stdout.startswith(b"SQLite format 3\0")):
-                pathlib.Path(str(path) + suffix).write_bytes(p.stdout)
-        if not path.exists():
-            return []
-        with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True) as db:
-            return db.execute("SELECT id,uid,prompt,reply FROM turns ORDER BY id").fetchall()
+            absent_out = p.stdout.startswith(b"cat: ") and b"No such file or directory" in p.stdout
+            if absent_out or b"No such file or directory" in p.stderr:
+                result.append(None)
+            elif p.returncode == 0:
+                result.append(p.stdout)
+            else:
+                raise RuntimeError("Could not read the app's QA SQLite files through ADB")
+        return tuple(result)
+    return _stable_history(capture)
 
 
 def normalized(s):
