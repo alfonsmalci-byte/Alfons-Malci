@@ -66,14 +66,19 @@ final class LunaPlanShape {
         String s = fold(reply);
         Matcher verdict = VERDICT.matcher(s);
         if (!verdict.find()) return false;
-        int choice = index(verdict.group(1).charAt(0));
-        if (choice >= count || optionsBlock(reply.substring(0, verdict.start())) == null) return false;
+        char selected = verdict.group(1).charAt(0);
+        int choice = index(selected);
+        String options = optionsBlock(reply.substring(0, verdict.start()));
+        if (choice >= count || options == null) return false;
+        Matcher labels = LABEL.matcher(options);
+        if (!labels.find() || (Character.toLowerCase(labels.group(1).charAt(0)) >= 'a') != (selected >= 'a')) return false;
         String part = s.substring(verdict.end()).strip();
         if (part.contains("\n") || !part.matches("(?s).*\\b(?:porque|ya que|por)\\s+.+")) return false;
         Matcher downside = CONTRAST.matcher(part);
         if (!downside.find()) return false;
         String consequence = part.substring(downside.end()).strip();
-        return words(part.substring(0, downside.start())) >= 3 && words(consequence) >= 3
+        String reason = part.substring(0, downside.start()).strip();
+        return reason.matches("(?s)^(?:porque|ya que|por)\\s+.+") && words(reason) >= 3 && words(consequence) >= 3
             && !consequence.matches("(?:no tiene|no hay)\\s+.*") && part.matches("(?s).*[.!?]$");
     }
 
