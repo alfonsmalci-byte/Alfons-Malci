@@ -94,6 +94,24 @@ def prepare(app, work):
         (vendor / name).write_bytes((original / name).read_bytes())
     anchor = "std::string wrap_qwen(const std::string &input) {\n"
     cpp = replace_once((original / "luna_gguf.cpp").read_text(), anchor, anchor + ROLE_FIXTURE)
+    token_input = "    const std::string prompt = wrap_qwen(user_text);"
+    cpp = replace_once(cpp, token_input, r'''    unsigned qa_seed = 0;
+    std::string qa_content = user_text;
+    const std::string qa_a = "QA_VARIANT_SAMPLE7\n", qa_b = "QA_VARIANT_SAMPLE31\n";
+    if (qa_content.compare(0, qa_a.size(), qa_a) == 0) {
+        qa_seed = 7; qa_content.erase(0, qa_a.size());
+    } else if (qa_content.compare(0, qa_b.size(), qa_b) == 0) {
+        qa_seed = 31; qa_content.erase(0, qa_b.size());
+    }
+    const std::string prompt = wrap_qwen(qa_content);''')
+    old = "    llama_sampler_chain_add(sampler.get(), llama_sampler_init_greedy());"
+    cpp = replace_once(cpp, old, r'''    if (qa_seed) {
+        llama_sampler_chain_add(sampler.get(), llama_sampler_init_top_k(12));
+        llama_sampler_chain_add(sampler.get(), llama_sampler_init_temp(0.55f));
+        llama_sampler_chain_add(sampler.get(), llama_sampler_init_dist(qa_seed));
+    } else {
+        llama_sampler_chain_add(sampler.get(), llama_sampler_init_greedy());
+    }''')
     (vendor / "luna_gguf.cpp").write_text(cpp, encoding="utf-8")
     smoke_source = (original / "luna_gguf_smoke.cpp").read_text()
     anchor = "int main(int argc, char **argv) {"

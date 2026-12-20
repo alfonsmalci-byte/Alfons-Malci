@@ -45,19 +45,6 @@ public final class LunaContinuationProbe {
         }
     }
 
-    private static String variant(String style, Scene scene, String priorAnswer) {
-        return switch(style) {
-            case "current_first" -> scene.next
-                + "\nPara continuar, usa estos detalles de la historia: «" + scene.first
-                + "»\nÚltimo acontecimiento: «" + priorAnswer + "»\nEmpieza en el nuevo lugar o acontecimiento.";
-            case "one_next_event" -> "Escribe un acontecimiento NUEVO, en una sola frase de la historia.\n"
-                + "Personajes y detalles anteriores: «" + scene.first + "»\n"
-                + "Punto de partida, no lo repitas: «" + priorAnswer + "»\n"
-                + "La frase nueva debe cumplir esto: " + scene.next;
-            default -> throw new IllegalArgumentException("Invalid fixture style");
-        };
-    }
-
     private static Verdict check(Scene scene, String previous, String response, int attempts, String failure) {
         boolean initial = words(fold(previous)).containsAll(scene.initialFacts);
         if (response==null) return new Verdict(initial,false,false,false,false,attempts,failure);
@@ -85,7 +72,11 @@ public final class LunaContinuationProbe {
             var result = LunaBrain.answer(scene.next,history,prompt -> {
                 int n = ++calls[0];
                 if (n==1 && firstAttempt!=null) return firstAttempt; // same real first generation across alternatives
-                String input = n==2 && !style.equals("baseline") ? variant(style,scene,priorAnswer) : prompt;
+                String input = n!=2 ? prompt : switch(style) {
+                    case "sample7" -> "QA_VARIANT_SAMPLE7\n" + prompt;
+                    case "sample31" -> "QA_VARIANT_SAMPLE31\n" + prompt;
+                    default -> prompt;
+                };
                 String raw = real(args,input);
                 if (n==1) capture.add(raw);
                 return raw;
@@ -135,7 +126,7 @@ public final class LunaContinuationProbe {
                     assess(scene,"baseline",first.text,replay,turns,args,new ArrayList<>()));
             }
             String prefix=base.attempts==2&&capture.size()==1 ? "" : "forced_repeat_";
-            for(String style : List.of("current_first","one_next_event"))
+            for(String style : List.of("sample7","sample31"))
                 report(scene,prefix+style,assess(scene,style,first.text,replay,turns,args,new ArrayList<>()));
         }
     }
