@@ -506,6 +506,7 @@ class BootstrapQA(unittest.TestCase):
         self.assertEqual(do_start(self.seq, A), 'restart_required')
         digest = self.seq.scoped(A).read_intent()['new']
         previous = (A, digest, 'new')
+        baseline(self.root, 'second')
         with self.seq.service(A, digest, consumer=False):
             with self.seq.service(A, digest):
                 with self.assertRaises(BlockingIOError):
