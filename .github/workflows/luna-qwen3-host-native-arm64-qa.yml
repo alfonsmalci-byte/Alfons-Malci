@@ -1,4 +1,4 @@
-name: Luna · Qwen3 practical context controls on Linux ARM64 (QA)
+name: Luna · LFM2.5 practical context controls on Linux ARM64 (QA)
 on:
   push:
     branches: [luna-cognitive-structured-plan-qa]
@@ -18,21 +18,25 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-      - run: bash android-autonoma/release/prepare-cognitive-engine.sh
-      - name: Stage pinned Qwen3 in the disposable ARM64 checkout
+      - name: Stage pinned llama.cpp and the official LFM2.5 Q6 model for Linux QA
         shell: bash
         run: |
           set -euo pipefail
-          candidate=$(mktemp -d "$RUNNER_TEMP/luna-alt-model.XXXXXX")
+          stage="$RUNNER_TEMP/luna-lfm-stage"
+          mkdir -m 700 "$stage" "$stage/llama"
           curl -q --proto '=https' --proto-redir '=https' -fLSs --retry 2 --retry-max-time 240 \
-            --connect-timeout 15 --max-time 180 --max-filesize 400000000 \
-            'https://huggingface.co/unsloth/Qwen3-0.6B-GGUF/resolve/802eee26129d58ff0e8d2ad12e494742d4629815/Qwen3-0.6B-Q4_K_M.gguf' \
-            -o "$candidate/qwen3.gguf"
-          curl -q --proto '=https' --proto-redir '=https' -fLSs --retry 1 --max-time 45 --max-filesize 20000 \
-            'https://huggingface.co/Qwen/Qwen3-0.6B-GGUF/resolve/23749fefcc72300e3a2ad315e1317431b06b590a/LICENSE' -o "$candidate/license"
-          python3 android-cognitive-qa/prepare_qwen3_android_lab.py \
-            "$PWD" "$candidate/qwen3.gguf" "$candidate/license" "$candidate/prior-fixtures"
-      - name: Measure baseline armv8-a with the same model and first input
+            --connect-timeout 15 --max-time 180 --max-filesize 50000000 \
+            'https://codeload.github.com/ggml-org/llama.cpp/tar.gz/1579b02545274244eb159d204218d8dfab37baf0' -o "$stage/llama.tar.gz"
+          printf '%s  %s\n' '4dbb399c78926173db017bf6305c2293193d6701def327ecb886790ec8016862' "$stage/llama.tar.gz" | sha256sum --strict -c
+          tar -xzf "$stage/llama.tar.gz" --strip-components=1 --no-same-owner --no-same-permissions -C "$stage/llama"
+          curl -q --proto '=https' --proto-redir '=https' -fLSs --retry 2 --retry-max-time 240 \
+            --connect-timeout 15 --max-time 180 --max-filesize 330000000 \
+            'https://huggingface.co/LiquidAI/LFM2.5-350M-GGUF/resolve/bb7ee58b243e4cede04187e323e760b04f8a0091/LFM2.5-350M-Q6_K.gguf' \
+            -o "$stage/model.gguf"
+          printf '%s  %s\n' '3ed48149a87dd9a0b04688780828854fc0c607d8c241af2b1100045e0d6b45c7' "$stage/model.gguf" | sha256sum --strict -c
+          test "$(head -c 4 "$stage/model.gguf")" = GGUF
+          stat -c 'LUNA_QA_MODEL_BYTES=%s' "$stage/model.gguf"
+      - name: Run existing language controls with the LFM chat wrapper (QA only)
         shell: bash
         run: |
           set -euo pipefail
@@ -85,7 +89,7 @@ jobs:
           java -cp "$lab" org.luna.autonoma.LunaFixedAndroidInputs "$lab"
           probe="$RUNNER_TEMP/luna-native-parity"
           mkdir -m 700 "$probe"
-          cp "$lab/exact.txt" "$probe/input.txt"
+          cp "$lab/exact.txt" "$probe/exact.txt"
           cp "$lab"/{fresh,follow,follow-empty,notice-with-tool,notice-alone,reminder-both,reminder-latest}.txt "$probe/"
           cpp=android-autonoma/app/src/main/cpp
           python3 - "$cpp/luna_gguf.cpp" <<'PY'
@@ -106,6 +110,9 @@ jobs:
               }
               std::fprintf(stderr, "LUNA_FIXED_TOKEN_SEQUENCE count=%d fingerprint=%016llx\\n", count, fingerprint);
           '''
+          opener = 'return "<|im_start|>system'
+          assert s.count(opener) == 1
+          s = s.replace(opener, 'return "<|startoftext|><|im_start|>system')
           p.write_text(s.replace(anchor, anchor + trace), encoding="utf-8")
           PY
           cat >>"$cpp/CMakeLists.txt" <<'CMAKE'
@@ -154,67 +161,25 @@ jobs:
           }
 
           int main(int argc, char **argv) {
-              if (argc != 3 && argc != 4) return 2;
+              if (argc != 3) return 2;
               std::ifstream in(argv[1], std::ios::binary);
               const std::string prompt{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
               if (prompt.empty() || prompt.size() > 2000) return 3;
               std::atomic_bool cancelled{false};
               const auto raw = luna_generate(argv[2], prompt, 2, cancelled);
               summary("raw", raw, argv[1]);
-              if (argc == 3) return raw.empty() ? 5 : 0;
-          #ifdef __ANDROID__
-              const int fd = open(argv[3], O_RDONLY | O_CLOEXEC);
-              if (fd < 0) return 4;
-              const auto packed = luna_qa_generate_descriptor(fd, 64, 396705472, prompt, 2, cancelled, false);
-              close(fd);
-          #else
-              const auto packed = luna_qa_generate_embedded(argv[3], 64, prompt, 2, cancelled);
-          #endif
-              summary("descriptor", packed, argv[1]);
-              std::cout << "LUNA_FIXED_NATIVE route_outputs_equal=" << (!raw.empty() && raw == packed) << std::endl;
-              return raw.empty() || packed.empty() ? 5 : 0;
+              return raw.empty() ? 5 : 0;
           }
           CPP
-          vendor="$PWD/android-autonoma/.luna-cognitive/llama"
-          model="$PWD/android-autonoma/.luna-cognitive/assets/luna-cognitive/qwen3-0.6b-q4_k_m-ec691a95.gguf"
-          python3 - "$model" "$probe/packed.bin" <<'PY'
-          import hashlib, pathlib, shutil, sys
-          model, packed = map(pathlib.Path, sys.argv[1:])
-          with model.open("rb") as src, packed.open("xb") as dst:
-              dst.write(bytes(64))
-              shutil.copyfileobj(src, dst, 1 << 20)
-          with packed.open("rb") as src:
-              src.seek(64)
-              digest = hashlib.file_digest(src, "sha256").hexdigest()
-          assert packed.stat().st_size == 396705536
-          assert digest == "ec691a95ea176bfd9a7839f3347bb5fece084a4665813f6db199ea58ffb53945"
-          PY
+          vendor="$RUNNER_TEMP/luna-lfm-stage/llama"
+          model="$RUNNER_TEMP/luna-lfm-stage/model.gguf"
           test "$(uname -m)" = aarch64
           cmake -S "$cpp" -B "$probe/arm64" -DCMAKE_BUILD_TYPE=Release -DLUNA_LLAMA_SRC="$vendor" \
             -DGGML_CPU_ARM_ARCH=armv8-a -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
           cmake --build "$probe/arm64" --target luna_fixed_parity --parallel 3
           grep -Eq '^GGML_CPU_ARM_ARCH:(STRING|UNINITIALIZED)=armv8-a$' "$probe/arm64/CMakeCache.txt"
           grep -q -- '-march=armv8-a' "$probe/arm64/compile_commands.json"
-          timeout 160 sudo unshare --net -- /bin/bash -c '
-            set -e
-            test "$(/usr/sbin/ip -o link show | wc -l)" = 1
-            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i PATH=/usr/bin:/bin LANG=C.UTF-8 \
-              "$2" "$3" "$4" "$5"
-          ' _ "$(id -un)" "$probe/arm64/luna_fixed_parity" "$probe/input.txt" "$model" "$probe/packed.bin" \
-            > "$probe/arm64.log" 2>&1
-          python3 - "$probe/arm64.log" <<'PY'
-          import pathlib, re, sys
-          lines = pathlib.Path(sys.argv[1]).read_text().splitlines()
-          numeric = [x for x in lines if re.fullmatch(
-              r"(?:LUNA_FIXED_TOKEN_SEQUENCE count=\d+ fingerprint=[0-9a-f]{16}|"
-              r"LUNA_FIXED_NATIVE route=(?:raw|descriptor) output_bytes=\d+ name=[01] color=[01] object=[01]|"
-              r"LUNA_FIXED_NATIVE route_outputs_equal=[01])", x)]
-          if len(numeric) != 5:
-              raise SystemExit("Missing native ARM64 probe markers")
-          for line in numeric:
-              print("armv8-a-unrelated-history", line)
-          PY
-          for variant in fresh follow follow-empty notice-with-tool notice-alone reminder-both reminder-latest; do
+          for variant in exact fresh follow follow-empty notice-with-tool notice-alone reminder-both reminder-latest; do
             timeout 160 sudo unshare --net -- /bin/bash -c '
               set -e
               test "$(/usr/sbin/ip -o link show | wc -l)" = 1
@@ -226,7 +191,7 @@ jobs:
           python3 - "$probe" <<'PY'
           import pathlib, re, sys
           root = pathlib.Path(sys.argv[1])
-          for variant in ("fresh", "follow", "follow-empty", "notice-with-tool", "notice-alone",
+          for variant in ("exact", "fresh", "follow", "follow-empty", "notice-with-tool", "notice-alone",
                           "reminder-both", "reminder-latest"):
               lines = (root / f"{variant}.log").read_text().splitlines()
               markers = [l for l in lines if re.fullmatch(
