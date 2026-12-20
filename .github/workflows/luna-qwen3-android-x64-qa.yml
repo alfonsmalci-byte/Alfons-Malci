@@ -356,6 +356,7 @@ jobs:
           new = '\n'.join((
               '        checks = action_verdict(answer, second[-1][3])',
               '        print(f"luna_action_checks={checks!r}", flush=True)',
+              '        print(f"luna_action_means_diagnostics={means_diagnostics(answer)!r}", flush=True)',
               '        if not all(checks.values()):',
               '            raise AssertionError("Paraphrased follow-up did not advance the action")',
           ))
@@ -363,6 +364,18 @@ jobs:
           anchor = "\ndef main(apk):"
           assert s.count(anchor) == 1
           helper = r'''
+          def means_diagnostics(answer):
+              # Do not log synthetic text or change the acceptance predicate.
+              plain = unicodedata.normalize("NFKD", answer.casefold()).encode("ascii","ignore").decode("ascii")
+              return dict(
+                  mentions_lantern=bool(re.search(r"\blinterna\b", plain)),
+                  light_from_lantern=bool(re.search(r"\bluz de (?:la|una|su) linterna\b", plain)),
+                  igniting_or_pointing=bool(re.search(r"\b(?:encendio|levanto|apunto|sostuvo) (?:la|una|su) linterna\b", plain)),
+                  lighting_a_path=bool(re.search(r"\b(?:ilumino|alumbro|iluminaba|alumbraba) (?:el |su |un )?(?:camino|sendero|paso|cruce|rio)\b", plain)),
+                  explicit_guidance=bool(re.search(r"\b(?:se guio por|le guio|la guio|guio a elira|sirvio para|le permitio)\b", plain)),
+                  carry_only_signal=bool(re.search(r"\b(?:llevo|llevaba|tenia|conservaba) (?:la|una|su) linterna\b", plain)),
+              )
+
           def action_verdict(answer, previous):
               # This is a conservative oracle for one fixed Spanish QA request,
               # not a general classifier. Accept an explicit outcome, not a plan.

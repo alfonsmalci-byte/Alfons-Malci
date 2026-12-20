@@ -44,7 +44,20 @@ def fixed_input(activity, fixture, prompt, verify_reply):
     print(f"LUNA_FIXED_ANDROID_UI_PASS fixture={fixture} observed_seconds={elapsed:.2f}", flush=True)
 
 
+def luna_self_reply(s):
+    return s.strip() == "Soy Luna, tu asistente de IA local en Android."
+
+
+def owner_reply(s):
+    return s.strip() == "Me dijiste que te llamas Irene. Yo soy Luna."
+
+
 def main():
+    # Keep relationship assertions independent of capitalization accidents in the fixture.
+    assert luna_self_reply("Soy Luna, tu asistente de IA local en Android.")
+    assert not luna_self_reply("Soy Irene, tu asistente de IA local en Android.")
+    assert owner_reply("Me dijiste que te llamas Irene. Yo soy Luna.")
+    assert not owner_reply("Me dijiste que te llamas Luna. Yo soy Irene.")
     guest()
     offline()
     activity = installed_activity()
@@ -52,8 +65,8 @@ def main():
     fixed_input(activity, "precedence", "17+35×2", lambda s: s.strip() == "= 87")
     fixed_input(activity, "root", "√9", lambda s: s.strip() == "= 3")
     turn(activity, "Me llamo Irene", "Entendido, Irene.", ("Tú eres Irene y yo soy Luna.",))
-    fixed_input(activity, "luna", "¿Cómo te llamas?", lambda s: "soy Luna" in s)
-    fixed_input(activity, "owner", "¿Y yo cómo me llamo?", lambda s: s.startswith("Me dijiste que te llamas Irene."))
+    fixed_input(activity, "luna", "¿Cómo te llamas?", luna_self_reply)
+    fixed_input(activity, "owner", "¿Y yo cómo me llamo?", owner_reply)
     require_no_model_copy()
     offline()
     print("LUNA_REPORTED_REGRESSIONS_ANDROID_UI_PASS", flush=True)
