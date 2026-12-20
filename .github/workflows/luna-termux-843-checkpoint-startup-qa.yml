@@ -1,0 +1,159 @@
+name: Luna Termux 8.0.43 - checkpoint startup gate QA
+on:
+  push:
+    branches: [luna-termux-801-entrega]
+    paths: ['.github/workflows/luna-termux-843-checkpoint-startup-qa.yml']
+permissions:
+  contents: read
+jobs:
+  checkpoint-startup:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify fixed archive and prepare synthetic startup experiment
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$RUNNER_TEMP/luna-checkpoint-startup"
+          mkdir -m 700 "$lab" "$lab/home" "$lab/tmp" "$lab/source"
+          echo '5fa5a52402d9a467ef8ed060811738d617d685acfa858ae82d69cfbe4f70a06e  termux/LUNA-Actualizacion-8.0.43.txt' | sha256sum -c -
+          cp termux/desarrollo/fuente-8.0.43.tar.gz.b64 "$lab/archive.b64"
+          cat >"$lab/startup.py" <<'PY'
+          import ast, base64, hashlib, io, os, re, stat, sys, tarfile, tempfile
+          from pathlib import Path
+          from types import SimpleNamespace
+          from unittest.mock import patch
+          import fcntl
+          
+          lab = Path(sys.argv[1]).resolve(strict=True)
+          assert Path.home() == lab / "home"
+          raw = base64.b64decode((lab / "archive.b64").read_bytes(), validate=False)
+          assert hashlib.sha256(raw).hexdigest() == "2769f0af1c51bc2c2afb2ed004d0bcf670c3637387f211a33c4c8f4513e4665d"
+          source = lab / "source"
+          with tarfile.open(fileobj=io.BytesIO(raw), mode="r:gz") as archive:
+              members = archive.getmembers()
+              assert len(members) == 112
+              for m in members:
+                  assert m.isfile() and re.fullmatch(r"[A-Za-z0-9_]+\.py", m.name)
+                  assert not (source / m.name).exists()
+                  (source / m.name).write_bytes(archive.extractfile(m).read())
+          sys.path.insert(0, str(source))
+          import telegram_luna as t
+          
+          # Stub only outside services. Exercise the real .43 startup and real flock.
+          class StopProbe(BaseException): pass
+          class Blocked(Exception): pass
+          class Watch:
+              def __init__(self, *args): pass
+              def iniciar(self): pass
+              def detener(self): pass
+              def cerrar(self): pass
+          
+          def probe(start, content, authority):
+              with tempfile.TemporaryDirectory(dir=lab) as tmp:
+                  root = Path(tmp)
+                  cursor = root / "memoria_telegram_offset.json"
+                  lock = root / ".luna_telegram.lock"
+                  if content is not None:
+                      cursor.write_bytes(content)
+                  calls = []
+                  class Bot:
+                      def __init__(self, token): pass
+                      def get_me(self): return {"username":"synthetic"}
+                      def preparar_long_polling(self): calls.append(("prepare",))
+                      def actualizaciones(self, offset):
+                          calls.append(("poll",offset))
+                          raise StopProbe()
+                  class App:
+                      def __init__(self, *args): self.propietario = SimpleNamespace(chat_id=None)
+                      def conectar_vigilante(self, *args): pass
+                  def decision():
+                      # Authority is a synthetic fixture, NOT an implemented durable journal.
+                      if authority == "explicit-new":
+                          try:
+                              cursor.lstat()
+                          except FileNotFoundError:
+                              return None
+                          raise Blocked("fresh cannot overwrite existing evidence")
+                      if type(authority) is not int or authority < 0:
+                          raise Blocked("no verified checkpoint")
+                      try:
+                          fd = os.open(cursor, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+                          with os.fdopen(fd, "rb") as f:
+                              if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+                                  raise Blocked("not a regular checkpoint")
+                              value = f.read(65)
+                      except OSError as exc:
+                          raise Blocked("checkpoint unreadable") from exc
+                      if len(value) > 64 or not re.fullmatch(rb"(0|[1-9][0-9]*)", value):
+                          raise Blocked("invalid checkpoint")
+                      if int(value) != authority:
+                          raise Blocked("checkpoint mismatch")
+                      return authority
+                  with patch.multiple(t, LOCK_FILE=lock, cargar_env=lambda: {"TELEGRAM_TOKEN":"synthetic:never-used"},
+                                      TelegramBot=Bot, MotorIA=lambda e:SimpleNamespace(configurados=["synthetic"]),
+                                      Aplicacion=App, Vigilante=Watch,
+                                      cargar_offset=lambda: original_loader(cursor),
+                                      qa_decision=decision, create=True):
+                      try:
+                          start()
+                      except StopProbe:
+                          outcome = "poll"
+                      except Blocked:
+                          outcome = "blocked"
+                      else:
+                          raise AssertionError("startup unexpectedly returned")
+                  assert (cursor.read_bytes() if cursor.exists() else None) == content
+                  # Both a stopped poll and a denied start must release the real lock.
+                  with lock.open("a") as f:
+                      fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                  return outcome, calls
+          
+          original_loader = t.cargar_offset
+          original = t.ejecutar
+          assert probe(original,b"corrupt",None) == ("poll",[("prepare",),("poll",None)])
+          assert probe(original,b"900",200) == ("poll",[("prepare",),("poll",900)])
+          print("QA_STARTUP_DEFECT_REPRODUCED: corrupt -> no offset; unverified 900 -> first poll", flush=True)
+          
+          # Inject a gate only in this isolated function, under its existing lock, before
+          # preparing long polling or starting the watcher. Do not edit the source tree.
+          tree = ast.parse((source / "telegram_luna.py").read_text())
+          node = next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=="ejecutar")
+          def assignment_index(name):
+              hits = [i for i,n in enumerate(node.body) if isinstance(n,ast.Assign)
+                      and any(isinstance(k,ast.Name) and k.id==name for k in n.targets)]
+              assert len(hits)==1,(name,hits)
+              return hits[0]
+          i = assignment_index("bloqueo")
+          j = assignment_index("offset")
+          assert j > i
+          node.body[j] = ast.parse("offset = qa_offset").body[0]
+          node.body[i+1:i+1] = ast.parse("try:\n    qa_offset = qa_decision()\nexcept BaseException:\n    bloqueo.close()\n    raise").body
+          module = ast.fix_missing_locations(ast.Module(body=[node],type_ignores=[]))
+          # Execute with the actual module globals so the same test doubles and lock apply.
+          with patch.object(t,"ejecutar",original):
+              exec(compile(module,"<QA startup gate>","exec"),t.__dict__)
+              candidate=t.ejecutar
+              for content,authority in [(b"corrupt",200),(b"900",200),(b"100",200),
+                  (b"200",None),(None,None),(None,200),(b"200","explicit-new"),
+                  (b"true",200),(b"-1",200),(b"0"*65,0)]:
+                  assert probe(candidate,content,authority)==("blocked",[]),(content,authority)
+              assert probe(candidate,b"200",200)==("poll",[("prepare",),("poll",200)])
+              assert probe(candidate,None,"explicit-new")==("poll",[("prepare",),("poll",None)])
+          print("QA_STARTUP_GATE_PASS: 12 controls; 10 denied, 2 admitted; real flock, synthetic authority and polling",flush=True)
+          PY
+      - name: Run real startup and flock with synthetic authority and no external network
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$RUNNER_TEMP/luna-checkpoint-startup"
+          sudo unshare --net -- /bin/bash -c '
+            set -e
+            /usr/sbin/ip link set lo up
+            test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" TMPDIR="$2/tmp" PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 -I "$2/startup.py" "$2"
+          ' _ "$(id -un)" "$lab"
