@@ -1,4 +1,4 @@
-name: Luna · LFM2.5 native x86_64 Android comparison (disposable)
+name: Luna · LFM2.5 structured follow-up on native x86_64 Android (disposable)
 on:
   push:
     branches: [luna-cognitive-structured-plan-qa]
@@ -183,6 +183,44 @@ jobs:
           echo 'LUNA_APK_SCOPE=DISPOSABLE_LFM25_NATIVE_X86_64_DO_NOT_DISTRIBUTE'
           python3 android-cognitive-qa/trace_retry_lab.py "$src/LunaBrain.java" \
             android-autonoma/app/src/main/cpp/luna_gguf.cpp
+          python3 - "$src" android-autonoma/app/src/main/cpp/luna_gguf.cpp <<'PY'
+          import pathlib, sys
+          java, native = map(pathlib.Path, sys.argv[1:])
+          def change(path, old, new):
+              src = path.read_text(encoding="utf-8")
+              assert src.count(old) == 1, (path.name, old)
+              path.write_text(src.replace(old,new), encoding="utf-8")
+          change(java/"MainActivity.java", "return engine.generateBundled(input,stage->showStoppableStage(stop,stage));",
+              """String localInput = LunaContext.asksNarrativeContinuation(text)
+                          && !recent.isEmpty() && input.equals(LunaContext.prompt(text, recent))
+                          ? LunaContext.qaRoleFollowUp(text,recent) : input;
+                      return engine.generateBundled(localInput,stage->showStoppableStage(stop,stage));""")
+          change(java/"LunaContext.java", "    /** True when a nonempty answer exactly matches a normalized recent answer. */",
+              r"""    // Disposable fixture only, not a fully general production serializer.
+              private static String qaRole(String name, String content) {
+                  return "<|im_start|>" + name + "\n" + content.replace('<','‹') + "<|im_end|>\n";
+              }
+
+              static String qaRoleFollowUp(String user,List<String[]> recent) {
+                  StringBuilder out = new StringBuilder("QA_LFM_ROLE_V1\n<|startoftext|>");
+                  out.append(qaRole("system", "Eres Luna, una asistente local. Responde a la solicitud con claridad. No inventes acciones ni fuentes."));
+                  for (int i = Math.max(0, recent.size() - 2); i < recent.size(); i++) {
+                      String[] pair = recent.get(i);
+                      if (pair == null || pair.length < 2) continue;
+                      String question = clean(pair[0],400,false);
+                      String answer = clean(pair[1],260,false);
+                      if (!question.isEmpty() && !answer.isEmpty())
+                          out.append(qaRole("user",question)).append(qaRole("assistant",answer));
+                  }
+                  return out.append(qaRole("user",clean(user,660,true))).append("<|im_start|>assistant\n").toString();
+              }
+
+              /** True when a nonempty answer exactly matches a normalized recent answer. */""")
+          change(native, "    const std::string prompt = wrap_qwen(user_text);",
+              r"""    constexpr const char marker[] = "QA_LFM_ROLE_V1\n";
+              const std::string prompt = user_text.rfind(marker, 0) == 0
+                  ? user_text.substr(sizeof(marker) - 1) : wrap_qwen(user_text);""")
+          PY
           gradle -I "$RUNNER_TEMP/luna-maven-repository.init.gradle" --no-daemon --no-build-cache --max-workers=2 -p android-autonoma -PlunaCognitive=true -PlunaDirectAssetReleaseCandidate=true :app:assembleRelease
           bt="$ANDROID_HOME/build-tools/35.0.0"
           "$bt/zipalign" -f -P 16 64 android-autonoma/app/build/outputs/apk/release/app-release-unsigned.apk "$f/8.aligned.apk"
