@@ -18,7 +18,7 @@ def guest():
         raise RuntimeError("Expected only the guest loopback interface")
 
 
-def turn(activity, request, must_prefix, must_contain):
+def turn(activity, request, must_prefix, must_contain, *, forbidden=()):
     guest()
     previous = read_history()
     started = send(request)
@@ -29,7 +29,8 @@ def turn(activity, request, must_prefix, must_contain):
             if len(now) != len(previous) + 1 or now[:-1] != previous or now[-1][2] != request:
                 raise AssertionError("Expected exactly one new row after one send")
             reply = now[-1][3]
-            if not reply.startswith(must_prefix) or any(t not in reply for t in must_contain):
+            if (not reply.startswith(must_prefix) or any(t not in reply for t in must_contain)
+                    or any(t in reply for t in forbidden)):
                 raise AssertionError(f"Unverified synthetic decision: {reply!r}")
             break
         time.sleep(1)
@@ -41,7 +42,7 @@ def turn(activity, request, must_prefix, must_contain):
     require_no_model_copy()
 
 
-def main(apk):
+def main(apk, *, cash_flow=False):
     guest()
     offline()
     if f"package:{APP}" in adb("shell", "pm", "list", "packages", APP):
@@ -71,6 +72,20 @@ def main(apk):
     turn(activity, wording, "Elijo Y:", ("265 céntimos más frente a X", "5 min más frente a X"))
     turn(activity, wording.replace("Y cuesta 5 euros", "Y cuesta 1.200 euros"),
          "No pude comparar con precisión", ("presupuesto en euros",))
+    if cash_flow:
+        ledger = ("/saldo limite: 1500 centimos; base: -10000,+11000,-11000 centimos; "
+                  "A: +9000 centimos, comision 600 centimos, 0 dias; "
+                  "B: +10100 centimos, comision 1200 centimos, 3 dias")
+        turn(activity, ledger, "Movimientos comunes:",
+             ("A: pérdida de 16,00 € (supera el límite)",
+              "B: pérdida de 11,00 € (dentro del límite)", "Elijo B", "esperar 3 días más que A"))
+        turn(activity, ledger.replace("1200 centimos", "? centimos"), "Movimientos comunes:",
+             ("la comisión es como máximo 16,00 €", "No hay una elección definitiva"),
+             forbidden=("Elijo",))
+        turn(activity, ledger.replace("1200 centimos", "1601 centimos"), "Movimientos comunes:",
+             ("B: pérdida de 15,01 € (supera el límite)", "Ninguna opción cumple"),
+             forbidden=("Elijo",))
+        print("LUNA_EXACT_CASH_FLOW_ONE_SEND_PERSISTED_PASS", flush=True)
     # A plain existing tool must still work without preparing a model.
     turn(activity, "calcula 6+7", "= 13", ())
     guest()
@@ -79,4 +94,4 @@ def main(apk):
 
 
 if __name__ == "__main__":
-    main(pathlib.Path(sys.argv[1]).resolve(strict=True))
+    main(pathlib.Path(sys.argv[1]).resolve(strict=True), cash_flow=True)

@@ -58,6 +58,46 @@ public final class GroundedComparisonChatTest {
             "interrupción desconocida y tiene valor 4"), List.of(), never, never).text,
             "Y: interrupción sin indicar");
 
+
+        String ledger = "/saldo límite: 1500 céntimos; base: -10000,+11000,-11000 céntimos; "
+            + "A: +9000 céntimos, comisión 600 céntimos, 0 días; "
+            + "B: +10100 céntimos, comisión 1200 céntimos, 3 días";
+        var balance = LunaBrain.answer(ledger, List.of(), never, never);
+        assertTool(balance);
+        has(balance.text, "-10000 +11000 -11000 céntimos = -100,00 €");
+        has(balance.text, "A: pérdida de 16,00 € (supera el límite)");
+        has(balance.text, "B: pérdida de 11,00 € (dentro del límite)");
+        has(balance.text, "Elijo B");
+        has(balance.text, "esperar 3 días más que A");
+        var missingFee = LunaBrain.answer(ledger.replace("1200 céntimos", "? céntimos"),
+            List.of(), never, never);
+        assertTool(missingFee);
+        has(missingFee.text, "la comisión es como máximo 16,00 €");
+        has(missingFee.text, "No hay una elección definitiva");
+        if (missingFee.text.contains("Elijo")) throw new AssertionError(missingFee.text);
+        has(LunaBrain.answer(ledger.replace("1200 céntimos", "1600 céntimos"), List.of(), never, never).text,
+            "B: pérdida de 15,00 € (dentro del límite)");
+        has(LunaBrain.answer(ledger.replace("1200 céntimos", "1601 céntimos"), List.of(), never, never).text,
+            "Ninguna opción cumple");
+        has(LunaBrain.answer(ledger.replace("-11000", "-10500"), List.of(), never, never).text,
+            "A: pérdida de 11,00 € (dentro del límite)");
+        for (String invalidLedger : List.of(ledger.replace("1500 céntimos", "1.500 céntimos"),
+                ledger.replace("+10100", "10100"), ledger.replace("B:", "a:"))) {
+            var rejected = LunaBrain.answer(invalidLedger, List.of(), never, never);
+            assertTool(rejected);
+            has(rejected.text, "No pude calcular el saldo");
+        }
+        String gains = "/saldo límite: 0 céntimos; base: 0 céntimos; "
+            + "A: +100 céntimos, comisión 0 céntimos, 0 días; "
+            + "B: +101 céntimos, comisión 0 céntimos, 1 día";
+        has(LunaBrain.answer(gains, List.of(), never, never).text, "Elijo B");
+        has(LunaBrain.answer(gains.replace("+101", "+100"), List.of(), never, never).text, "Empate en saldo: A, B");
+        has(LunaBrain.answer(gains.replace("+101 céntimos, comisión 0", "+100 céntimos, comisión ?"),
+            List.of(), never, never).text, "No hay una elección definitiva");
+        has(LunaBrain.answer(gains.replace("+101 céntimos, comisión 0", "+99 céntimos, comisión ?"),
+            List.of(), never, never).text, "Elijo A");
+        System.out.println("LUNA_EXACT_CASH_FLOW_CHAT_ROUTE_PASS");
+
         var ordinary = LunaBrain.answer("Compara dos novelas francesas.", List.of(),
             ignored -> "Las dos novelas presentan protagonistas y ritmos distintos.", never);
         if (ordinary.route != LunaBrain.Route.LOCAL) throw new AssertionError(ordinary.route);

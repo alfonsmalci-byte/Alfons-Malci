@@ -105,6 +105,8 @@ final class GroundedComparison {
     static String route(String input) {
         if (input == null) return null;
         input = input.strip();
+        String cashFlow = CashFlow.route(input);
+        if (cashFlow != null) return cashFlow;
         if (!COMMAND.matcher(input).find()) return wordingRoute(input);
         if (input.length() > 900) return HELP;
         String[] parts = input.strip().split("\\s*;\\s*", -1);
@@ -261,5 +263,127 @@ final class GroundedComparison {
             case MIN_COST -> Integer.compare(a.cents(), b.cents());
             case MIN_TIME -> Integer.compare(a.minutes(), b.minutes());
         };
+    }
+
+    /**
+     * Explicit hypothetical cash flows in exact EUR cents, never extracted from
+     * unrelated chat. A missing fee is not zero; zero is only its upper-net bound.
+     */
+    private static final class CashFlow {
+        private static final Pattern COMMAND = Pattern.compile("(?iu)^/saldo(?:\\s|$)");
+        private static final Pattern HEADER = Pattern.compile(
+            "(?iu)^/saldo\\s+l[ií]mite\\s*:\\s*([0-9]{1,9})\\s+c[eé]ntimos$");
+        private static final String FLOW = "[+-][0-9]{1,9}(?:\\s*,\\s*[+-][0-9]{1,9}){0,7}";
+        private static final Pattern BASE = Pattern.compile(
+            "(?iu)^base\\s*:\\s*(" + FLOW + "|0)\\s+c[eé]ntimos$");
+        private static final Pattern OPTION = Pattern.compile(
+            "(?iu)^([a-z][a-z0-9_-]{0,15})\\s*:\\s*(" + FLOW + "|0)\\s+c[eé]ntimos\\s*,\\s*"
+            + "comisi[oó]n\\s+([0-9]{1,9}|\\?)\\s+c[eé]ntimos\\s*,\\s*([0-9]{1,5})\\s+d[ií]as?$");
+        private static final String HELP = "No pude calcular el saldo. Escribe importes en céntimos "
+            + "con + para cobros y - para pagos. Usa «?» para una comisión desconocida. Ejemplo: "
+            + "/saldo límite: 1500 céntimos; base: -10000,+11000,-11000 céntimos; "
+            + "A: +9000 céntimos, comisión 600 céntimos, 0 días; "
+            + "B: +10100 céntimos, comisión ? céntimos, 3 días.";
+
+        private record Choice(String name, long movement, Long fee, int days) {}
+        private record Total(Choice choice, long beforeFee, Long net) {}
+
+        private CashFlow() {}
+
+        private static long sum(String expression) {
+            long sum = 0;
+            for (String part : expression.split("\\s*,\\s*")) sum += Long.parseLong(part);
+            return sum;
+        }
+
+        static String route(String input) {
+            if (!COMMAND.matcher(input).find()) return null;
+            if (input.length() > 900) return HELP;
+            String[] parts = input.split("\\s*;\\s*", -1);
+            if (parts.length < 4 || parts.length > 7) return HELP;
+            var header = HEADER.matcher(parts[0]);
+            var baseline = BASE.matcher(parts[1]);
+            if (!header.matches() || !baseline.matches()) return HELP;
+            long maxLoss = Long.parseLong(header.group(1));
+            String expression = baseline.group(1).replaceAll("\\s*,\\s*", " ");
+            long base = sum(baseline.group(1));
+            var choices = new ArrayList<Choice>();
+            var names = new HashSet<String>();
+            for (int i = 2; i < parts.length; i++) {
+                var line = OPTION.matcher(parts[i]);
+                if (!line.matches()) return HELP;
+                String name = line.group(1);
+                if (!names.add(name.toUpperCase(Locale.ROOT))) return HELP;
+                choices.add(new Choice(name, sum(line.group(2)), "?".equals(line.group(3))
+                    ? null : Long.valueOf(line.group(3)), Integer.parseInt(line.group(4))));
+            }
+            return describe(base, expression, maxLoss, choices);
+        }
+
+        private static String euros(long cents) {
+            long absolute = Math.abs(cents);
+            return (cents < 0 ? "-" : "") + absolute / 100 + ","
+                + (absolute % 100 < 10 ? "0" : "") + absolute % 100 + " €";
+        }
+
+        private static String days(int n) { return n + (n == 1 ? " día" : " días"); }
+
+        private static String describe(long base, String expression, long maxLoss, List<Choice> choices) {
+            var out = new StringBuilder("Movimientos comunes: ").append(expression)
+                .append(" céntimos = ").append(euros(base))
+                .append(". Límite de pérdida: ").append(euros(maxLoss)).append(".");
+            var rows = new ArrayList<Total>();
+            var winners = new ArrayList<Total>();
+            Long best = null;
+            for (Choice choice : choices) {
+                long gross = base + choice.movement();
+                Long net = choice.fee() == null ? null : gross - choice.fee();
+                var row = new Total(choice, gross, net);
+                rows.add(row);
+                out.append("\n").append(choice.name()).append(": ");
+                if (net == null) {
+                    if (gross < -maxLoss) out.append("supera el límite incluso sin comisión");
+                    else out.append("cumple solo si la comisión es como máximo ")
+                        .append(euros(gross + maxLoss));
+                } else {
+                    if (net < 0) out.append("pérdida de ").append(euros(-net));
+                    else if (net > 0) out.append("ganancia de ").append(euros(net));
+                    else out.append("saldo de ").append(euros(0));
+                    out.append(net >= -maxLoss ? " (dentro del límite)" : " (supera el límite)");
+                    if (net >= -maxLoss) {
+                        if (best == null || net > best) {
+                            best = net;
+                            winners.clear();
+                        }
+                        if (net.equals(best)) winners.add(row);
+                    }
+                }
+                out.append(". Flujo de la opción: ").append(euros(choice.movement()));
+                if (choice.fee() != null) out.append("; comisión: ").append(euros(choice.fee()));
+                out.append(". Plazo: ").append(days(choice.days())).append(".");
+            }
+            for (Total row : rows) {
+                if (row.net() == null && row.beforeFee() >= -maxLoss
+                        && (best == null || row.beforeFee() >= best)) {
+                    return out.append("\nNo hay una elección definitiva: falta confirmar la comisión de ")
+                        .append(row.choice().name()).append(".").toString();
+                }
+            }
+            if (winners.isEmpty()) return out.append("\nNinguna opción cumple el límite.").toString();
+            if (winners.size() > 1) {
+                var tied = new ArrayList<String>();
+                for (Total row : winners) tied.add(row.choice().name());
+                tied.sort(String::compareTo);
+                return out.append("\nEmpate en saldo: ").append(String.join(", ", tied)).append(".").toString();
+            }
+            Choice winner = winners.get(0).choice();
+            out.append("\nElijo ").append(winner.name()).append(": es el mejor saldo dentro del límite.");
+            for (Choice other : choices) {
+                if (winner.days() > other.days()) out.append(" Requiere esperar ")
+                    .append(days(winner.days() - other.days())).append(" más que ")
+                    .append(other.name()).append(".");
+            }
+            return out.toString();
+        }
     }
 }
