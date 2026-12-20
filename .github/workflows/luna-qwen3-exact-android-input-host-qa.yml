@@ -1,0 +1,93 @@
+name: Luna · Exact Android first-turn input on offline Linux (QA only)
+on:
+  push:
+    branches: [luna-cognitive-structured-plan-qa]
+    paths: ['.github/workflows/luna-qwen3-exact-android-input-host-qa.yml']
+permissions:
+  contents: read
+jobs:
+  compare-fixed-fixtures:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: bash android-autonoma/release/prepare-cognitive-engine.sh
+      - name: Compare the exact first turn and isolate irrelevant context
+        shell: bash
+        run: |
+          set -euo pipefail
+          app="$PWD/android-autonoma"
+          lab=$(mktemp -d "$RUNNER_TEMP/luna-role-host.XXXXXX")
+          python3 android-cognitive-qa/role_framing_host_qa.py prepare "$lab" "$app"
+          python3 - "$lab/cpp/luna_gguf.cpp" <<'PY'
+          from pathlib import Path
+          import sys
+          path = Path(sys.argv[1])
+          code = path.read_text(encoding="utf-8")
+          anchor = '    if (count <= 0) throw std::runtime_error("El mensaje y el historial superan el contexto GGUF.");'
+          assert code.count(anchor) == 1
+          code = code.replace(anchor, anchor + '\n    std::fprintf(stderr, "LUNA_FIXED_INPUT_TOKENS=%d\\n", count);')
+          path.write_text(code, encoding="utf-8")
+          PY
+          cmake -S "$lab/cpp" -B "$lab/build" -DCMAKE_BUILD_TYPE=Release -DLUNA_LLAMA_SRC="$app/.luna-cognitive/llama"
+          cmake --build "$lab/build" --target luna_gguf_smoke --parallel 3
+          src="$app/app/src/main/java/org/luna/autonoma"
+          cat >"$lab/LunaFixedAndroidInputs.java" <<'JAVA'
+          package org.luna.autonoma;
+          import java.nio.file.Files;
+          import java.nio.file.Path;
+          import java.util.List;
+
+          public final class LunaFixedAndroidInputs {
+              public static void main(String[] args) throws Exception {
+                  Path lab = Path.of(args[0]);
+                  String ledger = "/saldo limite: 1500 centimos; base: -10000,+11000,-11000 centimos; "
+                      + "A: +9000 centimos, comision 600 centimos, 0 dias; "
+                      + "B: +10100 centimos, comision 1601 centimos, 3 dias";
+                  String calc = "calcula 6+7";
+                  String first = "Escribe una frase corta donde una linterna azul ayude a una nina llamada Elira. No expliques nada mas.";
+                  var a = LunaBrain.answer(ledger, List.of(), null, null);
+                  var b = LunaBrain.answer(calc, List.of(), null, null);
+                  if (a.route != LunaBrain.Route.TOOL || b.route != LunaBrain.Route.TOOL ||
+                      !a.text.contains("Ninguna opción cumple") || !b.text.startsWith("= 13"))
+                      throw new IllegalStateException("Tool fixtures out of scope");
+                  List<String[]> history = List.of(new String[]{ledger,a.text}, new String[]{calc,b.text});
+                  var unused = LunaBrain.answer(first, history, prompt -> {
+                      Files.writeString(lab.resolve("exact.txt"), prompt);
+                      return "Respuesta de control sin inferencia";
+                  }, null);
+                  if (unused.route != LunaBrain.Route.LOCAL) throw new IllegalStateException("Expected neural route");
+                  Files.writeString(lab.resolve("fresh.txt"), LunaContext.prompt(first,List.of()));
+                  Files.writeString(lab.resolve("bare.txt"), first);
+              }
+          }
+          JAVA
+          javac -encoding UTF-8 -d "$lab" "$src"/{LunaBrain,LunaContext,LocalTools,LunaPlanShape,GroundedComparison}.java "$lab/LunaFixedAndroidInputs.java"
+          java -cp "$lab" org.luna.autonoma.LunaFixedAndroidInputs "$lab"
+          candidate="$lab/qwen3-lab.gguf"
+          curl -q --proto '=https' --proto-redir '=https' -fLSs --retry 2 --retry-max-time 240 \
+            --connect-timeout 15 --max-time 180 --max-filesize 400000000 \
+            'https://huggingface.co/unsloth/Qwen3-0.6B-GGUF/resolve/802eee26129d58ff0e8d2ad12e494742d4629815/Qwen3-0.6B-Q4_K_M.gguf' \
+            -o "$candidate"
+          printf '%s  %s\n' ec691a95ea176bfd9a7839f3347bb5fece084a4665813f6db199ea58ffb53945 "$candidate" | sha256sum -c
+          python3 - "$lab" "$candidate" <<'PY'
+          from pathlib import Path
+          import re, subprocess, sys
+          lab, model = map(Path, sys.argv[1:])
+          for fixture in ("exact", "fresh", "bare"):
+              prompt = (lab / (fixture + ".txt")).read_bytes()
+              if not prompt or len(prompt) > 10_000:
+                  raise SystemExit("Synthetic prompt length out of scope")
+              output = subprocess.run([lab / "build/luna_gguf_smoke", model],
+                                      input=b"QA_QWEN3_NOTHINK\n" + prompt,
+                                      capture_output=True, timeout=90, check=True)
+              trace = re.findall(rb"^LUNA_FIXED_INPUT_TOKENS=(\d+)$", output.stderr, re.M)
+              if len(trace) != 1:
+                  raise SystemExit("Missing unique input token count")
+              words = set(re.findall(r"\w+", output.stdout.decode("utf-8").lower()))
+              bits = {k: k in words for k in ("elira", "azul", "linterna")}
+              print(f"LUNA_FIXED_FIRST scene={fixture} tokens={int(trace[0])} reply_bytes={len(output.stdout)} facts={bits}")
+          PY
