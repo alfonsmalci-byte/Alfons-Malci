@@ -103,12 +103,17 @@ class Sequential:
                     raise Blocked('operation ID already used')
                 if manifest(measure(tx.live)) != old or manifest(measure(tx.base, False)) != new:
                     raise Blocked('new repair baseline changed')
-                # Switch authorization while the gate is exclusive, BEFORE
-                # any new repair writes. A crash here leaves a fail-closed
-                # pointer; old operation must never admit a service afterward.
-                journal.atomic(self.pointer, (op + '\n').encode('ascii'))
-                hook('active')
-            return tx.start(op, old, new, verify, hook)
+            # BoundDisk saves the pending journal and snapshots before
+            # invoking this hook, under its transaction lock. Publish the
+            # pointer here, not before intent creation. The exclusive gate
+            # remains held; no live writes occur until the hook returns.
+            def prepared(point):
+                if point == 'pending':
+                    hook('before-active')
+                    journal.atomic(self.pointer, (op + '\n').encode('ascii'))
+                    hook('active')
+                hook(point)
+            return tx.start(op, old, new, verify, prepared)
 
     def resume(self, op):
         with lease(self.root, repair=True):
@@ -215,21 +220,46 @@ class QA(unittest.TestCase):
         self.assertEqual(do_start(self.seq, C, (B, self.digest, 'old')), 'restart_required')
         self.assertEqual(self.seq.scoped(B).read()['phase'], 'rolled_back')
 
-    def test_pointer_interruption_fails_closed(self):
+    def test_pointer_interruption_recovers(self):
         self.crash('active')
         self.assertEqual(self.seq.active(), B)
-        self.assertFalse(self.seq.scoped(B).intent_path().exists())
+        tx = self.seq.scoped(B)
+        self.assertEqual(tx.read()['phase'], 'pending')
+        self.assertEqual(tx.read_intent()['id'], B)
+        for op, digest in ((A, self.digest), (B, tx.read_intent()['new'])):
+            with self.assertRaises(Blocked):
+                with self.seq.service(op, digest):
+                    self.fail('pending or stale startup')
+        self.assertEqual(self.seq.resume(B), 'rolled_back_blocked')
+        self.assertEqual(self.seq.resume(B), 'rolled_back_blocked')
+        with self.seq.service(B, self.digest, 'old'):
+            self.assertEqual(manifest(measure(self.first.live)), self.digest)
+        self.assertEqual(do_start(self.seq, C, (B, self.digest, 'old')), 'restart_required')
+
+    def check_unselected_preparation(self, boundary):
+        self.crash(boundary)
+        self.assertEqual(self.seq.active(), A)
+        tx = self.seq.scoped(B)
+        self.assertEqual(tx.read_intent()['id'], B)
+        self.assertEqual(manifest(measure(tx.live)), self.digest)
+        saved = {str(p): p.read_bytes() for p in [tx.intent_path(), tx.journal]
+                 + sorted((tx.store/B).rglob('*')) if p.is_file()}
+        with self.seq.service(A, self.digest):
+            with self.assertRaises(Blocked):
+                with self.seq.service(B, self.digest):
+                    self.fail('unselected preparation admitted')
         with self.assertRaises(Blocked):
-            with self.seq.service(A, self.digest):
-                self.fail('stale startup')
-        with self.assertRaises((Blocked, FileNotFoundError)):
-            with self.seq.service(B, self.digest):
-                self.fail('unprepared startup')
-        with self.assertRaises((Blocked, FileNotFoundError)):
             self.seq.resume(B)
-        with self.assertRaises((Blocked, FileNotFoundError)):
-            do_start(self.seq, C, (B, self.digest, 'old'))
-        self.assertEqual(manifest(measure(self.first.live)), self.digest)
+        with self.assertRaises(Blocked):
+            do_start(self.seq, B, self.previous)
+        self.assertEqual(do_start(self.seq, C, self.previous), 'restart_required')
+        self.assertEqual({p: Path(p).read_bytes() for p in saved}, saved)
+
+    def test_interruption_after_intent_keeps_predecessor(self):
+        self.check_unselected_preparation('intent')
+
+    def test_interruption_after_pending_before_pointer_keeps_predecessor(self):
+        self.check_unselected_preparation('before-active')
 
     def test_stale_predecessor_and_held_service(self):
         with self.assertRaises(Blocked):
