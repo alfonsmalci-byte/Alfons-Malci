@@ -64,11 +64,21 @@ ROLE_FIXTURE = r"""
 
 HOST_MAIN = r"""
 int main(int argc, char **argv) {
-    if (argc != 2 || !no_network()) return 2;
+    if ((argc != 2 && argc != 3) || !no_network()) return 2;
     if (socket(AF_INET, SOCK_STREAM, 0) != -1 || errno != EPERM) return 7;
     const std::string prompt{std::istreambuf_iterator<char>(std::cin), std::istreambuf_iterator<char>()};
     std::atomic_bool cancelled{false};
-    const auto reply = luna_generate(argv[1], prompt, 2, cancelled);
+    std::string reply;
+    if (argc == 3) {
+        const auto plain = luna_generate(argv[1], prompt, 2, cancelled);
+        // Keep the exact same prompt and non-thinking suffix in the FILE* path.
+        reply = luna_qa_generate_embedded(argv[2], 64, prompt, 2, cancelled);
+        if (plain.empty() || reply.empty()) return 5;
+        std::cout << "LUNA_HOST_ASSET_PARITY same=" << (plain == reply ? 1 : 0)
+                  << " raw_bytes=" << plain.size() << " slice_bytes=" << reply.size() << "\n";
+        return plain == reply ? 0 : 6;
+    }
+    reply = luna_generate(argv[1], prompt, 2, cancelled);
     if (reply.empty()) return 5;
     std::cout << reply;
 }
@@ -116,6 +126,13 @@ def prepare(app, work):
     } else {
         llama_sampler_chain_add(sampler.get(), llama_sampler_init_greedy());
     }''')
+    # Only the host FILE* path changes size in this parity-only build.
+    descriptor_size = "    constexpr long long size = 491400032;"
+    if cpp.count(descriptor_size) != 2:
+        raise ValueError("Unexpected pair of native byte-length pins")
+    host = cpp.index("std::string luna_qa_generate_embedded(")
+    cpp = cpp[:host] + replace_once(cpp[host:], descriptor_size,
+                                  "    constexpr long long size = 396705472;")
     (vendor / "luna_gguf.cpp").write_text(cpp, encoding="utf-8")
     smoke_source = (original / "luna_gguf_smoke.cpp").read_text()
     anchor = "int main(int argc, char **argv) {"

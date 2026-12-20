@@ -1,4 +1,4 @@
-name: Luna · Offline continuation experiments (Linux only)
+name: Luna · Offline raw vs embedded model parity (Linux only)
 on:
   push:
     branches: [luna-cognitive-structured-plan-qa]
@@ -14,7 +14,7 @@ jobs:
         with:
           persist-credentials: false
       - run: bash android-autonoma/release/prepare-cognitive-engine.sh
-      - name: Probe the actual Java route and controlled retry prompts on Linux
+      - name: Compare the same verified model from path and embedded descriptor on Linux
         shell: bash
         run: |
           set -euo pipefail
@@ -31,5 +31,21 @@ jobs:
             'https://huggingface.co/unsloth/Qwen3-0.6B-GGUF/resolve/802eee26129d58ff0e8d2ad12e494742d4629815/Qwen3-0.6B-Q4_K_M.gguf' \
             -o "$candidate"
           printf '%s  %s\n' ec691a95ea176bfd9a7839f3347bb5fece084a4665813f6db199ea58ffb53945 "$candidate" | sha256sum -c
-          timeout 260s java -cp "$lab" org.luna.autonoma.LunaContinuationProbe \
-            "$lab/build/luna_gguf_smoke" "$candidate" qwen3_no_think
+          python3 - "$candidate" "$lab/slice.bin" <<'PY'
+          import hashlib, pathlib, shutil, sys
+          model, packed = map(pathlib.Path, sys.argv[1:])
+          assert model.stat().st_size == 396705472
+          with model.open("rb") as source, packed.open("xb") as target:
+              target.write(b"LUNA_QA_ONLY".ljust(64, b"\0"))
+              shutil.copyfileobj(source, target, 1024 * 1024)
+          with packed.open("rb") as source:
+              source.seek(64)
+              assert hashlib.file_digest(source, "sha256").hexdigest() == "ec691a95ea176bfd9a7839f3347bb5fece084a4665813f6db199ea58ffb53945"
+          PY
+          result=0
+          for fixture in river snow; do
+            printf '%s\n' "case=$fixture"
+            { printf 'QA_QWEN3_NOTHINK\n'; cat "$lab/$fixture.flat"; } | \
+              timeout 90s "$lab/build/luna_gguf_smoke" "$candidate" "$lab/slice.bin" || result=1
+          done
+          exit "$result"
