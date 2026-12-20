@@ -256,8 +256,74 @@ def sequence(lab, root, phase):
     raise ValueError("unknown sequential phase")
 
 
+
+def pinned_initial_admission(lab, qa, root):
+    """Derive the initial authority from the verified release archive, not live,
+    baseline, or selector. Private lab only; mode 0600 is an explicit QA policy.
+    """
+    import base64
+    prep = runpy.run_path(str(qa/"qa_prepare_product_lock_843.py"))
+    compressed = base64.b64decode(b"".join((lab/"source.b64").read_bytes().split()), validate=True)
+    files = prep["read_archive"](compressed,
+        "2769f0af1c51bc2c2afb2ed004d0bcf670c3637387f211a33c4c8f4513e4665d",
+        112, 900876)
+    _, obj, names, disk, lease, schema, binding = configure(lab, root)
+    from qa_sequential_repair_843 import Sequential
+    assert len(names) == 52
+    expected = binding.manifest({n: {"sha": hashlib.sha256(files[n]).hexdigest(),
+                                    "mode": 0o600} for n in names})
+    for p in (obj.root, obj.baseline, obj.backups):
+        p.mkdir(mode=0o700)
+    for n in ("gate.lock", "consumer.lock"):
+        (root/n).touch(mode=0o600)
+    for n in names:
+        for folder in (obj.root, obj.baseline):
+            p = folder/n
+            with p.open("xb") as f:
+                f.write(files[n])
+                os.fchmod(f.fileno(), 0o600)
+    private = obj.root/"memoria_telegram.json"
+    private.write_bytes(b'{"synthetic":[]}')
+    seq = Sequential(root)
+    def rejected(call):
+        try:
+            call()
+        except binding.Blocked:
+            return
+        raise AssertionError("unauthorized initial state accepted")
+    target = obj.root/names[0]
+    target.write_bytes(files[names[0]] + b"\n# synthetic alteration\n")
+    # Forging the baseline to match live must not change independent authority.
+    (obj.baseline/names[0]).write_bytes(target.read_bytes())
+    forged = binding.manifest(disk.measure(obj.root))
+    assert forged != expected
+    rejected(lambda: seq.initialize(expected))
+    assert seq.active() is None
+    target.write_bytes(files[names[0]])
+    target.chmod(0o644)
+    rejected(lambda: seq.initialize(expected))
+    assert seq.active() is None
+    target.chmod(0o600)
+    assert seq.initialize(expected)
+    # A clean release can start even when the mutable backup is inconsistent.
+    with seq.initial_service(expected, consumer=False):
+        with seq.initial_service(expected):
+            assert private.read_bytes() == b'{"synthetic":[]}'
+    def admit():
+        with seq.initial_service(expected):
+            raise AssertionError("unauthorized service admitted")
+    target.write_bytes(files[names[0]] + b"\n# synthetic alteration\n")
+    # A forged local selector must not replace the pinned digest.
+    import qa_repair_journal_843 as journal
+    journal.atomic(seq.pointer, ("bootstrap:" + forged + "\n").encode("ascii"))
+    rejected(admit)
+    assert private.read_bytes() == b'{"synthetic":[]}'
+    print("QA_PINNED_INITIAL_AUTHORITY_PASS", len(names), flush=True)
+
 def main(lab, qa):
     prepare_journal(qa,lab/"journal")
+    with tempfile.TemporaryDirectory(dir=lab,prefix="pinned-admission-") as tmp:
+        pinned_initial_admission(lab,qa,Path(tmp))
     for mode in ("success","interrupt","live_rejected"):
         with tempfile.TemporaryDirectory(dir=lab,prefix="compose-") as tmp:
             root=Path(tmp)
