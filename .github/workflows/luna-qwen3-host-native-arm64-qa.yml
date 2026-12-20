@@ -1,4 +1,4 @@
-name: Luna · Qwen3 context relevance on Linux ARM64 (QA)
+name: Luna · Qwen3 practical context controls on Linux ARM64 (QA)
 on:
   push:
     branches: [luna-cognitive-structured-plan-qa]
@@ -69,7 +69,15 @@ jobs:
                   String next = "Continua el relato en una frase y conserva el nombre, el color y el objeto.";
                   Files.writeString(lab.resolve("follow.txt"), LunaContext.prompt(next, List.<String[]>of(new String[]{setup,reply})));
                   Files.writeString(lab.resolve("follow-empty.txt"), LunaContext.prompt(next, List.of()));
-                  Files.writeString(lab.resolve("bare.txt"), first);
+                  String notice = "Redacta un aviso breve en español: el taller de cerámica se traslada al jueves a las 16:30 en la biblioteca.";
+                  Files.writeString(lab.resolve("notice-with-tool.txt"), LunaContext.prompt(notice,history));
+                  Files.writeString(lab.resolve("notice-alone.txt"), LunaContext.prompt(notice,List.of()));
+                  List<String[]> corrected = List.of(
+                      new String[]{"La recogida de Nora es el lunes a las 09:00.","Entendido: lunes a las 09:00."},
+                      new String[]{"Corrijo: la recogida de Nora es el martes a las 11:30.","Entendido: martes a las 11:30."});
+                  String reminder = "Escribe un recordatorio de la recogida con el nombre, el día y la hora corregidos.";
+                  Files.writeString(lab.resolve("reminder-both.txt"), LunaContext.prompt(reminder,corrected));
+                  Files.writeString(lab.resolve("reminder-latest.txt"), LunaContext.prompt(reminder,List.of(corrected.get(1))));
               }
           }
           JAVA
@@ -78,7 +86,7 @@ jobs:
           probe="$RUNNER_TEMP/luna-native-parity"
           mkdir -m 700 "$probe"
           cp "$lab/exact.txt" "$probe/input.txt"
-          cp "$lab"/{fresh,follow,follow-empty}.txt "$probe/"
+          cp "$lab"/{fresh,follow,follow-empty,notice-with-tool,notice-alone,reminder-both,reminder-latest}.txt "$probe/"
           cpp=android-autonoma/app/src/main/cpp
           python3 - "$cpp/luna_gguf.cpp" <<'PY'
           from pathlib import Path
@@ -119,10 +127,26 @@ jobs:
           #include <fcntl.h>
           #include <unistd.h>
 
-          static void summary(const char *route, const std::string &text) {
+          static void summary(const char *route, const std::string &text, const std::string &fixture) {
               std::string lower = text;
               std::transform(lower.begin(), lower.end(), lower.begin(),
                   [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+              if (fixture.find("/notice-") != std::string::npos) {
+                  std::cout << "LUNA_FIXED_WORK route=" << route << " output_bytes=" << text.size()
+                      << " subject=" << (lower.find("taller") != std::string::npos && lower.find("cerámica") != std::string::npos)
+                      << " day=" << (lower.find("jueves") != std::string::npos)
+                      << " time=" << (lower.find("16:30") != std::string::npos)
+                      << " place=" << (lower.find("biblioteca") != std::string::npos) << std::endl;
+                  return;
+              }
+              if (fixture.find("/reminder-") != std::string::npos) {
+                  std::cout << "LUNA_FIXED_CORRECTION route=" << route << " output_bytes=" << text.size()
+                      << " name=" << (lower.find("nora") != std::string::npos)
+                      << " day=" << (lower.find("martes") != std::string::npos)
+                      << " time=" << (lower.find("11:30") != std::string::npos)
+                      << " stale=" << (lower.find("lunes") != std::string::npos || lower.find("09:00") != std::string::npos) << std::endl;
+                  return;
+              }
               std::cout << "LUNA_FIXED_NATIVE route=" << route << " output_bytes=" << text.size()
                   << " name=" << (lower.find("elira") != std::string::npos)
                   << " color=" << (lower.find("azul") != std::string::npos)
@@ -136,7 +160,7 @@ jobs:
               if (prompt.empty() || prompt.size() > 2000) return 3;
               std::atomic_bool cancelled{false};
               const auto raw = luna_generate(argv[2], prompt, 2, cancelled);
-              summary("raw", raw);
+              summary("raw", raw, argv[1]);
               if (argc == 3) return raw.empty() ? 5 : 0;
           #ifdef __ANDROID__
               const int fd = open(argv[3], O_RDONLY | O_CLOEXEC);
@@ -146,7 +170,7 @@ jobs:
           #else
               const auto packed = luna_qa_generate_embedded(argv[3], 64, prompt, 2, cancelled);
           #endif
-              summary("descriptor", packed);
+              summary("descriptor", packed, argv[1]);
               std::cout << "LUNA_FIXED_NATIVE route_outputs_equal=" << (!raw.empty() && raw == packed) << std::endl;
               return raw.empty() || packed.empty() ? 5 : 0;
           }
@@ -190,7 +214,7 @@ jobs:
           for line in numeric:
               print("armv8-a-unrelated-history", line)
           PY
-          for variant in fresh follow follow-empty; do
+          for variant in fresh follow follow-empty notice-with-tool notice-alone reminder-both reminder-latest; do
             timeout 160 sudo unshare --net -- /bin/bash -c '
               set -e
               test "$(/usr/sbin/ip -o link show | wc -l)" = 1
@@ -202,11 +226,14 @@ jobs:
           python3 - "$probe" <<'PY'
           import pathlib, re, sys
           root = pathlib.Path(sys.argv[1])
-          for variant in ("fresh", "follow", "follow-empty"):
+          for variant in ("fresh", "follow", "follow-empty", "notice-with-tool", "notice-alone",
+                          "reminder-both", "reminder-latest"):
               lines = (root / f"{variant}.log").read_text().splitlines()
               markers = [l for l in lines if re.fullmatch(
                   r"(?:LUNA_FIXED_TOKEN_SEQUENCE count=\d+ fingerprint=[0-9a-f]{16}|"
-                  r"LUNA_FIXED_NATIVE route=raw output_bytes=\d+ name=[01] color=[01] object=[01])", l)]
+                      r"LUNA_FIXED_NATIVE route=raw output_bytes=\d+ name=[01] color=[01] object=[01]|"
+                  r"LUNA_FIXED_WORK route=raw output_bytes=\d+ subject=[01] day=[01] time=[01] place=[01]|"
+                  r"LUNA_FIXED_CORRECTION route=raw output_bytes=\d+ name=[01] day=[01] time=[01] stale=[01])", l)]
               if len(markers) != 2:
                   raise SystemExit(f"Missing evidence for {variant}")
               for line in markers:
