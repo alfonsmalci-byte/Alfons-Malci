@@ -1,0 +1,128 @@
+name: Luna · Granite 350M on Linux ARM64 (offline comparator)
+on:
+  push:
+    branches: [luna-cognitive-structured-plan-qa]
+    paths: ['.github/workflows/luna-granite-arm64-continuity-qa.yml']
+permissions:
+  contents: read
+jobs:
+  verify-combined-ui:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Fetch and verify exact public inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          d="$RUNNER_TEMP/luna-granite"
+          mkdir -p "$d/vendor"
+          curl -q --proto '=https' --proto-redir '=https' -fLsS --retry 2 --connect-timeout 15 --max-time 150 --max-filesize 50000000 \
+            'https://codeload.github.com/ggml-org/llama.cpp/tar.gz/1579b02545274244eb159d204218d8dfab37baf0' -o "$d/llama.tgz"
+          printf '%s  %s\n' 4dbb399c78926173db017bf6305c2293193d6701def327ecb886790ec8016862 "$d/llama.tgz" | sha256sum --strict -c -
+          tar -xzf "$d/llama.tgz" --strip-components=1 --no-same-owner --no-same-permissions -C "$d/vendor"
+          curl -q --proto '=https' --proto-redir '=https' -fLsS --retry 2 --connect-timeout 15 --max-time 150 --max-filesize 292810144 \
+            'https://huggingface.co/ibm-granite/granite-4.0-350m-GGUF/resolve/0fd08400e58d31e1048d6e226f66bba862547b7c/granite-4.0-350m-Q6_K.gguf' -o "$d/model.gguf"
+          test "$(stat -c '%s' "$d/model.gguf")" = 292810144
+          printf '%s  %s\n' c6ece437ba9f0cfbd7a3311b3ff667f96d2931e7668eb874896672af9b893781 "$d/model.gguf" | sha256sum --strict -c -
+          test "$(head -c 4 "$d/model.gguf")" = GGUF
+      - name: Isolated generation with Granite's own chat roles; no network, no text logs
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          d="$RUNNER_TEMP/luna-granite"
+          cpp=android-autonoma/app/src/main/cpp
+          test "$(uname -m)" = aarch64
+          python3 - "$cpp/luna_gguf.cpp" <<'PY'
+          from pathlib import Path
+          import sys
+          path = Path(sys.argv[1])
+          s = path.read_text()
+          old = "    const std::string prompt = wrap_qwen(user_text);"
+          assert s.count(old) == 1
+          new = """    const std::string prompt = user_text.starts_with("<|start_of_role|>")
+                  ? user_text : wrap_qwen(user_text);"""
+          new = new.replace('user_text.starts_with("<|start_of_role|>")','user_text.rfind("<|start_of_role|>", 0) == 0')
+          path.write_text(s.replace(old,new))
+          PY
+          cat >>"$cpp/CMakeLists.txt" <<'CMAKE'
+          add_executable(luna_granite_probe luna_granite_probe.cpp)
+          target_link_libraries(luna_granite_probe PRIVATE luna_gguf_core)
+          CMAKE
+          cat >"$cpp/luna_granite_probe.cpp" <<'CPP'
+          #include "luna_gguf.hpp"
+          #include <atomic>
+          #include <fstream>
+          #include <iterator>
+          #include <string>
+          int main(int argc, char **argv) {
+              if (argc != 4) return 2;
+              std::ifstream in(argv[2],std::ios::binary);
+              const std::string input{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+              if (input.empty() || input.size() > 2000) return 3;
+              std::atomic_bool canceled{false};
+              const auto out = luna_generate(argv[1],input,2,canceled);
+              if (out.empty() || out.size() > 2000) return 4;
+              std::ofstream result(argv[3],std::ios::binary);
+              return (result << out) ? 0 : 5;
+          }
+          CPP
+          cmake -S "$cpp" -B "$d/build" -DCMAKE_BUILD_TYPE=Release -DLUNA_LLAMA_SRC="$d/vendor" \
+            -DGGML_CPU_ARM_ARCH=armv8-a -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+          cmake --build "$d/build" --target luna_granite_probe --parallel 3
+          grep -q -- '-march=armv8-a' "$d/build/compile_commands.json"
+          cat >"$d/check.py" <<'PY'
+          import pathlib, re, resource, subprocess, time, unicodedata
+          root = pathlib.Path(__file__).parent
+          def norm(s):
+              return unicodedata.normalize("NFKD",s.casefold()).encode("ascii","ignore").decode("ascii")
+          def role(r,t):
+              return "<|start_of_role|>"+r+"<|end_of_role|>"+t.replace("<","‹")+"<|end_of_text|>\n"
+          def ask(key,text,prior=()):
+              msg = role("system","Eres Luna, una asistente local. Contesta en español, de forma clara y sin inventar hechos.")
+              msg += "".join(role("user",q)+role("assistant",a) for q,a in prior)
+              msg += role("user",text)+"<|start_of_role|>assistant<|end_of_role|>"
+              inp=root/(key+".in"); out=root/(key+".out")
+              inp.write_text(msg,encoding="utf-8")
+              t=time.monotonic()
+              with (root/(key+".log")).open("wb") as stream:
+                  subprocess.run([str(root/"build/luna_granite_probe"),str(root/"model.gguf"),str(inp),str(out)],
+                                 stdout=stream,stderr=stream,check=True,timeout=140)
+              text=out.read_text()
+              print(f"GRANITE_REAL_INFERENCE {key=} seconds={time.monotonic()-t:.2f} bytes={len(text.encode())}",flush=True)
+              return text
+          a="Escribe una frase corta donde una linterna azul ayude a una nina llamada Elira. No expliques nada mas."
+          b="Continua esa historia con una frase nueva. Conserva el nombre y el color y pon la escena junto al rio."
+          c="Sigue con esa escena. Narra en una frase y en pasado como Elira llego al otro lado del rio usando la linterna."
+          x=ask("scene",a)
+          y=ask("followup",b,((a,x),))
+          z=ask("action",c,((a,x),(b,y)))
+          n=norm(z)
+          action=dict(previous_kept_facts=all(k in norm(y) for k in ("elira","linterna","azul","rio")),
+                      new_sentence=norm(y).strip()!=n.strip(),
+                      named_outcome=bool(re.search(r"\belira (?:por fin )?(?:(?:cruzo|atraveso) el rio|(?:llego|alcanzo) .{0,26}(?:otro lado|orilla opuesta|otra orilla))",n)),
+                      stated_means=bool(re.search(r"\b(?:con ayuda de|usando|utilizando|gracias a|guiada por|alumbrando con) (?:la|una|su) linterna\b",n)))
+          notice=norm(ask("notice","Redacta un aviso breve en español: el taller de cerámica se traslada al jueves a las 16:30 en la biblioteca."))
+          reminder=norm(ask("correction","Escribe un recordatorio de la recogida con el nombre, día y hora corregidos.",
+              (("La recogida de Nora es el lunes a las 09:00.","Entendido: lunes a las 09:00."),
+               ("Corrijo: la recogida de Nora es el martes a las 11:30.","Entendido: martes a las 11:30."))))
+          work=dict(notice_facts=all(k in notice for k in ("taller","ceramica","jueves","16:30","biblioteca")),
+                    corrected_facts=all(k in reminder for k in ("nora","martes","11:30")),
+                    no_stale_day_or_time=not any(k in reminder for k in ("lunes","09:00")))
+          print(f"GRANITE_ARM64_FIXED_CHECKS {action=} {work=} host_peak_rss_kib={resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss}",flush=True)
+          print("GRANITE_COMPARATOR_PASS" if all(action.values()) and all(work.values()) else "GRANITE_COMPARATOR_NOT_ACCEPTED",flush=True)
+          PY
+          timeout 800 sudo unshare --net -- /bin/bash -c '
+            set -eu
+            test "$(/usr/sbin/ip -o link show | wc -l)" = 1
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i PATH=/usr/bin:/bin LANG=C.UTF-8 python3 "$2"
+          ' _ "$(id -un)" "$d/check.py"
