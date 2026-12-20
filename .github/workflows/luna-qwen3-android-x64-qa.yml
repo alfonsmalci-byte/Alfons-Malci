@@ -337,6 +337,20 @@ jobs:
           done
           test "$offline" = 1
           echo 'luna_guest_only_loopback_up=PASS'
+          # adb shell input text cannot inject this accented fixture. Keep the
+          # same semantic assertions and check exact transcription of the ASCII
+          # equivalent. Exact Unicode input remains a separate acceptance case.
+          python3 - android-cognitive-qa/combined_comparison_model_qa.py <<'PY'
+          from pathlib import Path
+          import sys, unicodedata
+          p = Path(sys.argv[1])
+          s = p.read_text(encoding="utf-8")
+          original = 'Sigue con esa escena. Narra en una frase y en pasado cómo Elira llegó al otro lado del río usando la linterna.'
+          assert s.count(original) == 1
+          ascii_action = unicodedata.normalize("NFKD", original).encode("ascii", "ignore").decode("ascii")
+          assert ascii_action != original and ascii_action == 'Sigue con esa escena. Narra en una frase y en pasado como Elira llego al otro lado del rio usando la linterna.'
+          p.write_text(s.replace(original, ascii_action), encoding="utf-8")
+          PY
           timeout 820 python3 -u android-cognitive-qa/combined_comparison_model_qa.py "$RUNNER_TEMP/cognitive-profile/8.apk"
       - name: Stop isolated emulator
         if: always()
