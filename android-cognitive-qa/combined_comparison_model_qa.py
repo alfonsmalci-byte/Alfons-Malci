@@ -1,11 +1,26 @@
 #!/usr/bin/env python3
 """Verify tool, local model, and confirmed profile separation on disposable Android."""
 import pathlib
+import re
 import sys
 
-from core_rehearsal import (APP, FIRST, SECOND, infer, installed_activity, need,
+from core_rehearsal import (APP, FIRST, SECOND, adb, infer, installed_activity, need,
                             offline, read_history, require_no_model_copy, restart, semantic)
 from explicit_comparison_rehearsal import guest, main as comparison, turn
+
+
+TRACE = re.compile(r"(?:empty=1|guard=1 context=(?:true|false) repeat=(?:true|false) "
+                   r"loop=(?:true|false) copy=(?:true|false) generic=(?:true|false) "
+                   r"recent=\d+ retained=\d+ chars=\d+)")
+
+
+def trace_since(previous, phase):
+    lines = adb("logcat", "-d", "-v", "raw", "-s", "LunaQaRetry:I", "*:S").splitlines()
+    events = [line.strip() for line in lines if TRACE.fullmatch(line.strip())]
+    if len(events) < previous:
+        raise AssertionError("QA retry trace rotated unexpectedly")
+    print(f"luna_qa_retry_phase={phase} events={events[previous:]!r}", flush=True)
+    return len(events)
 
 
 def main(apk):
@@ -16,13 +31,16 @@ def main(apk):
     if len(previous) != 10:
         raise AssertionError("Expected ten tool/control turns, including three cash-flow cases")
     need(("Modelo incluido · sin Internet",), {APP}, prefix=True, timeout=30)
+    seen = trace_since(0, "baseline")
     first = infer(FIRST, 190, diagnose=True)
+    seen = trace_since(seen, "first")
     if len(first) != len(previous) + 1 or first[:-1] != previous:
         raise AssertionError("First neural answer changed deterministic tool history")
     restart(activity)
     if read_history() != first:
         raise AssertionError("First neural turn did not survive reopen")
     second = infer(SECOND, 190, diagnose=True)
+    trace_since(seen, "followup")
     if len(second) != len(first) + 1 or second[:-1] != first:
         raise AssertionError("Second neural answer changed earlier turns")
     verdict = semantic(second[-2:])
