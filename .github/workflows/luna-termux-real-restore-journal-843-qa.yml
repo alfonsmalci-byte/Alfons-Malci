@@ -29,10 +29,23 @@ jobs:
           lab="$RUNNER_TEMP/luna-binding-843"
           mkdir -m 700 "$lab" "$lab/home" "$lab/qa" "$lab/bin" "$lab/tmp"
           ln -s /usr/bin/python3 "$lab/bin/python"
+          # Download only the distro package; never register system services.
+          mkdir -m 700 "$lab/runit-pkg" "$lab/runit-bin"
+          (
+            cd "$lab/runit-pkg"
+            apt-get download runit
+            test "$(find . -maxdepth 1 -name 'runit_*.deb' -type f | wc -l)" -eq 1
+            dpkg-deb -x runit_*.deb unpacked
+            for name in runsv sv; do
+              bin="$(find unpacked -type f -name "$name")"
+              test -n "$bin" && test -x "$bin"
+              cp "$bin" "$lab/runit-bin/$name"
+            done
+          )
           cp termux/desarrollo/fuente-8.0.43.tar.gz.b64 "$lab/source.b64"
           cp termux/LUNA-Actualizacion-8.0.43.txt "$lab/package.txt"
           echo "5fa5a52402d9a467ef8ed060811738d617d685acfa858ae82d69cfbe4f70a06e  $lab/package.txt" | sha256sum -c -
-          for spec in qa_baseline_binding_843.py:205186f8b591fcd9757e4f5511e5bd0ee89fd1d9 qa_prepare_product_lock_843.py:88c73d8c9140c860e58fbcad7cc8aee814dc26e4 ensayo_entrega_memoria_844.py:d7388f93c9d01722bd608716aaf6c9d08f0e9ccc qa_real_restore_journal_843.py:96273cd1e9635a402b1b6d1a273e846f05d21eb1 qa_absent_original_843.py:f5956a91d6035e898390f78bf1afa92e58e78a1a qa_repair_journal_843.py:9d204dd969128a1e9d2111a68b699ec90ca8ab3d qa_journal_schema_843.py:dbf52f83f59dac48e0f54508493bcafc164eeb4b qa_journal_integrated_843.py:861b745ee5641b52cdf9e47f07438eef6f824f45 qa_operation_binding_843.py:19f4cb2debcb51a2a9ba4e6369c51e18b86e888f qa_service_gate_843.py:a08ae61eb796658adbbc6d5a5136ad5cec9f530e qa_bound_disk_843.py:ab0fb7b08a912be76cdbbfcce4283a6688038f31 qa_sequential_repair_843.py:ab718a4477937844e4c40dd6daefd09fc77f1e43
+          for spec in qa_baseline_binding_843.py:205186f8b591fcd9757e4f5511e5bd0ee89fd1d9 qa_prepare_product_lock_843.py:88c73d8c9140c860e58fbcad7cc8aee814dc26e4 ensayo_entrega_memoria_844.py:d7388f93c9d01722bd608716aaf6c9d08f0e9ccc qa_real_restore_journal_843.py:7cb92f3000b8027f958985fd6a66c674787d32a4 qa_absent_original_843.py:f5956a91d6035e898390f78bf1afa92e58e78a1a qa_repair_journal_843.py:9d204dd969128a1e9d2111a68b699ec90ca8ab3d qa_journal_schema_843.py:dbf52f83f59dac48e0f54508493bcafc164eeb4b qa_journal_integrated_843.py:861b745ee5641b52cdf9e47f07438eef6f824f45 qa_operation_binding_843.py:19f4cb2debcb51a2a9ba4e6369c51e18b86e888f qa_service_gate_843.py:a08ae61eb796658adbbc6d5a5136ad5cec9f530e qa_bound_disk_843.py:ab0fb7b08a912be76cdbbfcce4283a6688038f31 qa_sequential_repair_843.py:ab718a4477937844e4c40dd6daefd09fc77f1e43
           do
             name="${spec%%:*}"; blob="${spec#*:}"
             cp "termux/desarrollo/qa/$name" "$lab/qa/$name"
