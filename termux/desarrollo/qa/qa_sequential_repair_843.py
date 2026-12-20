@@ -154,6 +154,32 @@ class Sequential:
         tx.archive(tx.read(), 'old')
         tx.archive(tx.read(), 'new')
 
+    def _check_empty_history(self, old):
+        if type(old) is not str or re.fullmatch('[0-9a-f]{64}', old) is None:
+            raise Blocked('invalid bootstrap digest')
+        if manifest(measure(self.guard.live)) != old:
+            raise Blocked('initial live bytes changed')
+        entries = list(self.store.iterdir())
+        if len(entries) > 256:
+            raise Blocked('bootstrap evidence limit')
+        for p in entries:
+            if p.name != 'repair.lock':
+                self.initial_stage(p, old)
+
+    def initialize(self, expected):
+        """Admit a verified fresh installation without forcing a repair.
+        Call from an independent coordinator, never a service holding a lease.
+        The expected digest must come from an independently trusted manifest.
+        """
+        with lease(self.root, repair=True):
+            with self.guard.lock():
+                current = self.active()
+                if current is None:
+                    self._check_empty_history(expected)
+                    journal.atomic(self.pointer, ('bootstrap:' + expected + '\n').encode('ascii'),
+                                   prefix='.qa-bootstrap-')
+                return self.bootstrap(expected)
+
     def start_next(self, op, old, new, verify, *, previous=None, hook=lambda _: None):
         tx = self.scoped(op)
         with lease(self.root, repair=True):
@@ -168,12 +194,7 @@ class Sequential:
                     # Only empty history or scratch specifically created before
                     # the first selector publication may bootstrap. Any intent,
                     # journal, snapshot or generic stage still fails closed.
-                    entries = list(self.store.iterdir())
-                    if len(entries) > 256:
-                        raise Blocked('bootstrap evidence limit')
-                    for p in entries:
-                        if p.name != 'repair.lock':
-                            self.initial_stage(p, old)
+                    self._check_empty_history(old)
                 elif current.startswith('bootstrap:'):
                     if previous is not None:
                         raise Blocked('initial state has no predecessor')
@@ -546,6 +567,54 @@ class BootstrapQA(unittest.TestCase):
             with self.assertRaises(Blocked):
                 with self.seq.service(B, digest, consumer=role):
                     self.fail('ambiguous role admitted')
+
+    def test_clean_install_admitted_without_repair(self):
+        with self.assertRaises(Blocked):
+            with self.seq.initial_service(self.old):
+                self.fail('uninitialized service admitted')
+        self.assertTrue(self.seq.initialize(self.old))
+        self.assertTrue(self.seq.initialize(self.old))
+        self.assertEqual(self.seq.active(), 'bootstrap:' + self.old)
+        self.assertFalse(any(self.seq.store.glob('*.journal.json')))
+        with self.seq.initial_service(self.old, consumer=False):
+            with self.seq.initial_service(self.old):
+                with self.assertRaises(BlockingIOError):
+                    self.seq.initialize(self.old)
+        self.assertEqual(manifest(measure(self.seq.guard.live)), self.old)
+        self.assertEqual(do_start(self.seq, B), 'restart_required')
+
+    def test_initialize_rejects_bad_authority_without_pointer(self):
+        with self.assertRaises(Blocked):
+            self.seq.initialize('f'*64)
+        self.assertIsNone(self.seq.active())
+        self.assertEqual(manifest(measure(self.seq.guard.live)), self.old)
+
+    def test_initialize_recovers_private_staging_without_repair(self):
+        self.crash('stage-synced')
+        stage = next(self.seq.store.glob('.qa-bootstrap-*'))
+        saved = stage.read_bytes()
+        self.assertTrue(self.seq.initialize(self.old))
+        self.assertEqual(stage.read_bytes(), saved)
+        self.assertFalse(any(self.seq.store.glob('*.intent.json')))
+        with self.seq.initial_service(self.old):
+            pass
+
+    def test_initialize_rejects_lost_selector_and_terminal_history(self):
+        self.crash('intent')
+        self.seq.pointer.rename(self.root/'retained-pointer')
+        with self.assertRaises(Blocked):
+            self.seq.initialize(self.old)
+        self.assertIsNone(self.seq.active())
+        self.assertTrue(self.seq.scoped(A).intent_path().exists())
+
+    def test_initialize_cannot_replace_active_transaction(self):
+        self.assertEqual(do_start(self.seq, A), 'restart_required')
+        digest = self.seq.scoped(A).read_intent()['new']
+        with self.assertRaises(Blocked):
+            self.seq.initialize(digest)
+        self.assertEqual(self.seq.active(), A)
+        with self.seq.service(A, digest):
+            pass
 
     def test_initial_marker_interruption(self):
         self.check_retry('bootstrap')
