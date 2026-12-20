@@ -203,7 +203,16 @@ jobs:
 
               static String qaRoleFollowUp(String user,List<String[]> recent) {
                   StringBuilder out = new StringBuilder("QA_LFM_ROLE_V1\n<|startoftext|>");
-                  out.append(qaRole("system", "Eres Luna, una asistente local. Responde a la solicitud con claridad. No inventes acciones ni fuentes."));
+                  String system = "Eres Luna, una asistente local. Responde a la solicitud con claridad. No inventes acciones ni fuentes.";
+                  // Isolate treatment to narrative follow-ups that explicitly specify a means.
+                  // No character, object, place, action verb or sample answer is supplied here.
+                  String request = java.text.Normalizer.normalize(user.toLowerCase(java.util.Locale.ROOT),
+                      java.text.Normalizer.Form.NFD).replaceAll("\\p{M}+", "");
+                  if (request.matches("(?s).*\\b(?:usando|utilizando|con ayuda de)\\b.+")) {
+                      system += " En una continuación de ficción, si la petición indica un medio, cuenta qué hizo el personaje con ese medio y cómo le permitió conseguir el resultado. No basta con nombrarlo.";
+                      android.util.Log.i("LunaQaRetry", "relation_instruction=1");
+                  }
+                  out.append(qaRole("system", system));
                   for (int i = Math.max(0, recent.size() - 2); i < recent.size(); i++) {
                       String[] pair = recent.get(i);
                       if (pair == null || pair.length < 2) continue;
