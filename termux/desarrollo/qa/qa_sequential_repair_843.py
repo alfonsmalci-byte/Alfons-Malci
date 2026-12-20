@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 import qa_repair_journal_843 as journal
 from qa_bound_disk_843 import BoundDisk, measure
@@ -61,6 +62,21 @@ class Sequential:
             raise Blocked('invalid active pointer')
         return valid_id(raw[:-1].decode('ascii'))
 
+    def initial_stage(self, path, old):
+        """Recognize only private scratch for initial admission; never replay it."""
+        if re.fullmatch(r'\.qa-bootstrap-[A-Za-z0-9_]+', path.name) is None:
+            raise Blocked('unknown initial staging evidence')
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, 'rb') as f:
+            s = os.fstat(f.fileno())
+            if (not stat.S_ISREG(s.st_mode) or s.st_uid != os.getuid()
+                    or stat.S_IMODE(s.st_mode) != 0o600 or s.st_nlink != 1):
+                raise Blocked('unsafe initial stage')
+            raw = f.read(76)
+        expected = ('bootstrap:' + old + '\n').encode('ascii')
+        if not expected.startswith(raw):
+            raise Blocked('initial stage contradicts authorized digest')
+
     def bootstrap(self, old):
         """Check initial state under both gate and transaction lock.
         The caller supplies the authorized digest independently of the marker.
@@ -81,6 +97,9 @@ class Sequential:
         ops = set()
         for p in entries:
             if p.name in ('repair.lock', 'active-id'):
+                continue
+            if p.name.startswith('.qa-bootstrap-'):
+                self.initial_stage(p, old)
                 continue
             if re.fullmatch(r'\.qa-stage-[A-Za-z0-9_]+', p.name):
                 continue
@@ -144,9 +163,15 @@ class Sequential:
                 if current is None:
                     if previous is not None:
                         raise Blocked('missing predecessor')
-                    # Only a genuinely empty synthetic history can bootstrap.
-                    if any(p.name != 'repair.lock' for p in self.store.iterdir()):
-                        raise Blocked('orphan history, no bootstrap')
+                    # Only empty history or scratch specifically created before
+                    # the first selector publication may bootstrap. Any intent,
+                    # journal, snapshot or generic stage still fails closed.
+                    entries = list(self.store.iterdir())
+                    if len(entries) > 256:
+                        raise Blocked('bootstrap evidence limit')
+                    for p in entries:
+                        if p.name != 'repair.lock':
+                            self.initial_stage(p, old)
                 elif current.startswith('bootstrap:'):
                     if previous is not None:
                         raise Blocked('initial state has no predecessor')
@@ -165,7 +190,8 @@ class Sequential:
                     # Persist initial admission state before any intent or
                     # snapshot. An unselected first attempt is then recoverable
                     # without treating an absent selector as authorization.
-                    journal.atomic(self.pointer, ('bootstrap:' + old + '\n').encode('ascii'))
+                    journal.atomic(self.pointer, ('bootstrap:' + old + '\n').encode('ascii'),
+                                   prefix='.qa-bootstrap-')
                     hook('bootstrap')
             # BoundDisk saves the pending journal and snapshots before
             # invoking this hook, under its transaction lock. Publish the
@@ -406,6 +432,60 @@ class BootstrapQA(unittest.TestCase):
         with self.seq.service(B, self.seq.scoped(B).read_intent()['new']):
             pass
 
+    def check_stage_retry(self, boundary, expected_bytes):
+        self.crash(boundary)
+        self.assertIsNone(self.seq.active())
+        stages = list(self.seq.store.glob('.qa-bootstrap-*'))
+        self.assertEqual(len(stages), 1)
+        self.assertEqual(stages[0].read_bytes(), expected_bytes)
+        self.assertEqual(manifest(measure(self.seq.guard.live)), self.old)
+        with self.assertRaises(Blocked):
+            with self.seq.initial_service(self.old):
+                self.fail('missing initial selector admitted before retry')
+        # old is supplied independently here, not reconstructed from scratch.
+        new = manifest(measure(self.seq.guard.base, False))
+        self.assertEqual(self.seq.start_next(B, self.old, new, lambda: True),
+                         'restart_required')
+        self.assertEqual(stages[0].read_bytes(), expected_bytes)
+        with self.seq.service(B, new):
+            pass
+
+    def test_initial_stage_empty_after_sigkill(self):
+        self.check_stage_retry('stage-empty', b'')
+
+    def test_initial_stage_synced_after_sigkill(self):
+        self.check_stage_retry('stage-synced', ('bootstrap:' + self.old + '\n').encode())
+
+    def test_unrelated_stage_rejected(self):
+        p = self.seq.store/'.qa-stage-foreign'
+        p.touch(mode=0o600)
+        with self.assertRaises(Blocked):
+            do_start(self.seq, B)
+        self.assertTrue(p.exists())
+
+    def test_initial_stage_wrong_digest_rejected(self):
+        p = self.seq.store/'.qa-bootstrap-foreign'
+        p.write_bytes(('bootstrap:' + 'f'*64 + '\n').encode())
+        p.chmod(0o600)
+        with self.assertRaises(Blocked):
+            do_start(self.seq, B)
+        self.assertIsNone(self.seq.active())
+
+    def test_initial_stage_symlink_rejected(self):
+        p = self.seq.store/'.qa-bootstrap-foreign'
+        p.symlink_to(self.root/'live'/journal.NAMES[0])
+        with self.assertRaises(OSError):
+            do_start(self.seq, B)
+        self.assertTrue(p.is_symlink())
+
+    def test_initial_stage_changed_live_rejected_with_external_digest(self):
+        self.crash('stage-empty')
+        (self.seq.guard.live/journal.NAMES[0]).write_bytes(b'unexpected')
+        new = manifest(measure(self.seq.guard.base, False))
+        with self.assertRaises(Blocked):
+            self.seq.start_next(B, self.old, new, lambda: True)
+        self.assertIsNone(self.seq.active())
+
     def test_initial_marker_interruption(self):
         self.check_retry('bootstrap')
 
@@ -459,7 +539,25 @@ class BootstrapQA(unittest.TestCase):
 
 if __name__ == '__main__':
     if len(sys.argv) == 4 and sys.argv[1] == 'first-child':
-        do_start(Sequential(Path(sys.argv[2])), A, boundary=sys.argv[3])
+        seq = Sequential(Path(sys.argv[2]))
+        boundary = sys.argv[3]
+        if boundary == 'stage-empty':
+            chmod = os.fchmod
+            def stop_after_chmod(fd, mode):
+                chmod(fd, mode)
+                os.kill(os.getpid(), signal.SIGKILL)
+            with mock.patch.object(journal.os, 'fchmod', side_effect=stop_after_chmod):
+                do_start(seq, A)
+        elif boundary == 'stage-synced':
+            replace = os.replace
+            def stop_before_replace(src, dst):
+                if Path(dst) == seq.pointer:
+                    os.kill(os.getpid(), signal.SIGKILL)
+                return replace(src, dst)
+            with mock.patch.object(journal.os, 'replace', side_effect=stop_before_replace):
+                do_start(seq, A)
+        else:
+            do_start(seq, A, boundary=boundary)
     elif len(sys.argv) == 5 and sys.argv[1] == 'child':
         do_start(Sequential(Path(sys.argv[2])), B,
                  (A, sys.argv[3], 'new'), sys.argv[4])
