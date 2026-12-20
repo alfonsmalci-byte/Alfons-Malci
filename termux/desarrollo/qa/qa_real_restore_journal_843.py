@@ -407,14 +407,48 @@ def runit_admission(lab, root, expected, seq, lease, *, op=None, side="new"):
             assert policy == {"ordinary": True, "consumer": False}
             old_consumer = wait_ready("consumer")
             old_markers = {role: path.read_bytes() for role, path in ready.items()}
-            # Model a durable temporary pause before stopping the last service.
-            with consumer_down.open("xb") as stream:
-                os.fsync(stream.fileno())
-            fd = os.open(consumer_down.parent, os.O_RDONLY | os.O_DIRECTORY)
-            try:
-                os.fsync(fd)
-            finally:
-                os.close(fd)
+            # Crash the coordinator itself at two persistence boundaries. Reuse
+            # the existing journal's atomic writer, not a second repair engine.
+            import qa_repair_journal_843 as journal
+            plan = root/"qa-pause-intent.json"
+            authority = "bootstrap:" + expected
+            def load_policy():
+                raw = plan.read_bytes()
+                assert len(raw) <= 1024
+                saved = json.loads(raw)
+                assert set(saved) == {"authority", "prior_down"}
+                assert saved["authority"] == authority == seq.active()
+                prior = saved["prior_down"]
+                assert set(prior) == set(services)
+                assert all(type(value) is bool for value in prior.values())
+                return prior
+            def crash(action):
+                pid = os.fork()
+                if pid == 0:
+                    try:
+                        action()
+                        os.kill(os.getpid(), signal.SIGKILL)
+                    except BaseException:
+                        os._exit(91)
+                _, status = os.waitpid(pid, 0)
+                assert os.WIFSIGNALED(status) and os.WTERMSIG(status) == signal.SIGKILL, status
+            def persist_plan():
+                assert not plan.exists()
+                journal.atomic(plan, json.dumps({"authority": authority,
+                                                "prior_down": policy}, sort_keys=True).encode())
+            crash(persist_plan)
+            assert load_policy() == policy
+            assert not consumer_down.exists()
+            assert wait_ready("consumer") == old_consumer
+            def persist_pause():
+                prior = load_policy()
+                assert not prior["consumer"] and prior["ordinary"]
+                assert not consumer_down.exists()
+                journal.atomic(consumer_down, b"")
+            crash(persist_pause)
+            assert load_policy() == policy and consumer_down.is_file()
+            # A new coordinator can now finish the pause from disk even if the
+            # old process died before issuing sv stop.
             control("consumer", "stop")
             with lease(root, repair=True):
                 # Actual supervisor exit/recreation while the repair gate is exclusive.
@@ -428,9 +462,14 @@ def runit_admission(lab, root, expected, seq, lease, *, op=None, side="new"):
                     assert ready[role].read_bytes() == old_markers[role]
                     assert (services[role]/"down").is_file()
                 assert seq.active() == "bootstrap:" + expected
-            # Restore only the originally enabled service. Keep the prior pause.
-            assert ordinary_down.is_file()
+            # Restore only the originally enabled service, deriving policy from
+            # the durable record rather than a surviving coordinator's memory.
+            saved = load_policy()
+            assert ordinary_down.is_file() and saved["ordinary"]
+            assert not saved["consumer"] and consumer_down.is_file()
             consumer_down.unlink()
+            journal.syncdir(consumer_down.parent)
+            assert load_policy() == policy  # retain synthetic recovery evidence
             exit_supervisor("consumer")
             launch("consumer")
             assert wait_ready("consumer", old_consumer) != old_consumer
@@ -439,6 +478,7 @@ def runit_admission(lab, root, expected, seq, lease, *, op=None, side="new"):
             assert ready["ordinary"].read_bytes() == old_markers["ordinary"]
             duplicate()
             repair_blocked()
+            print("QA_REAL_RUNIT_COORDINATOR_CRASH_PASS", flush=True)
             print("QA_REAL_RUNIT_PERSISTENT_PAUSE_PASS", flush=True)
         marker = ("QA_REAL_RUNIT_LIFETIME_PASS" if op is None else
                   "QA_REAL_RUNIT_TERMINAL_" + side.upper() + "_PASS")
