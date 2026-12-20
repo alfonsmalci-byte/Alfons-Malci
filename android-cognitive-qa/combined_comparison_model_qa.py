@@ -39,7 +39,7 @@ def resumed_package():
     lines = adb("shell", "dumpsys", "activity", "activities").splitlines()
     for line in lines:
         if "topResumedActivity=" in line:
-            hit = re.search(r"\\bu[0-9]+ ([A-Za-z0-9_.]+)/", line)
+            hit = re.search(r"\bu[0-9]+ ([A-Za-z0-9_.]+)/", line)
             if hit:
                 return hit.group(1)
     return None
