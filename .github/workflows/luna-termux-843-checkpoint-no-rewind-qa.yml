@@ -1,0 +1,200 @@
+name: Luna Termux 8.0.43 - stale checkpoint repair decision QA
+on:
+  push:
+    branches: [luna-termux-801-entrega]
+    paths: ['.github/workflows/luna-termux-843-checkpoint-no-rewind-qa.yml']
+permissions:
+  contents: read
+jobs:
+  checkpoint-no-rewind:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Pin the existing repair experiment and prepare synthetic lab
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$RUNNER_TEMP/luna-checkpoint-no-rewind"
+          mkdir -m 700 "$lab" "$lab/home" "$lab/tmp" "$lab/source"
+          test "$(git hash-object termux/desarrollo/qa/qa_fresh_memory_repair_843.py)" = a1d3923b8ace3b8f8b589cf01dc544e6ec9f8342
+          cp termux/desarrollo/qa/qa_fresh_memory_repair_843.py "$lab/qa_fresh_memory_repair_843.py"
+          echo '5fa5a52402d9a467ef8ed060811738d617d685acfa858ae82d69cfbe4f70a06e  termux/LUNA-Actualizacion-8.0.43.txt' | sha256sum -c -
+          cp termux/desarrollo/fuente-8.0.43.tar.gz.b64 "$lab/archive.b64"
+          cat >"$lab/race.py" <<'PY'
+          import ast
+          import fcntl
+          import importlib.util
+          import os
+          from pathlib import Path
+          import select
+          import stat
+          import subprocess
+          import sys
+          import tempfile
+          from unittest.mock import patch
+
+          lab = Path(sys.argv[1]).resolve(strict=True)
+          assert Path.home() == lab / "home"
+          spec = importlib.util.spec_from_file_location("repair_qa", lab / "qa_fresh_memory_repair_843.py")
+          qa = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(qa)
+          source = lab / "source"
+          qa.stage(lab / "archive.b64", source, True)
+          sys.path.insert(0, str(source))
+          import automejora_luna as m
+
+          # Use the real .43 writer and the same consumer lock, not a substitute writer.
+          telegram_source = (source / "telegram_luna.py").read_text(encoding="utf-8")
+          lock_functions = [
+              n.name for n in ast.parse(telegram_source).body
+              if isinstance(n, ast.FunctionDef)
+              and "LOCK_FILE.open" in (ast.get_source_segment(telegram_source, n) or "")
+              and "fcntl.flock" in (ast.get_source_segment(telegram_source, n) or "")
+          ]
+          assert len(lock_functions) == 1, lock_functions
+          qa.NAME = "memoria_telegram_offset.json"
+          qa.RAW = b"invalid-offset"
+          qa.OLDER = b"100"
+          writer_body = """
+          import sys
+          from pathlib import Path
+          sys.path.insert(0, sys.argv[1])
+          import telegram_luna as t
+          path = Path(sys.argv[2])
+          t.LOCK_FILE = path.parent / ".luna_telegram.lock"
+          try:
+              lock = getattr(t, sys.argv[3])()
+          except t.LunaError:
+              print("QA_WRITER_LOCK_BUSY", flush=True)
+              sys.exit(23)
+          with lock:
+              if sys.argv[4] == "hold":
+                  print("READY", flush=True)
+                  assert sys.stdin.readline().strip() == "write"
+              t.guardar_offset(200, path)
+              assert t.cargar_offset(path) == 200
+              print("QA_REAL_OFFSET_WRITER_COMMITTED_200", flush=True)
+          """
+          import textwrap
+          writer_body = textwrap.dedent(writer_body)
+          def writer_args(live, mode="once"):
+              return [sys.executable, "-I", "-c", writer_body, str(source), str(live), lock_functions[0], mode]
+
+          # Proof of concept only: scope the existing lock to the two Telegram files.
+          # No changes to the archive, live repair, updater or other JSON writers.
+          unguarded = m.SistemaAutomejora._restaurar_memoria
+          def guarded(self, nombre):
+              if nombre not in ("memoria_telegram.json", "memoria_telegram_offset.json"):
+                  return False, "QA: no shared lock proven for this writer"
+              try:
+                  fd = os.open(self.root / ".luna_telegram.lock",
+                               os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+              except OSError:
+                  return False, "QA: lock unavailable"
+              try:
+                  if not stat.S_ISREG(os.fstat(fd).st_mode):
+                      return False, "QA: unsafe lock"
+                  try:
+                      fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                  except BlockingIOError:
+                      return False, "QA: Telegram writer active"
+                  return unguarded(self, nombre)
+              finally:
+                  os.close(fd)
+
+
+          # Independent regression: even with correct mutual exclusion, a historical
+          # offset is not a trusted checkpoint after corruption. All data synthetic.
+          import json
+
+          with patch.object(m.SistemaAutomejora, "_restaurar_memoria", guarded):
+              with tempfile.TemporaryDirectory(dir=lab) as path:
+                  obj, findings, live, history, secret = qa.fixture(Path(path))
+                  result = subprocess.run(writer_args(live), capture_output=True, text=True, timeout=15)
+                  assert result.returncode == 0 and live.read_bytes() == b"200", (result.stdout, result.stderr)
+                  # The successful writer exited before this synthetic corruption.
+                  live.write_bytes(qa.RAW)
+                  result, = obj.reparar(findings)
+                  assert result.ok and live.read_bytes() == b"100"
+                  assert history.read_bytes() == b"100" and secret.read_bytes() == qa.CONFIG
+                  print("QA_STALE_CHECKPOINT_REPRODUCED_WITHOUT_CONCURRENT_WRITER: 200 -> 100", flush=True)
+
+          # This is a conservative repair-decision experiment, not a consumer
+          # startup gate, not a new journal, and not a way to infer a lost cursor.
+          # The guard holds the same existing lock until the decision is complete.
+          def checkpoint_policy(self, nombre):
+              if nombre != qa.NAME:
+                  return unguarded(self, nombre)
+              from luna_recuperacion_datos import _limitado, MAX_JSON
+              try:
+                  raw = _limitado(m.ruta_segura(self.root, nombre), MAX_JSON)
+                  parsed = json.loads(raw)
+              except (OSError, ValueError, UnicodeError):
+                  return False, "QA: no checkpoint authority; repair pending"
+              if type(parsed) is not int or parsed < 0:
+                  return False, "QA: invalid offset type/range; repair pending"
+              # A valid value is only structurally valid, not independently
+              # authenticated. Never claim that it proves delivery.
+              return True, "QA: structurally valid; no replacement performed"
+
+          # guarded calls its captured unguarded function under the real lock.
+          original_unguarded = unguarded
+          def no_rewind(self, nombre):
+              if nombre != qa.NAME:
+                  return original_unguarded(self, nombre)
+              return checkpoint_policy(self, nombre)
+          unguarded = no_rewind
+          with patch.object(m.SistemaAutomejora, "_restaurar_memoria", guarded):
+              for malformed in (qa.RAW, b"true", b"-1", b"null", b'"100"'):
+                  with tempfile.TemporaryDirectory(dir=lab) as path:
+                      obj, findings, live, history, secret = qa.fixture(Path(path))
+                      live.write_bytes(malformed)
+                      result, = obj.reparar(findings)
+                      assert not result.ok, malformed
+                      assert live.read_bytes() == malformed and history.read_bytes() == b"100"
+                      assert secret.read_bytes() == qa.CONFIG
+                      assert not list(obj.backups.glob("corrupto-*"))
+              print("QA_INVALID_CHECKPOINT_DEFERS_WITHOUT_REWIND_PASS: 5 cases", flush=True)
+              with tempfile.TemporaryDirectory(dir=lab) as path:
+                  obj, findings, live, history, secret = qa.fixture(Path(path))
+                  result = subprocess.run(writer_args(live), capture_output=True, text=True, timeout=15)
+                  assert result.returncode == 0 and live.read_bytes() == b"200"
+                  result, = obj.reparar(findings)
+                  assert result.ok and live.read_bytes() == b"200"
+                  assert history.read_bytes() == b"100" and secret.read_bytes() == qa.CONFIG
+                  print("QA_VALID_CURRENT_CHECKPOINT_NOT_REPLACED_PASS", flush=True)
+              with tempfile.TemporaryDirectory(dir=lab) as path:
+                  obj, findings, live, history, secret = qa.fixture(Path(path))
+                  child = subprocess.Popen(writer_args(live, "hold"), stdin=subprocess.PIPE,
+                                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                  try:
+                      ready, _, _ = select.select([child.stdout], [], [], 15)
+                      assert ready and child.stdout.readline().strip() == "READY"
+                      result, = obj.reparar(findings)
+                      assert not result.ok and live.read_bytes() == qa.RAW
+                      out, err = child.communicate("write\n", timeout=15)
+                      assert child.returncode == 0, (out, err)
+                      assert live.read_bytes() == b"200" and history.read_bytes() == b"100"
+                      assert secret.read_bytes() == qa.CONFIG
+                      print("QA_CHECKPOINT_GATE_RESPECTS_REAL_WRITER_PASS", flush=True)
+                  finally:
+                      if child.poll() is None:
+                          child.kill()
+                          child.communicate(timeout=5)
+          print("QA_CHECKPOINT_NO_REWIND_EXPERIMENT_PASS: 8 directed cases; no startup gate or production integration", flush=True)
+          PY
+      - name: Run actual writer and isolated repair candidate without external network
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$RUNNER_TEMP/luna-checkpoint-no-rewind"
+          sudo unshare --net -- /bin/bash -c '
+            set -e
+            /usr/sbin/ip link set lo up
+            test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" TMPDIR="$2/tmp" PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 -I "$2/race.py" "$2"
+          ' _ "$(id -un)" "$lab"
