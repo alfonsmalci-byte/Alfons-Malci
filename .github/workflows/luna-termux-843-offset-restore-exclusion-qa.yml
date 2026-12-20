@@ -1,0 +1,181 @@
+name: Luna Termux 8.0.43 - real offset writer versus experimental JSON repair
+on:
+  push:
+    branches: [luna-termux-801-entrega]
+    paths: ['.github/workflows/luna-termux-843-offset-restore-exclusion-qa.yml']
+permissions:
+  contents: read
+jobs:
+  offset-exclusion:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Pin the existing repair experiment and prepare synthetic lab
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$RUNNER_TEMP/luna-offset-exclusion"
+          mkdir -m 700 "$lab" "$lab/home" "$lab/tmp" "$lab/source"
+          test "$(git hash-object termux/desarrollo/qa/qa_fresh_memory_repair_843.py)" = a1d3923b8ace3b8f8b589cf01dc544e6ec9f8342
+          cp termux/desarrollo/qa/qa_fresh_memory_repair_843.py "$lab/qa_fresh_memory_repair_843.py"
+          cp termux/desarrollo/fuente-8.0.43.tar.gz.b64 "$lab/archive.b64"
+          cat >"$lab/race.py" <<'PY'
+          import ast
+          import fcntl
+          import importlib.util
+          import os
+          from pathlib import Path
+          import select
+          import stat
+          import subprocess
+          import sys
+          import tempfile
+          from unittest.mock import patch
+
+          lab = Path(sys.argv[1]).resolve(strict=True)
+          assert Path.home() == lab / "home"
+          spec = importlib.util.spec_from_file_location("repair_qa", lab / "qa_fresh_memory_repair_843.py")
+          qa = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(qa)
+          source = lab / "source"
+          qa.stage(lab / "archive.b64", source, True)
+          sys.path.insert(0, str(source))
+          import automejora_luna as m
+
+          # Use the real .43 writer and the same consumer lock, not a substitute writer.
+          telegram_source = (source / "telegram_luna.py").read_text(encoding="utf-8")
+          lock_functions = [
+              n.name for n in ast.parse(telegram_source).body
+              if isinstance(n, ast.FunctionDef)
+              and "LOCK_FILE.open" in (ast.get_source_segment(telegram_source, n) or "")
+              and "fcntl.flock" in (ast.get_source_segment(telegram_source, n) or "")
+          ]
+          assert len(lock_functions) == 1, lock_functions
+          qa.NAME = "memoria_telegram_offset.json"
+          qa.RAW = b"invalid-offset"
+          qa.OLDER = b"100"
+          writer_body = """
+          import sys
+          from pathlib import Path
+          sys.path.insert(0, sys.argv[1])
+          import telegram_luna as t
+          path = Path(sys.argv[2])
+          t.LOCK_FILE = path.parent / ".luna_telegram.lock"
+          try:
+              lock = getattr(t, sys.argv[3])()
+          except t.LunaError:
+              print("QA_WRITER_LOCK_BUSY", flush=True)
+              sys.exit(23)
+          with lock:
+              if sys.argv[4] == "hold":
+                  print("READY", flush=True)
+                  assert sys.stdin.readline().strip() == "write"
+              t.guardar_offset(200, path)
+              assert t.cargar_offset(path) == 200
+              print("QA_REAL_OFFSET_WRITER_COMMITTED_200", flush=True)
+          """
+          import textwrap
+          writer_body = textwrap.dedent(writer_body)
+          def writer_args(live, mode="once"):
+              return [sys.executable, "-I", "-c", writer_body, str(source), str(live), lock_functions[0], mode]
+
+          original_replace = os.replace
+          def replace_with_writer(live, expect_code):
+              seen = []
+              def hook(src, dst, *args, **kwargs):
+                  if Path(dst) == live and Path(src).name.startswith(".luna-restore-"):
+                      result = subprocess.run(writer_args(live), capture_output=True, text=True, timeout=15)
+                      assert result.returncode == expect_code, (result.returncode, result.stdout, result.stderr)
+                      if expect_code == 0:
+                          assert "QA_REAL_OFFSET_WRITER_COMMITTED_200" in result.stdout
+                          assert live.read_bytes() == b"200"
+                      else:
+                          assert "QA_WRITER_LOCK_BUSY" in result.stdout
+                          assert live.read_bytes() == qa.RAW
+                      seen.append(True)
+                  return original_replace(src, dst, *args, **kwargs)
+              return hook, seen
+
+          with tempfile.TemporaryDirectory(dir=lab) as path:
+              obj, findings, live, history, secret = qa.fixture(Path(path))
+              hook, seen = replace_with_writer(live, 0)
+              with patch.object(os, "replace", side_effect=hook):
+                  result, = obj.reparar(findings)
+              assert seen == [True] and result.ok
+              assert live.read_bytes() == b"100" and history.read_bytes() == b"100"
+              assert secret.read_bytes() == qa.CONFIG
+              print("QA_REAL_OFFSET_RACE_REPRODUCED: committed 200 overwritten by historical 100", flush=True)
+
+          # Proof of concept only: scope the existing lock to the two Telegram files.
+          # No changes to the archive, live repair, updater or other JSON writers.
+          unguarded = m.SistemaAutomejora._restaurar_memoria
+          def guarded(self, nombre):
+              if nombre not in ("memoria_telegram.json", "memoria_telegram_offset.json"):
+                  return False, "QA: no shared lock proven for this writer"
+              try:
+                  fd = os.open(self.root / ".luna_telegram.lock",
+                               os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+              except OSError:
+                  return False, "QA: lock unavailable"
+              try:
+                  if not stat.S_ISREG(os.fstat(fd).st_mode):
+                      return False, "QA: unsafe lock"
+                  try:
+                      fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                  except BlockingIOError:
+                      return False, "QA: Telegram writer active"
+                  return unguarded(self, nombre)
+              finally:
+                  os.close(fd)
+
+          with patch.object(m.SistemaAutomejora, "_restaurar_memoria", guarded):
+              with tempfile.TemporaryDirectory(dir=lab) as path:
+                  obj, findings, live, history, secret = qa.fixture(Path(path))
+                  child = subprocess.Popen(writer_args(live, "hold"), stdin=subprocess.PIPE,
+                                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                  try:
+                      ready, _, _ = select.select([child.stdout], [], [], 15)
+                      assert ready and child.stdout.readline().strip() == "READY"
+                      result, = obj.reparar(findings)
+                      assert not result.ok and live.read_bytes() == qa.RAW
+                      assert not list(obj.backups.glob("corrupto-*"))
+                      out, err = child.communicate("write\n", timeout=15)
+                      assert child.returncode == 0, (out, err)
+                      assert live.read_bytes() == b"200"
+                      assert history.read_bytes() == b"100" and secret.read_bytes() == qa.CONFIG
+                      print("QA_SHARED_LOCK_ACTIVE_WRITER_DEFERS_REPAIR_PASS", flush=True)
+                  finally:
+                      if child.poll() is None:
+                          child.kill()
+                          child.communicate(timeout=5)
+              with tempfile.TemporaryDirectory(dir=lab) as path:
+                  obj, findings, live, history, secret = qa.fixture(Path(path))
+                  hook, seen = replace_with_writer(live, 23)
+                  with patch.object(os, "replace", side_effect=hook):
+                      result, = obj.reparar(findings)
+                  assert seen == [True] and result.ok
+                  assert live.read_bytes() == b"100"
+                  copies = list(obj.backups.glob("corrupto-*-" + qa.NAME))
+                  assert len(copies) == 1 and copies[0].read_bytes() == qa.RAW
+                  assert history.read_bytes() == b"100" and secret.read_bytes() == qa.CONFIG
+                  result = subprocess.run(writer_args(live), capture_output=True, text=True, timeout=15)
+                  assert result.returncode == 0 and live.read_bytes() == b"200", (result.stdout, result.stderr)
+                  print("QA_SHARED_LOCK_BLOCKS_REENTRY_UNTIL_RESTORE_COMPLETE_PASS", flush=True)
+
+          print("QA_OFFSET_REPAIR_EXCLUSION_EXPERIMENT_PASS: 3 directed cases; no product integration", flush=True)
+          PY
+      - name: Run actual writer and isolated repair candidate without external network
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$RUNNER_TEMP/luna-offset-exclusion"
+          sudo unshare --net -- /bin/bash -c '
+            set -e
+            /usr/sbin/ip link set lo up
+            test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" TMPDIR="$2/tmp" PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 -I "$2/race.py" "$2"
+          ' _ "$(id -un)" "$lab"
