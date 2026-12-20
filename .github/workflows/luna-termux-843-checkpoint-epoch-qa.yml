@@ -1,0 +1,228 @@
+name: Luna Termux 8.0.43 - epoch and nonconsecutive IDs QA
+on:
+  push:
+    branches: [luna-termux-801-entrega]
+    paths: ['.github/workflows/luna-termux-843-checkpoint-epoch-qa.yml']
+permissions:
+  contents: read
+jobs:
+  checkpoint-epoch:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Prepare fixed source and synthetic epoch experiment
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$RUNNER_TEMP/luna-checkpoint-epoch"
+          mkdir -m 700 "$lab" "$lab/home" "$lab/tmp" "$lab/source"
+          echo '5fa5a52402d9a467ef8ed060811738d617d685acfa858ae82d69cfbe4f70a06e  termux/LUNA-Actualizacion-8.0.43.txt' | sha256sum -c -
+          base64 -d termux/desarrollo/fuente-8.0.43.tar.gz.b64 > "$lab/source.tar.gz"
+          echo "2769f0af1c51bc2c2afb2ed004d0bcf670c3637387f211a33c4c8f4513e4665d  $lab/source.tar.gz" | sha256sum -c -
+          cat >"$lab/checkpoint.py" <<'PY'
+          # Laboratory prototype, not a migration or a production authority.
+          # Synthetic IDs only. Telegram, remote effects and data are NOT used.
+          import ast, contextlib, fcntl, os, re, signal, sqlite3, subprocess, sys, tarfile, tempfile
+          from pathlib import Path
+          lab = Path(sys.argv[1]).resolve(strict=True)
+          assert Path.home() == lab / "home"
+          source = lab / "source"
+          if len(sys.argv) == 2:
+              with tarfile.open(lab / "source.tar.gz", "r:gz") as archive:
+                  members = archive.getmembers()
+                  assert len(members) == 112
+                  for m in members:
+                      assert m.isfile() and re.fullmatch(r"[A-Za-z0-9_]+\.py", m.name)
+                      with (source / m.name).open("xb") as f:
+                          f.write(archive.extractfile(m).read())
+          sys.path.insert(0, str(source))
+          import telegram_luna as t
+          src = (source / "telegram_luna.py").read_text()
+          lock_names = [n.name for n in ast.parse(src).body if isinstance(n, ast.FunctionDef)
+                        and "LOCK_FILE.open" in (ast.get_source_segment(src,n) or "")
+                        and "fcntl.flock" in (ast.get_source_segment(src,n) or "")]
+          assert len(lock_names) == 1, lock_names
+          lock_real = getattr(t, lock_names[0])
+          IDENTITY = "synthetic-bot-A"
+          class Hold(Exception): pass
+          def cursor(root): return root / "memoria_telegram_offset.json"
+          def database(root): return root / "qa-journal.sqlite"
+          def acquire(root):
+              t.LOCK_FILE = root / ".luna_telegram.lock"
+              return lock_real()
+          @contextlib.contextmanager
+          def db(root, create=False):
+              # Never synthesize a replacement authority from legacy cursor.
+              path = database(root)
+              conn = sqlite3.connect(path.as_uri() + ("?mode=rwc" if create else "?mode=rw"),
+                                     uri=True, timeout=1, isolation_level=None)
+              try:
+                  assert conn.execute("PRAGMA journal_mode=DELETE").fetchone()[0] == "delete"
+                  conn.execute("PRAGMA synchronous=EXTRA")
+                  assert conn.execute("PRAGMA synchronous").fetchone()[0] == 3
+                  yield conn
+              finally:
+                  conn.close()
+          def seed(root):
+              # This anchor is ONLY a trusted synthetic test fixture. It is not
+              # derived from a legacy integer and authorizes no real migration.
+              assert not database(root).exists() and not cursor(root).exists()
+              with acquire(root), db(root, create=True) as c:
+                  c.executescript("""
+                    BEGIN IMMEDIATE;
+                    CREATE TABLE anchor(identity TEXT PRIMARY KEY, base INTEGER NOT NULL,
+                      next INTEGER NOT NULL CHECK(next>=base));
+                    CREATE TABLE events(id INTEGER PRIMARY KEY, state TEXT NOT NULL
+                      CHECK(state IN ('pending','done')));
+                    INSERT INTO anchor VALUES('synthetic-bot-A',200,200);
+                    COMMIT;
+                  """)
+                  t.guardar_offset(200, cursor(root))
+          def state(c):
+              if c.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
+                  raise Hold("journal integrity")
+              rows = c.execute("SELECT identity,base,next FROM anchor").fetchall()
+              if len(rows) != 1 or rows[0][0] != IDENTITY:
+                  raise Hold("identity")
+              _,base,nxt = rows[0]
+              if type(base) is not int or type(nxt) is not int or base!=200 or not base<=nxt<=210:
+                  raise Hold("anchor")
+              events = c.execute("SELECT id,state FROM events ORDER BY id").fetchall()
+              done = [(i,"done") for i in range(base,nxt)]
+              if events == done:
+                  return nxt,False
+              if events == done+[(nxt,"pending")]:
+                  return nxt,True
+              raise Hold("inconsistent chain")
+          def authority(root):
+              try:
+                  with db(root) as c:
+                      return state(c)
+              except (sqlite3.Error, Hold, OSError):
+                  return None
+          def gate(root):
+              # No poll if incomplete outcome or if legacy projection differs.
+              # Read-only on the legacy file. No rollback or projection repair here.
+              with acquire(root):
+                  status=authority(root)
+                  if status is None or status[1]:
+                      return "hold"
+                  if t.cargar_offset(cursor(root)) != status[0]:
+                      return "hold"
+                  return status[0]
+          # The old consecutive fixture is not suitable for real filtered ID streams.
+          with tempfile.TemporaryDirectory(dir=lab) as tmp:
+              root=Path(tmp)
+              seed(root)
+              with acquire(root), db(root) as c:
+                  c.execute("INSERT INTO events VALUES(200,'done')")
+                  c.execute("INSERT INTO events VALUES(203,'done')")
+                  c.execute("UPDATE anchor SET next=204")
+                  t.guardar_offset(204,cursor(root))
+              assert authority(root) is None
+              print("QA_CONSECUTIVE_ASSUMPTION_REPRODUCED",flush=True)
+          
+          # A conservative decision gate: no inference of a new epoch from local time.
+          # Evidence is supplied by a synthetic independent oracle only.
+          WEEK=7*24*60*60
+          def poll_decision(nxt, last, now, epoch, witness, pending=False):
+              if (type(nxt) is not int or nxt<0 or type(last) is not int
+                  or type(now) is not int or last<0 or now<last
+                  or type(epoch) is not str or not epoch or pending
+                  or witness != (IDENTITY,epoch,nxt,last)
+                  or type(witness) is not tuple
+                  or type(witness[2]) is not int or type(witness[3]) is not int):
+                  return "hold"
+              # Conservative: timestamp alone never authorizes an epoch reset.
+              if now-last>=WEEK:
+                  return "hold"
+              return nxt
+          
+          def batch_plan(nxt, batch, receipt):
+              # Exact ordered IDs actually observed by the synthetic transport.
+              # No creation of records for missing/filtered IDs, no offset on empty.
+              if type(nxt) is not int or nxt<0 or type(batch) is not tuple:
+                  return None
+              if type(receipt) is not tuple or receipt!=batch:
+                  return None
+              if any(type(x) is not int or x<nxt for x in batch):
+                  return None
+              if any(a>=b for a,b in zip(batch,batch[1:])):
+                  return None
+              return (batch,batch[-1]+1 if batch else nxt)
+          
+          stamp=1000000
+          w=(IDENTITY,"epoch-a",200,stamp)
+          assert poll_decision(200,stamp,stamp+WEEK-1,"epoch-a",w)==200
+          for now,last,epoch,witness,pending in [
+              (stamp+WEEK,stamp,"epoch-a",w,False),
+              (stamp+WEEK+1,stamp,"epoch-a",w,False),
+              (stamp-1,stamp,"epoch-a",w,False),
+              (stamp,None,"epoch-a",w,False),
+              (stamp,stamp,"epoch-b",w,False),
+              (stamp,stamp,"epoch-a",None,False),
+              (stamp,stamp,"epoch-a",(IDENTITY,"epoch-a",900,stamp),False),
+              (stamp,stamp,"epoch-a",w,True),
+          ]:
+              assert poll_decision(200,last,now,epoch,witness,pending)=="hold"
+          print("QA_EPOCH_GATES_PASS: 9 cases; no automatic epoch reset",flush=True)
+          for batch,receipt in [
+              ((200,200),(200,200)),((203,200),(203,200)),
+              ((199,203),(199,203)),((True,203),(True,203)),
+              ((200,203),(200,204)),((200,203),None),
+              ([200,203],[200,203]),((200,203.0),(200,203.0)),
+          ]:
+              assert batch_plan(200,batch,receipt) is None
+          assert batch_plan(200,(),())==((),200)
+          assert batch_plan(200,(200,203),(200,203))==((200,203),204)
+          assert batch_plan(200,(207,),(207,))==((207,),208)
+          print("QA_BATCH_PLAN_PASS: 11 cases; gaps preserved",flush=True)
+          
+          # SQLite real, original lock and offset writer; simulated receipts only.
+          # Commit a completed prefix, never acknowledge later uncompleted effects.
+          with tempfile.TemporaryDirectory(dir=lab) as tmp:
+              root=Path(tmp)
+              seed(root)
+              batch=(200,203,207)
+              assert batch_plan(200,batch,batch)==(batch,208)
+              with acquire(root), db(root) as c:
+                  c.execute("BEGIN IMMEDIATE")
+                  c.execute("INSERT INTO events VALUES(200,'done')")
+                  c.execute("INSERT INTO events VALUES(203,'pending')")
+                  c.execute("UPDATE anchor SET next=201")
+                  c.commit()
+                  t.guardar_offset(201,cursor(root))
+              with acquire(root), db(root) as c:
+                  assert c.execute("SELECT id,state FROM events ORDER BY id").fetchall()==[(200,"done"),(203,"pending")]
+                  assert c.execute("SELECT next FROM anchor").fetchone()==(201,)
+                  assert t.cargar_offset(cursor(root))==201
+                  assert poll_decision(201,stamp,stamp,"epoch-a",(IDENTITY,"epoch-a",201,stamp),True)=="hold"
+                  c.execute("BEGIN IMMEDIATE")
+                  c.execute("UPDATE events SET state='done' WHERE id=203")
+                  c.execute("INSERT INTO events VALUES(207,'done')")
+                  c.execute("UPDATE anchor SET next=208")
+                  c.commit()
+                  t.guardar_offset(208,cursor(root))
+              with acquire(root), db(root) as c:
+                  assert c.execute("SELECT id,state FROM events ORDER BY id").fetchall()==[(200,"done"),(203,"done"),(207,"done")]
+                  assert c.execute("SELECT next FROM anchor").fetchone()==(208,)
+                  assert t.cargar_offset(cursor(root))==208
+                  assert poll_decision(208,stamp,stamp,"epoch-a",(IDENTITY,"epoch-a",208,stamp))==208
+              print("QA_GAP_PREFIX_AND_COMPLETION_PASS: 2 durable states",flush=True)
+          print("QA_EPOCH_EXPERIMENT_PASS: 22 controls; one prior assumption reproduced; no real Telegram",flush=True)
+          PY
+      - name: Run epoch and gap controls with no external network
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$RUNNER_TEMP/luna-checkpoint-epoch"
+          sudo unshare --net -- /bin/bash -c '
+            set -e
+            /usr/sbin/ip link set lo up
+            test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" TMPDIR="$2/tmp" PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 -I "$2/checkpoint.py" "$2"
+          ' _ "$(id -un)" "$lab"
