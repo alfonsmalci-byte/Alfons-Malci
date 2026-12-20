@@ -264,7 +264,27 @@ def calibrate_live_editor(activity):
     print("luna_chat_idle_editor_calibration=PASS", flush=True)
 
 
-def infer(prompt, timeout, *, diagnose=False, check_live_edit=False):
+LOCAL_REJECTION = {
+    "El modelo copió tu solicitud. Conservé tu borrador.": "request_copy",
+    "El modelo no respondió a tu pregunta. Conservé tu borrador.": "unresponsive",
+    "El motor no devolvió texto. Conservé tu borrador.": "empty_generation",
+}
+
+
+def rejection_snapshot(current, expected_draft):
+    """Report only exact app statuses, from the same UI snapshot as the controls."""
+    matches = {LOCAL_REJECTION[label(n)] for n in current
+               if n.get("class") == "android.widget.TextView" and label(n) in LOCAL_REJECTION}
+    buttons = [n for n in current if n.get("class") == "android.widget.Button" and label(n) == "Enviar"]
+    editors = [n for n in current if n.get("class") == "android.widget.EditText"]
+    if len(matches) != 1 or len(buttons) != 1 or buttons[0].get("enabled") != "true":
+        return None
+    if len(editors) != 1 or unicodedata.normalize("NFC", label(editors[0])) != expected_draft:
+        return None
+    return next(iter(matches))
+
+
+def infer(prompt, timeout, *, diagnose=False, check_live_edit=False, rejection_prior=None):
     started = send(prompt)
     measured = []
     end = started + timeout
@@ -289,6 +309,15 @@ def infer(prompt, timeout, *, diagnose=False, check_live_edit=False):
                 raise RuntimeError("Live editor probe did not overlap native generation")
             live_edit_checked = True
             print(f"luna_chat_draft_edit_during_native_generation=PASS elapsed_probe_s={time.monotonic()-start_edit:.2f}", flush=True)
+        if rejection_prior is not None and not check_live_edit:
+            terminal = rejection_snapshot(current, prompt)
+            if terminal is not None:
+                rows = read_history()
+                if rows != rejection_prior:
+                    raise RuntimeError("Known local rejection changed prior history")
+                print(f"luna_chat_local_rejection={terminal} send_enabled=true "
+                      f"draft=retained unchanged_rows={len(rows)}", flush=True)
+                raise RuntimeError(f"Local reply rejected: {terminal}; no answer was saved")
         allowed_draft = (expected_draft,) if check_live_edit else ("", "Escribe a Luna")
         if MODEL in visible and label(edit()).strip() in allowed_draft:
             if check_live_edit and not live_edit_checked:

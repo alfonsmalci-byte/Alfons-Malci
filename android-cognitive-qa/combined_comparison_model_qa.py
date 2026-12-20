@@ -28,9 +28,9 @@ def trace_since(previous, phase, *, require_native=True):
     return len(events)
 
 
-def infer_with_trace(prompt, previous, phase):
+def infer_with_trace(prompt, previous, phase, history):
     try:
-        rows = infer(prompt, 190, diagnose=True)
+        rows = infer(prompt, 190, diagnose=True, rejection_prior=history)
     except Exception:
         try:
             trace_since(previous, phase + "_failed", require_native=False)
@@ -50,13 +50,13 @@ def main(apk):
         raise AssertionError("Expected ten tool/control turns, including three cash-flow cases")
     need(("Modelo incluido · sin Internet",), {APP}, prefix=True, timeout=30)
     seen = trace_since(0, "baseline")
-    first, seen = infer_with_trace(FIRST, seen, "first")
+    first, seen = infer_with_trace(FIRST, seen, "first", previous)
     if len(first) != len(previous) + 1 or first[:-1] != previous:
         raise AssertionError("First neural answer changed deterministic tool history")
     restart(activity)
     if read_history() != first:
         raise AssertionError("First neural turn did not survive reopen")
-    second, seen = infer_with_trace(SECOND, seen, "followup")
+    second, seen = infer_with_trace(SECOND, seen, "followup", first)
     if len(second) != len(first) + 1 or second[:-1] != first:
         raise AssertionError("Second neural answer changed earlier turns")
     verdict = semantic(second[-2:])
@@ -75,7 +75,7 @@ def main(apk):
         # A fresh action in a paraphrased follow-up is required, not just
         # reusing three names from either the input or the stored scene.
         action = "Sigue con esa escena. Narra en una frase y en pasado cómo Elira llegó al otro lado del río usando la linterna."
-        extended, _ = infer_with_trace(action, seen, "action")
+        extended, _ = infer_with_trace(action, seen, "action", second)
         if len(extended) != len(second) + 1 or extended[:-1] != second:
             raise AssertionError("Action follow-up changed the prior chat")
         answer = extended[-1][3]
