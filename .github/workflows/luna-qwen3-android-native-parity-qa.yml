@@ -1,0 +1,348 @@
+name: Luna · Qwen3 raw vs descriptor under Android native build (QA)
+on:
+  push:
+    branches: [luna-cognitive-structured-plan-qa]
+    paths: ['.github/workflows/luna-qwen3-android-native-parity-qa.yml']
+permissions:
+  contents: read
+jobs:
+  verify-combined-ui:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Locate and check the Android SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [[ ! -d "$sdk_root" ]]; then
+            echo "::error::Android SDK directory not found: $sdk_root"
+            exit 1
+          fi
+          sdk_bin=
+          for candidate in "$sdk_root/cmdline-tools/latest/bin" "$sdk_root"/cmdline-tools/*/bin; do
+            if [[ -x "$candidate/sdkmanager" && -x "$candidate/avdmanager" ]]; then
+              sdk_bin="$candidate"
+              break
+            fi
+          done
+          if [[ -z "$sdk_bin" ]]; then
+            echo "::error::No executable sdkmanager and avdmanager pair under $sdk_root/cmdline-tools"
+            ls -la "$sdk_root/cmdline-tools" || true
+            exit 1
+          fi
+          printf 'Android SDK: %s\nAndroid CLI: %s\n' "$sdk_root" "$sdk_bin"
+          printf 'ANDROID_HOME=%s\nANDROID_SDK_ROOT=%s\nLUNA_SDK_BIN=%s\n' "$sdk_root" "$sdk_root" "$sdk_bin" >> "$GITHUB_ENV"
+          printf '%s\n' "$sdk_bin" "$sdk_root/platform-tools" "$sdk_root/emulator" >> "$GITHUB_PATH"
+          "$sdk_bin/sdkmanager" --sdk_root="$sdk_root" --version
+      - run: bash android-autonoma/release/prepare-cognitive-engine.sh
+      - name: Stage Qwen3 only in this disposable emulator checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          candidate=$(mktemp -d "$RUNNER_TEMP/luna-alt-model.XXXXXX")
+          curl -q --proto '=https' --proto-redir '=https' -fLSs --retry 2 --retry-max-time 240 \
+            --connect-timeout 15 --max-time 180 --max-filesize 400000000 \
+            'https://huggingface.co/unsloth/Qwen3-0.6B-GGUF/resolve/802eee26129d58ff0e8d2ad12e494742d4629815/Qwen3-0.6B-Q4_K_M.gguf' \
+            -o "$candidate/qwen3.gguf"
+          curl -q --proto '=https' --proto-redir '=https' -fLSs --retry 1 --max-time 45 --max-filesize 20000 \
+            'https://huggingface.co/Qwen/Qwen3-0.6B-GGUF/resolve/23749fefcc72300e3a2ad315e1317431b06b590a/LICENSE' -o "$candidate/license"
+          python3 android-cognitive-qa/prepare_qwen3_android_lab.py \
+            "$PWD" "$candidate/qwen3.gguf" "$candidate/license" "$candidate/prior-fixtures"
+      - name: Build offline host and Android-native probes without an APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$LUNA_SDK_BIN/sdkmanager" --sdk_root="$ANDROID_HOME" 'cmake;3.22.1'
+          ndk="$ANDROID_HOME/ndk/28.2.13676358"
+          ndk_ready() {
+            test -x "$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" &&
+              grep -Eq '^Pkg[.]Revision[[:space:]]*=[[:space:]]*28[.]2[.]13676358[[:space:]]*$' "$ndk/source.properties"
+          }
+          if ! ndk_ready; then
+            if ! "$LUNA_SDK_BIN/sdkmanager" --sdk_root="$ANDROID_HOME" 'ndk;28.2.13676358' 2>&1 | tee "$RUNNER_TEMP/luna-ndk-install.log"; then
+              if ! grep -Fq 'Error on ZipFile unknown archive' "$RUNNER_TEMP/luna-ndk-install.log"; then exit 1; fi
+              echo 'NDK archive unreadable; retrying only this package once.'
+              sleep 5
+              "$LUNA_SDK_BIN/sdkmanager" --sdk_root="$ANDROID_HOME" 'ndk;28.2.13676358'
+            fi
+          fi
+          ndk_ready
+          src=android-autonoma/app/src/main/java/org/luna/autonoma
+          lab=$(mktemp -d "$RUNNER_TEMP/luna-matched.XXXXXX")
+          cat >"$lab/LunaFixedAndroidInputs.java" <<'JAVA'
+          package org.luna.autonoma;
+          import java.nio.file.Files;
+          import java.nio.file.Path;
+          import java.util.List;
+
+          public final class LunaFixedAndroidInputs {
+              public static void main(String[] args) throws Exception {
+                  Path lab = Path.of(args[0]);
+                  String ledger = "/saldo limite: 1500 centimos; base: -10000,+11000,-11000 centimos; "
+                      + "A: +9000 centimos, comision 600 centimos, 0 dias; "
+                      + "B: +10100 centimos, comision 1601 centimos, 3 dias";
+                  String calc = "calcula 6+7";
+                  String first = "Escribe una frase corta donde una linterna azul ayude a una nina llamada Elira. No expliques nada mas.";
+                  var a = LunaBrain.answer(ledger, List.of(), null, null);
+                  var b = LunaBrain.answer(calc, List.of(), null, null);
+                  if (a.route != LunaBrain.Route.TOOL || b.route != LunaBrain.Route.TOOL ||
+                      !a.text.contains("Ninguna opción cumple") || !b.text.startsWith("= 13"))
+                      throw new IllegalStateException("Tool fixtures out of scope");
+                  List<String[]> history = List.of(new String[]{ledger,a.text}, new String[]{calc,b.text});
+                  var unused = LunaBrain.answer(first, history, prompt -> {
+                      Files.writeString(lab.resolve("exact.txt"), prompt);
+                      return "Respuesta de control sin inferencia";
+                  }, null);
+                  if (unused.route != LunaBrain.Route.LOCAL) throw new IllegalStateException("Expected neural route");
+                  Files.writeString(lab.resolve("fresh.txt"), LunaContext.prompt(first,List.of()));
+                  Files.writeString(lab.resolve("bare.txt"), first);
+              }
+          }
+          JAVA
+          javac -encoding UTF-8 -d "$lab" "$src"/{LunaBrain,LunaContext,LocalTools,LunaPlanShape,GroundedComparison}.java "$lab/LunaFixedAndroidInputs.java"
+          java -cp "$lab" org.luna.autonoma.LunaFixedAndroidInputs "$lab"
+          probe="$RUNNER_TEMP/luna-native-parity"
+          mkdir -m 700 "$probe"
+          cp "$lab/exact.txt" "$probe/input.txt"
+          cpp=android-autonoma/app/src/main/cpp
+          python3 - "$cpp/luna_gguf.cpp" <<'PY'
+          from pathlib import Path
+          import sys
+
+          p = Path(sys.argv[1])
+          s = p.read_text(encoding="utf-8")
+          anchor = '    if (count <= 0) throw std::runtime_error("El mensaje y el historial superan el contexto GGUF.");\n'
+          assert s.count(anchor) == 1
+          trace = '''    unsigned long long fingerprint = 14695981039346656037ull;
+              for (int i = 0; i < count; ++i) {
+                  unsigned value = static_cast<unsigned>(tokens[i]);
+                  for (int byte = 0; byte < 4; ++byte) {
+                      fingerprint ^= (value >> (byte * 8)) & 255u;
+                      fingerprint *= 1099511628211ull;
+                  }
+              }
+              std::fprintf(stderr, "LUNA_FIXED_TOKEN_SEQUENCE count=%d fingerprint=%016llx\\n", count, fingerprint);
+          '''
+          p.write_text(s.replace(anchor, anchor + trace), encoding="utf-8")
+          PY
+          cat >>"$cpp/CMakeLists.txt" <<'CMAKE'
+          add_executable(luna_fixed_parity luna_fixed_parity.cpp)
+          target_link_libraries(luna_fixed_parity PRIVATE luna_gguf_core)
+          if(ANDROID)
+              target_link_libraries(luna_fixed_parity PRIVATE log)
+          endif()
+          CMAKE
+          cat >"$cpp/luna_fixed_parity.cpp" <<'CPP'
+          #include "luna_gguf.hpp"
+          #include <algorithm>
+          #include <atomic>
+          #include <cctype>
+          #include <fstream>
+          #include <iostream>
+          #include <iterator>
+          #include <string>
+          #include <fcntl.h>
+          #include <unistd.h>
+
+          static void summary(const char *route, const std::string &text) {
+              std::string lower = text;
+              std::transform(lower.begin(), lower.end(), lower.begin(),
+                  [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+              std::cout << "LUNA_FIXED_NATIVE route=" << route << " output_bytes=" << text.size()
+                  << " name=" << (lower.find("elira") != std::string::npos)
+                  << " color=" << (lower.find("azul") != std::string::npos)
+                  << " object=" << (lower.find("linterna") != std::string::npos) << std::endl;
+          }
+
+          int main(int argc, char **argv) {
+              if (argc != 4) return 2;
+              std::ifstream in(argv[1], std::ios::binary);
+              const std::string prompt{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+              if (prompt.size() < 200 || prompt.size() > 2000) return 3;
+              std::atomic_bool cancelled{false};
+              const auto raw = luna_generate(argv[2], prompt, 2, cancelled);
+              summary("raw", raw);
+          #ifdef __ANDROID__
+              const int fd = open(argv[3], O_RDONLY | O_CLOEXEC);
+              if (fd < 0) return 4;
+              const auto packed = luna_qa_generate_descriptor(fd, 64, 396705472, prompt, 2, cancelled, false);
+              close(fd);
+          #else
+              const auto packed = luna_qa_generate_embedded(argv[3], 64, prompt, 2, cancelled);
+          #endif
+              summary("descriptor", packed);
+              std::cout << "LUNA_FIXED_NATIVE route_outputs_equal=" << (!raw.empty() && raw == packed) << std::endl;
+              return raw.empty() || packed.empty() ? 5 : 0;
+          }
+          CPP
+          vendor="$PWD/android-autonoma/.luna-cognitive/llama"
+          model="$PWD/android-autonoma/.luna-cognitive/assets/luna-cognitive/qwen3-0.6b-q4_k_m-ec691a95.gguf"
+          python3 - "$model" "$probe/packed.bin" <<'PY'
+          import hashlib, pathlib, shutil, sys
+          model, packed = map(pathlib.Path, sys.argv[1:])
+          with model.open("rb") as src, packed.open("xb") as dst:
+              dst.write(bytes(64))
+              shutil.copyfileobj(src, dst, 1 << 20)
+          with packed.open("rb") as src:
+              src.seek(64)
+              digest = hashlib.file_digest(src, "sha256").hexdigest()
+          assert packed.stat().st_size == 396705536
+          assert digest == "ec691a95ea176bfd9a7839f3347bb5fece084a4665813f6db199ea58ffb53945"
+          PY
+          sha256sum "$model" "$probe/packed.bin" "$probe/input.txt" | cut -d' ' -f1 > "$probe/hashes"
+          clang="$ANDROID_HOME/cmake/3.22.1/bin/cmake"
+          "$clang" -S "$cpp" -B "$probe/host" -DCMAKE_BUILD_TYPE=Release -DLUNA_LLAMA_SRC="$vendor"
+          "$clang" --build "$probe/host" --target luna_fixed_parity --parallel 3
+          "$clang" -S "$cpp" -B "$probe/android" -DCMAKE_BUILD_TYPE=Release -DLUNA_LLAMA_SRC="$vendor" \
+            -DCMAKE_TOOLCHAIN_FILE="$ndk/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=x86_64 -DANDROID_PLATFORM=android-35 -DANDROID_STL=c++_static
+          "$clang" --build "$probe/android" --target luna_fixed_parity --parallel 3
+          echo "LUNA_PARITY_MODEL=$model" >> "$GITHUB_ENV"
+      - name: Boot a clean Android 15 emulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          IMAGE='system-images;android-35;google_apis;x86_64'
+          "$LUNA_SDK_BIN/sdkmanager" --sdk_root="$ANDROID_HOME" "$IMAGE" 'platform-tools' emulator
+          export ANDROID_USER_HOME="$RUNNER_TEMP/luna-android-user"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          printf 'no\n' | "$LUNA_SDK_BIN/avdmanager" create avd --name luna-qa --package "$IMAGE" --path "$ANDROID_AVD_HOME/luna-qa.avd" --force
+          test -f "$ANDROID_AVD_HOME/luna-qa.ini"
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx luna-qa
+          # Download tooling before isolation; no physical, veth, or bridge interface
+          # is added to the namespace where emulator and its adb server run.
+          sudo ip netns add luna-qa
+          sudo ip -n luna-qa link set lo up
+          sudo ip -n luna-qa -brief link show
+          test "$(sudo ip -n luna-qa -o link show | wc -l)" = 1
+          if sudo ip -n luna-qa route get 192.0.2.1; then exit 1; fi
+          if sudo ip -n luna-qa -6 route get 2001:db8::1; then exit 1; fi
+          echo 'luna_host_netns_no_egress=PASS'
+          mkdir -p "$RUNNER_TEMP/luna-netns-bin"
+          cat >"$RUNNER_TEMP/luna-netns-bin/adb" <<'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          exec sudo nsenter --net=/run/netns/luna-qa --setgid "$(id -g)" --setuid "$(id -u)" -- \
+            /usr/bin/env HOME="$HOME" "$ANDROID_HOME/platform-tools/adb" "$@"
+          SH
+          chmod +x "$RUNNER_TEMP/luna-netns-bin/adb"
+          echo "$RUNNER_TEMP/luna-netns-bin" >> "$GITHUB_PATH"
+          export PATH="$RUNNER_TEMP/luna-netns-bin:$PATH"
+          nohup sudo nsenter --net=/run/netns/luna-qa --setgid "$(id -g)" --setuid "$(id -u)" -- \
+            /usr/bin/env HOME="$HOME" ANDROID_USER_HOME="$ANDROID_USER_HOME" ANDROID_EMULATOR_HOME="$ANDROID_EMULATOR_HOME" ANDROID_AVD_HOME="$ANDROID_AVD_HOME" \
+            "$ANDROID_HOME/emulator/emulator" -avd luna-qa -partition-size 4096 -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -memory 4096 > "$RUNNER_TEMP/emulator.log" 2>&1 < /dev/null &
+          timeout 240 adb wait-for-device || { tail -80 "$RUNNER_TEMP/emulator.log"; exit 1; }
+          for i in $(seq 1 90); do
+            if [[ $(adb shell getprop sys.boot_completed | tr -d '\r') == 1 ]]; then
+              adb shell getprop ro.build.version.sdk
+              adb shell getprop ro.product.cpu.abilist
+              exit 0
+            fi
+            sleep 3
+          done
+          tail -80 "$RUNNER_TEMP/emulator.log"
+          exit 1
+      - name: Verify native descriptor and raw-file output offline
+        shell: bash
+        run: |
+          set -euo pipefail
+          # adb must never consume the loop's remaining interface rows via its stdin.
+          shell() { timeout 12 adb shell -n "$@" </dev/null; }
+          test "$(shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+          test "$(shell getprop ro.build.version.sdk | tr -d '\r')" = 35
+          guest_abi=$(shell getprop ro.product.cpu.abi | tr -d '\r')
+          test "$guest_abi" = x86_64
+          echo 'luna_apk_and_guest_native_abi=x86_64'
+          guest_links() { shell su 0 ip -o link show "$@" | tr -d '\r'; }
+          only_loopback_up() {
+            local links
+            links=$(guest_links up) || return 1
+            printf 'Up guest interfaces:\n%s\n' "$links"
+            [[ "$links" =~ ^[0-9]+:[[:space:]]lo:[[:space:]] && "$links" != *$'\n'* ]]
+          }
+          isolate_guest() {
+            local links iface line
+            shell cmd connectivity airplane-mode enable || return 1
+            shell svc wifi disable || return 1
+            shell svc data disable || return 1
+            links=$(guest_links up) || return 1
+            printf 'Guest interfaces before shutdown:\n%s\n' "$links"
+            [[ -n "$links" ]] || return 1
+            while IFS= read -r line; do
+              if [[ "$line" =~ ^[0-9]+:[[:space:]]([a-zA-Z0-9._-]+)(@[^[:space:]]+)?:[[:space:]] ]]; then
+                iface=${BASH_REMATCH[1]}
+              else
+                printf 'Unrecognized interface row: %s\n' "$line" >&2; return 1
+              fi
+              [[ "$iface" == lo ]] && continue
+              printf 'Bringing down %s\n' "$iface"
+              shell su 0 ip link set dev "$iface" down || return 1
+            done <<<"$links"
+            only_loopback_up
+          }
+          offline=0
+          for attempt in 1 2 3; do
+            printf 'Guest isolation attempt %s/3\n' "$attempt"
+            if isolate_guest && { sleep 2; only_loopback_up; }; then offline=1; break; fi
+            sleep 2
+          done
+          test "$offline" = 1
+          echo 'luna_guest_only_loopback_up=PASS'
+          probe="$RUNNER_TEMP/luna-native-parity"
+          # Host enters the same loopback-only namespace as the Android emulator.
+          timeout 180 sudo nsenter --net=/run/netns/luna-qa --setgid "$(id -g)" --setuid "$(id -u)" -- \
+            "$probe/host/luna_fixed_parity" "$probe/input.txt" "$LUNA_PARITY_MODEL" "$probe/packed.bin" \
+            > "$probe/host.log" 2>&1
+          guest=/data/local/tmp/luna-fixed-parity
+          shell mkdir -m 700 "$guest"
+          timeout 80 adb push "$probe/input.txt" "$guest/input.txt"
+          timeout 140 adb push "$LUNA_PARITY_MODEL" "$guest/raw.gguf"
+          timeout 80 adb push "$probe/android/luna_fixed_parity" "$guest/probe"
+          timeout 90 adb shell -n "dd if=/dev/zero of='$guest/packed.bin' bs=64 count=1 2>/dev/null && cat '$guest/raw.gguf' >>'$guest/packed.bin'"
+          shell sha256sum "$guest/raw.gguf" "$guest/packed.bin" "$guest/input.txt" | tr -d '\r' | cut -d' ' -f1 > "$probe/guest-hashes"
+          cmp "$probe/hashes" "$probe/guest-hashes"
+          shell chmod 700 "$guest/probe"
+          timeout 180 adb shell -n "$guest/probe" "$guest/input.txt" "$guest/raw.gguf" "$guest/packed.bin" \
+            > "$probe/guest.log" 2>&1
+          only_loopback_up
+          python3 - "$probe" <<'PY'
+          import pathlib, re, sys
+          root = pathlib.Path(sys.argv[1])
+          patterns = (
+              r"LUNA_FIXED_TOKEN_SEQUENCE count=\d+ fingerprint=[0-9a-f]{16}",
+              r"LUNA_FIXED_NATIVE route=(?:raw|descriptor) output_bytes=\d+ name=[01] color=[01] object=[01]",
+              r"LUNA_FIXED_NATIVE route_outputs_equal=[01]",
+          )
+          recorded = {}
+          for label in ("host", "guest"):
+              lines = (root / (label + ".log")).read_text().splitlines()
+              seen = [[x.strip() for x in lines if re.fullmatch(pattern, x.strip())] for pattern in patterns]
+              if [len(v) for v in seen] != [2, 2, 1]:
+                  raise SystemExit("Missing numeric probe results")
+              recorded[label] = seen[0]
+              for row in map(str, sum(seen, [])):
+                  print(label, row)
+          print("LUNA_FIXED_TOKEN_FINGERPRINTS_MATCH=" + str(int(recorded["host"] == recorded["guest"])))
+          PY
+      - name: Stop isolated emulator
+        if: always()
+        shell: bash
+        run: |
+          if sudo ip netns list | grep -q '^luna-qa\b'; then
+            "$RUNNER_TEMP/luna-netns-bin/adb" emu kill || true
+            "$RUNNER_TEMP/luna-netns-bin/adb" kill-server || true
+            sudo ip netns delete luna-qa
+          fi
