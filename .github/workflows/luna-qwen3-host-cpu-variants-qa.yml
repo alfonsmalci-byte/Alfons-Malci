@@ -1,0 +1,193 @@
+name: Luna · Qwen3 isolated Linux CPU instruction-set A/B (QA)
+on:
+  push:
+    branches: [luna-cognitive-structured-plan-qa]
+    paths: ['.github/workflows/luna-qwen3-host-cpu-variants-qa.yml']
+permissions:
+  contents: read
+jobs:
+  verify-combined-ui:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - run: bash android-autonoma/release/prepare-cognitive-engine.sh
+      - name: Stage Qwen3 only in this disposable emulator checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          candidate=$(mktemp -d "$RUNNER_TEMP/luna-alt-model.XXXXXX")
+          curl -q --proto '=https' --proto-redir '=https' -fLSs --retry 2 --retry-max-time 240 \
+            --connect-timeout 15 --max-time 180 --max-filesize 400000000 \
+            'https://huggingface.co/unsloth/Qwen3-0.6B-GGUF/resolve/802eee26129d58ff0e8d2ad12e494742d4629815/Qwen3-0.6B-Q4_K_M.gguf' \
+            -o "$candidate/qwen3.gguf"
+          curl -q --proto '=https' --proto-redir '=https' -fLSs --retry 1 --max-time 45 --max-filesize 20000 \
+            'https://huggingface.co/Qwen/Qwen3-0.6B-GGUF/resolve/23749fefcc72300e3a2ad315e1317431b06b590a/LICENSE' -o "$candidate/license"
+          python3 android-cognitive-qa/prepare_qwen3_android_lab.py \
+            "$PWD" "$candidate/qwen3.gguf" "$candidate/license" "$candidate/prior-fixtures"
+      - name: Build and compare two CPU instruction sets on one offline Linux runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          src=android-autonoma/app/src/main/java/org/luna/autonoma
+          lab=$(mktemp -d "$RUNNER_TEMP/luna-matched.XXXXXX")
+          cat >"$lab/LunaFixedAndroidInputs.java" <<'JAVA'
+          package org.luna.autonoma;
+          import java.nio.file.Files;
+          import java.nio.file.Path;
+          import java.util.List;
+
+          public final class LunaFixedAndroidInputs {
+              public static void main(String[] args) throws Exception {
+                  Path lab = Path.of(args[0]);
+                  String ledger = "/saldo limite: 1500 centimos; base: -10000,+11000,-11000 centimos; "
+                      + "A: +9000 centimos, comision 600 centimos, 0 dias; "
+                      + "B: +10100 centimos, comision 1601 centimos, 3 dias";
+                  String calc = "calcula 6+7";
+                  String first = "Escribe una frase corta donde una linterna azul ayude a una nina llamada Elira. No expliques nada mas.";
+                  var a = LunaBrain.answer(ledger, List.of(), null, null);
+                  var b = LunaBrain.answer(calc, List.of(), null, null);
+                  if (a.route != LunaBrain.Route.TOOL || b.route != LunaBrain.Route.TOOL ||
+                      !a.text.contains("Ninguna opción cumple") || !b.text.startsWith("= 13"))
+                      throw new IllegalStateException("Tool fixtures out of scope");
+                  List<String[]> history = List.of(new String[]{ledger,a.text}, new String[]{calc,b.text});
+                  var unused = LunaBrain.answer(first, history, prompt -> {
+                      Files.writeString(lab.resolve("exact.txt"), prompt);
+                      return "Respuesta de control sin inferencia";
+                  }, null);
+                  if (unused.route != LunaBrain.Route.LOCAL) throw new IllegalStateException("Expected neural route");
+                  Files.writeString(lab.resolve("fresh.txt"), LunaContext.prompt(first,List.of()));
+                  Files.writeString(lab.resolve("bare.txt"), first);
+              }
+          }
+          JAVA
+          javac -encoding UTF-8 -d "$lab" "$src"/{LunaBrain,LunaContext,LocalTools,LunaPlanShape,GroundedComparison}.java "$lab/LunaFixedAndroidInputs.java"
+          java -cp "$lab" org.luna.autonoma.LunaFixedAndroidInputs "$lab"
+          probe="$RUNNER_TEMP/luna-native-parity"
+          mkdir -m 700 "$probe"
+          cp "$lab/exact.txt" "$probe/input.txt"
+          cpp=android-autonoma/app/src/main/cpp
+          python3 - "$cpp/luna_gguf.cpp" <<'PY'
+          from pathlib import Path
+          import sys
+
+          p = Path(sys.argv[1])
+          s = p.read_text(encoding="utf-8")
+          anchor = '    if (count <= 0) throw std::runtime_error("El mensaje y el historial superan el contexto GGUF.");\n'
+          assert s.count(anchor) == 1
+          trace = '''    unsigned long long fingerprint = 14695981039346656037ull;
+              for (int i = 0; i < count; ++i) {
+                  unsigned value = static_cast<unsigned>(tokens[i]);
+                  for (int byte = 0; byte < 4; ++byte) {
+                      fingerprint ^= (value >> (byte * 8)) & 255u;
+                      fingerprint *= 1099511628211ull;
+                  }
+              }
+              std::fprintf(stderr, "LUNA_FIXED_TOKEN_SEQUENCE count=%d fingerprint=%016llx\\n", count, fingerprint);
+          '''
+          p.write_text(s.replace(anchor, anchor + trace), encoding="utf-8")
+          PY
+          cat >>"$cpp/CMakeLists.txt" <<'CMAKE'
+          add_executable(luna_fixed_parity luna_fixed_parity.cpp)
+          target_link_libraries(luna_fixed_parity PRIVATE luna_gguf_core)
+          if(ANDROID)
+              target_link_libraries(luna_fixed_parity PRIVATE log)
+          endif()
+          CMAKE
+          cat >"$cpp/luna_fixed_parity.cpp" <<'CPP'
+          #include "luna_gguf.hpp"
+          #include <algorithm>
+          #include <atomic>
+          #include <cctype>
+          #include <fstream>
+          #include <iostream>
+          #include <iterator>
+          #include <string>
+          #include <fcntl.h>
+          #include <unistd.h>
+
+          static void summary(const char *route, const std::string &text) {
+              std::string lower = text;
+              std::transform(lower.begin(), lower.end(), lower.begin(),
+                  [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+              std::cout << "LUNA_FIXED_NATIVE route=" << route << " output_bytes=" << text.size()
+                  << " name=" << (lower.find("elira") != std::string::npos)
+                  << " color=" << (lower.find("azul") != std::string::npos)
+                  << " object=" << (lower.find("linterna") != std::string::npos) << std::endl;
+          }
+
+          int main(int argc, char **argv) {
+              if (argc != 4) return 2;
+              std::ifstream in(argv[1], std::ios::binary);
+              const std::string prompt{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+              if (prompt.size() < 200 || prompt.size() > 2000) return 3;
+              std::atomic_bool cancelled{false};
+              const auto raw = luna_generate(argv[2], prompt, 2, cancelled);
+              summary("raw", raw);
+          #ifdef __ANDROID__
+              const int fd = open(argv[3], O_RDONLY | O_CLOEXEC);
+              if (fd < 0) return 4;
+              const auto packed = luna_qa_generate_descriptor(fd, 64, 396705472, prompt, 2, cancelled, false);
+              close(fd);
+          #else
+              const auto packed = luna_qa_generate_embedded(argv[3], 64, prompt, 2, cancelled);
+          #endif
+              summary("descriptor", packed);
+              std::cout << "LUNA_FIXED_NATIVE route_outputs_equal=" << (!raw.empty() && raw == packed) << std::endl;
+              return raw.empty() || packed.empty() ? 5 : 0;
+          }
+          CPP
+          vendor="$PWD/android-autonoma/.luna-cognitive/llama"
+          model="$PWD/android-autonoma/.luna-cognitive/assets/luna-cognitive/qwen3-0.6b-q4_k_m-ec691a95.gguf"
+          python3 - "$model" "$probe/packed.bin" <<'PY'
+          import hashlib, pathlib, shutil, sys
+          model, packed = map(pathlib.Path, sys.argv[1:])
+          with model.open("rb") as src, packed.open("xb") as dst:
+              dst.write(bytes(64))
+              shutil.copyfileobj(src, dst, 1 << 20)
+          with packed.open("rb") as src:
+              src.seek(64)
+              digest = hashlib.file_digest(src, "sha256").hexdigest()
+          assert packed.stat().st_size == 396705536
+          assert digest == "ec691a95ea176bfd9a7839f3347bb5fece084a4665813f6db199ea58ffb53945"
+          PY
+          cmake -S "$cpp" -B "$probe/optimized" -DCMAKE_BUILD_TYPE=Release -DLUNA_LLAMA_SRC="$vendor" \
+            -DGGML_SSE42=ON -DGGML_F16C=ON -DGGML_FMA=ON -DGGML_BMI2=ON -DGGML_AVX=ON -DGGML_AVX2=ON
+          cmake --build "$probe/optimized" --target luna_fixed_parity --parallel 3
+          cmake -S "$cpp" -B "$probe/portable" -DCMAKE_BUILD_TYPE=Release -DLUNA_LLAMA_SRC="$vendor" \
+            -DGGML_SSE42=OFF -DGGML_F16C=OFF -DGGML_FMA=OFF -DGGML_BMI2=OFF -DGGML_AVX=OFF -DGGML_AVX2=OFF
+          cmake --build "$probe/portable" --target luna_fixed_parity --parallel 3
+          for flag in SSE42 F16C FMA BMI2 AVX AVX2; do
+            grep -Fx "GGML_$flag:BOOL=ON" "$probe/optimized/CMakeCache.txt"
+            grep -Fx "GGML_$flag:BOOL=OFF" "$probe/portable/CMakeCache.txt"
+          done
+          for cpu in optimized portable; do
+            timeout 160 sudo unshare --net -- /bin/bash -c '
+              set -e
+              test "$(/usr/sbin/ip -o link show | wc -l)" = 1
+              exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i PATH=/usr/bin:/bin LANG=C.UTF-8 \
+                "$2" "$3" "$4" "$5"
+            ' _ "$(id -un)" "$probe/$cpu/luna_fixed_parity" "$probe/input.txt" "$model" "$probe/packed.bin" \
+              > "$probe/$cpu.log" 2>&1
+          done
+          python3 - "$probe" <<'PY'
+          import pathlib, re, sys
+          root = pathlib.Path(sys.argv[1])
+          for label in ("optimized", "portable"):
+              lines = (root / (label + ".log")).read_text().splitlines()
+              numeric = [x for x in lines if re.fullmatch(
+                  r"(?:LUNA_FIXED_TOKEN_SEQUENCE count=\d+ fingerprint=[0-9a-f]{16}|"
+                  r"LUNA_FIXED_NATIVE route=(?:raw|descriptor) output_bytes=\d+ name=[01] color=[01] object=[01]|"
+                  r"LUNA_FIXED_NATIVE route_outputs_equal=[01])", x)]
+              if len(numeric) != 5:
+                  raise SystemExit("Missing instruction-set probe markers")
+              for line in numeric:
+                  print(label, line)
+          PY
