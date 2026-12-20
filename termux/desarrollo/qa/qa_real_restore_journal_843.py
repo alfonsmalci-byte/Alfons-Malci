@@ -20,6 +20,7 @@ def prepare_journal(qa, dest):
     sys.path.insert(0, str(qa))
     import qa_absent_original_843 as absent
     absent.prepare(dest)
+    shutil.copy2(qa/"qa_sequential_repair_843.py",dest/"qa_sequential_repair_843.py")
     # Parameterize the existing fixtures, not a second transaction engine.
     absent.change(dest, "qa_operation_binding_843.py",
         "def manifest(records):\n    if type(records) is not dict or set(records) != {'a.py', 'b.py'}:",
