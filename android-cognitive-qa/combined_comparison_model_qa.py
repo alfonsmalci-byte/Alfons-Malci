@@ -26,16 +26,17 @@ def main(apk):
     if len(second) != len(first) + 1 or second[:-1] != first:
         raise AssertionError("Second neural answer changed earlier turns")
     verdict = semantic(second[-2:])
-    if not all(verdict.values()):
-        print(f"luna_chat_semantic={verdict!r}", flush=True)
-        raise AssertionError("Model did not retain the requested synthetic name, color and context")
+    print(f"luna_chat_semantic={verdict!r}", flush=True)
+    # Check provenance even when generation fails semantic acceptance. The
+    # final combined gate still rejects such a build.
+    model_passed = all(verdict.values())
     restart(activity)
     if read_history() != second:
         raise AssertionError("Combined history did not survive reopen")
     # The model's story character is not an explicit declaration by the owner.
     turn(activity, "Ok sabes como me llamo yo", "Todavía no tengo tu nombre guardado.", (),
          forbidden=("Elira",))
-    turn(activity, "Me llamo Marta", "Tú eres Marta", (), forbidden=("Elira",))
+    turn(activity, "Me llamo Marta", "Entendido, Marta.", ("Tú eres Marta y yo soy Luna.",), forbidden=("Elira",))
     turn(activity, "Sabes mi nombre", "Me dijiste que te llamas Marta.", ("Yo soy Luna.",),
          forbidden=("Elira",))
     final = read_history()
@@ -44,6 +45,9 @@ def main(apk):
     require_no_model_copy()
     guest()
     offline()
+    print("LUNA_CONFIRMED_PROFILE_NOT_INFERRED_FROM_FICTION_PASS", flush=True)
+    if not model_passed:
+        raise AssertionError("Model did not retain the requested synthetic name, color and context")
     print("LUNA_CASH_FLOW_BUNDLED_CHAT_PROFILE_SAME_APK_PASS", flush=True)
 
 

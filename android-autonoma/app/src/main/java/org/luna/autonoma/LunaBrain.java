@@ -104,9 +104,11 @@ final class LunaBrain {
                        :loop?"Responde brevemente a la solicitud original, sin repetir frases: "
                        :"Da una respuesta concreta a esta pregunta, sin saludos ni plantillas: ")+user;
                    boolean generic=LunaContext.isGenericSalutation(user,response);
+                   // A copied context heading is not a reason to discard the
+                   // user's previous turn: a follow-up may depend on it.
                    List<String[]> correctionHistory=(repeated(user,response,recent)||generic)
                        ?LunaContext.withoutRepeatedReply(recent,response)
-                       :(loop||copy)?recent:Collections.emptyList();
+                       :(loop||copy||echoesContext(response))?recent:Collections.emptyList();
                    if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();
                    String retry=socialOpening
                        ?LunaContext.shortSocialOpeningRetry()

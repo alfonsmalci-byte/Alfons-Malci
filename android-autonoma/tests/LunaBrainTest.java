@@ -124,6 +124,18 @@ public final class LunaBrainTest {
         check(LunaBrain.answer("¿Qué hago hoy?",recent,input -> echoes.incrementAndGet()==1?
             "Anterior Luna: no entiendo tu pregunta." : "Prueba a elegir una tarea.",forbidden).route==LunaBrain.Route.LOCAL);
         check(echoes.get()==2);
+        var narrative=List.<String[]>of(new String[]{"El puente es azul y lleva a Tiora.",
+            "La última escena acaba bajo el puente de Tiora."});
+        AtomicInteger headingCopy=new AtomicInteger();
+        var continuation=LunaBrain.answer("Continúa la escena sin cambiar el lugar.",narrative,input->{
+            check(input.contains("El puente es azul y lleva a Tiora."));
+            check(input.contains("La última escena acaba bajo el puente de Tiora."));
+            return headingCopy.incrementAndGet()==1 ? "Historial citado: la última escena"
+                : "Bajo el puente azul de Tiora, alguien encendió una lámpara.";
+        },forbidden);
+        check(headingCopy.get()==2 && continuation.route==LunaBrain.Route.LOCAL
+            && continuation.text.contains("puente azul de Tiora"));
+        System.out.println("LUNA_HISTORY_PRESERVED_ON_CONTEXT_ECHO_RETRY_PASS");
         check(LunaBrain.answer("/calcular 3+7",recent,forbidden,forbidden).route==LunaBrain.Route.TOOL);
         String arithmetic="Calcula 2+5 y responde solo con el número.";
         String follow="Ahora duplica ese resultado; responde solo con el número.";
