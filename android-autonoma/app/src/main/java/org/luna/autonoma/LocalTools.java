@@ -26,7 +26,7 @@ final class LocalTools {
     private static final Pattern INLINE_CALCULATION = Pattern.compile(
         "(?iu)^\\s*¿?\\s*(cu[aá]nto\\s+(?:es|da)\\s+)?([0-9+×÷−*/(),.\\- \\t]{1,96}?)"
         +NUMERIC_ONLY+"\\s*[?!.]?\\s*$");
-    private static final Pattern UNAMBIGUOUS_BINARY = Pattern.compile("[0-9)]\\s*[+×÷*]\\s*[-−(0-9]");
+    private static final Pattern UNAMBIGUOUS_BINARY = Pattern.compile("[0-9)]\\s*[×÷]\\s*[-−(0-9]");
     private static final Pattern SIMPLE_ROOT = Pattern.compile(
         "(?iu)^\\s*¿?\\s*(?:/calcular\\s+|calcula\\s+|cu[aá]nto\\s+es\\s+|cu[aá]l\\s+es\\s+la\\s+)?"
         + "(?:√\\s*|(?:la\\s+)?ra[ií]z\\s+cuadrada\\s+de\\s+)"
