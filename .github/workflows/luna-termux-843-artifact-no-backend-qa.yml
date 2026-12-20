@@ -1,0 +1,211 @@
+name: Luna Termux 8.0.43 - legacy updater refusal without exclusive publication backend
+on:
+  push:
+    branches: [luna-termux-801-entrega]
+    paths: ['.github/workflows/luna-termux-843-artifact-no-backend-qa.yml']
+permissions:
+  contents: read
+jobs:
+  compare-exact-package:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Prepare disposable lab and free local test tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v tesseract >/dev/null || ! command -v espeak >/dev/null || ! command -v ffmpeg >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng espeak ffmpeg
+          fi
+          lab="$RUNNER_TEMP/luna-artifact42-no-backend"
+          mkdir -m 700 "$lab" "$lab/home" "$lab/tmp"
+          base64 -d termux/desarrollo/fuente-8.0.42.tar.gz.b64 > "$lab/source.tar.gz"
+          cp termux/desarrollo/qa/LUNA-Actualizacion-8.0.43-android-qa.txt "$lab/package.txt"
+          python3 - "$lab/package.txt" <<'PY'
+          import ast, hashlib, sys
+          from pathlib import Path
+          p = Path(sys.argv[1])
+          raw = p.read_bytes()
+          assert hashlib.sha256(raw).hexdigest() == '18d512c499068c2e9930cd087adabcfa15ceed51e2f78f694b50b9e4c295cd57'
+          old = "    import ctypes,errno\\n    try:rename=ctypes.CDLL(None,use_errno=True).renameat2\\n"
+          new = "    import errno\\n    try:\\n        import ctypes\\n        rename=ctypes.CDLL(None,use_errno=True).renameat2\\n"
+          text = raw.decode('utf-8')
+          assert text.count(old) == text.count('a3bee42bc2943e4ea288c50eb98e50a62d16cc4661e5179208ec7133945907b8') == 1
+          fixed = text.replace(old, new, 1).replace('a3bee42bc2943e4ea288c50eb98e50a62d16cc4661e5179208ec7133945907b8', 'bc49ded26115fe245684f2f03448912eaaa17f472bb874489298b85e26e3808b', 1)
+          def parse(s):
+              a, = ast.parse(s).body
+              return ast.literal_eval(a.value)
+          before, after = parse(text), parse(fixed)
+          original, = before.values()
+          changed, = after.values()
+          assert original.keys() == changed.keys()
+          assert [k for k in original if original[k] != changed[k]] == ['luna_recuperacion_datos.py']
+          record = changed['luna_recuperacion_datos.py']
+          assert hashlib.sha256(record['nuevo'].encode()).hexdigest() == record['final'] == 'bc49ded26115fe245684f2f03448912eaaa17f472bb874489298b85e26e3808b'
+          assert hashlib.sha256(fixed.encode()).hexdigest() == '16d285105c5d95346efc58d2e042ad60463c28e0756e03e45bf6a1462477bd20'
+          p.write_bytes(fixed.encode())
+          print('P1_QA_CTYPES_INTEGRATED_DIGEST 16d285105c5d95346efc58d2e042ad60463c28e0756e03e45bf6a1462477bd20', flush=True)
+          PY
+          cat >"$lab/python-no-link" <<'PY'
+          #!/usr/bin/env python3
+          import os
+          import sys
+          assert sys.argv[1] == "-c" and len(sys.argv) >= 3
+          del os.link
+          assert not hasattr(os, "link")
+          sys.executable = os.path.realpath(sys.argv[0])
+          body = sys.argv[2]
+          sys.argv = ["-c", *sys.argv[3:]]
+          sys.path[0] = ""  # Preserve real python -c import semantics for the staged checkout.
+          print("LUNA_QA_CHILD_OS_LINK_ABSENT", flush=True)
+          exec(compile(body, "<qa-child>", "exec"), {"__name__": "__main__"})
+          PY
+          chmod 700 "$lab/python-no-link"
+          cat >"$lab/python-no-backend" <<'PY'
+          #!/usr/bin/env python3
+          import builtins
+          import os
+          import sys
+          assert sys.argv[1] == "-c" and len(sys.argv) >= 3
+          del os.link
+          original_import = builtins.__import__
+          def import_checked(name, globals=None, locals=None, fromlist=(), level=0):
+              if name == 'ctypes' and (globals or {}).get('__name__') == 'luna_recuperacion_datos':
+                  with open(os.path.join(os.environ['TMPDIR'], 'blocked-backend'), 'a') as trace:
+                      trace.write('ctypes\n')
+                  raise ImportError('QA: no exclusive publication backend')
+              return original_import(name, globals, locals, fromlist, level)
+          builtins.__import__ = import_checked
+          sys.executable = os.path.realpath(sys.argv[0])
+          body = sys.argv[2]
+          sys.argv = ["-c", *sys.argv[3:]]
+          sys.path[0] = ""
+          exec(compile(body, "<qa-no-backend>", "exec"), {"__name__": "__main__"})
+          PY
+          chmod 700 "$lab/python-no-backend"
+          cat >"$lab/verify.py" <<'PY'
+          import ast
+          import hashlib
+          import io
+          import os
+          from pathlib import Path
+          import sqlite3
+          import subprocess
+          import sys
+          import tarfile
+          from unittest.mock import patch
+          
+          lab = Path(sys.argv[1]).resolve(strict=True)
+          assert Path.home() == lab / "home"
+          root = lab / "install"
+          root.mkdir(mode=0o700)
+          read = Path.read_bytes
+          archive = read(lab / "source.tar.gz")
+          assert hashlib.sha256(archive).hexdigest() == "b62da4952801c0d47422ecef8ad194cbd394a9415c966b022fcb53d5acf0a124"
+          with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tar:
+              entries = tar.getmembers()
+              assert len(entries) == 109 and len({m.name for m in entries}) == 109
+              assert all(m.isfile() and m.name == Path(m.name).name and m.name.endswith(".py") for m in entries)
+              tar.extractall(root, members=entries, filter="data")
+          raw = read(lab / "package.txt")
+          assert hashlib.sha256(raw).hexdigest() == "16d285105c5d95346efc58d2e042ad60463c28e0756e03e45bf6a1462477bd20"
+          package = raw.decode("utf-8")
+          statements = ast.parse(package).body
+          assert len(statements) == 1 and isinstance(statements[0], ast.Assign)
+          patches, = ast.literal_eval(statements[0].value).values()
+          assert len(patches) == 9
+          sys.path.insert(0, str(root))
+          import luna_actualizador_motor as motor
+          
+          assert Path(motor.__file__).parent == root
+          assert 'NUCLEO_VERSION = "8.0.42"' in (root / "sabiduria_luna.py").read_text()
+          sys.executable = str(lab / "python-no-link")
+          del os.link
+          assert not hasattr(os, "link")
+          
+          payloads = {".env": b"QA_SYNTHETIC=true\n", "memoria_telegram.json": b'{"qa":[]}',
+                      "memoria_telegram_offset.json": b"123\n", "memoria_privada.json": b'{"qa":true}',
+                      "modelo-qa.gguf": b"GGUFsynthetic"}
+          for name, data in payloads.items():
+              (root / name).write_bytes(data)
+          db_path = root / "qa_memoria.sqlite"
+          db = sqlite3.connect(db_path)
+          with db:
+              db.execute("create table memoria (dato text)")
+              db.execute("insert into memoria values ('sintetico')")
+          db.close()
+          payloads[db_path.name] = read(db_path)
+          protected = {name: read(root / name) for name in
+                       ("luna_actualizador_motor.py", "luna_canal_entrega.py")}
+          before = {p.name: read(p) for p in root.iterdir() if p.is_file()}
+          
+          def untouched():
+              assert all(read(root / k) == b for k, b in {**payloads, **protected}.items())
+              assert not (root / ".luna_transaccion_actualizacion.json").exists()
+          
+          # No backend: real legacy gate must reject before any change to live files/services.
+          # The import injection applies only inside the recovery module in the test child.
+          marker = lab / "tmp" / "blocked-backend"
+          sys.executable = str(lab / "python-no-backend")
+          for verify_only in (True, False):
+              old_count = len(marker.read_bytes()) if marker.exists() else 0
+              refused = None
+              with patch.object(motor, "servicio", side_effect=AssertionError("QA service touched before rejection")) as service:
+                  try:
+                      motor.aplicar(root, package, "8.0.43", verificar=verify_only)
+                  except Exception as exc:
+                      refused = exc
+              assert not service.called, "service touched on rejected preflight"
+              assert refused is not None, "unsafe backend was accepted"
+              assert marker.exists() and len(marker.read_bytes()) > old_count, "fault injection never reached recovery module"
+              assert not isinstance(refused, (ImportError, AttributeError, AssertionError)), type(refused).__name__
+              assert {p.name: read(p) for p in root.iterdir() if p.is_file()} == before
+              untouched()
+              assert not list((lab / "home").glob("luna-respaldo-auto-*"))
+              print("QA_LEGACY_GATE_REFUSAL_PASS", "verify" if verify_only else "install",
+                    "error=" + type(refused).__name__, flush=True)
+          sys.executable = str(lab / "python-no-link")
+
+          with patch.object(motor, "servicio", side_effect=AssertionError("Read-only verification must not touch services")):
+              motor.aplicar(root, package, "8.0.43", verificar=True)
+          assert {p.name: read(p) for p in root.iterdir() if p.is_file()} == before
+          untouched()
+          print("LUNA_EXACT_842_TO_843_VERIFY_NO_OS_LINK_PASS", flush=True)
+          
+          states = {"luna-automejora": "run", "luna-telegram": "run"}
+          events = []
+          def sv(op, name):
+              assert name in states and op in {"status", "up", "down"}
+              events.append((op, name))
+              if op != "status":
+                  states[name] = "run" if op == "up" else "down"
+              return subprocess.CompletedProcess(["sv", op, name], 0, states[name] + ": " + name, "")
+          real_which = motor.shutil.which
+          with patch.object(motor, "servicio", side_effect=sv), patch.object(
+              motor.shutil, "which", side_effect=lambda n: "/qa/synthetic-sv" if n == "sv" else real_which(n)
+          ):
+              motor.aplicar(root, package, "8.0.43")
+          assert all(s == "run" for s in states.values())
+          assert {(op, name) for op in ("up", "down") for name in states} <= set(events)
+          assert all(motor.huella((root / k).read_text(encoding="utf-8")) == p["final"] for k, p in patches.items())
+          backup, = (lab / "home").glob("luna-respaldo-auto-*")
+          assert all(read(backup / k) == before[k] for k in patches if k in before)
+          untouched()
+          print("LUNA_EXACT_842_TO_843_INSTALL_NO_OS_LINK_PASS data=preserved supervisor=synthetic", flush=True)
+          PY
+      - name: Run exact legacy updater offline in an isolated synthetic copy
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$RUNNER_TEMP/luna-artifact42-no-backend"
+          sudo unshare --net -- /bin/bash -c '
+            set -e
+            /usr/sbin/ip link set lo up
+            test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" TMPDIR="$2/tmp" PATH=/usr/bin:/bin LANG=C.UTF-8 PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 -I "$2/verify.py" "$2"
+          ' _ "$(id -un)" "$lab"
