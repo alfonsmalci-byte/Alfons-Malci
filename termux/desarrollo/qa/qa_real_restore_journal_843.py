@@ -1,6 +1,6 @@
 """P1 integration in a disposable copy: real restoration method -> existing journal.
 No live installation, release, services or network. Callbacks measure real bytes;
-run the full candidate regression separately. One operation per lab directory.
+run the full candidate regression separately. Includes successive operations in a lab copy.
 """
 import hashlib
 import json
@@ -152,6 +152,109 @@ def check(lab, root, mode):
     assert (obj.root/"memoria_telegram_offset.json").read_bytes()==b"124\n"
     assert (obj.root/"memoria_telegram.json").read_bytes()==b'{"synthetic":[]}'
 
+def sequence(lab, root, phase):
+    """Compose the real staged restoration with the tested sequential engine.
+    Independent authorization is a synthetic fixture, not a production policy.
+    """
+    m, obj, names, disk, lease, schema, binding = configure(lab, root)
+    from qa_sequential_repair_843 import Sequential
+    first, second = "a"*32, "b"*32
+
+    class StagedSequential(Sequential):
+        staged = None
+        def scoped(self, op):
+            tx = super().scoped(op)
+            if self.staged is not None:
+                tx.base = self.staged
+            return tx
+
+    seq = StagedSequential(root)
+    auth_path = root/"qa-authorized-manifests.json"
+    hist_path = root/"qa-first-terminal-history.json"
+
+    def history():
+        tx = seq.scoped(first)
+        paths = [tx.intent_path(), tx.journal]
+        paths += sorted(p for p in (tx.store/first).rglob("*") if p.is_file())
+        return {str(p.relative_to(root)):sha(p) for p in paths}
+
+    def private_data():
+        assert (obj.root/"memoria_telegram_offset.json").read_bytes()==b"124\n"
+        assert (obj.root/"memoria_telegram.json").read_bytes()==b'{"synthetic":[]}'
+
+    if phase == "authorize":
+        auth_path.write_text(json.dumps({
+            "old": binding.manifest(disk.measure(obj.root)),
+            "new": binding.manifest(disk.measure(obj.baseline,False))}))
+        return
+    auth = json.loads(auth_path.read_text())
+    old, new = auth["old"], auth["new"]
+    if phase in ("interrupt", "retry"):
+        op = first if phase == "interrupt" else second
+        expected = json.loads((obj.baseline/"manifest.json").read_text())["files"]
+        obj._archivos_codigo = lambda: [(n,obj.root/n) for n in names if (obj.root/n).is_file()]
+        obj.verificar_directorio = lambda path, **kw: (
+            all(sha(path/n)==expected[n] for n in names), "synthetic byte check")
+
+        def apply(live, staged, selected, backups, verify_live):
+            assert live == obj.root and backups == obj.backups
+            assert tuple(sorted(selected)) == names
+            assert all(sha(staged/n)==expected[n] for n in names)
+            assert binding.manifest(disk.measure(staged,False)) == new
+            seq.staged = staged
+
+            def hook(point):
+                if phase == "interrupt" and point == "replace-1":
+                    os.kill(os.getpid(),signal.SIGKILL)
+
+            previous = None if op == first else (first,old,"old")
+            result = seq.start_next(op,old,new,lambda:verify_live()[0] is True,
+                                    previous=previous,hook=hook)
+            return result == "restart_required", result
+
+        m.aplicar_restauracion = apply
+        ok, detail = obj.restaurar_codigo()
+        assert phase == "retry" and ok is True, detail
+        return
+    if phase == "recover":
+        assert seq.active() == first
+        assert seq.scoped(first).read()["phase"] == "pending"
+        try:
+            with seq.service(first,new):
+                raise AssertionError("pending code admitted")
+        except binding.Blocked:
+            pass
+        for _ in range(2):
+            assert seq.resume(first) == "rolled_back_blocked"
+        assert not (obj.root/names[1]).exists()
+        assert binding.manifest(disk.measure(obj.root)) == old
+        with seq.service(first,old,"old"):
+            private_data()
+        hist_path.write_text(json.dumps(history(),sort_keys=True))
+        print("QA_REAL_SEQUENTIAL_RECOVER_PASS",flush=True)
+        return
+    if phase == "check":
+        assert seq.active() == second
+        assert seq.resume(second) == "restart_required"
+        assert history() == json.loads(hist_path.read_text()), "history changed"
+        try:
+            with seq.service(first,old,"old"):
+                raise AssertionError("obsolete operation admitted")
+        except binding.Blocked:
+            pass
+        with seq.service(second,new):
+            assert binding.manifest(disk.measure(obj.root)) == new
+            try:
+                with seq.service(second,new):
+                    raise AssertionError("second consumer admitted")
+            except BlockingIOError:
+                pass
+            private_data()
+        print("QA_REAL_SEQUENTIAL_RETRY_PASS",flush=True)
+        return
+    raise ValueError("unknown sequential phase")
+
+
 def main(lab, qa):
     prepare_journal(qa,lab/"journal")
     for mode in ("success","interrupt","live_rejected"):
@@ -162,6 +265,13 @@ def main(lab, qa):
                                   phase,str(lab),str(root),mode],timeout=120)
                 assert p.returncode==(-signal.SIGKILL if phase=="repair" and mode=="interrupt" else 0),(phase,p.returncode)
             print("QA_REAL_RESTORE_JOURNAL_"+mode.upper()+"_PASS",flush=True)
+    with tempfile.TemporaryDirectory(dir=lab,prefix="compose-sequential-") as tmp:
+        root=Path(tmp)
+        subprocess.run([sys.executable,__file__,"initialize",str(lab),str(root),"sequence"],check=True,timeout=120)
+        for phase in ("authorize","interrupt","recover","retry","check"):
+            p=subprocess.run([sys.executable,"-W","error::ResourceWarning",__file__,
+                              "sequence",str(lab),str(root),phase],timeout=120)
+            assert p.returncode==(-signal.SIGKILL if phase=="interrupt" else 0),(phase,p.returncode)
 
 if __name__=="__main__":
     action=sys.argv[1]
@@ -173,5 +283,7 @@ if __name__=="__main__":
         repair(Path(sys.argv[2]),Path(sys.argv[3]),sys.argv[4])
     elif action=="check":
         check(Path(sys.argv[2]),Path(sys.argv[3]),sys.argv[4])
+    elif action=="sequence":
+        sequence(Path(sys.argv[2]),Path(sys.argv[3]),sys.argv[4])
     else:
         raise SystemExit("unknown action")
