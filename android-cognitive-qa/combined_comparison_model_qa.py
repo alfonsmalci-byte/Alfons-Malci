@@ -3,6 +3,7 @@
 import pathlib
 import re
 import sys
+import time
 
 from core_rehearsal import (APP, FIRST, SECOND, adb, infer, installed_activity, need,
                             offline, read_history, require_no_model_copy, restart, semantic, words)
@@ -28,9 +29,53 @@ def trace_since(previous, phase, *, require_native=True):
     return len(events)
 
 
-def infer_with_trace(prompt, previous, phase, history):
+def raw_counts():
+    events = adb("logcat", "-d", "-v", "raw", "-s", "LunaQaRetry:I", "*:S").splitlines()
+    return (sum(x.strip().startswith("native=1 ") for x in events),
+            sum(x.strip().startswith("phase=decode_done ") for x in events))
+
+
+def resumed_package():
+    lines = adb("shell", "dumpsys", "activity", "activities").splitlines()
+    for line in lines:
+        if "topResumedActivity=" in line:
+            hit = re.search(r"\\bu[0-9]+ ([A-Za-z0-9_.]+)/", line)
+            if hit:
+                return hit.group(1)
+    return None
+
+
+def home_during_inference(activity, counts):
+    end = time.monotonic() + 40
+    while time.monotonic() < end and raw_counts()[0] <= counts[0]:
+        time.sleep(0.20)
+    if raw_counts() != (counts[0] + 1, counts[1]):
+        raise AssertionError("Did not observe a single native inference before Home")
+    pid = adb("shell", "pidof", APP).strip()
+    if not pid or resumed_package() != APP:
+        raise AssertionError("Luna was not the foreground app during real inference")
+    home = adb("shell", "cmd", "package", "resolve-activity", "--brief", "-a",
+               "android.intent.action.MAIN", "-c", "android.intent.category.HOME").strip()
+    last_line = home.splitlines()[-1] if home else ""
+    if not re.fullmatch(r"[A-Za-z0-9_.]+/[A-Za-z0-9_.$]+", last_line):
+        raise AssertionError("Could not identify the emulator's HOME activity")
+    package = last_line.split("/", 1)[0]
+    adb("shell", "input", "keyevent", "KEYCODE_HOME")
+    end = time.monotonic() + 5
+    while time.monotonic() < end and resumed_package() != package:
+        time.sleep(0.15)
+    if resumed_package() != package or raw_counts()[1] != counts[1]:
+        raise AssertionError("HOME did not become foreground before generation ended")
+    time.sleep(0.6)
+    adb("shell", "am", "start", "-W", "-n", activity)
+    if resumed_package() != APP or adb("shell", "pidof", APP).strip() != pid:
+        raise AssertionError("A normal return did not bring the same Luna process forward")
+    print("LUNA_HOME_RETURN_DURING_NATIVE_INFERENCE_OBSERVED", flush=True)
+
+
+def infer_with_trace(prompt, previous, phase, history, *, after_send=None):
     try:
-        rows = infer(prompt, 190, diagnose=True, rejection_prior=history)
+        rows = infer(prompt, 190, diagnose=True, rejection_prior=history, after_send=after_send)
     except Exception:
         try:
             trace_since(previous, phase + "_failed", require_native=False)
@@ -50,12 +95,15 @@ def main(apk):
         raise AssertionError("Expected ten tool/control turns, including three cash-flow cases")
     need(("Modelo incluido · sin Internet",), {APP}, prefix=True, timeout=30)
     seen = trace_since(0, "baseline")
-    first, seen = infer_with_trace(FIRST, seen, "first", previous)
+    starting_counts = raw_counts()
+    first, seen = infer_with_trace(FIRST, seen, "first", previous,
+                                   after_send=lambda: home_during_inference(activity, starting_counts))
     if len(first) != len(previous) + 1 or first[:-1] != previous:
         raise AssertionError("First neural answer changed deterministic tool history")
     restart(activity)
     if read_history() != first:
         raise AssertionError("First neural turn did not survive reopen")
+    print("LUNA_BACKGROUND_RETURN_ONE_REPLY_HISTORY_REOPEN_PASS", flush=True)
     second, seen = infer_with_trace(SECOND, seen, "followup", first)
     if len(second) != len(first) + 1 or second[:-1] != first:
         raise AssertionError("Second neural answer changed earlier turns")

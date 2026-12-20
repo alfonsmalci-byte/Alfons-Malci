@@ -284,8 +284,11 @@ def rejection_snapshot(current, expected_draft):
     return next(iter(matches))
 
 
-def infer(prompt, timeout, *, diagnose=False, check_live_edit=False, rejection_prior=None):
+def infer(prompt, timeout, *, diagnose=False, check_live_edit=False, rejection_prior=None,
+          after_send=None):
     started = send(prompt)
+    if after_send is not None:
+        after_send()
     measured = []
     end = started + timeout
     stages = ("Procesando en el móvil…", "Preparando el modelo local…",

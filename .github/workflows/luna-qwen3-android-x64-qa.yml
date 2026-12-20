@@ -217,37 +217,17 @@ jobs:
               assert src.count(old) == 1, (path.name, old)
               path.write_text(src.replace(old,new), encoding="utf-8")
           change(java/"MainActivity.java", "return engine.generateBundled(input,stage->showStoppableStage(stop,stage));",
-              """boolean initialScene = LunaContext.asksNarrativeContinuation(text)
-                          && !recent.isEmpty() && input.equals(LunaContext.prompt(text, recent));
-                      String localInput = initialScene ? LunaContext.qaRoleFollowUp(text,recent) : input;
-                      boolean refine = initialScene && LunaContext.qaExplicitMeans(text);
-                      String generated = engine.generateBundled(localInput,stage->showStoppableStage(stop,stage));
-                      if (!refine) return generated;
-                      android.util.Log.i("LunaQaRetry", "relation_draft_complete=1");
-                      stop.check();
-                      checkBattery();
-                      String revised = engine.generateBundled(LunaContext.qaRoleRevision(text,recent,generated),
-                          stage->showStoppableStage(stop,stage));
-                      stop.check();
-                      android.util.Log.i("LunaQaRetry", "relation_revision_returned=1");
-                      return revised;""")
-          change(java/"MainActivity.java", "            store.add(text,answer.text);",
-              """            store.add(text,answer.text);
-                      if (LunaContext.qaExplicitMeans(text) && LunaContext.asksNarrativeContinuation(text))
-                          android.util.Log.i("LunaQaRetry", "relation_row_saved=1");""")
+              """String localInput = LunaContext.asksNarrativeContinuation(text)
+                          && !recent.isEmpty() && input.equals(LunaContext.prompt(text, recent))
+                          ? LunaContext.qaRoleFollowUp(text,recent) : input;
+                      return engine.generateBundled(localInput,stage->showStoppableStage(stop,stage));""")
           change(java/"LunaContext.java", "    /** True when a nonempty answer exactly matches a normalized recent answer. */",
               r"""    // Disposable fixture only, not a fully general production serializer.
               private static String qaRole(String name, String content) {
                   return "<|im_start|>" + name + "\n" + content.replace('<','‹') + "<|im_end|>\n";
               }
 
-              static boolean qaExplicitMeans(String user) {
-                  String request = java.text.Normalizer.normalize(user.toLowerCase(java.util.Locale.ROOT),
-                      java.text.Normalizer.Form.NFD).replaceAll("\\p{M}+", "");
-                  return request.matches("(?s).*\\b(?:usando|utilizando|con ayuda de)\\b.+");
-              }
-
-              private static String qaScene(List<String[]> recent) {
+              static String qaRoleFollowUp(String user,List<String[]> recent) {
                   StringBuilder out = new StringBuilder("QA_LFM_ROLE_V1\n<|startoftext|>");
                   out.append(qaRole("system", "Eres Luna, una asistente local. Responde a la solicitud con claridad. No inventes acciones ni fuentes."));
                   for (int i = Math.max(0, recent.size() - 2); i < recent.size(); i++) {
@@ -258,18 +238,7 @@ jobs:
                       if (!question.isEmpty() && !answer.isEmpty())
                           out.append(qaRole("user",question)).append(qaRole("assistant",answer));
                   }
-                  return out.toString();
-              }
-
-              static String qaRoleFollowUp(String user,List<String[]> recent) {
-                  return qaScene(recent) + qaRole("user",clean(user,660,true)) + "<|im_start|>assistant\n";
-              }
-
-              static String qaRoleRevision(String user,List<String[]> recent,String draft) {
-                  return qaScene(recent) + qaRole("user",clean(user,660,true))
-                      + qaRole("assistant",clean(draft,400,false))
-                      + qaRole("user","Revisa tu frase. Conserva quién actuó y el resultado que ya ocurrió; aclara qué hizo con el medio indicado y por qué le permitió conseguir ese resultado. Escribe una sola frase, sin comentarios.")
-                      + "<|im_start|>assistant\n";
+                  return out.append(qaRole("user",clean(user,660,true))).append("<|im_start|>assistant\n").toString();
               }
 
               /** True when a nonempty answer exactly matches a normalized recent answer. */""")
@@ -348,7 +317,7 @@ jobs:
           done
           tail -80 "$RUNNER_TEMP/emulator.log"
           exit 1
-      - name: Compare options and then verify bundled neural inference in the same chat
+      - name: Compare options, resume during inference, and verify chat history
         shell: bash
         run: |
           set -euo pipefail
@@ -418,26 +387,6 @@ jobs:
               '            raise AssertionError("Paraphrased follow-up did not advance the action")',
           ))
           s = s[:start] + new + s[end:]
-          trace_anchor = 'r"phase=(?:prefill_done|decode_done) elapsed_ms=\d+ tokens=\d+)"'
-          assert s.count(trace_anchor) == 1
-          s = s.replace(trace_anchor, 'r"phase=(?:prefill_done|decode_done) elapsed_ms=\d+ tokens=\d+|"\n'
-              '                   r"relation_(?:draft_complete|revision_returned|row_saved)=1)"')
-          trace_anchor = '    if require_native and phase != "baseline"'
-          assert s.count(trace_anchor) == 1
-          trace_assert = '''    if phase == "action":
-                  native_count = sum(line.startswith("native=1 ") for line in new)
-                  decoded = [i for i, line in enumerate(new) if line.startswith("phase=decode_done ")]
-                  draft = new.index("relation_draft_complete=1") if "relation_draft_complete=1" in new else -1
-                  revision = new.index("relation_revision_returned=1") if "relation_revision_returned=1" in new else -1
-                  saved = new.index("relation_row_saved=1") if "relation_row_saved=1" in new else -1
-                  clean_path = native_count == 2 and len(decoded) == 2 and not any(
-                      line.startswith(("guard=1", "empty=1")) for line in new)
-                  applied = clean_path and decoded[0] < draft < decoded[1] < revision < saved
-                  print(f"luna_relation_draft={draft>=0} revised={revision>=0} saved_revision={applied}", flush=True)
-                  if not applied:
-                      raise AssertionError("Did not establish that the saved third turn uses the single QA revision")
-          '''
-          s = s.replace(trace_anchor, trace_assert + trace_anchor)
           anchor = "\ndef main(apk):"
           assert s.count(anchor) == 1
           helper = r'''
