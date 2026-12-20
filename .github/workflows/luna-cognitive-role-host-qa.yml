@@ -1,0 +1,27 @@
+name: Luna · Offline model role framing (Linux only)
+on:
+  push:
+    branches: [luna-cognitive-structured-plan-qa]
+    paths: ['.github/workflows/luna-cognitive-role-host-qa.yml', 'android-cognitive-qa/role_framing_host_qa.py']
+permissions:
+  contents: read
+jobs:
+  compare-fixed-fixtures:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: bash android-autonoma/release/prepare-cognitive-engine.sh
+      - name: Compare exact Java retry and native roles on fixed synthetic scenes
+        shell: bash
+        run: |
+          set -euo pipefail
+          app="$PWD/android-autonoma"
+          lab=$(mktemp -d "$RUNNER_TEMP/luna-role-host.XXXXXX")
+          python3 android-cognitive-qa/role_framing_host_qa.py prepare "$lab" "$app"
+          cmake -S "$lab/cpp" -B "$lab/build" -DCMAKE_BUILD_TYPE=Release -DLUNA_LLAMA_SRC="$app/.luna-cognitive/llama"
+          cmake --build "$lab/build" --target luna_gguf_smoke --parallel 3
+          timeout 260s python3 -u android-cognitive-qa/role_framing_host_qa.py run "$lab" \
+            "$lab/build/luna_gguf_smoke" "$app/.luna-cognitive/assets/luna-cognitive/qwen2.5-0.5b-instruct-q4_k_m.gguf"
