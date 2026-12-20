@@ -200,7 +200,7 @@ final class LocalTools {
         if (root.matches()) {
             BigDecimal operand = new BigDecimal(root.group(1).replace('−','-').replace(',','.'));
             if (operand.signum() < 0) return "No hay raíz cuadrada real de un número negativo.";
-            BigDecimal result = BigDecimal.valueOf(StrictMath.sqrt(operand.doubleValue()));
+            BigDecimal result = operand.sqrt(MATH);
             if (result.multiply(result).compareTo(operand) == 0) return pretty(result, false);
             return "≈ " + pretty(result.setScale(10, RoundingMode.HALF_EVEN), true);
         }

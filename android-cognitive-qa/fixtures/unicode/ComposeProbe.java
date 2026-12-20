@@ -18,6 +18,7 @@ public final class ComposeProbe extends Instrumentation {
         value = switch (fixture) {
             case "precedence" -> "17+35×2";
             case "root" -> "√9";
+            case "root_decimal" -> "√999998000001,000062";
             case "luna" -> "¿Cómo te llamas?";
             case "owner" -> "¿Y yo cómo me llamo?";
             default -> null;

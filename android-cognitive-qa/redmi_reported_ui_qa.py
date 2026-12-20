@@ -64,6 +64,8 @@ def main():
     restart(activity)
     fixed_input(activity, "precedence", "17+35×2", lambda s: s.strip() == "= 87")
     fixed_input(activity, "root", "√9", lambda s: s.strip() == "= 3")
+    fixed_input(activity, "root_decimal", "√999998000001,000062",
+                lambda s: s.strip() == "≈ 999999")
     turn(activity, "Me llamo Irene", "Entendido, Irene.", ("Tú eres Irene y yo soy Luna.",))
     fixed_input(activity, "luna", "¿Cómo te llamas?", luna_self_reply)
     fixed_input(activity, "owner", "¿Y yo cómo me llamo?", owner_reply)

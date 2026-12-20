@@ -18,6 +18,8 @@ public final class LocalToolsTest {
         check("87", LocalTools.route("17+35×2, responde solo con el número"));
         check("= 104", LocalTools.route("(17+35)×2"));
         check("= 3", LocalTools.route("√9"));
+        check("≈ 999999", LocalTools.route("√999998000001,000062"));
+        check("= 999999", LocalTools.route("√999998000001"));
         check("= 3", LocalTools.route("¿Cuál es la raíz cuadrada de 9?"));
         check("= 1,5", LocalTools.route("/calcular √2,25"));
         check("= 0", LocalTools.route("√0"));
