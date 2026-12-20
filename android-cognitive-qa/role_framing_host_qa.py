@@ -97,13 +97,17 @@ def prepare(app, work):
     token_input = "    const std::string prompt = wrap_qwen(user_text);"
     cpp = replace_once(cpp, token_input, r'''    unsigned qa_seed = 0;
     std::string qa_content = user_text;
+    const std::string qa_qwen3_prefix = "QA_QWEN3_NOTHINK\n";
+    const bool qa_qwen3 = qa_content.compare(0, qa_qwen3_prefix.size(), qa_qwen3_prefix) == 0;
+    if (qa_qwen3) qa_content.erase(0, qa_qwen3_prefix.size());
     const std::string qa_a = "QA_VARIANT_SAMPLE7\n", qa_b = "QA_VARIANT_SAMPLE31\n";
     if (qa_content.compare(0, qa_a.size(), qa_a) == 0) {
         qa_seed = 7; qa_content.erase(0, qa_a.size());
     } else if (qa_content.compare(0, qa_b.size(), qa_b) == 0) {
         qa_seed = 31; qa_content.erase(0, qa_b.size());
     }
-    const std::string prompt = wrap_qwen(qa_content);''')
+    // Mirrors the upstream generation suffix when enable_thinking=false.
+    const std::string prompt = wrap_qwen(qa_content) + (qa_qwen3 ? "<think>\n\n</think>\n\n" : "");''')
     old = "    llama_sampler_chain_add(sampler.get(), llama_sampler_init_greedy());"
     cpp = replace_once(cpp, old, r'''    if (qa_seed) {
         llama_sampler_chain_add(sampler.get(), llama_sampler_init_top_k(12));

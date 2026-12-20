@@ -25,5 +25,11 @@ jobs:
           cmake --build "$lab/build" --target luna_gguf_smoke --parallel 3
           src="$app/app/src/main/java/org/luna/autonoma"
           javac -encoding UTF-8 -d "$lab" "$src"/{LunaBrain,LunaContext,LocalTools,LunaPlanShape,GroundedComparison}.java android-cognitive-qa/LunaContinuationProbe.java
+          candidate="$lab/qwen3-lab.gguf"
+          curl -q --proto '=https' --proto-redir '=https' -fLSs --retry 2 --retry-max-time 240 \
+            --connect-timeout 15 --max-time 180 --max-filesize 400000000 \
+            'https://huggingface.co/unsloth/Qwen3-0.6B-GGUF/resolve/802eee26129d58ff0e8d2ad12e494742d4629815/Qwen3-0.6B-Q4_K_M.gguf' \
+            -o "$candidate"
+          printf '%s  %s\n' ec691a95ea176bfd9a7839f3347bb5fece084a4665813f6db199ea58ffb53945 "$candidate" | sha256sum -c
           timeout 260s java -cp "$lab" org.luna.autonoma.LunaContinuationProbe \
-            "$lab/build/luna_gguf_smoke" "$app/.luna-cognitive/assets/luna-cognitive/qwen2.5-0.5b-instruct-q4_k_m.gguf"
+            "$lab/build/luna_gguf_smoke" "$candidate" qwen3_no_think

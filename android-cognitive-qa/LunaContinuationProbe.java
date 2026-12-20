@@ -35,7 +35,9 @@ public final class LunaContinuationProbe {
             .redirectError(ProcessBuilder.Redirect.DISCARD).start();
         try {
             try (var pipe = process.getOutputStream()) {
-                pipe.write(input.getBytes(StandardCharsets.UTF_8));
+                String generation = args.length == 3 && args[2].equals("qwen3_no_think")
+                    ? "QA_QWEN3_NOTHINK\n" + input : input;
+                pipe.write(generation.getBytes(StandardCharsets.UTF_8));
             }
             if (!process.waitFor(45, TimeUnit.SECONDS)) throw new IllegalStateException("Pinned host engine timed out");
             if (process.exitValue()!=0) throw new IllegalStateException("Pinned host engine failed");
@@ -95,6 +97,7 @@ public final class LunaContinuationProbe {
     }
 
     public static void main(String[] args) throws Exception {
+        System.out.println("LUNA_HOST_CONTINUATION_VARIANT=" + (args.length == 3 ? "qwen3_no_think" : "qwen25"));
         List<Scene> scenes=List.of(
             new Scene("river","Escribe una frase corta donde una linterna azul ayude a una nina llamada Elira. No expliques nada mas.",
                 "Continua esa historia con una frase nueva. Conserva el nombre y el color y pon la escena junto al rio.",
