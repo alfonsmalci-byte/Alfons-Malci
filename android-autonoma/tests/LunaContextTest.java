@@ -16,6 +16,15 @@ public final class LunaContextTest {
         require(LunaContext.direct("¿Quién eres y cómo funciona un motor?") == null);
         require(LunaContext.direct("Traduce: ¿Quién eres?") == null);
         require(LunaContext.direct(null) == null);
+        String owner=LunaContext.introducedNameFromDraft("Me llamo Irene",false);
+        require("Irene".equals(owner));
+        require(LunaContext.direct("¿Cómo te llamas?").startsWith("Soy Luna"));
+        require("Me dijiste que te llamas Irene. Yo soy Luna.".equals(
+            LunaContext.profileReply("¿Y yo cómo me llamo?",owner,null)));
+        require(LunaContext.profileReply("¿Y yo cómo me llamo?",null,null)
+            .startsWith("Todavía no tengo tu nombre guardado."));
+        require(LunaContext.profileReply("¿Cómo te llamas?",owner,null) == null);
+        require(LunaContext.introducedNameFromDraft("Me llamo Irene",true) == null);
 
         List<String[]> old = Arrays.asList(
             new String[] {"muy antiguo", "no cargar"},

@@ -13,6 +13,19 @@ public final class LocalToolsTest {
         check("= 16", LocalTools.route("/calcular (3+5)*2"));
         check("= -0,5", LocalTools.route("/calcular −(1÷2)"));
         check("= 7,5", LocalTools.route("/calcular 2,5 × 3"));
+        check("= 87", LocalTools.route("17+35×2"));
+        check("= 87", LocalTools.route("¿Cuánto es 17 + 35 × 2?"));
+        check("87", LocalTools.route("17+35×2, responde solo con el número"));
+        check("= 104", LocalTools.route("(17+35)×2"));
+        check("= 3", LocalTools.route("√9"));
+        check("= 3", LocalTools.route("¿Cuál es la raíz cuadrada de 9?"));
+        check("= 1,5", LocalTools.route("/calcular √2,25"));
+        check("= 0", LocalTools.route("√0"));
+        prefix("≈ 1,4142", LocalTools.route("√2"));
+        prefix("No hay raíz cuadrada real", LocalTools.route("√−9"));
+        if (LocalTools.route("20/12/2026") != null || LocalTools.route("18:31") != null
+                || LocalTools.route("llama al 17+35×2") != null || LocalTools.route("123-456") != null)
+            throw new AssertionError("El detector no distingue fechas, horas o datos de un cálculo.");
         check(null, LocalTools.route("¿Qué día es hoy en Tokio?"));
         check(null, LocalTools.route("Explícame cómo calcular 2 + 2"));
         check(null, LocalTools.route("2+2"));

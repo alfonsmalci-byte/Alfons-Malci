@@ -1,0 +1,29 @@
+name: Luna · Redmi reported cases (JVM QA)
+on:
+  push:
+    branches: [luna-cognitive-structured-plan-qa]
+    paths: ['.github/workflows/luna-redmi-reported-regressions-qa.yml', 'android-autonoma/app/src/main/java/org/luna/autonoma/LocalTools.java', 'android-autonoma/tests/LocalToolsTest.java', 'android-autonoma/tests/LunaContextTest.java']
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/luna-redmi-reported"
+          mkdir -p "$out"
+          src=android-autonoma/app/src/main/java/org/luna/autonoma
+          javac -encoding UTF-8 -d "$out" "$src"/{LunaBrain,LunaContext,LocalTools,LunaPlanShape,GroundedComparison}.java android-autonoma/tests/{LunaBrainTest,LunaPlanShapeTest,LocalToolsTest,LunaContextTest}.java
+          for suite in LunaBrainTest LunaPlanShapeTest LocalToolsTest LunaContextTest; do
+            java -cp "$out" "org.luna.autonoma.$suite"
+          done

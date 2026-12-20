@@ -23,6 +23,14 @@ final class LocalTools {
         "(\\s*[,;]?\\s*(?:y\\s+)?responde\\s+solo\\s+con\\s+el\\s+n[úu]mero)?";
     private static final Pattern CALCULATE = Pattern.compile(
         "(?iu)^\\s*calcula\\s+([0-9+×÷−*/(),.\\- \\t]{1,96}?)"+NUMERIC_ONLY+"\\s*[?!.]?\\s*$");
+    private static final Pattern INLINE_CALCULATION = Pattern.compile(
+        "(?iu)^\\s*¿?\\s*(cu[aá]nto\\s+(?:es|da)\\s+)?([0-9+×÷−*/(),.\\- \\t]{1,96}?)"
+        +NUMERIC_ONLY+"\\s*[?!.]?\\s*$");
+    private static final Pattern UNAMBIGUOUS_BINARY = Pattern.compile("[0-9)]\\s*[+×÷*]\\s*[-−(0-9]");
+    private static final Pattern SIMPLE_ROOT = Pattern.compile(
+        "(?iu)^\\s*¿?\\s*(?:/calcular\\s+|calcula\\s+|cu[aá]nto\\s+es\\s+|cu[aá]l\\s+es\\s+la\\s+)?"
+        + "(?:√\\s*|(?:la\\s+)?ra[ií]z\\s+cuadrada\\s+de\\s+)"
+        + "([-−]?[0-9]{1,12}(?:[.,][0-9]{1,9})?)\\s*[?!.]?\\s*$");
     private static final Pattern DOUBLE = Pattern.compile(
         "(?iu)^\\s*(?:ahora\\s+)?duplica\\s+(?:ese|el)\\s+resultado"+NUMERIC_ONLY+"\\s*[?!.]?\\s*$");
     private static final Pattern ARITHMETIC_SIGN = Pattern.compile("[+×÷−*/\\-]");
@@ -188,6 +196,15 @@ final class LocalTools {
                 break;
         }
 
+        var root = SIMPLE_ROOT.matcher(raw);
+        if (root.matches()) {
+            BigDecimal operand = new BigDecimal(root.group(1).replace('−','-').replace(',','.'));
+            if (operand.signum() < 0) return "No hay raíz cuadrada real de un número negativo.";
+            BigDecimal result = BigDecimal.valueOf(StrictMath.sqrt(operand.doubleValue()));
+            if (result.multiply(result).compareTo(operand) == 0) return pretty(result, false);
+            return "≈ " + pretty(result.setScale(10, RoundingMode.HALF_EVEN), true);
+        }
+
         String lower = raw.toLowerCase(Locale.ROOT);
         if (lower.equals("/calcular")) return "Escribe, por ejemplo, /calcular (3+5)*2.";
         boolean numericOnly=false;
@@ -196,9 +213,17 @@ final class LocalTools {
             expression=raw.substring("/calcular ".length()).trim();
         } else {
             var match=CALCULATE.matcher(raw);
-            if(!match.matches()||!ARITHMETIC_SIGN.matcher(match.group(1)).find())return null;
-            expression=match.group(1).trim();
-            numericOnly=match.group(2)!=null;
+            if (match.matches() && ARITHMETIC_SIGN.matcher(match.group(1)).find()) {
+                expression=match.group(1).trim();
+                numericOnly=match.group(2)!=null;
+            } else {
+                var inline=INLINE_CALCULATION.matcher(raw);
+                if (!inline.matches()) return null;
+                expression=inline.group(2).trim();
+                if (inline.group(1) == null && !UNAMBIGUOUS_BINARY.matcher(expression).find()) return null;
+                if (!ARITHMETIC_SIGN.matcher(expression).find()) return null;
+                numericOnly=inline.group(3)!=null;
+            }
         }
         expression=expression.replace('×', '*').replace('÷', '/').replace('−', '-');
         if (expression.isEmpty() || expression.length() > 96) {
