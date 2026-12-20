@@ -350,22 +350,16 @@ jobs:
           ascii_action = unicodedata.normalize("NFKD", original).encode("ascii", "ignore").decode("ascii")
           assert ascii_action != original and ascii_action == 'Sigue con esa escena. Narra en una frase y en pasado como Elira llego al otro lado del rio usando la linterna.'
           s = s.replace(original, ascii_action)
-          old = '''        if (not re.search(r"\bElira\s+(?:por fin\s+|finalmente\s+)?(?:cruzó|atravesó)\b", answer, re.I)
-                  or not {"rio", "linterna"} <= words(answer)
-                  or "narra en una frase" in answer.lower()
-                  or words(answer) == words(second[-1][3])):
-              raise AssertionError("Paraphrased follow-up did not advance the action")'''
-          # Match the harness's indentation without replacing any unrelated checks.
-          lines = old.splitlines()
-          old = "\n".join([lines[0]] + [line[2:] for line in lines[1:]])
-          assert s.count(old) == 1
-          new = '''        checks = action_verdict(answer, second[-1][3])
-                  print(f"luna_action_checks={checks!r}", flush=True)
-                  if not all(checks.values()):
-                      raise AssertionError("Paraphrased follow-up did not advance the action")'''
-          lines = new.splitlines()
-          new = "\n".join([lines[0]] + [line[10:] for line in lines[1:]])
-          s = s.replace(old,new)
+          start = s.index('        if (not re.search')
+          assert start > s.index('        answer = extended[-1][3]')
+          end = s.index('\n',s.index('raise AssertionError("Paraphrased follow-up did not advance the action")',start))
+          new = '\n'.join((
+              '        checks = action_verdict(answer, second[-1][3])',
+              '        print(f"luna_action_checks={checks!r}", flush=True)',
+              '        if not all(checks.values()):',
+              '            raise AssertionError("Paraphrased follow-up did not advance the action")',
+          ))
+          s = s[:start] + new + s[end:]
           anchor = "\ndef main(apk):"
           assert s.count(anchor) == 1
           helper = r'''
@@ -376,7 +370,7 @@ jobs:
               plain = norm(answer).strip()
               one = len(re.findall(r"[^.!?;]+",plain)) == 1
               named_outcome = bool(re.search(
-                  r"\belira (?:por fin |finalmente |logro |consiguio )?(?:cruzo|atraveso|cruzar|atravesar) (?:el |un )?rio\b|"
+                  r"\belira (?:por fin |finalmente )?(?:(?:logro|consiguio) (?:cruzar|atravesar)|cruzo|atraveso) (?:el |un )?rio\b|"
                   r"\belira (?:por fin |finalmente )?(?:(?:logro|consiguio) llegar|llego|alcanzo|paso) [^.!?;]{0,20}"
                   r"(?:otra orilla|otro lado|orilla opuesta)[^.!?;]{0,20}\brio\b",
                   plain))
@@ -385,7 +379,7 @@ jobs:
                   r"\b(?:con(?: ayuda de)?|usando|utilizando|gracias a|ayudada por|guiada por|alumbrando con)"
                   r" (?:la|una|su) linterna\b", plain))
               negated_or_hypothetical = bool(re.search(
-                  r"\b(?:no|nunca|jamas|quizas|quiza|podria|podria|planeo|queria|quiso|intentaba|si|imagin[ao])\b", plain))
+                  r"\b(?:no|nunca|jamas|quizas|quiza|podria|planeo|queria|quiso|intentaba|si|imagin[ao])\b", plain))
               return dict(one_sentence=one, explicit_named_outcome=named_outcome,
                           lantern_as_means=means, no_negation_or_hypothesis=not negated_or_hypothetical,
                           not_prompt_echo="narra en una frase" not in plain,
@@ -394,6 +388,30 @@ jobs:
           assert s.count("import sys\n") == 1
           s = s.replace("import sys\n","import sys\nimport unicodedata\n")
           s = s.replace(anchor, helper + anchor)
+          import re
+          ns = {"re": re, "unicodedata":unicodedata, "words": lambda t: set(t.casefold().split())}
+          exec(compile(helper,"synthetic action oracle","exec"),ns)
+          judge = ns["action_verdict"]
+          good = [
+              "Elira cruzó el río usando su linterna azul.",
+              "Gracias a su linterna azul, Elira logró llegar al otro lado del río.",
+              "Elira alcanzó la orilla opuesta del río con ayuda de la linterna.",
+          ]
+          bad = [
+              "Elira no cruzó el río usando su linterna azul.",
+              "Elira solo intentaba cruzar el río usando su linterna.",
+              "Elira cruzaría el río con su linterna.",
+              "Elira cruzar el río con su linterna.",
+              "Elira llegó al otro lado del río. La linterna se quedó atrás.",
+              "Elira cruzó el río y vio una linterna.",
+              "Narra en una frase cómo Elira llegó al otro lado del río con su linterna.",
+          ]
+          for example in good:
+              assert all(judge(example, "").values()), judge(example,"")
+          for example in bad:
+              assert not all(judge(example, "").values()), judge(example,"")
+          assert not judge(good[0],good[0])["new_content"]
+          print("LUNA_ACTION_ORACLE_SELF_CHECKS_PASS: 3 equivalent completed actions, 8 negative controls", flush=True)
           compile(s,str(p),"exec")
           p.write_text(s, encoding="utf-8")
           PY
