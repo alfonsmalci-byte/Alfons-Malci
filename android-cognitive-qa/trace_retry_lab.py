@@ -45,7 +45,20 @@ def instrument_native(text):
                         int(prompt.find("rio") != std::string::npos), count);
 #endif
 '''
-    return text.replace(marker, marker + action)
+    text = text.replace(marker, marker + action)
+    for phase, tokens in (("prefill_done", "count"), ("decode_done", "generated")):
+        checkpoint = f'    trace_asset(trace, "{phase}", start, {tokens});\n'
+        if text.count(checkpoint) != 1:
+            raise ValueError("Unexpected native generation checkpoint in disposable trace")
+        event = f'''#ifdef __ANDROID__
+    __android_log_print(ANDROID_LOG_INFO, "LunaQaRetry", "phase={phase} elapsed_ms=%lld tokens=%d",
+                        static_cast<long long>(
+                            std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start).count()),
+                        {tokens});
+#endif
+'''
+        text = text.replace(checkpoint, checkpoint + event)
+    return text
 
 
 if __name__ == "__main__":

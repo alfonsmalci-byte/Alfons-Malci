@@ -12,19 +12,33 @@ from explicit_comparison_rehearsal import guest, main as comparison, turn
 TRACE = re.compile(r"(?:empty=1|guard=1 context=(?:true|false) repeat=(?:true|false) "
                    r"loop=(?:true|false) copy=(?:true|false) generic=(?:true|false) "
                    r"recent=\d+ retained=\d+ chars=\d+ narrative=(?:true|false)|"
-                   r"native=1 name=[01] color=[01] object=[01] setting=[01] input_tokens=\d+)")
+                   r"native=1 name=[01] color=[01] object=[01] setting=[01] input_tokens=\d+|"
+                   r"phase=(?:prefill_done|decode_done) elapsed_ms=\d+ tokens=\d+)")
 
 
-def trace_since(previous, phase):
+def trace_since(previous, phase, *, require_native=True):
     lines = adb("logcat", "-d", "-v", "raw", "-s", "LunaQaRetry:I", "*:S").splitlines()
     events = [line.strip() for line in lines if TRACE.fullmatch(line.strip())]
     if len(events) < previous:
         raise AssertionError("QA retry trace rotated unexpectedly")
     new = events[previous:]
     print(f"luna_qa_retry_phase={phase} events={new!r}", flush=True)
-    if phase != "baseline" and not any(line.startswith("native=1 ") for line in new):
+    if require_native and phase != "baseline" and not any(line.startswith("native=1 ") for line in new):
         raise AssertionError("No native prompt trace for the synthetic inference")
     return len(events)
+
+
+def infer_with_trace(prompt, previous, phase):
+    try:
+        rows = infer(prompt, 190, diagnose=True)
+    except Exception:
+        try:
+            trace_since(previous, phase + "_failed", require_native=False)
+        except Exception:
+            # Do not log raw adb output or replace the original inference exception.
+            print(f"luna_qa_retry_phase={phase}_failed collection=unavailable", flush=True)
+        raise
+    return rows, trace_since(previous, phase)
 
 
 def main(apk):
@@ -36,15 +50,13 @@ def main(apk):
         raise AssertionError("Expected ten tool/control turns, including three cash-flow cases")
     need(("Modelo incluido · sin Internet",), {APP}, prefix=True, timeout=30)
     seen = trace_since(0, "baseline")
-    first = infer(FIRST, 190, diagnose=True)
-    seen = trace_since(seen, "first")
+    first, seen = infer_with_trace(FIRST, seen, "first")
     if len(first) != len(previous) + 1 or first[:-1] != previous:
         raise AssertionError("First neural answer changed deterministic tool history")
     restart(activity)
     if read_history() != first:
         raise AssertionError("First neural turn did not survive reopen")
-    second = infer(SECOND, 190, diagnose=True)
-    trace_since(seen, "followup")
+    second, seen = infer_with_trace(SECOND, seen, "followup")
     if len(second) != len(first) + 1 or second[:-1] != first:
         raise AssertionError("Second neural answer changed earlier turns")
     verdict = semantic(second[-2:])
@@ -63,7 +75,7 @@ def main(apk):
         # A fresh action in a paraphrased follow-up is required, not just
         # reusing three names from either the input or the stored scene.
         action = "Sigue con esa escena. Narra en una frase y en pasado cómo Elira llegó al otro lado del río usando la linterna."
-        extended = infer(action, 190, diagnose=True)
+        extended, _ = infer_with_trace(action, seen, "action")
         if len(extended) != len(second) + 1 or extended[:-1] != second:
             raise AssertionError("Action follow-up changed the prior chat")
         answer = extended[-1][3]
