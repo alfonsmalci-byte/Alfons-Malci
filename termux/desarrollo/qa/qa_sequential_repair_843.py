@@ -99,8 +99,10 @@ class Sequential:
             if rec is not None:
                 if rec['id'] != op or rec['phase'] != 'pending':
                     raise Blocked('bootstrap evidence is not preactivation')
-                tx.archive(rec, 'old')
-                tx.archive(rec, 'new')
+                for side in ('old', 'new'):
+                    if manifest({n: rec['files'][n][side] for n in journal.NAMES}) != intent[side]:
+                        raise Blocked('bootstrap journal digest mismatch')
+                    tx.archive(rec, side)
         return True
 
     @contextlib.contextmanager
@@ -443,15 +445,15 @@ class BootstrapQA(unittest.TestCase):
                 self.fail('modified live code admitted')
 
     def test_terminal_history_cannot_be_bootstrap(self):
-        self.assertEqual(do_start(self.seq, A, None), 'restart_required')
-        new = self.seq.scoped(A).read_intent()['new']
-        # Synthetic contradictory selector, retaining all original evidence.
+        self.crash('active')
+        self.assertEqual(self.seq.resume(A), 'rolled_back_blocked')
+        # Even with matching initial bytes, terminal history proves activation.
         self.seq.pointer.rename(self.root/'retained-pointer')
-        journal.atomic(self.seq.pointer, ('bootstrap:' + new + '\n').encode('ascii'))
+        journal.atomic(self.seq.pointer, ('bootstrap:' + self.old + '\n').encode('ascii'))
         with self.assertRaises(Blocked):
             do_start(self.seq, B)
         with self.assertRaises(Blocked):
-            with self.seq.initial_service(new):
+            with self.seq.initial_service(self.old):
                 self.fail('terminal history admitted as initial')
 
 
