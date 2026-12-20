@@ -125,11 +125,13 @@ class Sequential:
         return True
 
     @contextlib.contextmanager
-    def initial_service(self, expected):
+    def initial_service(self, expected, *, consumer=True):
+        if type(consumer) is not bool:
+            raise Blocked('explicit boolean consumer role required')
         def verify():
             with self.guard.lock():
                 return self.bootstrap(expected)
-        with lease(self.root, verify=verify, consumer=True):
+        with lease(self.root, verify=verify, consumer=consumer):
             yield
 
     def scoped(self, op):
@@ -212,7 +214,9 @@ class Sequential:
             return self.scoped(op).resume(op)
 
     @contextlib.contextmanager
-    def service(self, op, expected, side='new'):
+    def service(self, op, expected, side='new', *, consumer=True):
+        if type(consumer) is not bool:
+            raise Blocked('explicit boolean consumer role required')
         tx = self.scoped(op)
         # Acquire lifetime gate BEFORE checking pointer; never check then release.
         def verify():
@@ -221,7 +225,7 @@ class Sequential:
                     raise Blocked('inactive operation')
                 self.terminal(tx, expected, side)
             return True
-        with lease(self.root, verify=verify, consumer=True):
+        with lease(self.root, verify=verify, consumer=consumer):
             yield
 
 
@@ -485,6 +489,62 @@ class BootstrapQA(unittest.TestCase):
         with self.assertRaises(Blocked):
             self.seq.start_next(B, self.old, new, lambda: True)
         self.assertIsNone(self.seq.active())
+
+    def test_initial_ordinary_service_does_not_take_leadership(self):
+        self.crash('bootstrap')
+        with self.seq.initial_service(self.old, consumer=False):
+            with self.seq.initial_service(self.old):
+                with self.assertRaises(BlockingIOError):
+                    with self.seq.initial_service(self.old):
+                        self.fail('duplicate initial Telegram consumer')
+            # After Telegram exits, the other service still owns the gate.
+            with self.assertRaises(BlockingIOError):
+                do_start(self.seq, B)
+        self.assertEqual(do_start(self.seq, B), 'restart_required')
+
+    def test_terminal_ordinary_service_does_not_take_leadership(self):
+        self.assertEqual(do_start(self.seq, A), 'restart_required')
+        digest = self.seq.scoped(A).read_intent()['new']
+        previous = (A, digest, 'new')
+        with self.seq.service(A, digest, consumer=False):
+            with self.seq.service(A, digest):
+                with self.assertRaises(BlockingIOError):
+                    with self.seq.service(A, digest):
+                        self.fail('duplicate Telegram consumer')
+            with self.seq.service(A, digest):
+                pass  # Telegram can restart while the other service stays alive.
+            with self.assertRaises(BlockingIOError):
+                do_start(self.seq, B, previous)
+        self.assertEqual(do_start(self.seq, B, previous), 'restart_required')
+
+    def test_ordinary_service_never_bypasses_integrity(self):
+        self.crash('active')
+        with self.assertRaises(Blocked):
+            with self.seq.service(A, self.old, 'old', consumer=False):
+                self.fail('pending journal admitted')
+        self.assertEqual(self.seq.resume(A), 'rolled_back_blocked')
+        with self.assertRaises(Blocked):
+            with self.seq.service(A, 'f'*64, 'old', consumer=False):
+                self.fail('wrong digest admitted')
+        with self.seq.service(A, self.old, 'old', consumer=False):
+            pass
+        self.assertEqual(do_start(self.seq, B, (A, self.old, 'old')), 'restart_required')
+        with self.assertRaises(Blocked):
+            with self.seq.service(A, self.old, 'old', consumer=False):
+                self.fail('obsolete operation admitted')
+
+    def test_role_requires_boolean(self):
+        self.crash('bootstrap')
+        for role in (None, 0, 'false'):
+            with self.assertRaises(Blocked):
+                with self.seq.initial_service(self.old, consumer=role):
+                    self.fail('ambiguous role admitted')
+        self.assertEqual(do_start(self.seq, B), 'restart_required')
+        digest = self.seq.scoped(B).read_intent()['new']
+        for role in (None, 0, 'false'):
+            with self.assertRaises(Blocked):
+                with self.seq.service(B, digest, consumer=role):
+                    self.fail('ambiguous role admitted')
 
     def test_initial_marker_interruption(self):
         self.check_retry('bootstrap')
