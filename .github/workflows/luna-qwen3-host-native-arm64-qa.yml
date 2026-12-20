@@ -1,4 +1,4 @@
-name: Luna · Qwen3 first turn on native Linux ARM64 (QA)
+name: Luna · Qwen3 Q4 vs Q5 first turn on native Linux ARM64 (QA)
 on:
   push:
     branches: [luna-cognitive-structured-plan-qa]
@@ -19,7 +19,7 @@ jobs:
           distribution: temurin
           java-version: '21'
       - run: bash android-autonoma/release/prepare-cognitive-engine.sh
-      - name: Stage Qwen3 only in this disposable emulator checkout
+      - name: Stage pinned Qwen3 files in the disposable ARM64 checkout
         shell: bash
         run: |
           set -euo pipefail
@@ -32,6 +32,11 @@ jobs:
             'https://huggingface.co/Qwen/Qwen3-0.6B-GGUF/resolve/23749fefcc72300e3a2ad315e1317431b06b590a/LICENSE' -o "$candidate/license"
           python3 android-cognitive-qa/prepare_qwen3_android_lab.py \
             "$PWD" "$candidate/qwen3.gguf" "$candidate/license" "$candidate/prior-fixtures"
+          curl -q --proto '=https' --proto-redir '=https' -fLSs --retry 2 --retry-max-time 240 \
+            --connect-timeout 15 --max-time 180 --max-filesize 450000000 \
+            'https://huggingface.co/unsloth/Qwen3-0.6B-GGUF/resolve/802eee26129d58ff0e8d2ad12e494742d4629815/Qwen3-0.6B-Q5_K_M.gguf' \
+            -o "$RUNNER_TEMP/luna-qwen3-q5.gguf"
+          printf '%s  %s\n' '1d8117e141f0029ffff0383ab2fea20f3f292e29254205c835660265e5886ab9' "$RUNNER_TEMP/luna-qwen3-q5.gguf" | sha256sum --strict -c
       - name: Measure baseline armv8-a with the same model and first input
         shell: bash
         run: |
@@ -124,13 +129,14 @@ jobs:
           }
 
           int main(int argc, char **argv) {
-              if (argc != 4) return 2;
+              if (argc != 3 && argc != 4) return 2;
               std::ifstream in(argv[1], std::ios::binary);
               const std::string prompt{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
               if (prompt.size() < 200 || prompt.size() > 2000) return 3;
               std::atomic_bool cancelled{false};
               const auto raw = luna_generate(argv[2], prompt, 2, cancelled);
               summary("raw", raw);
+              if (argc == 3) return raw.empty() ? 5 : 0;
           #ifdef __ANDROID__
               const int fd = open(argv[3], O_RDONLY | O_CLOEXEC);
               if (fd < 0) return 4;
@@ -181,5 +187,24 @@ jobs:
           if len(numeric) != 5:
               raise SystemExit("Missing native ARM64 probe markers")
           for line in numeric:
-              print("armv8-a", line)
+              print("armv8-a-q4", line)
+          PY
+          timeout 160 sudo unshare --net -- /bin/bash -c '
+            set -e
+            test "$(/usr/sbin/ip -o link show | wc -l)" = 1
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i PATH=/usr/bin:/bin LANG=C.UTF-8 \
+              "$2" "$3" "$4"
+          ' _ "$(id -un)" "$probe/arm64/luna_fixed_parity" "$probe/input.txt" "$RUNNER_TEMP/luna-qwen3-q5.gguf" \
+            > "$probe/arm64-q5.log" 2>&1
+          python3 - "$probe/arm64.log" "$probe/arm64-q5.log" <<'PY'
+          import pathlib, re, sys
+          control, candidate = [pathlib.Path(p).read_text().splitlines() for p in sys.argv[1:]]
+          tokens = lambda lines: [l for l in lines if re.fullmatch(
+              r"LUNA_FIXED_TOKEN_SEQUENCE count=\d+ fingerprint=[0-9a-f]{16}", l)]
+          results = [l for l in candidate if re.fullmatch(
+              r"LUNA_FIXED_NATIVE route=raw output_bytes=\d+ name=[01] color=[01] object=[01]", l)]
+          if len(tokens(control)) != 2 or tokens(candidate) != tokens(control)[:1] or len(results) != 1:
+              raise SystemExit("Unmatched ARM64 Q4 and Q5 inputs or missing inference result")
+          print("armv8-a-q5", tokens(candidate)[0])
+          print("armv8-a-q5", results[0])
           PY
