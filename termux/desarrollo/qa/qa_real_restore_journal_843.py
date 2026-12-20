@@ -231,6 +231,9 @@ def sequence(lab, root, phase):
         assert binding.manifest(disk.measure(obj.root)) == old
         with seq.service(first,old,"old"):
             private_data()
+        # The same runit gate must admit the authorized rollback revision only.
+        runit_admission(lab, root, old, seq, lease, op=first, side="old")
+        private_data()
         hist_path.write_text(json.dumps(history(),sort_keys=True))
         print("QA_REAL_SEQUENTIAL_RECOVER_PASS",flush=True)
         return
@@ -251,6 +254,15 @@ def sequence(lab, root, phase):
             except BlockingIOError:
                 pass
             private_data()
+        # Check stale admission without a concurrent consumer (no lock masking).
+        for stale_op, stale_digest, stale_side in ((first, old, "old"), ("-", old, "new")):
+            probe = subprocess.run([sys.executable, __file__, "supervised-worker",
+                                    str(lab), str(root), stale_digest, "probe",
+                                    str(root/"unused"), stale_op, stale_side], timeout=12)
+            assert probe.returncode == 73, ("stale supervisor admitted", probe.returncode)
+        runit_admission(lab, root, new, seq, lease, op=second, side="new")
+        assert history() == json.loads(hist_path.read_text()), "history changed after supervised restart"
+        private_data()
         print("QA_REAL_SEQUENTIAL_RETRY_PASS",flush=True)
         return
     raise ValueError("unknown sequential phase")
@@ -258,7 +270,7 @@ def sequence(lab, root, phase):
 
 
 
-def supervised_worker(lab, root, expected, role, ready):
+def supervised_worker(lab, root, expected, role, ready, op="-", side="new"):
     """Same-process lifetime lease. Synthetic worker, no API or live service."""
     import time
     _, _, _, _, _, _, binding = configure(lab, root)
@@ -269,7 +281,10 @@ def supervised_worker(lab, root, expected, role, ready):
         raise SystemExit(0)
     signal.signal(signal.SIGTERM, terminate)
     try:
-        with Sequential(root).initial_service(expected, consumer=role != "ordinary"):
+        seq = Sequential(root)
+        admission = (seq.initial_service(expected, consumer=role != "ordinary")
+                     if op == "-" else seq.service(op, expected, side, consumer=role != "ordinary"))
+        with admission:
             if role == "probe":
                 return 0
             ready.write_text(str(os.getpid()), encoding="ascii")
@@ -279,7 +294,7 @@ def supervised_worker(lab, root, expected, role, ready):
         return 73
 
 
-def runit_admission(lab, root, expected, seq, lease):
+def runit_admission(lab, root, expected, seq, lease, *, op=None, side="new"):
     """Real runsv + sv, not the installer shim. Synthetic service bodies only."""
     import shlex
     import time
@@ -289,6 +304,8 @@ def runit_admission(lab, root, expected, seq, lease):
     processes = []
     services = {}
     ready = {}
+    suffix = "-" + side if op is not None else ""
+    op_arg = op if op is not None else "-"
     def control(role, action):
         subprocess.run([str(sv), "-w", "8", action, str(services[role])],
                        check=True, timeout=12, stdout=subprocess.PIPE,
@@ -307,7 +324,7 @@ def runit_admission(lab, root, expected, seq, lease):
         raise AssertionError("supervised worker readiness timeout: " + role)
     def duplicate():
         p = subprocess.run([sys.executable, __file__, "supervised-worker",
-                            str(lab), str(root), expected, "probe", str(root/"unused")],
+                            str(lab), str(root), expected, "probe", str(root/"unused"), op_arg, side],
                            timeout=12)
         assert p.returncode == 73, ("duplicate consumer admitted", p.returncode)
     def repair_blocked():
@@ -319,14 +336,14 @@ def runit_admission(lab, root, expected, seq, lease):
         raise AssertionError("exclusive repair admitted during service")
     try:
         for role in ("ordinary", "consumer"):
-            directory = root/("service-"+role)
+            directory = root/("service-"+role+suffix)
             directory.mkdir(mode=0o700)
             services[role] = directory
-            ready[role] = root/("ready-"+role)
+            ready[role] = root/("ready-"+role+suffix)
             (directory/"down").touch(mode=0o600)
             script = directory/"run"
             argv = [sys.executable, __file__, "supervised-worker", str(lab),
-                    str(root), expected, role, str(ready[role])]
+                    str(root), expected, role, str(ready[role]), op_arg, side]
             script.write_text("#!/bin/sh\nexec " + shlex.join(argv) + "\n",
                               encoding="utf-8")
             script.chmod(0o700)
@@ -352,14 +369,16 @@ def runit_admission(lab, root, expected, seq, lease):
         repair_blocked()
         control("ordinary", "stop")
         with lease(root, repair=True):
-            assert seq.active() == "bootstrap:" + expected
+            assert seq.active() == (op if op is not None else "bootstrap:" + expected)
         control("ordinary", "start")
         wait_ready("ordinary", ordinary_old)
         control("consumer", "start")
         wait_ready("consumer", new)
         duplicate()
         repair_blocked()
-        print("QA_REAL_RUNIT_LIFETIME_PASS", flush=True)
+        marker = ("QA_REAL_RUNIT_LIFETIME_PASS" if op is None else
+                  "QA_REAL_RUNIT_TERMINAL_" + side.upper() + "_PASS")
+        print(marker, flush=True)
     finally:
         for role in reversed(list(services)):
             try:
@@ -476,6 +495,7 @@ if __name__=="__main__":
         sequence(Path(sys.argv[2]),Path(sys.argv[3]),sys.argv[4])
     elif action=="supervised-worker":
         raise SystemExit(supervised_worker(Path(sys.argv[2]), Path(sys.argv[3]),
-                                           sys.argv[4], sys.argv[5], Path(sys.argv[6])))
+                                           sys.argv[4], sys.argv[5], Path(sys.argv[6]),
+                                           *sys.argv[7:]))
     else:
         raise SystemExit("unknown action")
