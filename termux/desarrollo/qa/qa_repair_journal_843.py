@@ -46,9 +46,9 @@ def regular(path):
         return data, stat.S_IMODE(mode)
 
 
-def atomic(path, data, mode=0o600):
+def atomic(path, data, mode=0o600, *, prefix='.qa-stage-'):
     # Same directory: rename is atomic for one entry, not for the whole set.
-    fd, name = tempfile.mkstemp(prefix='.qa-stage-', dir=path.parent)
+    fd, name = tempfile.mkstemp(prefix=prefix, dir=path.parent)
     with os.fdopen(fd, 'wb') as f:
         os.fchmod(f.fileno(), mode)
         f.write(data)
