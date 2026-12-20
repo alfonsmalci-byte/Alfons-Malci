@@ -1,0 +1,193 @@
+name: Luna Termux 8.0.43 - gap-aware journal reconciliation QA
+on:
+  push:
+    branches: [luna-termux-801-entrega]
+    paths: ['.github/workflows/luna-termux-843-gap-reconcile-qa.yml']
+permissions:
+  contents: read
+jobs:
+  gap-reconcile:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Prepare fixed source and synthetic journal experiment
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$RUNNER_TEMP/luna-gap-reconcile"
+          mkdir -m 700 "$lab" "$lab/home" "$lab/tmp" "$lab/source"
+          echo '5fa5a52402d9a467ef8ed060811738d617d685acfa858ae82d69cfbe4f70a06e  termux/LUNA-Actualizacion-8.0.43.txt' | sha256sum -c -
+          base64 -d termux/desarrollo/fuente-8.0.43.tar.gz.b64 > "$lab/source.tar.gz"
+          echo "2769f0af1c51bc2c2afb2ed004d0bcf670c3637387f211a33c4c8f4513e4665d  $lab/source.tar.gz" | sha256sum -c -
+          cat >"$lab/checkpoint.py" <<'PY'
+          # Laboratory prototype, not a migration or a production authority.
+          # Synthetic IDs only. Telegram, remote effects and data are NOT used.
+          import ast, contextlib, fcntl, os, re, signal, sqlite3, subprocess, sys, tarfile, tempfile
+          from pathlib import Path
+          lab = Path(sys.argv[1]).resolve(strict=True)
+          assert Path.home() == lab / "home"
+          source = lab / "source"
+          if len(sys.argv) == 2:
+              with tarfile.open(lab / "source.tar.gz", "r:gz") as archive:
+                  members = archive.getmembers()
+                  assert len(members) == 112
+                  for m in members:
+                      assert m.isfile() and re.fullmatch(r"[A-Za-z0-9_]+\.py", m.name)
+                      with (source / m.name).open("xb") as f:
+                          f.write(archive.extractfile(m).read())
+          sys.path.insert(0, str(source))
+          import telegram_luna as t
+          src = (source / "telegram_luna.py").read_text()
+          lock_names = [n.name for n in ast.parse(src).body if isinstance(n, ast.FunctionDef)
+                        and "LOCK_FILE.open" in (ast.get_source_segment(src,n) or "")
+                        and "fcntl.flock" in (ast.get_source_segment(src,n) or "")]
+          assert len(lock_names) == 1, lock_names
+          lock_real = getattr(t, lock_names[0])
+          IDENTITY = "synthetic-bot-A"
+          EPOCH = "synthetic-epoch-A"
+          import hashlib
+          def digest(b): return hashlib.sha256(b).hexdigest()
+          def cursor(root): return root / "memoria_telegram_offset.json"
+          def database(root): return root / "qa-journal.sqlite"
+          def acquire(root):
+              t.LOCK_FILE = root / ".luna_telegram.lock"
+              return lock_real()
+          @contextlib.contextmanager
+          def db(root, create=False):
+              conn=sqlite3.connect(database(root).as_uri()+("?mode=rwc" if create else "?mode=rw"), uri=True, isolation_level=None,timeout=1)
+              try:
+                  assert conn.execute("PRAGMA journal_mode=DELETE").fetchone()[0]=="delete"
+                  conn.execute("PRAGMA synchronous=EXTRA")
+                  yield conn
+              finally:
+                  conn.close()
+          def seed(root):
+              # The receipt is external synthetic evidence, not inferred from the cursor.
+              with acquire(root),db(root,True) as c:
+                  c.executescript("""
+                  BEGIN IMMEDIATE;
+                  CREATE TABLE anchor(identity TEXT, epoch TEXT, base INTEGER, next INTEGER);
+                  CREATE TABLE receipt(seq INTEGER PRIMARY KEY, id INTEGER UNIQUE NOT NULL);
+                  CREATE TABLE events(id INTEGER PRIMARY KEY,state TEXT NOT NULL);
+                  INSERT INTO anchor VALUES('synthetic-bot-A','synthetic-epoch-A',200,201);
+                  INSERT INTO receipt VALUES(0,200),(1,203),(2,207);
+                  INSERT INTO events VALUES(200,'done');
+                  COMMIT;
+                  """)
+                  t.guardar_offset(201,cursor(root))
+              return (IDENTITY,EPOCH,(200,203,207),201,208,digest(cursor(root).read_bytes()))
+          def complete(root):
+              with acquire(root),db(root) as c:
+                  c.execute("BEGIN IMMEDIATE")
+                  c.execute("INSERT INTO events VALUES(203,'done'),(207,'done')")
+                  c.execute("UPDATE anchor SET next=208")
+                  c.commit()
+          def sync_dir(root):
+              fd=os.open(root,os.O_RDONLY|os.O_DIRECTORY)
+              try: os.fsync(fd)
+              finally: os.close(fd)
+          def reconcile(root,w,stage="normal"):
+              # A fixture for one received batch. Never poll, send, or infer epoch from time.
+              with acquire(root):
+                  try:
+                      if (type(w) is not tuple or len(w)!=6 or w[:2]!=(IDENTITY,EPOCH)
+                          or type(w[2]) is not tuple or not w[2] or len(w[2])>100
+                          or any(type(i) is not int or i<0 for i in w[2])
+                          or any(a>=b for a,b in zip(w[2],w[2][1:]))
+                          or type(w[3]) is not int or type(w[4]) is not int
+                          or w[3] not in tuple(i+1 for i in w[2][:-1])
+                          or w[4]!=w[2][-1]+1
+                          or type(w[5]) is not str or not re.fullmatch(r"[a-f0-9]{64}",w[5])):
+                          return "hold"
+                      with db(root) as c:
+                          if c.execute("PRAGMA quick_check").fetchall()!=[("ok",)]: return "hold"
+                          if c.execute("SELECT identity,epoch,base,next FROM anchor").fetchall()!=[(w[0],w[1],w[2][0],w[4])]: return "hold"
+                          if c.execute("SELECT seq,id FROM receipt ORDER BY seq").fetchall()!=list(enumerate(w[2])): return "hold"
+                          if c.execute("SELECT id,state FROM events ORDER BY id").fetchall()!=[(i,"done") for i in w[2]]: return "hold"
+                      p=cursor(root)
+                      if p.is_symlink() or not p.is_file() or p.stat().st_size>1024: return "hold"
+                      raw=p.read_bytes()
+                      value=t.cargar_offset(p)
+                      archive=root / "qa-offset-before-gap-reconcile"
+                      if archive.is_symlink(): return "hold"
+                      if archive.exists() and (not archive.is_file() or archive.stat().st_size>1024 or digest(archive.read_bytes())!=w[5]): return "hold"
+                      if value==w[4]: return "current" if archive.exists() else "hold"
+                      if value!=w[3] or digest(raw)!=w[5]: return "hold"
+                      if not archive.exists():
+                          with archive.open("xb") as f:
+                              f.write(raw)
+                              f.flush()
+                              os.fsync(f.fileno())
+                          sync_dir(root)
+                      if stage=="after_backup": os.kill(os.getpid(),signal.SIGKILL)
+                      t.guardar_offset(w[4],p)
+                      if stage=="after_write": os.kill(os.getpid(),signal.SIGKILL)
+                      if t.cargar_offset(p)!=w[4] or archive.read_bytes()!=raw: return "hold"
+                      return "projected"
+                  except (OSError,sqlite3.Error,ValueError): return "hold"
+          def snapshot(root):
+              return {p.name:p.read_bytes() for p in (cursor(root),database(root),root/"qa-offset-before-gap-reconcile") if p.is_file()}
+          if len(sys.argv)>2:
+              root=Path(sys.argv[2])
+              w=(IDENTITY,EPOCH,(200,203,207),201,208,sys.argv[4])
+              sys.exit(0 if reconcile(root,w,sys.argv[3])=="projected" else 23)
+          for stage in ("normal","after_backup","after_write"):
+              with tempfile.TemporaryDirectory(dir=lab) as tmp:
+                  root=Path(tmp)
+                  w=seed(root)
+                  before=snapshot(root)
+                  assert reconcile(root,w)=="hold" and snapshot(root)==before
+                  complete(root)
+                  ret=subprocess.run([sys.executable,"-I",__file__,str(lab),str(root),stage,w[5]],capture_output=True,text=True,timeout=15)
+                  assert ret.returncode==(0 if stage=="normal" else -signal.SIGKILL),(stage,ret.returncode,ret.stderr)
+                  assert reconcile(root,w)==("projected" if stage=="after_backup" else "current")
+                  assert t.cargar_offset(cursor(root))==208
+                  assert (root/"qa-offset-before-gap-reconcile").read_bytes()==before[cursor(root).name]
+                  with db(root) as c:
+                      assert c.execute("SELECT id,state FROM events ORDER BY id").fetchall()==[(200,"done"),(203,"done"),(207,"done")]
+                  after=snapshot(root)
+                  assert reconcile(root,w)=="current" and snapshot(root)==after
+                  print("QA_GAP_RECOVERY_PASS",stage,flush=True)
+          for kind in ("missing_receipt","extra_receipt","reordered_receipt","pending_middle","missing_event","extra_event","wrong_epoch","wrong_identity","wrong_target","wrong_digest","float_receipt","ahead","older","rollback_journal"):
+              with tempfile.TemporaryDirectory(dir=lab) as tmp:
+                  root=Path(tmp)
+                  w=seed(root)
+                  complete(root)
+                  with db(root) as c:
+                      if kind=="missing_receipt": c.execute("DELETE FROM receipt WHERE id=203")
+                      elif kind=="extra_receipt": c.execute("INSERT INTO receipt VALUES(3,209)")
+                      elif kind=="reordered_receipt": c.execute("UPDATE receipt SET seq=4 WHERE id=203")
+                      elif kind=="pending_middle": c.execute("UPDATE events SET state='pending' WHERE id=203")
+                      elif kind=="missing_event": c.execute("DELETE FROM events WHERE id=203")
+                      elif kind=="extra_event": c.execute("INSERT INTO events VALUES(204,'done')")
+                      elif kind=="wrong_epoch": c.execute("UPDATE anchor SET epoch='old'")
+                      elif kind=="wrong_identity": c.execute("UPDATE anchor SET identity='other'")
+                      elif kind=="wrong_target": w=(*w[:4],209,w[5])
+                      elif kind=="wrong_digest": w=(*w[:5],"0"*64)
+                      elif kind=="float_receipt": w=(*w[:2],(200,203.0,207),*w[3:])
+                      elif kind=="ahead": t.guardar_offset(209,cursor(root))
+                      elif kind=="older": t.guardar_offset(200,cursor(root))
+                      elif kind=="rollback_journal":
+                          c.execute("DELETE FROM events WHERE id>200")
+                          c.execute("UPDATE anchor SET next=201")
+                  before=snapshot(root)
+                  assert reconcile(root,w)=="hold",kind
+                  assert snapshot(root)==before,kind
+                  print("QA_GAP_REJECT_PASS",kind,flush=True)
+          print("QA_GAP_RECONCILE_PASS: 3 recovery paths, 14 rejects; synthetic receipt/witness; no real Telegram",flush=True)
+          PY
+      - name: Run gap reconciliation controls with no external network
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$RUNNER_TEMP/luna-gap-reconcile"
+          sudo unshare --net -- /bin/bash -c '
+            set -e
+            /usr/sbin/ip link set lo up
+            test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" TMPDIR="$2/tmp" PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 -I "$2/checkpoint.py" "$2"
+          ' _ "$(id -un)" "$lab"
