@@ -44,6 +44,13 @@ def prepare(root, file, license_path, displaced):
     prepared = {}
     for path, replacements in files.items():
         text = path.read_text(encoding="utf-8")
+        if path.name == "luna_gguf.cpp":
+            # The packaged descriptor hard-pins byte length separately from
+            # BundledGguf and ZIP QA. Keep both native fixture paths pinned.
+            anchor = "constexpr long long size = 491400032;"
+            if text.count(anchor) != 2:
+                raise ValueError("Unexpected pair of native byte-length pins")
+            text = text.replace(anchor, f"constexpr long long size = {size};")
         for old, new in replacements:
             text = once(text, old, new)
         prepared[path] = text
