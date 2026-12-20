@@ -1,0 +1,238 @@
+name: Luna Termux 8.0.43 - verified projection reconciliation QA
+on:
+  push:
+    branches: [luna-termux-801-entrega]
+    paths: ['.github/workflows/luna-termux-843-projection-reconcile-qa.yml']
+permissions:
+  contents: read
+jobs:
+  projection-reconcile:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Prepare fixed source and synthetic journal experiment
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$RUNNER_TEMP/luna-projection-reconcile"
+          mkdir -m 700 "$lab" "$lab/home" "$lab/tmp" "$lab/source"
+          echo '5fa5a52402d9a467ef8ed060811738d617d685acfa858ae82d69cfbe4f70a06e  termux/LUNA-Actualizacion-8.0.43.txt' | sha256sum -c -
+          base64 -d termux/desarrollo/fuente-8.0.43.tar.gz.b64 > "$lab/source.tar.gz"
+          echo "2769f0af1c51bc2c2afb2ed004d0bcf670c3637387f211a33c4c8f4513e4665d  $lab/source.tar.gz" | sha256sum -c -
+          cat >"$lab/checkpoint.py" <<'PY'
+          # Laboratory prototype, not a migration or a production authority.
+          # Synthetic consecutive IDs only. Telegram, remote effects and data are NOT used.
+          import ast, contextlib, fcntl, os, re, signal, sqlite3, subprocess, sys, tarfile, tempfile
+          from pathlib import Path
+          lab = Path(sys.argv[1]).resolve(strict=True)
+          assert Path.home() == lab / "home"
+          source = lab / "source"
+          if len(sys.argv) == 2:
+              with tarfile.open(lab / "source.tar.gz", "r:gz") as archive:
+                  members = archive.getmembers()
+                  assert len(members) == 112
+                  for m in members:
+                      assert m.isfile() and re.fullmatch(r"[A-Za-z0-9_]+\.py", m.name)
+                      with (source / m.name).open("xb") as f:
+                          f.write(archive.extractfile(m).read())
+          sys.path.insert(0, str(source))
+          import telegram_luna as t
+          src = (source / "telegram_luna.py").read_text()
+          lock_names = [n.name for n in ast.parse(src).body if isinstance(n, ast.FunctionDef)
+                        and "LOCK_FILE.open" in (ast.get_source_segment(src,n) or "")
+                        and "fcntl.flock" in (ast.get_source_segment(src,n) or "")]
+          assert len(lock_names) == 1, lock_names
+          lock_real = getattr(t, lock_names[0])
+          IDENTITY = "synthetic-bot-A"
+          class Hold(Exception): pass
+          def cursor(root): return root / "memoria_telegram_offset.json"
+          def database(root): return root / "qa-journal.sqlite"
+          def acquire(root):
+              t.LOCK_FILE = root / ".luna_telegram.lock"
+              return lock_real()
+          @contextlib.contextmanager
+          def db(root, create=False):
+              # Never synthesize a replacement authority from legacy cursor.
+              path = database(root)
+              conn = sqlite3.connect(path.as_uri() + ("?mode=rwc" if create else "?mode=rw"),
+                                     uri=True, timeout=1, isolation_level=None)
+              try:
+                  assert conn.execute("PRAGMA journal_mode=DELETE").fetchone()[0] == "delete"
+                  conn.execute("PRAGMA synchronous=EXTRA")
+                  assert conn.execute("PRAGMA synchronous").fetchone()[0] == 3
+                  yield conn
+              finally:
+                  conn.close()
+          def seed(root):
+              # This anchor is ONLY a trusted synthetic test fixture. It is not
+              # derived from a legacy integer and authorizes no real migration.
+              assert not database(root).exists() and not cursor(root).exists()
+              with acquire(root), db(root, create=True) as c:
+                  c.executescript("""
+                    BEGIN IMMEDIATE;
+                    CREATE TABLE anchor(identity TEXT PRIMARY KEY, base INTEGER NOT NULL,
+                      next INTEGER NOT NULL CHECK(next>=base));
+                    CREATE TABLE events(id INTEGER PRIMARY KEY, state TEXT NOT NULL
+                      CHECK(state IN ('pending','done')));
+                    INSERT INTO anchor VALUES('synthetic-bot-A',200,200);
+                    COMMIT;
+                  """)
+                  t.guardar_offset(200, cursor(root))
+          def state(c):
+              if c.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
+                  raise Hold("journal integrity")
+              rows = c.execute("SELECT identity,base,next FROM anchor").fetchall()
+              if len(rows) != 1 or rows[0][0] != IDENTITY:
+                  raise Hold("identity")
+              _,base,nxt = rows[0]
+              if type(base) is not int or type(nxt) is not int or base!=200 or not base<=nxt<=210:
+                  raise Hold("anchor")
+              events = c.execute("SELECT id,state FROM events ORDER BY id").fetchall()
+              done = [(i,"done") for i in range(base,nxt)]
+              if events == done:
+                  return nxt,False
+              if events == done+[(nxt,"pending")]:
+                  return nxt,True
+              raise Hold("inconsistent chain")
+          def authority(root):
+              try:
+                  with db(root) as c:
+                      return state(c)
+              except (sqlite3.Error, Hold, OSError):
+                  return None
+          def gate(root):
+              # No poll if incomplete outcome or if legacy projection differs.
+              # Read-only on the legacy file. No rollback or projection repair here.
+              with acquire(root):
+                  status=authority(root)
+                  if status is None or status[1]:
+                      return "hold"
+                  if t.cargar_offset(cursor(root)) != status[0]:
+                      return "hold"
+                  return status[0]
+          import hashlib
+          def digest(data): return hashlib.sha256(data).hexdigest()
+          def backup(root): return root / "qa-offset-before-reconcile"
+          def regular(path):
+              return not path.is_symlink() and path.is_file()
+          def sync_dir(root):
+              fd=os.open(root,os.O_RDONLY|os.O_DIRECTORY)
+              try: os.fsync(fd)
+              finally: os.close(fd)
+          def reconcile(root,witness,stage="normal"):
+              # Independent witness is synthetic, fixed before any simulated rollback.
+              # This is not a migration, nor permission to issue getUpdates.
+              with acquire(root):
+                  try:
+                      if (type(witness) is not tuple or len(witness)!=4
+                          or witness[:3]!=(IDENTITY,200,201)
+                          or type(witness[1]) is not int or type(witness[2]) is not int
+                          or type(witness[3]) is not str
+                          or not re.fullmatch(r"[a-f0-9]{64}",witness[3])):
+                          return "hold"
+                      if authority(root)!=(201,False) or not regular(cursor(root)):
+                          return "hold"
+                      raw=cursor(root).read_bytes()
+                      if len(raw)>1024: return "hold"
+                      value=t.cargar_offset(cursor(root))
+                      if type(value) is not int: return "hold"
+                      archive=backup(root)
+                      if archive.is_symlink(): return "hold"
+                      if archive.exists() and (not regular(archive) or digest(archive.read_bytes())!=witness[3]):
+                          return "hold"
+                      if value==201:
+                          # A completed reconciliation is retryable without changing bytes.
+                          return "current" if archive.exists() else "hold"
+                      if value!=200 or digest(raw)!=witness[3]:
+                          return "hold"
+                      if not archive.exists():
+                          with archive.open("xb") as f:
+                              f.write(raw)
+                              f.flush()
+                              os.fsync(f.fileno())
+                          sync_dir(root)
+                      if stage=="after_backup": os.kill(os.getpid(),signal.SIGKILL)
+                      t.guardar_offset(201,cursor(root))
+                      if stage=="after_write": os.kill(os.getpid(),signal.SIGKILL)
+                      if t.cargar_offset(cursor(root))!=201 or archive.read_bytes()!=raw:
+                          return "hold"
+                      return "projected"
+                  except (OSError, sqlite3.Error, Hold, ValueError):
+                      return "hold"
+          def setup(root):
+              seed(root)
+              raw=cursor(root).read_bytes()
+              witness=(IDENTITY,200,201,digest(raw))
+              with acquire(root),db(root) as c:
+                  c.execute("BEGIN IMMEDIATE")
+                  c.execute("INSERT INTO events VALUES(200,'done')")
+                  c.execute("UPDATE anchor SET next=201")
+                  c.commit()
+              assert gate(root)=="hold"
+              return raw,witness
+          if len(sys.argv)>2:
+              root=Path(sys.argv[2])
+              w=(IDENTITY,200,201,sys.argv[4])
+              result=reconcile(root,w,sys.argv[3])
+              sys.exit(0 if result=="projected" else 23)
+          for stage in ("normal","after_backup","after_write"):
+              with tempfile.TemporaryDirectory(dir=lab) as tmp:
+                  root=Path(tmp)
+                  raw,w=setup(root)
+                  result=subprocess.run([sys.executable,"-I",__file__,str(lab),str(root),stage,w[3]],capture_output=True,text=True,timeout=15)
+                  assert result.returncode==(0 if stage=="normal" else -signal.SIGKILL),(stage,result.returncode,result.stdout,result.stderr)
+                  assert backup(root).read_bytes()==raw
+                  assert authority(root)==(201,False)
+                  if stage=="after_backup":
+                      assert t.cargar_offset(cursor(root))==200
+                      assert reconcile(root,w)=="projected"
+                  else:
+                      assert t.cargar_offset(cursor(root))==201
+                      assert reconcile(root,w)=="current"
+                  snapshot=cursor(root).read_bytes()
+                  assert reconcile(root,w)=="current"
+                  assert cursor(root).read_bytes()==snapshot and backup(root).read_bytes()==raw
+                  print("QA_RECONCILE_CRASH_PASS",stage,flush=True)
+          for kind in ("missing_witness","wrong_identity","wrong_digest","float_id","pending","ahead","older","corrupt","absent","bad_backup","old_journal","same_value_different_bytes","current_without_archive"):
+              with tempfile.TemporaryDirectory(dir=lab) as tmp:
+                  root=Path(tmp)
+                  raw,w=setup(root)
+                  if kind=="missing_witness": w=None
+                  elif kind=="wrong_identity": w=("other",200,201,w[3])
+                  elif kind=="wrong_digest": w=(IDENTITY,200,201,"0"*64)
+                  elif kind=="float_id": w=(IDENTITY,200.0,201,w[3])
+                  elif kind=="pending":
+                      with db(root) as c: c.execute("INSERT INTO events VALUES(201,'pending')")
+                  elif kind=="ahead": t.guardar_offset(900,cursor(root))
+                  elif kind=="older": t.guardar_offset(100,cursor(root))
+                  elif kind=="corrupt": cursor(root).write_bytes(b"corrupt")
+                  elif kind=="absent": cursor(root).unlink()  # synthetic fixture only
+                  elif kind=="bad_backup": backup(root).write_bytes(b"partial-copy")
+                  elif kind=="old_journal":
+                      with db(root) as c:
+                          c.execute("DELETE FROM events")
+                          c.execute("UPDATE anchor SET next=200")
+                  elif kind=="same_value_different_bytes": cursor(root).write_bytes(raw+b" ")
+                  elif kind=="current_without_archive": t.guardar_offset(201,cursor(root))
+                  before={p.name:p.read_bytes() for p in (cursor(root),backup(root),database(root)) if p.exists()}
+                  assert reconcile(root,w)=="hold",kind
+                  after={p.name:p.read_bytes() for p in (cursor(root),backup(root),database(root)) if p.exists()}
+                  assert before==after,kind
+                  print("QA_RECONCILE_REJECT_PASS",kind,flush=True)
+          print("QA_RECONCILE_EXPERIMENT_PASS: 3 recovery paths incl 2 SIGKILL; 13 rejects; synthetic witness; no real Telegram",flush=True)
+          PY
+      - name: Run projection reconciliation controls with no external network
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$RUNNER_TEMP/luna-projection-reconcile"
+          sudo unshare --net -- /bin/bash -c '
+            set -e
+            /usr/sbin/ip link set lo up
+            test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" TMPDIR="$2/tmp" PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 -I "$2/checkpoint.py" "$2"
+          ' _ "$(id -un)" "$lab"
