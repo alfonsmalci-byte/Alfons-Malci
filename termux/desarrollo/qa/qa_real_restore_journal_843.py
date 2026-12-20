@@ -302,6 +302,7 @@ def runit_admission(lab, root, expected, seq, lease, *, op=None, side="new"):
     runsv, sv = bindir/"runsv", bindir/"sv"
     assert runsv.is_file() and sv.is_file()
     processes = []
+    supervisors = {}
     services = {}
     ready = {}
     suffix = "-" + side if op is not None else ""
@@ -322,6 +323,31 @@ def runit_admission(lab, root, expected, seq, lease, *, op=None, side="new"):
                 pass
             time.sleep(0.05)
         raise AssertionError("supervised worker readiness timeout: " + role)
+    def launch(role):
+        directory = services[role]
+        p = subprocess.Popen([str(runsv), str(directory)],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             start_new_session=True)
+        processes.append(p)
+        supervisors[role] = p
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            assert p.poll() is None, "runsv exited"
+            status = subprocess.run([str(sv), "status", str(directory)],
+                                    timeout=2, stdout=subprocess.PIPE,
+                                    stderr=subprocess.STDOUT)
+            if status.returncode == 0 and status.stdout.startswith((b"run:", b"down:")):
+                return
+            time.sleep(0.05)
+        raise AssertionError("runsv startup failed: " + role)
+    def exit_supervisor(role):
+        control(role, "exit")
+        supervisors[role].wait(timeout=8)
+    def assert_down(role):
+        status = subprocess.run([str(sv), "status", str(services[role])],
+                                check=True, timeout=3, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT)
+        assert status.stdout.startswith(b"down:"), (role, status.stdout)
     def duplicate():
         p = subprocess.run([sys.executable, __file__, "supervised-worker",
                             str(lab), str(root), expected, "probe", str(root/"unused"), op_arg, side],
@@ -347,14 +373,7 @@ def runit_admission(lab, root, expected, seq, lease, *, op=None, side="new"):
             script.write_text("#!/bin/sh\nexec " + shlex.join(argv) + "\n",
                               encoding="utf-8")
             script.chmod(0o700)
-            p = subprocess.Popen([str(runsv), str(directory)],
-                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                 start_new_session=True)
-            processes.append(p)
-            deadline = time.monotonic() + 5
-            while not (directory/"supervise"/"ok").exists():
-                assert p.poll() is None and time.monotonic() < deadline, "runsv startup failed"
-                time.sleep(0.05)
+            launch(role)
             control(role, "start")
             wait_ready(role)
         duplicate()
@@ -376,6 +395,51 @@ def runit_admission(lab, root, expected, seq, lease, *, op=None, side="new"):
         wait_ready("consumer", new)
         duplicate()
         repair_blocked()
+        if op is None:
+            # Distinguish the saved startup policy from sv's in-memory target.
+            # Only synthetic service directories in this private QA root.
+            consumer_down = services["consumer"] / "down"
+            ordinary_down = services["ordinary"] / "down"
+            consumer_down.unlink()  # explicitly enabled at supervisor startup
+            control("ordinary", "stop")  # explicitly disabled, not merely between PIDs
+            policy = {role: (directory/"down").exists()
+                      for role, directory in services.items()}
+            assert policy == {"ordinary": True, "consumer": False}
+            old_consumer = wait_ready("consumer")
+            old_markers = {role: path.read_bytes() for role, path in ready.items()}
+            # Model a durable temporary pause before stopping the last service.
+            with consumer_down.open("xb") as stream:
+                os.fsync(stream.fileno())
+            fd = os.open(consumer_down.parent, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            control("consumer", "stop")
+            with lease(root, repair=True):
+                # Actual supervisor exit/recreation while the repair gate is exclusive.
+                for role in services:
+                    exit_supervisor(role)
+                    launch(role)
+                    assert_down(role)
+                time.sleep(1.2)
+                for role in services:
+                    assert_down(role)
+                    assert ready[role].read_bytes() == old_markers[role]
+                    assert (services[role]/"down").is_file()
+                assert seq.active() == "bootstrap:" + expected
+            # Restore only the originally enabled service. Keep the prior pause.
+            assert ordinary_down.is_file()
+            consumer_down.unlink()
+            exit_supervisor("consumer")
+            launch("consumer")
+            assert wait_ready("consumer", old_consumer) != old_consumer
+            assert_down("ordinary")
+            assert ordinary_down.is_file()
+            assert ready["ordinary"].read_bytes() == old_markers["ordinary"]
+            duplicate()
+            repair_blocked()
+            print("QA_REAL_RUNIT_PERSISTENT_PAUSE_PASS", flush=True)
         marker = ("QA_REAL_RUNIT_LIFETIME_PASS" if op is None else
                   "QA_REAL_RUNIT_TERMINAL_" + side.upper() + "_PASS")
         print(marker, flush=True)
