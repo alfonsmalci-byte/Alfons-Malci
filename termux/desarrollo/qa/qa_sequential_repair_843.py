@@ -54,10 +54,62 @@ class Sequential:
             if (not stat.S_ISREG(s.st_mode) or s.st_uid != os.getuid()
                     or stat.S_IMODE(s.st_mode) != 0o600 or s.st_nlink != 1):
                 raise Blocked('unsafe active pointer')
-            raw = f.read(34)
-        if len(raw) != 33 or raw[-1:] != b'\n':
+            raw = f.read(76)
+        if re.fullmatch(rb'bootstrap:[0-9a-f]{64}\n', raw):
+            return raw[:-1].decode('ascii')
+        if not re.fullmatch(rb'[0-9a-f]{32}\n', raw):
             raise Blocked('invalid active pointer')
         return valid_id(raw[:-1].decode('ascii'))
+
+    def bootstrap(self, old):
+        """Check initial state under both gate and transaction lock.
+        The caller supplies the authorized digest independently of the marker.
+        No restoration or replay of unselected operations is permitted.
+        """
+        if type(old) is not str or re.fullmatch('[0-9a-f]{64}', old) is None:
+            raise Blocked('invalid bootstrap digest')
+        if self.active() != 'bootstrap:' + old:
+            raise Blocked('initial state not authorized')
+        if manifest(measure(self.guard.live)) != old:
+            raise Blocked('initial live bytes changed')
+        # A terminal journal cannot coexist with an initial selector.
+        # Unknown files and legacy state fail closed. Staged scratch files
+        # retained after an interrupted atomic write are never used as input.
+        entries = list(self.store.iterdir())
+        if len(entries) > 256:
+            raise Blocked('bootstrap evidence limit')
+        ops = set()
+        for p in entries:
+            if p.name in ('repair.lock', 'active-id'):
+                continue
+            if re.fullmatch(r'\.qa-stage-[A-Za-z0-9_]+', p.name):
+                continue
+            match = re.fullmatch(r'([0-9a-f]{32})(?:\.intent\.json|\.journal\.json)?', p.name)
+            if match is None:
+                raise Blocked('unknown bootstrap evidence')
+            ops.add(match.group(1))
+        for op in ops:
+            tx = self.scoped(op)
+            if not os.path.lexists(tx.intent_path()):
+                raise Blocked('bootstrap evidence lacks intent')
+            intent = tx.read_intent()
+            if intent['id'] != op or intent['old'] != old:
+                raise Blocked('bootstrap intent mismatch')
+            rec = tx.read()
+            if rec is not None:
+                if rec['id'] != op or rec['phase'] != 'pending':
+                    raise Blocked('bootstrap evidence is not preactivation')
+                tx.archive(rec, 'old')
+                tx.archive(rec, 'new')
+        return True
+
+    @contextlib.contextmanager
+    def initial_service(self, expected):
+        def verify():
+            with self.guard.lock():
+                return self.bootstrap(expected)
+        with lease(self.root, verify=verify, consumer=True):
+            yield
 
     def scoped(self, op):
         return ScopedDisk(self.root, op)
@@ -93,6 +145,10 @@ class Sequential:
                     # Only a genuinely empty synthetic history can bootstrap.
                     if any(p.name != 'repair.lock' for p in self.store.iterdir()):
                         raise Blocked('orphan history, no bootstrap')
+                elif current.startswith('bootstrap:'):
+                    if previous is not None:
+                        raise Blocked('initial state has no predecessor')
+                    self.bootstrap(old)
                 else:
                     if (type(previous) is not tuple or len(previous) != 3
                             or previous[0] != current or previous[1] != old):
@@ -103,6 +159,12 @@ class Sequential:
                     raise Blocked('operation ID already used')
                 if manifest(measure(tx.live)) != old or manifest(measure(tx.base, False)) != new:
                     raise Blocked('new repair baseline changed')
+                if current is None:
+                    # Persist initial admission state before any intent or
+                    # snapshot. An unselected first attempt is then recoverable
+                    # without treating an absent selector as authorization.
+                    journal.atomic(self.pointer, ('bootstrap:' + old + '\n').encode('ascii'))
+                    hook('bootstrap')
             # BoundDisk saves the pending journal and snapshots before
             # invoking this hook, under its transaction lock. Publish the
             # pointer here, not before intent creation. The exclusive gate
@@ -290,8 +352,113 @@ class QA(unittest.TestCase):
         self.assertEqual(manifest(measure(self.first.live)), self.digest)
 
 
+class BootstrapQA(unittest.TestCase):
+    def setUp(self):
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        self.root = Path(t.name)
+        for n in ('live', 'base', 'copias'):
+            (self.root/n).mkdir(mode=0o700)
+        for n in journal.NAMES:
+            (self.root/'live'/n).write_bytes(('initial'+n).encode())
+        for n in ('gate.lock', 'consumer.lock'):
+            (self.root/n).touch(mode=0o600)
+        (self.root/'live'/journal.CURSOR).write_bytes(b'125\n')
+        self.seq = Sequential(self.root)
+        self.old = manifest(measure(self.seq.guard.live))
+        baseline(self.root, 'first')
+
+    def crash(self, boundary):
+        p = subprocess.run([sys.executable, __file__, 'first-child',
+                            str(self.root), boundary], timeout=15)
+        self.assertEqual(p.returncode, -signal.SIGKILL)
+
+    def tearDown(self):
+        self.assertEqual((self.root/'live'/journal.CURSOR).read_bytes(), b'125\n')
+
+    def check_retry(self, boundary):
+        self.crash(boundary)
+        self.assertEqual(self.seq.active(), 'bootstrap:' + self.old)
+        self.assertEqual(manifest(measure(self.seq.guard.live)), self.old)
+        history = {p: p.read_bytes() for p in self.seq.store.rglob('*')
+                   if p.is_file() and p.name not in ('active-id', 'repair.lock')}
+        with self.seq.initial_service(self.old):
+            with self.assertRaises(BlockingIOError):
+                with self.seq.initial_service(self.old):
+                    self.fail('duplicate initial consumer')
+            with self.assertRaises(BlockingIOError):
+                do_start(self.seq, B)
+        with self.assertRaises(Blocked):
+            self.seq.resume(A)
+        if boundary != 'bootstrap':
+            with self.assertRaises(Blocked):
+                do_start(self.seq, A)
+        with self.assertRaises(Blocked):
+            with self.seq.initial_service('f'*64):
+                self.fail('wrong initial digest')
+        self.assertEqual(do_start(self.seq, B), 'restart_required')
+        self.assertEqual({p: p.read_bytes() for p in history}, history)
+        with self.assertRaises(Blocked):
+            with self.seq.initial_service(self.old):
+                self.fail('initial service after activation')
+        with self.seq.service(B, self.seq.scoped(B).read_intent()['new']):
+            pass
+
+    def test_initial_marker_interruption(self):
+        self.check_retry('bootstrap')
+
+    def test_initial_intent_interruption(self):
+        self.check_retry('intent')
+
+    def test_initial_pending_before_activation(self):
+        self.check_retry('before-active')
+
+    def test_initial_active_before_write(self):
+        self.crash('active')
+        self.assertEqual(self.seq.active(), A)
+        with self.assertRaises(Blocked):
+            with self.seq.initial_service(self.old):
+                self.fail('old marker admitted')
+        self.assertEqual(self.seq.resume(A), 'rolled_back_blocked')
+        with self.seq.service(A, self.old, 'old'):
+            pass
+        self.assertEqual(do_start(self.seq, B, (A, self.old, 'old')), 'restart_required')
+
+    def test_missing_selector_with_evidence_fails_closed(self):
+        self.crash('intent')
+        self.seq.pointer.rename(self.root/'retained-pointer')
+        with self.assertRaises(Blocked):
+            do_start(self.seq, B)
+        with self.assertRaises(Blocked):
+            with self.seq.initial_service(self.old):
+                self.fail('orphan history admitted')
+
+    def test_changed_live_fails_closed(self):
+        self.crash('intent')
+        (self.seq.guard.live/journal.NAMES[0]).write_bytes(b'unexpected')
+        with self.assertRaises(Blocked):
+            do_start(self.seq, B)
+        with self.assertRaises(Blocked):
+            with self.seq.initial_service(self.old):
+                self.fail('modified live code admitted')
+
+    def test_terminal_history_cannot_be_bootstrap(self):
+        self.assertEqual(do_start(self.seq, A, None), 'restart_required')
+        new = self.seq.scoped(A).read_intent()['new']
+        # Synthetic contradictory selector, retaining all original evidence.
+        self.seq.pointer.rename(self.root/'retained-pointer')
+        journal.atomic(self.seq.pointer, ('bootstrap:' + new + '\n').encode('ascii'))
+        with self.assertRaises(Blocked):
+            do_start(self.seq, B)
+        with self.assertRaises(Blocked):
+            with self.seq.initial_service(new):
+                self.fail('terminal history admitted as initial')
+
+
 if __name__ == '__main__':
-    if len(sys.argv) == 5 and sys.argv[1] == 'child':
+    if len(sys.argv) == 4 and sys.argv[1] == 'first-child':
+        do_start(Sequential(Path(sys.argv[2])), A, boundary=sys.argv[3])
+    elif len(sys.argv) == 5 and sys.argv[1] == 'child':
         do_start(Sequential(Path(sys.argv[2])), B,
                  (A, sys.argv[3], 'new'), sys.argv[4])
     else:
