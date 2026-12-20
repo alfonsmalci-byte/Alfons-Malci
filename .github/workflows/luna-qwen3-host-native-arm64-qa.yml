@@ -1,4 +1,4 @@
-name: Luna · LFM2.5 chained ChatML roles on Linux ARM64 (QA)
+name: Luna · LFM2.5 causal action after two real turns on Linux ARM64 (QA)
 on:
   push:
     branches: [luna-cognitive-structured-plan-qa]
@@ -64,7 +64,7 @@ jobs:
                   if (a.route != LunaBrain.Route.TOOL || b.route != LunaBrain.Route.TOOL ||
                       !a.text.contains("Ninguna opción cumple") || !b.text.startsWith("= 13"))
                       throw new IllegalStateException("Tool fixtures out of scope");
-                  if (args.length == 2) {
+                  if (args.length == 2 || args.length == 3) {
                       String actual = Files.readString(Path.of(args[1]));
                       if (actual.isBlank() || actual.length() > 900) throw new IllegalStateException("Invalid real first response");
                       String request = "Continua esa historia con una frase nueva. Conserva el nombre y el color y pon la escena junto al rio.";
@@ -79,6 +79,20 @@ jobs:
                           "Eres Luna, una asistente local. Responde a la solicitud con claridad. No inventes acciones ni fuentes.");
                       String prior = role("user",first) + role("assistant",actual);
                       String lastPrompt = role("user",request) + "<|im_start|>assistant\n";
+                      if (args.length == 3) {
+                          String second = Files.readString(Path.of(args[2]));
+                          if (second.isBlank() || second.length() > 900) throw new IllegalStateException("Invalid real continuation");
+                          String action = "Sigue con esa escena. Narra en una frase y en pasado como Elira llego al otro lado del rio usando la linterna.";
+                          String scene = prior + role("user",request) + role("assistant",second);
+                          Files.writeString(lab.resolve("actual-action.txt"),
+                              base + scene + role("user",action) + "<|im_start|>assistant\n");
+                          String emphasis = "Al continuar una escena, no repitas lo anterior: cuenta el resultado que pide la última frase.";
+                          String guided = "QA_LFM_ROLE_V1\n<|startoftext|>" + role("system",
+                              "Eres Luna, una asistente local. Responde a la solicitud con claridad. No inventes acciones ni fuentes. " + emphasis);
+                          Files.writeString(lab.resolve("guided-action.txt"),
+                              guided + scene + role("user",action) + "<|im_start|>assistant\n");
+                          return;
+                      }
                       Files.writeString(lab.resolve("roles-last-only.txt"),base + prior + lastPrompt);
                       Files.writeString(lab.resolve("roles-all.txt"),base + role("user",calc) + role("assistant",b.text) + prior + lastPrompt);
                       return;
@@ -225,6 +239,10 @@ jobs:
           for variant in actual-second actual-last-only actual-retry roles-last-only roles-all; do
             run_fixture "$variant" "$lab/$variant.txt"
           done
+          java -cp "$lab" org.luna.autonoma.LunaFixedAndroidInputs "$lab" "$probe/first.out" "$probe/roles-all.out"
+          for variant in actual-action guided-action; do
+            run_fixture "$variant" "$lab/$variant.txt"
+          done
           python3 - "$probe" <<'PY'
           import pathlib, re, sys, unicodedata
           root = pathlib.Path(sys.argv[1])
@@ -232,7 +250,8 @@ jobs:
               return " ".join(re.findall(r"[a-z0-9]+", unicodedata.normalize("NFKD", text)
                                          .encode("ascii", "ignore").decode("ascii").lower()))
           first = key((root / "first.out").read_text())
-          for variant in ("first", "actual-second", "actual-last-only", "actual-retry", "roles-last-only", "roles-all"):
+          second = key((root / "roles-all.out").read_text())
+          for variant in ("first", "actual-second", "actual-last-only", "actual-retry", "roles-last-only", "roles-all", "actual-action", "guided-action"):
               run = root / variant
               output = run.with_suffix(".out").read_text()
               normalized = key(output)
@@ -243,4 +262,15 @@ jobs:
               flags = {word: int(word in normalized.split()) for word in ("elira", "azul", "linterna", "rio")}
               print(variant, tokens[0], f"reply_bytes={len(output.encode())}",
                     f"same_as_first={int(normalized == first)}", flags)
+              if variant.endswith("-action"):
+                  crossing = r"\belira\s+(?:por fin\s+|finalmente\s+)?(?:cruzó|atravesó)\b"
+                  verb = bool(re.search(crossing, output, re.I))
+                  crossing_anywhere = bool(re.search(r"\b(?:cruzo|atraveso|cruzar|atravesar)\b", normalized))
+                  far_shore = bool(re.search(r"\b(?:otra orilla|otro lado|orilla opuesta)\b", normalized))
+                  reached = bool(re.search(r"\b(?:llego|alcanzo|logro|paso|consiguio|termino)\b", normalized))
+                  echo = "narra en una frase" in normalized
+                  print(variant, "ACTION_CHECK",
+                        dict(narrow_verb=verb,crossing_anywhere=crossing_anywhere,far_shore=far_shore,
+                             past_outcome=reached,prompt_echo=echo,differs_from_second=normalized != second),
+                        flush=True)
           PY
