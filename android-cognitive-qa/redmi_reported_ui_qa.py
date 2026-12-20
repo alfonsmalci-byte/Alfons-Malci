@@ -1,0 +1,63 @@
+#!/usr/bin/env python3
+"""The exact Unicode cases and confirmed profile in the unmodified chat UI."""
+import time
+
+from core_rehearsal import (APP, adb, click, edit, installed_activity, label,
+                            offline, read_history, require_no_model_copy, restart)
+from explicit_comparison_rehearsal import guest, turn
+
+
+def trace_count():
+    lines = adb("logcat", "-d", "-v", "raw", "-s", "LunaQaRetry:I", "*:S").splitlines()
+    return sum(line.strip().startswith("native=1 ") for line in lines)
+
+
+def fixed_input(activity, fixture, prompt, verify_reply):
+    guest()
+    previous = read_history()
+    if label(edit()).strip() not in ("", "Escribe a Luna"):
+        raise AssertionError("Previous draft unexpectedly nonempty")
+    answer = adb("shell", "am", "instrument", "-w", "-e", "fixture", fixture,
+                 "org.luna.qainput/.ComposeProbe", timeout=20)
+    if "LUNA_FIXED_UNICODE_INPUT_OK" not in answer or label(edit()) != prompt:
+        raise AssertionError("Exact fixed Unicode input did not reach the native composer")
+    native = trace_count()
+    started = time.monotonic()
+    click(("Enviar",), {APP})
+    while time.monotonic() - started < 20:
+        now = read_history()
+        if now != previous:
+            if len(now) != len(previous) + 1 or now[:-1] != previous or now[-1][2] != prompt:
+                raise AssertionError("Wrong saved request or changed previous chat")
+            if not verify_reply(now[-1][3]):
+                raise AssertionError("Incorrect response in the fixed tool/profile fixture: " + fixture)
+            if trace_count() != native:
+                raise AssertionError("Deterministic tool or profile unexpectedly used native inference")
+            elapsed = time.monotonic() - started
+            break
+        time.sleep(0.35)
+    else:
+        raise AssertionError("Fixed fixture did not persist a reply: " + fixture)
+    restart(activity)
+    if read_history() != now:
+        raise AssertionError("Unicode response or previous chat changed on reopen")
+    print(f"LUNA_FIXED_ANDROID_UI_PASS fixture={fixture} observed_seconds={elapsed:.2f}", flush=True)
+
+
+def main():
+    guest()
+    offline()
+    activity = installed_activity()
+    restart(activity)
+    fixed_input(activity, "precedence", "17+35×2", lambda s: s.strip() == "= 87")
+    fixed_input(activity, "root", "√9", lambda s: s.strip() == "= 3")
+    turn(activity, "Me llamo Irene", "Entendido, Irene.", ("Tú eres Irene y yo soy Luna.",))
+    fixed_input(activity, "luna", "¿Cómo te llamas?", lambda s: "soy Luna" in s)
+    fixed_input(activity, "owner", "¿Y yo cómo me llamo?", lambda s: s.startswith("Me dijiste que te llamas Irene."))
+    require_no_model_copy()
+    offline()
+    print("LUNA_REPORTED_REGRESSIONS_ANDROID_UI_PASS", flush=True)
+
+
+if __name__ == "__main__":
+    main()

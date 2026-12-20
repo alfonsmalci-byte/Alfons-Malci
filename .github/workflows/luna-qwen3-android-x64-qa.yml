@@ -416,6 +416,31 @@ jobs:
           p.write_text(s, encoding="utf-8")
           PY
           timeout 820 python3 -u android-cognitive-qa/combined_comparison_model_qa.py "$RUNNER_TEMP/cognitive-profile/8.apk"
+      - name: Check Unicode calculations and owner identity separately
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+          test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = 35
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          jar="$ANDROID_HOME/platforms/android-35/android.jar"
+          qa="$(mktemp -d "$RUNNER_TEMP/luna-qa-unicode.XXXXXX")"
+          mkdir "$qa/classes" "$qa/dex"
+          src=android-cognitive-qa/fixtures/unicode
+          javac -encoding UTF-8 --release 17 -cp "$jar" -d "$qa/classes" "$src/ComposeProbe.java"
+          "$bt/d8" --min-api 35 --lib "$jar" --output "$qa/dex" "$qa/classes/org/luna/qainput/ComposeProbe.class"
+          "$bt/aapt" package -f -M "$src/AndroidManifest.xml" -I "$jar" -F "$qa/raw.apk"
+          ( cd "$qa/dex"; "$bt/aapt" add "$qa/raw.apk" classes.dex )
+          "$bt/zipalign" -f 4 "$qa/raw.apk" "$qa/aligned.apk"
+          # Separate, disposable helper that only types fixed synthetic probes.
+          export QA_INPUT_PASS="$(openssl rand -hex 24)"
+          keytool -genkeypair -noprompt -storetype PKCS12 -keystore "$qa/lab.p12" -storepass:env QA_INPUT_PASS \
+            -keyalg RSA -keysize 2048 -validity 1 -alias qa -dname 'CN=Luna fixed fixture'
+          "$bt/apksigner" sign --ks "$qa/lab.p12" --ks-pass env:QA_INPUT_PASS --out "$qa/input.apk" "$qa/aligned.apk"
+          "$bt/apksigner" verify --min-sdk-version 35 "$qa/input.apk"
+          timeout 45 adb install "$qa/input.apk"
+          timeout 220 python3 -u android-cognitive-qa/redmi_reported_ui_qa.py
       - name: Stop isolated emulator
         if: always()
         shell: bash
