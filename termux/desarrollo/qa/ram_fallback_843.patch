@@ -1,0 +1,68 @@
+--- a/telegram_luna.py
++++ b/telegram_luna.py
+@@ -837,14 +837,31 @@
+                 limitados.pop(1)
+             try:
+                 # La generación local conserva su límite y un solo arranque para proteger Android.
+-                texto = cerebro.responder_protegido(limitados, self.max_tokens)
++                modelo_real = cerebro.alias_activo()
++                try:
++                    texto = cerebro.responder_protegido(limitados, self.max_tokens)
++                except cerebro.CerebroError as fallo:
++                    # No repetir una inferencia fallida: solo considerar el modelo
++                    # ligero si el grande fue rechazado ANTES de arrancar por RAM.
++                    if "Protección de RAM" not in str(fallo) or cerebro.seleccion() != "4b":
++                        raise
++                    pequeno = cerebro.carpeta() / cerebro.MODELOS["0.5b"]
++                    if pequeno.is_symlink() or not pequeno.is_file():
++                        raise
++                    with pequeno.open("rb") as archivo:
++                        if archivo.read(4) != b"GGUF":
++                            raise fallo
++                    cerebro.comprobar_margen(pequeno)
++                    texto = cerebro.responder_protegido(limitados, self.max_tokens, nombre="0.5b")
++                    modelo_real = cerebro.alias_activo("0.5b")
++                    texto += "\n[Modelo local 0.5b usado por RAM insuficiente para 4b; preferencia conservada.]"
+                 incompleta=cerebro.AVISO_CORTE_LOCAL in texto or texto.startswith(("El proveedor bloqueó","El modelo solicitó"))
+                 self.decision_id=self.decisiones.registrar(tarea,"local",prevista,"incompleta" if incompleta else "completa",inicio)
+                 self.ultimo_proveedor = "local"
+-                self.ultimo_modelo = cerebro.alias_activo()
++                self.ultimo_modelo = modelo_real
+                 if len(limitados)!=len(mensajes):
+                     texto += "\n[Contexto antiguo omitido del motor pequeño; memoria local conservada.]"
+-                return texto, "local", cerebro.alias_activo()
++                return texto, "local", modelo_real
+             except (cerebro.CerebroError, OSError) as exc:
+                 self.decision_id=self.decisiones.registrar(tarea,"local",prevista,"aplazada" if "Protección de RAM" in str(exc) else "error",inicio)
+                 if modo == "local":
+--- a/test_luna_modelos_809.py
++++ b/test_luna_modelos_809.py
+@@ -57,3 +57,28 @@
+         m=MotorIA({},rendimiento=_RendimientoFalso())
+         with patch("luna_cerebro_local.responder_protegido",return_value="hola"):
+             self.assertEqual(m.responder([{"role":"user","content":"hola"}])[2],"luna-local-4b")
++
++    def test_ram_elige_ligero_instalado_sin_cambiar_preferencia(self):
++        c._seleccionar('4b');c.fijar_modo('local')
++        (self.d/c.MODELO).write_bytes(b'GGUFprueba')
++        m=MotorIA({},rendimiento=_RendimientoFalso())
++        with patch.object(c,'responder_protegido',side_effect=[c.CerebroError('Protección de RAM'), 'respuesta ligera']) as local,patch.object(c,'comprobar_margen') as margen,patch.object(m,'_responder_con') as nube:
++            texto,proveedor,modelo=m.responder([{'role':'user','content':'hola'}])
++            self.assertIn('respuesta ligera',texto)
++            self.assertIn('0.5b',texto)
++            self.assertEqual((proveedor,modelo),('local','luna-local'))
++            self.assertEqual(local.call_args.kwargs,{'nombre':'0.5b'})
++            margen.assert_called_once_with(self.d/c.MODELO)
++            nube.assert_not_called()
++        self.assertEqual(c.seleccion(),'4b')
++
++    def test_ram_no_inicia_alternativa_invalida_o_sin_margen(self):
++        from telegram_luna import LunaError
++        c._seleccionar('4b');c.fijar_modo('local')
++        for contenido in (b'no-gguf',b'GGUFprueba'):
++            (self.d/c.MODELO).write_bytes(contenido)
++            m=MotorIA({},rendimiento=_RendimientoFalso())
++            with patch.object(c,'responder_protegido',side_effect=c.CerebroError('Protección de RAM')) as local,patch.object(c,'comprobar_margen',side_effect=c.CerebroError('Protección de RAM')),patch.object(m,'_responder_con') as nube:
++                with self.assertRaises(LunaError):m.responder([{'role':'user','content':'hola'}])
++                local.assert_called_once();nube.assert_not_called()
++        self.assertEqual(c.seleccion(),'4b')
