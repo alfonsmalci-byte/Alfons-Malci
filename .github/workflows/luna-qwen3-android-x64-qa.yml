@@ -349,7 +349,53 @@ jobs:
           assert s.count(original) == 1
           ascii_action = unicodedata.normalize("NFKD", original).encode("ascii", "ignore").decode("ascii")
           assert ascii_action != original and ascii_action == 'Sigue con esa escena. Narra en una frase y en pasado como Elira llego al otro lado del rio usando la linterna.'
-          p.write_text(s.replace(original, ascii_action), encoding="utf-8")
+          s = s.replace(original, ascii_action)
+          old = '''        if (not re.search(r"\bElira\s+(?:por fin\s+|finalmente\s+)?(?:cruzó|atravesó)\b", answer, re.I)
+                  or not {"rio", "linterna"} <= words(answer)
+                  or "narra en una frase" in answer.lower()
+                  or words(answer) == words(second[-1][3])):
+              raise AssertionError("Paraphrased follow-up did not advance the action")'''
+          # Match the harness's indentation without replacing any unrelated checks.
+          lines = old.splitlines()
+          old = "\n".join([lines[0]] + [line[2:] for line in lines[1:]])
+          assert s.count(old) == 1
+          new = '''        checks = action_verdict(answer, second[-1][3])
+                  print(f"luna_action_checks={checks!r}", flush=True)
+                  if not all(checks.values()):
+                      raise AssertionError("Paraphrased follow-up did not advance the action")'''
+          lines = new.splitlines()
+          new = "\n".join([lines[0]] + [line[10:] for line in lines[1:]])
+          s = s.replace(old,new)
+          anchor = "\ndef main(apk):"
+          assert s.count(anchor) == 1
+          helper = r'''
+          def action_verdict(answer, previous):
+              # This is a conservative oracle for one fixed Spanish QA request,
+              # not a general classifier. Accept an explicit outcome, not a plan.
+              norm = lambda t: unicodedata.normalize("NFKD", t.casefold()).encode("ascii","ignore").decode("ascii")
+              plain = norm(answer).strip()
+              one = len(re.findall(r"[^.!?;]+",plain)) == 1
+              named_outcome = bool(re.search(
+                  r"\belira (?:por fin |finalmente |logro |consiguio )?(?:cruzo|atraveso|cruzar|atravesar) (?:el |un )?rio\b|"
+                  r"\belira (?:por fin |finalmente )?(?:(?:logro|consiguio) llegar|llego|alcanzo|paso) [^.!?;]{0,20}"
+                  r"(?:otra orilla|otro lado|orilla opuesta)[^.!?;]{0,20}\brio\b",
+                  plain))
+              # Keep the instrument causally linked, rather than mentioned alone.
+              means = bool(re.search(
+                  r"\b(?:con(?: ayuda de)?|usando|utilizando|gracias a|ayudada por|guiada por|alumbrando con)"
+                  r" (?:la|una|su) linterna\b", plain))
+              negated_or_hypothetical = bool(re.search(
+                  r"\b(?:no|nunca|jamas|quizas|quiza|podria|podria|planeo|queria|quiso|intentaba|si|imagin[ao])\b", plain))
+              return dict(one_sentence=one, explicit_named_outcome=named_outcome,
+                          lantern_as_means=means, no_negation_or_hypothesis=not negated_or_hypothetical,
+                          not_prompt_echo="narra en una frase" not in plain,
+                          new_content=words(answer) != words(previous))
+          '''
+          assert s.count("import sys\n") == 1
+          s = s.replace("import sys\n","import sys\nimport unicodedata\n")
+          s = s.replace(anchor, helper + anchor)
+          compile(s,str(p),"exec")
+          p.write_text(s, encoding="utf-8")
           PY
           timeout 820 python3 -u android-cognitive-qa/combined_comparison_model_qa.py "$RUNNER_TEMP/cognitive-profile/8.apk"
       - name: Stop isolated emulator
