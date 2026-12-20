@@ -1,4 +1,4 @@
-name: Luna · LFM2.5 practical context controls on Linux ARM64 (QA)
+name: Luna · LFM2.5 chained conversation on Linux ARM64 (QA)
 on:
   push:
     branches: [luna-cognitive-structured-plan-qa]
@@ -61,6 +61,19 @@ jobs:
                   if (a.route != LunaBrain.Route.TOOL || b.route != LunaBrain.Route.TOOL ||
                       !a.text.contains("Ninguna opción cumple") || !b.text.startsWith("= 13"))
                       throw new IllegalStateException("Tool fixtures out of scope");
+                  if (args.length == 2) {
+                      String actual = Files.readString(Path.of(args[1]));
+                      if (actual.isBlank() || actual.length() > 900) throw new IllegalStateException("Invalid real first response");
+                      String request = "Continua esa historia con una frase nueva. Conserva el nombre y el color y pon la escena junto al rio.";
+                      String[] last = new String[]{first,actual};
+                      List<String[]> actualHistory = List.of(new String[]{calc,b.text}, last);
+                      Files.writeString(lab.resolve("actual-second.txt"), LunaContext.prompt(request,actualHistory));
+                      Files.writeString(lab.resolve("actual-last-only.txt"), LunaContext.prompt(request,List.<String[]>of(last)));
+                      String retry = LunaContext.narrativeRetry(request,actual,actualHistory);
+                      if (retry == null) throw new IllegalStateException("The repeat retry fixture must match the app");
+                      Files.writeString(lab.resolve("actual-retry.txt"), retry);
+                      return;
+                  }
                   List<String[]> history = List.of(new String[]{ledger,a.text}, new String[]{calc,b.text});
                   var unused = LunaBrain.answer(first, history, prompt -> {
                       Files.writeString(lab.resolve("exact.txt"), prompt);
@@ -133,6 +146,7 @@ jobs:
           #include <string>
           #include <fcntl.h>
           #include <unistd.h>
+          #include <sys/stat.h>
 
           static void summary(const char *route, const std::string &text, const std::string &fixture) {
               std::string lower = text;
@@ -161,14 +175,17 @@ jobs:
           }
 
           int main(int argc, char **argv) {
-              if (argc != 3) return 2;
+              if (argc != 4) return 2;
               std::ifstream in(argv[1], std::ios::binary);
               const std::string prompt{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
               if (prompt.empty() || prompt.size() > 2000) return 3;
               std::atomic_bool cancelled{false};
               const auto raw = luna_generate(argv[2], prompt, 2, cancelled);
               summary("raw", raw, argv[1]);
-              return raw.empty() ? 5 : 0;
+              if (raw.empty() || raw.size() > 1600) return 5;
+              umask(0077);
+              std::ofstream out(argv[3], std::ios::binary);
+              return (out << raw) ? 0 : 6;
           }
           CPP
           vendor="$RUNNER_TEMP/luna-lfm-stage/llama"
@@ -179,28 +196,37 @@ jobs:
           cmake --build "$probe/arm64" --target luna_fixed_parity --parallel 3
           grep -Eq '^GGML_CPU_ARM_ARCH:(STRING|UNINITIALIZED)=armv8-a$' "$probe/arm64/CMakeCache.txt"
           grep -q -- '-march=armv8-a' "$probe/arm64/compile_commands.json"
-          for variant in exact fresh follow follow-empty notice-with-tool notice-alone reminder-both reminder-latest; do
+          run_fixture() {
+            local variant=$1 input=$2
             timeout 160 sudo unshare --net -- /bin/bash -c '
               set -e
               test "$(/usr/sbin/ip -o link show | wc -l)" = 1
               exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i PATH=/usr/bin:/bin LANG=C.UTF-8 \
-                "$2" "$3" "$4"
-            ' _ "$(id -un)" "$probe/arm64/luna_fixed_parity" "$probe/$variant.txt" "$model" \
+                "$2" "$3" "$4" "$5"
+            ' _ "$(id -un)" "$probe/arm64/luna_fixed_parity" "$input" "$model" "$probe/$variant.out" \
               > "$probe/$variant.log" 2>&1
+          }
+          run_fixture first "$probe/exact.txt"
+          java -cp "$lab" org.luna.autonoma.LunaFixedAndroidInputs "$lab" "$probe/first.out"
+          for variant in actual-second actual-last-only actual-retry; do
+            run_fixture "$variant" "$lab/$variant.txt"
           done
           python3 - "$probe" <<'PY'
-          import pathlib, re, sys
+          import pathlib, re, sys, unicodedata
           root = pathlib.Path(sys.argv[1])
-          for variant in ("exact", "fresh", "follow", "follow-empty", "notice-with-tool", "notice-alone",
-                          "reminder-both", "reminder-latest"):
-              lines = (root / f"{variant}.log").read_text().splitlines()
-              markers = [l for l in lines if re.fullmatch(
-                  r"(?:LUNA_FIXED_TOKEN_SEQUENCE count=\d+ fingerprint=[0-9a-f]{16}|"
-                      r"LUNA_FIXED_NATIVE route=raw output_bytes=\d+ name=[01] color=[01] object=[01]|"
-                  r"LUNA_FIXED_WORK route=raw output_bytes=\d+ subject=[01] day=[01] time=[01] place=[01]|"
-                  r"LUNA_FIXED_CORRECTION route=raw output_bytes=\d+ name=[01] day=[01] time=[01] stale=[01])", l)]
-              if len(markers) != 2:
+          def key(text):
+              return " ".join(re.findall(r"[a-z0-9]+", unicodedata.normalize("NFKD", text)
+                                         .encode("ascii", "ignore").decode("ascii").lower()))
+          first = key((root / "first.out").read_text())
+          for variant in ("first", "actual-second", "actual-last-only", "actual-retry"):
+              run = root / variant
+              output = run.with_suffix(".out").read_text()
+              normalized = key(output)
+              tokens = [l for l in run.with_suffix(".log").read_text().splitlines() if re.fullmatch(
+                  r"LUNA_FIXED_TOKEN_SEQUENCE count=\d+ fingerprint=[0-9a-f]{16}", l)]
+              if len(tokens) != 1 or not normalized:
                   raise SystemExit(f"Missing evidence for {variant}")
-              for line in markers:
-                  print(f"armv8-a-{variant}", line)
+              flags = {word: int(word in normalized.split()) for word in ("elira", "azul", "linterna", "rio")}
+              print(variant, tokens[0], f"reply_bytes={len(output.encode())}",
+                    f"same_as_first={int(normalized == first)}", flags)
           PY
