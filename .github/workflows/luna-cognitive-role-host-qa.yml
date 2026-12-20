@@ -1,8 +1,8 @@
-name: Luna · Offline model role framing (Linux only)
+name: Luna · Offline continuation experiments (Linux only)
 on:
   push:
     branches: [luna-cognitive-structured-plan-qa]
-    paths: ['.github/workflows/luna-cognitive-role-host-qa.yml', 'android-cognitive-qa/role_framing_host_qa.py']
+    paths: ['.github/workflows/luna-cognitive-role-host-qa.yml', 'android-cognitive-qa/role_framing_host_qa.py', 'android-cognitive-qa/LunaContinuationProbe.java']
 permissions:
   contents: read
 jobs:
@@ -14,7 +14,7 @@ jobs:
         with:
           persist-credentials: false
       - run: bash android-autonoma/release/prepare-cognitive-engine.sh
-      - name: Compare exact Java retry and native roles on fixed synthetic scenes
+      - name: Probe the actual Java route and controlled retry prompts on Linux
         shell: bash
         run: |
           set -euo pipefail
@@ -23,5 +23,7 @@ jobs:
           python3 android-cognitive-qa/role_framing_host_qa.py prepare "$lab" "$app"
           cmake -S "$lab/cpp" -B "$lab/build" -DCMAKE_BUILD_TYPE=Release -DLUNA_LLAMA_SRC="$app/.luna-cognitive/llama"
           cmake --build "$lab/build" --target luna_gguf_smoke --parallel 3
-          timeout 260s python3 -u android-cognitive-qa/role_framing_host_qa.py run "$lab" \
+          src="$app/app/src/main/java/org/luna/autonoma"
+          javac -encoding UTF-8 -d "$lab" "$src"/{LunaBrain,LunaContext,LocalTools,LunaPlanShape,GroundedComparison}.java android-cognitive-qa/LunaContinuationProbe.java
+          timeout 260s java -cp "$lab" org.luna.autonoma.LunaContinuationProbe \
             "$lab/build/luna_gguf_smoke" "$app/.luna-cognitive/assets/luna-cognitive/qwen2.5-0.5b-instruct-q4_k_m.gguf"
