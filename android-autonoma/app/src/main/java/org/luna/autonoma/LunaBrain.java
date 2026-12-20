@@ -264,7 +264,10 @@ final class LunaBrain {
     }
 
     private static boolean repeated(String user,String reply,List<String[]> recent){
-        return reply.codePointCount(0,reply.length()) >= 24 && LunaContext.repeatedForDifferentPrompt(user,reply,recent);
+        // Short factual answers can legitimately match across different questions.
+        // An explicit continuation, by contrast, must not give the same scene again.
+        return (reply.codePointCount(0,reply.length()) >= 24 || LunaContext.asksNarrativeContinuation(user))
+            && LunaContext.repeatedForDifferentPrompt(user,reply,recent);
     }
 
     private static String clean(String answer)throws IOException{

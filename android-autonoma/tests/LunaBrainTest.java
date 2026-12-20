@@ -168,6 +168,27 @@ public final class LunaBrainTest {
             check(repeatedStory.get()==2&&expected.getMessage().contains("borrador"));
         }
         System.out.println("LUNA_NARRATIVE_RETRY_SCOPE_AND_BUDGET_PASS");
+        for(String wording:List.of("Continúa esa historia.", "Sigue con la escena.", "Continúa el relato.")){
+            String compact="La niña sonrió.";
+            var compactHistory=Collections.singletonList(new String[]{"La escena acaba cuando la niña llega al puente.",compact});
+            AtomicInteger compactCalls=new AtomicInteger();
+            var compactResult=LunaBrain.answer(wording,compactHistory,input->{
+                if(compactCalls.incrementAndGet()==1)return compact;
+                check(input.contains("Última escena (referencia): «"+compact+"»"));
+                return "Al cruzar el puente, oyó a un perro ladrar.";
+            },forbidden);
+            check(compactCalls.get()==2&&compactResult.text.contains("oyó a un perro"));
+            AtomicInteger persistCompact=new AtomicInteger();
+            try{
+                LunaBrain.answer(wording,compactHistory,input->{persistCompact.incrementAndGet();return compact;},null);
+                throw new AssertionError("Repeated short scene was accepted");
+            }catch(IOException expected){
+                check(persistCompact.get()==2&&expected.getMessage().contains("borrador"));
+            }
+        }
+        check(!LunaContext.asksNarrativeContinuation("Traduce: «continúa la escena»"));
+        check(!LunaContext.asksNarrativeContinuation("Sigue con el presupuesto"));
+        System.out.println("LUNA_SHORT_NARRATIVE_REPEAT_FAILS_CLOSED_PASS");
         check(LunaBrain.answer("/calcular 3+7",recent,forbidden,forbidden).route==LunaBrain.Route.TOOL);
         String arithmetic="Calcula 2+5 y responde solo con el número.";
         String follow="Ahora duplica ese resultado; responde solo con el número.";

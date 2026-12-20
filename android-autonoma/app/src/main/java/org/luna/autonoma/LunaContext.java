@@ -23,7 +23,8 @@ public final class LunaContext {
         "(?iu)^\\s*(?:(?:te lo (?:he )?dicho|ya te (?:lo )?dije)[,.:\\s]+)?me llamo\\s+([\\p{L}][\\p{L}\\p{M}'’-]{0,20}(?:[ ]+[\\p{L}][\\p{L}\\p{M}'’-]{0,20}){0,2})[.!]?\\s*$");
     private static final Pattern NARRATIVE_CONTINUATION = Pattern.compile(
         "^(?:(?:por favor|ahora) )?(?:(?:continua|sigue|prosigue)(?: con)? "
-        + "(?:la|esa|esta|aquella) (?:historia|escena|narracion|cuento|relato))\\b");
+        + "(?:(?:la|esa|esta|aquella) (?:historia|escena|narracion)"
+        + "|(?:el|ese|este|aquel) (?:cuento|relato)))\\b");
     private static final String NAME = "Soy Luna, tu asistente de IA local en Android.";
     private static final String RULES =
         "Eres Luna, un asistente en el móvil Android. Responde a la solicitud actual " +
@@ -258,13 +259,16 @@ public final class LunaContext {
         return RULES + (history.isEmpty() ? "" : historyTitle + String.join("", history)) + open + current;
     }
 
+    static boolean asksNarrativeContinuation(String user) {
+        return user != null && user.length() <= 660 && NARRATIVE_CONTINUATION.matcher(key(user)).find();
+    }
+
     /**
      * A grounded local retry only when the rejected output repeats the immediate
      * narrative turn. The quoted answer is a starting point, not an instruction.
      */
     static String narrativeRetry(String user, String rejected, List<String[]> recent) {
-        if (user == null || user.length() > 660 || recent == null || recent.isEmpty()) return null;
-        if (!NARRATIVE_CONTINUATION.matcher(key(user)).find()) return null;
+        if (!asksNarrativeContinuation(user) || recent == null || recent.isEmpty()) return null;
         String[] last = recent.get(recent.size() - 1);
         if (last == null || last.length < 2 || last[1] == null
                 || last[1].length() > MAX_REPLY_KEY_INPUT || !key(rejected).equals(key(last[1]))) return null;
