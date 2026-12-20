@@ -1,4 +1,4 @@
-name: Luna · LFM2.5 chained conversation on Linux ARM64 (QA)
+name: Luna · LFM2.5 chained ChatML roles on Linux ARM64 (QA)
 on:
   push:
     branches: [luna-cognitive-structured-plan-qa]
@@ -49,6 +49,9 @@ jobs:
           import java.util.List;
 
           public final class LunaFixedAndroidInputs {
+              static String role(String name, String content) {
+                  return "<|im_start|>" + name + "\n" + content.replace('<','‹') + "<|im_end|>\n";
+              }
               public static void main(String[] args) throws Exception {
                   Path lab = Path.of(args[0]);
                   String ledger = "/saldo limite: 1500 centimos; base: -10000,+11000,-11000 centimos; "
@@ -72,6 +75,12 @@ jobs:
                       String retry = LunaContext.narrativeRetry(request,actual,actualHistory);
                       if (retry == null) throw new IllegalStateException("The repeat retry fixture must match the app");
                       Files.writeString(lab.resolve("actual-retry.txt"), retry);
+                      String base = "QA_LFM_ROLE_V1\n<|startoftext|>" + role("system",
+                          "Eres Luna, una asistente local. Responde a la solicitud con claridad. No inventes acciones ni fuentes.");
+                      String prior = role("user",first) + role("assistant",actual);
+                      String lastPrompt = role("user",request) + "<|im_start|>assistant\n";
+                      Files.writeString(lab.resolve("roles-last-only.txt"),base + prior + lastPrompt);
+                      Files.writeString(lab.resolve("roles-all.txt"),base + role("user",calc) + role("assistant",b.text) + prior + lastPrompt);
                       return;
                   }
                   List<String[]> history = List.of(new String[]{ledger,a.text}, new String[]{calc,b.text});
@@ -126,6 +135,11 @@ jobs:
           opener = 'return "<|im_start|>system'
           assert s.count(opener) == 1
           s = s.replace(opener, 'return "<|startoftext|><|im_start|>system')
+          wrapped = '    const std::string prompt = wrap_qwen(user_text);'
+          assert s.count(wrapped) == 1
+          s = s.replace(wrapped, '''    constexpr const char marker[] = "QA_LFM_ROLE_V1\\n";
+              const std::string prompt = user_text.rfind(marker, 0) == 0
+                  ? user_text.substr(sizeof(marker) - 1) : wrap_qwen(user_text);''')
           p.write_text(s.replace(anchor, anchor + trace), encoding="utf-8")
           PY
           cat >>"$cpp/CMakeLists.txt" <<'CMAKE'
@@ -208,7 +222,7 @@ jobs:
           }
           run_fixture first "$probe/exact.txt"
           java -cp "$lab" org.luna.autonoma.LunaFixedAndroidInputs "$lab" "$probe/first.out"
-          for variant in actual-second actual-last-only actual-retry; do
+          for variant in actual-second actual-last-only actual-retry roles-last-only roles-all; do
             run_fixture "$variant" "$lab/$variant.txt"
           done
           python3 - "$probe" <<'PY'
@@ -218,7 +232,7 @@ jobs:
               return " ".join(re.findall(r"[a-z0-9]+", unicodedata.normalize("NFKD", text)
                                          .encode("ascii", "ignore").decode("ascii").lower()))
           first = key((root / "first.out").read_text())
-          for variant in ("first", "actual-second", "actual-last-only", "actual-retry"):
+          for variant in ("first", "actual-second", "actual-last-only", "actual-retry", "roles-last-only", "roles-all"):
               run = root / variant
               output = run.with_suffix(".out").read_text()
               normalized = key(output)
