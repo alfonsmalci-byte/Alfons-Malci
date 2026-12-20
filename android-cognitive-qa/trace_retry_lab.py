@@ -20,7 +20,7 @@ def instrument(text):
                        + " loop=" + loop + " copy=" + copy + " generic=" + generic
                        + " recent=" + (recent == null ? 0 : recent.size())
                        + " retained=" + (correctionHistory == null ? 0 : correctionHistory.size())
-                       + " chars=" + retry.length());
+                       + " chars=" + retry.length() + " narrative=" + (narrative != null));
 """,
         ),
     )

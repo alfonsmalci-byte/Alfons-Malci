@@ -110,14 +110,17 @@ final class LunaBrain {
                        ?LunaContext.withoutRepeatedReply(recent,response)
                        :(loop||copy||echoesContext(response))?recent:Collections.emptyList();
                    if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();
-                   String retry=socialOpening
+                   String narrative=repeated(user,response,recent)
+                       ?LunaContext.narrativeRetry(user,response,recent):null;
+                   String retry=narrative!=null?narrative:socialOpening
                        ?LunaContext.shortSocialOpeningRetry()
                        :socialExchange?LunaContext.shortSocialTurn(user,true)
                        :(generic||LunaContext.echoesShortSocialContinuation(user,response))
                            &&LunaContext.shortSocialContinuation(user)
                            ?LunaContext.shortSocialRetry(user):LunaContext.prompt(request,correctionHistory);
                    response=clean(local.respond(retry));
-                   if(copiesRequest(user,response)||copy&&copiesRequest(request,response))throw new PersistentCopy();
+                   if(copiesRequest(user,response)||copy&&copiesRequest(request,response)
+                       ||narrative!=null&&copiesRequest(narrative,response))throw new PersistentCopy();
                    if(unresponsive(user,response,recent))
                        throw new IOException("El modelo no respondió a tu pregunta. Conservé tu borrador.");
                 }
@@ -255,7 +258,9 @@ final class LunaBrain {
     private static boolean echoesContext(String reply){
         String lower=reply.toLowerCase(java.util.Locale.ROOT).stripLeading();
         return lower.startsWith("anterior luna:")||lower.startsWith("anterior usuario:")
-            ||lower.startsWith("historial citado:")||lower.startsWith("solicitud actual del usuario:");
+            ||lower.startsWith("historial citado:")||lower.startsWith("solicitud actual del usuario:")
+            ||lower.startsWith("petición anterior (referencia):")
+            ||lower.startsWith("última escena (referencia):")||lower.startsWith("petición actual:");
     }
 
     private static boolean repeated(String user,String reply,List<String[]> recent){

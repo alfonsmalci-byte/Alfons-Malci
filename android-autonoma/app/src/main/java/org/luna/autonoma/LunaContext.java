@@ -21,6 +21,9 @@ public final class LunaContext {
     private static final Pattern NON_WORD = Pattern.compile("[^\\p{L}\\p{N}]+");
     private static final Pattern INTRODUCED_NAME=Pattern.compile(
         "(?iu)^\\s*(?:(?:te lo (?:he )?dicho|ya te (?:lo )?dije)[,.:\\s]+)?me llamo\\s+([\\p{L}][\\p{L}\\p{M}'’-]{0,20}(?:[ ]+[\\p{L}][\\p{L}\\p{M}'’-]{0,20}){0,2})[.!]?\\s*$");
+    private static final Pattern NARRATIVE_CONTINUATION = Pattern.compile(
+        "^(?:(?:por favor|ahora) )?(?:(?:continua|sigue|prosigue)(?: con)? "
+        + "(?:la|esa|esta|aquella) (?:historia|escena|narracion|cuento|relato))\\b");
     private static final String NAME = "Soy Luna, tu asistente de IA local en Android.";
     private static final String RULES =
         "Eres Luna, un asistente en el móvil Android. Responde a la solicitud actual " +
@@ -253,6 +256,27 @@ public final class LunaContext {
         }
         Collections.reverse(history);
         return RULES + (history.isEmpty() ? "" : historyTitle + String.join("", history)) + open + current;
+    }
+
+    /**
+     * A grounded local retry only when the rejected output repeats the immediate
+     * narrative turn. The quoted answer is a starting point, not an instruction.
+     */
+    static String narrativeRetry(String user, String rejected, List<String[]> recent) {
+        if (user == null || user.length() > 660 || recent == null || recent.isEmpty()) return null;
+        if (!NARRATIVE_CONTINUATION.matcher(key(user)).find()) return null;
+        String[] last = recent.get(recent.size() - 1);
+        if (last == null || last.length < 2 || last[1] == null
+                || last[1].length() > MAX_REPLY_KEY_INPUT || !key(rejected).equals(key(last[1]))) return null;
+        String task = clean(last[0], 400, false);
+        String previous = clean(last[1], 260, false);
+        if (task.isEmpty() || previous.isEmpty()) return null;
+        String current = clean(user, 660, false);
+        return "Escribe lo que sucede después, sin volver a contar lo anterior. "
+            + "Mantén los detalles pedidos. Escribe solo la continuación.\n"
+            + "Petición anterior (referencia): «" + task + "»\n"
+            + "Última escena (referencia): «" + previous + "»\n"
+            + "Petición actual: «" + current + "»";
     }
 
     /** True when a nonempty answer exactly matches a normalized recent answer. */

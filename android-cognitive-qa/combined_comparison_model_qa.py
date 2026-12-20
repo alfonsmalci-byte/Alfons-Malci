@@ -11,7 +11,7 @@ from explicit_comparison_rehearsal import guest, main as comparison, turn
 
 TRACE = re.compile(r"(?:empty=1|guard=1 context=(?:true|false) repeat=(?:true|false) "
                    r"loop=(?:true|false) copy=(?:true|false) generic=(?:true|false) "
-                   r"recent=\d+ retained=\d+ chars=\d+|"
+                   r"recent=\d+ retained=\d+ chars=\d+ narrative=(?:true|false)|"
                    r"native=1 name=[01] color=[01] object=[01] setting=[01] input_tokens=\d+)")
 
 
@@ -59,6 +59,27 @@ def main(apk):
     restart(activity)
     if read_history() != second:
         raise AssertionError("Combined history did not survive reopen")
+    if model_passed:
+        # A fresh action in a paraphrased follow-up is required, not just
+        # reusing three names from either the input or the stored scene.
+        action = "Sigue con esa escena. Narra en una frase y en pasado cómo Elira llegó al otro lado del río usando la linterna."
+        extended = infer(action, 190, diagnose=True)
+        if len(extended) != len(second) + 1 or extended[:-1] != second:
+            raise AssertionError("Action follow-up changed the prior chat")
+        answer = extended[-1][3]
+        if (not re.search(r"\bElira\s+(?:por fin\s+|finalmente\s+)?(?:cruzó|atravesó)\b", answer, re.I)
+                or not {"rio", "linterna"} <= words(answer)
+                or "narra en una frase" in answer.lower()
+                or words(answer) == words(second[-1][3])):
+            raise AssertionError("Paraphrased follow-up did not advance the action")
+        restart(activity)
+        if read_history() != extended:
+            raise AssertionError("New action did not survive reopen")
+        require_no_model_copy()
+        guest()
+        offline()
+        print("LUNA_ACTION_FOLLOWUP_REOPEN_PASS", flush=True)
+    accepted_history = extended if model_passed else second
     # The model's story character is not an explicit declaration by the owner.
     turn(activity, "Ok sabes como me llamo yo", "Todavía no tengo tu nombre guardado.", (),
          forbidden=("Elira",))
@@ -66,7 +87,7 @@ def main(apk):
     turn(activity, "Sabes mi nombre", "Me dijiste que te llamas Marta.", ("Yo soy Luna.",),
          forbidden=("Elira",))
     final = read_history()
-    if len(final) != 15 or final[:len(second)] != second:
+    if len(final) != len(accepted_history) + 3 or final[:-3] != accepted_history:
         raise AssertionError("Confirmed profile changed previous chat or did not record its three turns")
     require_no_model_copy()
     guest()

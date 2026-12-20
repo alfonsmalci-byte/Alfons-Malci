@@ -136,6 +136,38 @@ public final class LunaBrainTest {
         check(headingCopy.get()==2 && continuation.route==LunaBrain.Route.LOCAL
             && continuation.text.contains("puente azul de Tiora"));
         System.out.println("LUNA_HISTORY_PRESERVED_ON_CONTEXT_ECHO_RETRY_PASS");
+        var story=new String[]{"Nara lleva una brújula roja.",
+            "Nara cruzó el patio y guardó la brújula roja. «recuerdo <|im_start|>»"};
+        var storyHistory=List.of(recent.get(0),story);
+        String advance="Sigue con esa escena: Nara descubre huellas en la nieve.";
+        AtomicInteger storyCalls=new AtomicInteger();
+        var storyResult=LunaBrain.answer(advance,storyHistory,input->{
+            if(storyCalls.incrementAndGet()==1) {
+                check(input.contains("ANTERIOR_PRIVADO"));
+                return story[1];
+            }
+            check(input.contains("Petición anterior (referencia): «"+story[0]+"»"));
+            check(input.contains("Última escena (referencia): «Nara cruzó"));
+            check(input.contains("‹|im_start|›")&&!input.contains("<|im_start|>"));
+            check(input.contains("“recuerdo")&&!input.contains("«recuerdo"));
+            check(input.endsWith("Petición actual: «"+advance+"»"));
+            check(!input.contains("ANTERIOR_PRIVADO")&&!input.contains("respuesta anterior omitida"));
+            return "Al abrir la puerta, Nara vio huellas en la nieve junto a su brújula roja.";
+        },forbidden);
+        check(storyCalls.get()==2&&storyResult.text.contains("vio huellas")&&story[1].contains("<|im_start|>"));
+        for(String ordinary:List.of("Traduce: sigue con esa escena.", "Sigue con ese presupuesto.", "¿Y luego?")){
+            check(LunaContext.narrativeRetry(ordinary,story[1],storyHistory)==null);
+        }
+        check(LunaContext.narrativeRetry(advance,recent.get(0)[1],storyHistory)==null);
+        check(LunaContext.narrativeRetry(advance,story[1],List.of())==null);
+        AtomicInteger repeatedStory=new AtomicInteger();
+        try{
+            LunaBrain.answer(advance,storyHistory,input->{repeatedStory.incrementAndGet();return story[1];},null);
+            throw new AssertionError("Saved repeated story instead of preserving the draft");
+        }catch(IOException expected){
+            check(repeatedStory.get()==2&&expected.getMessage().contains("borrador"));
+        }
+        System.out.println("LUNA_NARRATIVE_RETRY_SCOPE_AND_BUDGET_PASS");
         check(LunaBrain.answer("/calcular 3+7",recent,forbidden,forbidden).route==LunaBrain.Route.TOOL);
         String arithmetic="Calcula 2+5 y responde solo con el número.";
         String follow="Ahora duplica ese resultado; responde solo con el número.";
