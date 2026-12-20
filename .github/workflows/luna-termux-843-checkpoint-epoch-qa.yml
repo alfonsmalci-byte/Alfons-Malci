@@ -147,7 +147,8 @@ jobs:
               # No creation of records for missing/filtered IDs, no offset on empty.
               if type(nxt) is not int or nxt<0 or type(batch) is not tuple:
                   return None
-              if type(receipt) is not tuple or receipt!=batch:
+              if (type(receipt) is not tuple or receipt!=batch
+                  or any(type(x) is not int for x in receipt)):
                   return None
               if any(type(x) is not int or x<nxt for x in batch):
                   return None
@@ -174,13 +175,14 @@ jobs:
               ((200,200),(200,200)),((203,200),(203,200)),
               ((199,203),(199,203)),((True,203),(True,203)),
               ((200,203),(200,204)),((200,203),None),
+              ((200,203),(200.0,203)),((200,203),(200,203.0)),
               ([200,203],[200,203]),((200,203.0),(200,203.0)),
           ]:
               assert batch_plan(200,batch,receipt) is None
           assert batch_plan(200,(),())==((),200)
           assert batch_plan(200,(200,203),(200,203))==((200,203),204)
           assert batch_plan(200,(207,),(207,))==((207,),208)
-          print("QA_BATCH_PLAN_PASS: 11 cases; gaps preserved",flush=True)
+          print("QA_BATCH_PLAN_PASS: 13 cases; gaps preserved",flush=True)
           
           # SQLite real, original lock and offset writer; simulated receipts only.
           # Commit a completed prefix, never acknowledge later uncompleted effects.
@@ -213,7 +215,7 @@ jobs:
                   assert t.cargar_offset(cursor(root))==208
                   assert poll_decision(208,stamp,stamp,"epoch-a",(IDENTITY,"epoch-a",208,stamp))==208
               print("QA_GAP_PREFIX_AND_COMPLETION_PASS: 2 durable states",flush=True)
-          print("QA_EPOCH_EXPERIMENT_PASS: 22 controls; one prior assumption reproduced; no real Telegram",flush=True)
+          print("QA_EPOCH_EXPERIMENT_PASS: 24 controls; one prior assumption reproduced; no real Telegram",flush=True)
           PY
       - name: Run epoch and gap controls with no external network
         shell: bash
