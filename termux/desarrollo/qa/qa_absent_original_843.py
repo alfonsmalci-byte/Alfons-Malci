@@ -12,7 +12,7 @@ import sys
 import tempfile
 
 FIXED = {
-    "qa_repair_journal_843.py": "b71e22de91a7b5a0504926102af2fb15d6cd39c9",
+    "qa_repair_journal_843.py": "9d204dd969128a1e9d2111a68b699ec90ca8ab3d",
     "qa_journal_schema_843.py": "dbf52f83f59dac48e0f54508493bcafc164eeb4b",
     "qa_journal_integrated_843.py": "861b745ee5641b52cdf9e47f07438eef6f824f45",
     "qa_operation_binding_843.py": "19f4cb2debcb51a2a9ba4e6369c51e18b86e888f",
