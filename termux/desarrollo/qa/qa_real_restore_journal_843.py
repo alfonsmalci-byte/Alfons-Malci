@@ -257,6 +257,127 @@ def sequence(lab, root, phase):
 
 
 
+
+def supervised_worker(lab, root, expected, role, ready):
+    """Same-process lifetime lease. Synthetic worker, no API or live service."""
+    import time
+    _, _, _, _, _, _, binding = configure(lab, root)
+    from qa_sequential_repair_843 import Sequential
+    if role not in ("consumer", "ordinary", "probe"):
+        raise ValueError("invalid test role")
+    def terminate(*_):
+        raise SystemExit(0)
+    signal.signal(signal.SIGTERM, terminate)
+    try:
+        with Sequential(root).initial_service(expected, consumer=role != "ordinary"):
+            if role == "probe":
+                return 0
+            ready.write_text(str(os.getpid()), encoding="ascii")
+            while True:
+                time.sleep(0.1)
+    except (binding.Blocked, BlockingIOError):
+        return 73
+
+
+def runit_admission(lab, root, expected, seq, lease):
+    """Real runsv + sv, not the installer shim. Synthetic service bodies only."""
+    import shlex
+    import time
+    bindir = lab/"runit-bin"
+    runsv, sv = bindir/"runsv", bindir/"sv"
+    assert runsv.is_file() and sv.is_file()
+    processes = []
+    services = {}
+    ready = {}
+    def control(role, action):
+        subprocess.run([str(sv), "-w", "8", action, str(services[role])],
+                       check=True, timeout=12, stdout=subprocess.PIPE,
+                       stderr=subprocess.STDOUT)
+    def wait_ready(role, old=None):
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            try:
+                pid = int(ready[role].read_text(encoding="ascii"))
+                if pid != old and pid > 1:
+                    os.kill(pid, 0)
+                    return pid  # marker is published only inside the lease
+            except (FileNotFoundError, ProcessLookupError, ValueError):
+                pass
+            time.sleep(0.05)
+        raise AssertionError("supervised worker readiness timeout: " + role)
+    def duplicate():
+        p = subprocess.run([sys.executable, __file__, "supervised-worker",
+                            str(lab), str(root), expected, "probe", str(root/"unused")],
+                           timeout=12)
+        assert p.returncode == 73, ("duplicate consumer admitted", p.returncode)
+    def repair_blocked():
+        try:
+            with lease(root, repair=True):
+                pass
+        except BlockingIOError:
+            return
+        raise AssertionError("exclusive repair admitted during service")
+    try:
+        for role in ("ordinary", "consumer"):
+            directory = root/("service-"+role)
+            directory.mkdir(mode=0o700)
+            services[role] = directory
+            ready[role] = root/("ready-"+role)
+            (directory/"down").touch(mode=0o600)
+            script = directory/"run"
+            argv = [sys.executable, __file__, "supervised-worker", str(lab),
+                    str(root), expected, role, str(ready[role])]
+            script.write_text("#!/bin/sh\nexec " + shlex.join(argv) + "\n",
+                              encoding="utf-8")
+            script.chmod(0o700)
+            p = subprocess.Popen([str(runsv), str(directory)],
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                 start_new_session=True)
+            processes.append(p)
+            deadline = time.monotonic() + 5
+            while not (directory/"supervise"/"ok").exists():
+                assert p.poll() is None and time.monotonic() < deadline, "runsv startup failed"
+                time.sleep(0.05)
+            control(role, "start")
+            wait_ready(role)
+        duplicate()
+        repair_blocked()
+        ordinary_old = wait_ready("ordinary")
+        old = wait_ready("consumer")
+        control("consumer", "kill")
+        new = wait_ready("consumer", old)
+        assert old != new
+        duplicate()
+        control("consumer", "stop")
+        repair_blocked()
+        control("ordinary", "stop")
+        with lease(root, repair=True):
+            assert seq.active() == "bootstrap:" + expected
+        control("ordinary", "start")
+        wait_ready("ordinary", ordinary_old)
+        control("consumer", "start")
+        wait_ready("consumer", new)
+        duplicate()
+        repair_blocked()
+        print("QA_REAL_RUNIT_LIFETIME_PASS", flush=True)
+    finally:
+        for role in reversed(list(services)):
+            try:
+                control(role, "stop")
+                control(role, "exit")
+            except (OSError, subprocess.SubprocessError):
+                pass
+        for p in processes:
+            try:
+                p.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                # Only the isolated supervisor process group created above.
+                try:
+                    os.killpg(p.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                p.wait(timeout=5)
+
 def pinned_initial_admission(lab, qa, root):
     """Derive the initial authority from the verified release archive, not live,
     baseline, or selector. Private lab only; mode 0600 is an explicit QA policy.
@@ -309,6 +430,7 @@ def pinned_initial_admission(lab, qa, root):
     with seq.initial_service(expected, consumer=False):
         with seq.initial_service(expected):
             assert private.read_bytes() == b'{"synthetic":[]}'
+    runit_admission(lab, root, expected, seq, lease)
     def admit():
         with seq.initial_service(expected):
             raise AssertionError("unauthorized service admitted")
@@ -352,5 +474,8 @@ if __name__=="__main__":
         check(Path(sys.argv[2]),Path(sys.argv[3]),sys.argv[4])
     elif action=="sequence":
         sequence(Path(sys.argv[2]),Path(sys.argv[3]),sys.argv[4])
+    elif action=="supervised-worker":
+        raise SystemExit(supervised_worker(Path(sys.argv[2]), Path(sys.argv[3]),
+                                           sys.argv[4], sys.argv[5], Path(sys.argv[6])))
     else:
         raise SystemExit("unknown action")
