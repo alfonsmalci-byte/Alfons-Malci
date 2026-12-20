@@ -111,8 +111,6 @@ jobs:
           java -cp "$RUNNER_TEMP/luna-plan-unit" org.luna.autonoma.LunaBrainTest
           java -cp "$RUNNER_TEMP/luna-plan-unit" org.luna.autonoma.LunaPlanShapeTest
           echo 'LUNA_APK_SCOPE=DISPOSABLE_QWEN3_STOP_DIAGNOSTIC_DO_NOT_DISTRIBUTE'
-          python3 android-cognitive-qa/trace_retry_lab.py "$src/LunaBrain.java" \
-            android-autonoma/app/src/main/cpp/luna_gguf.cpp
           lab=$(mktemp -d "$RUNNER_TEMP/luna-matched.XXXXXX")
           cat >"$lab/LunaFixedAndroidInputs.java" <<'JAVA'
           package org.luna.autonoma;
@@ -146,6 +144,8 @@ jobs:
           JAVA
           javac -encoding UTF-8 -d "$lab" "$src"/{LunaBrain,LunaContext,LocalTools,LunaPlanShape,GroundedComparison}.java "$lab/LunaFixedAndroidInputs.java"
           java -cp "$lab" org.luna.autonoma.LunaFixedAndroidInputs "$lab"
+          python3 android-cognitive-qa/trace_retry_lab.py "$src/LunaBrain.java" \
+            android-autonoma/app/src/main/cpp/luna_gguf.cpp
           python3 - "$lab/exact.txt" <<'PY'
           from pathlib import Path
           import sys
