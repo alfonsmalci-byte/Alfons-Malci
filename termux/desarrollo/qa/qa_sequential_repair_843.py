@@ -245,9 +245,10 @@ class QA(unittest.TestCase):
         saved = {str(p): p.read_bytes() for p in [tx.intent_path(), tx.journal]
                  + sorted((tx.store/B).rglob('*')) if p.is_file()}
         with self.seq.service(A, self.digest):
-            with self.assertRaises(Blocked):
-                with self.seq.service(B, self.digest):
-                    self.fail('unselected preparation admitted')
+            self.assertEqual(manifest(measure(tx.live)), self.digest)
+        with self.assertRaises(Blocked):
+            with self.seq.service(B, self.digest):
+                self.fail('unselected preparation admitted')
         with self.assertRaises(Blocked):
             self.seq.resume(B)
         with self.assertRaises(Blocked):
