@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Compare durable history and the submitted draft across a disposable Android process stop."""
+import argparse
 import base64
 import subprocess
 import time
@@ -52,7 +53,7 @@ def encrypted_record(path=RECORD):
     return data
 
 
-def main():
+def main(resubmit_timeout):
     guest()
     offline()
     activity = installed_activity()
@@ -98,7 +99,7 @@ def main():
 
     # The exact original prompt runs once only on explicit resubmission.
     click(("Enviar",), {APP})
-    need(("Modelo en este móvil · guardado en este móvil",), {APP}, timeout=70)
+    need(("Modelo en este móvil · guardado en este móvil",), {APP}, timeout=resubmit_timeout)
     committed = read_history()
     if len(committed)!=len(previous)+1 or committed[:len(previous)] != previous or committed[-1][2]!=PROMPT:
         raise AssertionError("Expected exactly one new committed turn after explicit send")
@@ -151,4 +152,6 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    cli=argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("--resubmit-timeout", type=int, choices=(70, 120), default=70)
+    main(cli.parse_args().resubmit_timeout)
