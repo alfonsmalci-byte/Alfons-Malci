@@ -108,18 +108,19 @@ class Exchange:
                 raise InvalidHandshake("challenge already outstanding")
             self.pending, raw = request(self.role)
             self.deadline = now + 10
-            return raw
+            return self.pending, raw
 
-    def cancel(self):
+    def cancel(self, challenge):
         with self._lock:
-            self.pending = self.deadline = None
+            if self.pending is not None and challenge == self.pending:
+                self.pending = self.deadline = None
 
-    def finish(self, raw, *, authenticated_peer_role):
+    def finish(self, raw, *, challenge, authenticated_peer_role):
         with self._lock:
             nonce, deadline = self.pending, self.deadline
+            if nonce is None or challenge != nonce:
+                raise InvalidHandshake("no outstanding challenge for this callback")
             self.pending = self.deadline = None
-            if nonce is None:
-                raise InvalidHandshake("no outstanding challenge")
             if self._clock() >= deadline:
                 raise InvalidHandshake("challenge expired")
             return accept(raw, expected_nonce=nonce, local_role=self.role,
@@ -129,21 +130,22 @@ class Exchange:
 class BridgeContractTests(unittest.TestCase):
     def setUp(self):
         self.client = Exchange("android")
-        self.hello = self.client.begin()
+        self.challenge, self.hello = self.client.begin()
         self.reply = respond(self.hello, local_role="termux",
                              authenticated_peer_role="android")
 
     def finish(self, raw=None, peer="termux"):
         return self.client.finish(self.reply if raw is None else raw,
-                                  authenticated_peer_role=peer)
+                                  challenge=self.challenge, authenticated_peer_role=peer)
 
     def test_expired_response_rejected_at_deadline(self):
         now = [0]
         client = Exchange("android", clock=lambda: now[0])
-        reply = respond(client.begin(), local_role="termux", authenticated_peer_role="android")
+        challenge, hello = client.begin()
+        reply = respond(hello, local_role="termux", authenticated_peer_role="android")
         now[0] = 10
         with self.assertRaisesRegex(InvalidHandshake, "expired"):
-            client.finish(reply, authenticated_peer_role="termux")
+            client.finish(reply, challenge=challenge, authenticated_peer_role="termux")
         client.begin()
 
     def test_concurrent_response_consumed_once(self):
@@ -170,10 +172,14 @@ class BridgeContractTests(unittest.TestCase):
             self.finish()
 
     def test_old_reply_rejected_after_reconnect(self):
-        self.client.cancel()
-        self.client.begin()
+        self.client.cancel(self.challenge)
+        challenge, hello = self.client.begin()
+        self.client.cancel(self.challenge)
         with self.assertRaises(InvalidHandshake):
             self.finish()
+        reply = respond(hello, local_role="termux", authenticated_peer_role="android")
+        self.assertEqual(self.client.finish(reply, challenge=challenge, authenticated_peer_role="termux"),
+                         {"health.read"})
 
     def test_unauthenticated_peer(self):
         with self.assertRaises(InvalidHandshake):
@@ -224,7 +230,7 @@ class BridgeContractTests(unittest.TestCase):
             self.finish()
 
     def test_cancel_does_not_accept_late_response(self):
-        self.client.cancel()
+        self.client.cancel(self.challenge)
         with self.assertRaises(InvalidHandshake):
             self.finish()
 
@@ -239,9 +245,9 @@ class BridgeContractTests(unittest.TestCase):
 
     def test_reverse_direction(self):
         client = Exchange("termux")
-        hello = client.begin()
+        challenge, hello = client.begin()
         reply = respond(hello, local_role="android", authenticated_peer_role="termux")
-        self.assertEqual(client.finish(reply, authenticated_peer_role="android"),
+        self.assertEqual(client.finish(reply, challenge=challenge, authenticated_peer_role="android"),
                          {"health.read"})
 
 
