@@ -847,6 +847,84 @@ jobs:
               assert (lockpath.stat().st_dev,lockpath.stat().st_ino)==lock_id
               assert prepare().is_dir() and both_down()
               print("QA_LOCK_IDENTITY_PASS: 2 unsafe paths refused; original reusable",flush=True)
+              # First integration seam: execute the original local control function
+              # from the authenticated source, with only its service targets and
+              # sv executable redirected to this disposable runit fixture.
+              import importlib.util, types
+              spec=importlib.util.spec_from_file_location("isolated_luna_control",target/"luna_control.py")
+              control=importlib.util.module_from_spec(spec);spec.loader.exec_module(control)
+              assert control.SERVICIOS==names
+              assert control.raiz_luna()==target
+              control.SERVICIOS=tuple(str(paths[n]) for n in names)
+              binary=str(lab/"bin/sv");calls=[];probe_lock=False
+              control.shutil=types.SimpleNamespace(which=lambda name:binary if name=="sv" else None)
+              def run_control(args,**kw):
+                  assert args[0]==binary and args[1] in ("up","down","restart")
+                  assert args[2] in control.SERVICIOS and len(args)==3
+                  if probe_lock:
+                      # The original call must still be under the same lock.
+                      try:
+                          with shared_lock(): raise AssertionError("unlocked service call")
+                      except BlockingIOError: pass
+                  calls.append(tuple(args))
+                  return subprocess.run(args,timeout=10,**kw)
+              control.subprocess=types.SimpleNamespace(run=run_control)
+              original_control=control.controlar_servicios
+              def wait_state(prefix):
+                  deadline=time.monotonic()+8
+                  while time.monotonic()<deadline:
+                      if all(status(n).startswith(prefix) for n in names): return
+                      time.sleep(.05)
+                  raise AssertionError("synthetic services did not reach "+prefix)
+              assert both_down() and journal.is_file()
+              # Original ignores both the lock and the pending journal.
+              with shared_lock():
+                  assert original_control("up")==0
+                  wait_state("run: ")
+                  assert original_control("down")==0
+                  wait_state("down: ")
+              assert len(calls)==4
+              print("QA_ORIGINAL_CONTROL_BYPASS_PASS: original up/down reached real synthetic runit despite held lock and pending journal",flush=True)
+              def guarded_control(accion):
+                  if accion not in ("up","down","restart"): return 64
+                  try:
+                      with shared_lock():
+                          # No effect or accepted intent while unresolved;
+                          # a durable production owner-intent path is not yet integrated.
+                          if os.path.lexists(journal): return 75
+                          return original_control(accion)
+                  except (OSError,ValueError): return 75
+              control.controlar_servicios=guarded_control
+              calls.clear();probe_lock=True
+              # Exercise the original argparse entry, not a duplicate CLI.
+              commands=("iniciar","reiniciar","parar")
+              assert all(control.main([command])==75 for command in commands)
+              assert not calls and both_down()
+              held_journal=lab/"control-held-journal"
+              assert not held_journal.exists()
+              os.rename(journal,held_journal)
+              try:
+                  with shared_lock():
+                      assert all(control.main([command])==75 for command in commands)
+                  assert not calls and both_down()
+                  # A dangling journal symlink is still an unresolved state.
+                  journal.symlink_to(lab/"absent-journal-target")
+                  try:
+                      assert control.main(["iniciar"])==75
+                      assert not calls and both_down()
+                  finally: journal.rename(lab/"control-test-symlink")
+                  assert control.main(["iniciar"])==0
+                  wait_state("run: ")
+                  assert control.main(["parar"])==0
+                  wait_state("down: ")
+                  assert len(calls)==4
+                  assert guarded_control("unexpected")==64 and len(calls)==4
+              finally:
+                  if not os.path.lexists(journal): os.rename(held_journal,journal)
+              assert journal.is_file() and both_down()
+              assert snapshot(backup)==saved and read_regular(intent)==intent_before
+              assert {n:read_regular(root/n) for n in data_before}==data_before
+              print("QA_ORIGINAL_CONTROL_GUARD_PASS: 3 journal holds, 3 busy holds, 1 dangling journal hold, 2 permitted CLI actions under lock, 1 invalid action refusal; no production intent accepted",flush=True)
           finally:
               for p in procs:
                   p.terminate()
