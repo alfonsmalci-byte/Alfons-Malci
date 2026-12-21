@@ -16,7 +16,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 5
       - name: Preflight Android UI harness
-        run: python3 -m py_compile android-cognitive-qa/{interrupted_submission,draft_upgrade,redmi_reported_ui}_qa.py
+        run: python3 -m py_compile android-cognitive-qa/{interrupted_submission,draft_upgrade,redmi_reported_ui,practical_followup}_qa.py
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -278,6 +278,9 @@ jobs:
           test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = 35
           test -d /run/netns && test -e /run/netns/luna-qa
           timeout 300 python3 -u android-cognitive-qa/draft_upgrade_qa.py "$f/7.apk" "$f/8.apk"
+      - name: Check that a revised real-model draft keeps the unchanged details across reopening
+        shell: bash
+        run: timeout 360 python3 -u android-cognitive-qa/practical_followup_qa.py
       - name: Stop isolated emulator
         if: always()
         shell: bash
