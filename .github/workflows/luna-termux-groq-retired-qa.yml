@@ -48,6 +48,26 @@ jobs:
               '        if proveedor.nombre == \"groq\":\n'
               '            modelos = [m for m in modelos if m.lower() not in GROQ_RETIRADOS_GRATIS]\n'
               '        modelos = list(dict.fromkeys(modelos))')
+          candidate = once(candidate,
+              '                if nombre=="openrouter":vistos=[m for m in vistos if _openrouter_gratis(m)]',
+              '                if nombre=="openrouter":vistos=[m for m in vistos if _openrouter_gratis(m)]\n'
+              '                if nombre == "groq": vistos = [m for m in vistos if m.lower() not in GROQ_RETIRADOS_GRATIS]')
+          candidate = once(candidate,
+              '                return True, f"autenticación OK; {len(datos[\'data\'])} modelo(s) visibles"',
+              '                if nombre == "groq":\n'
+              '                    override = self.entorno.get("GROQ_MODEL", "").strip()\n'
+              '                    if override.lower() in GROQ_RETIRADOS_GRATIS:\n'
+              '                        return True, "catálogo accesible; GROQ_MODEL retirado; generación no comprobada"\n'
+              '                    if not vistos:\n'
+              '                        return True, "catálogo accesible; sin modelos compatibles visibles; generación no comprobada"\n'
+              '                    return True, f"catálogo accesible; {len(vistos)} modelo(s) candidatos; generación no comprobada"\n'
+              '                return True, f"autenticación OK; {len(datos[\'data\'])} modelo(s) visibles"')
+          candidate = once(candidate,
+              '                actual=self.entorno.get(f"{nombre.upper()}_MODEL", "").strip()\n                if not salud[0]',
+              '                actual=self.entorno.get(f"{nombre.upper()}_MODEL", "").strip()\n'
+              '                if nombre == "groq" and actual.lower() in GROQ_RETIRADOS_GRATIS:\n'
+              '                    lineas.append("groq: GROQ_MODEL retirado; generación no comprobada");continue\n'
+              '                if not salud[0]')
           def funcs(text):
               tree = ast.parse(text)
               cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "MotorIA")
@@ -141,6 +161,30 @@ jobs:
           assert out.replies == [(11,"❌ No pude completar la respuesta: El modelo de Groq configurado fue retirado de la modalidad gratuita. Revisa GROQ_MODEL.")], out.replies
           assert app.memoria_chat.obtener(11) == snapshot
           print("GROQ_RETIRED_BOT_ENTRYPOINT_PASS: one local diagnostic, zero provider requests, no new chat history")
+          import luna_autoconfiguracion
+          luna_autoconfiguracion.resumen_sonda = lambda: "sin prueba externa"
+          def health(override, entries):
+              hits = []
+              def inventory(url, **kw):
+                  assert url.endswith("/models") and "cuerpo" not in kw
+                  hits.append(url)
+                  return {"data":[{"id":x} for x in entries]}
+              m = bot.MotorIA({"LUNA_PROVIDERS":"groq","GROQ_API_KEY":"synthetic","GROQ_MODEL":override},
+                              solicitante=inventory)
+              health = m.comprobar_salud()["groq"]
+              reported = m.resumen_configuracion()
+              assert len(hits) == 1
+              assert all(x not in reported for x in ("llama-3.1-8b-instant","synthetic"))
+              return health, m._catalogos_confirmados["groq"][1], reported
+          result, catalog, summary = health("llama-3.1-8b-instant",["llama-3.1-8b-instant","openai/gpt-oss-20b"])
+          assert result[0] and "retirado; generación no comprobada" in result[1]
+          assert catalog == ["openai/gpt-oss-20b"] and "GROQ_MODEL retirado" in summary
+          result, catalog, _ = health("",["llama-3.1-8b-instant"])
+          assert result[0] and "sin modelos compatibles" in result[1] and not catalog
+          result, catalog, _ = health("",["openai/gpt-oss-20b"])
+          assert result[0] and "1 modelo(s) candidatos; generación no comprobada" in result[1]
+          assert catalog == ["openai/gpt-oss-20b"]
+          print("GROQ_CATALOG_NOT_GENERATION_PASS: retired override, retired-only catalog, compatible catalog; GET only")
           ''', encoding="utf-8")
               subprocess.run([sys.executable,"-I",str(qa_path)],check=True,cwd=folder,timeout=30,
                              env={"HOME":str(folder),"PATH":os.defpath,"LC_ALL":"C.UTF-8"})
