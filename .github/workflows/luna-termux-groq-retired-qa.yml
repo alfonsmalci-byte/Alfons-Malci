@@ -9,7 +9,7 @@ jobs:
   verify:
     if: github.event.repository.private == false
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -144,4 +144,43 @@ jobs:
           ''', encoding="utf-8")
               subprocess.run([sys.executable,"-I",str(qa_path)],check=True,cwd=folder,timeout=30,
                              env={"HOME":str(folder),"PATH":os.defpath,"LC_ALL":"C.UTF-8"})
+          from pathlib import Path
+          lab = Path(sys.argv[1]).parent / "luna-groq-offline-regression"
+          lab.mkdir(mode=0o700)
+          with tarfile.open(sys.argv[1]) as archive:
+              members = archive.getmembers()
+              assert len(members) == 112
+              assert all(m.isfile() and re.fullmatch(r"[A-Za-z0-9_]+\.py", m.name) for m in members)
+              assert len({m.name for m in members}) == len(members)
+              baseline = lab / "baseline"
+              baseline.mkdir(mode=0o700)
+              for m in members:
+                  with (baseline / m.name).open("xb") as file:
+                      file.write(archive.extractfile(m).read())
+          import shutil
+          target = lab / "candidate"
+          shutil.copytree(baseline, target)
+          (target / "telegram_luna.py").write_text(candidate, encoding="utf-8")
+          assert {p.name for p in baseline.iterdir() if p.read_bytes() != (target / p.name).read_bytes()} == {"telegram_luna.py"}
           PY
+      - name: Compare original and candidate under the complete offline suite
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$RUNNER_TEMP/luna-groq-offline-regression"
+          mkdir -m 700 "$lab/bin"
+          ln -s /usr/bin/python3 "$lab/bin/python"
+          for variant in baseline candidate; do
+            mkdir -m 700 "$lab/$variant-home" "$lab/$variant-tmp"
+            sudo unshare --net -- /bin/bash -c '
+              set -e
+              /usr/sbin/ip link set lo up
+              test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
+              cd "$2/$3"
+              exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/$3-home" TMPDIR="$2/$3-tmp" PATH="$2/bin:/usr/bin:/bin" LANG=C.UTF-8 /usr/bin/python3 -m unittest discover
+            ' _ "$(id -un)" "$lab" "$variant" 2>&1 | tee "$lab/$variant.log"
+            grep -E '^Ran [1-9][0-9]{2,} tests' "$lab/$variant.log"
+            grep -Fx 'OK' "$lab/$variant.log"
+          done
+          test "$(grep -Eo '^Ran [0-9]+ tests' "$lab/baseline.log")" = "$(grep -Eo '^Ran [0-9]+ tests' "$lab/candidate.log")"
+          echo GROQ_BASELINE_AND_CANDIDATE_OFFLINE_SUITE_PASS
