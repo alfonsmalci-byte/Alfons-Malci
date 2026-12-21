@@ -336,27 +336,47 @@ jobs:
               durable(tmp,read_regular(src))
               os.replace(tmp,dst);syncdir(dst.parent)
           def pending_slot(label,dst):
-              # Missing slot is not proof of an interrupted rename. Require a unique
-              # durable receipt and both authenticated directories from that attempt.
-              if os.path.lexists(dst):
-                  verified(dst)
-                  return None
+              # A present destination is not proof the receipt was resolved.
+              # Inspect pending receipts even after the second rename succeeded.
+              present=os.path.lexists(dst)
+              current=verified(dst) if present else None
               pending=[]
               for attempt in preserved.iterdir():
                   if attempt.is_symlink() or not attempt.is_dir(): raise ValueError("unsafe attempt")
                   rec=attempt/("slot-"+label+".json")
                   done=attempt/("slot-"+label+".done")
-                  if os.path.lexists(rec) and not os.path.lexists(done):
+                  if os.path.lexists(done):
+                      if not os.path.lexists(rec) or read_regular(done) not in (b"verified resumed",b"verified installed"):
+                          raise ValueError("invalid completion marker")
+                  elif os.path.lexists(rec):
                       pending.append(attempt)
+              if not pending and present: return None
               if len(pending)!=1: raise ValueError("missing or ambiguous slot receipt")
               attempt=pending[0]
               receipt=json.loads(read_regular(attempt/("slot-"+label+".json")))
               old=verified(attempt/("old-"+label))
-              new=verified(attempt/("next-"+label))
+              prepared=attempt/("next-"+label)
+              if present:
+                  if os.path.lexists(prepared): raise ValueError("ambiguous installed slot")
+                  new=current
+              else:
+                  new=verified(prepared)
               expected_receipt={"slot":label,"journal":digest(read_regular(journal)),"old_manifest":digest(old[2]),"new_manifest":digest(new[2])}
               if receipt!=expected_receipt or new[0]!="8.0.42": raise ValueError("slot receipt mismatch")
               return attempt
-          def restore_copy(seal,expected,interrupt=False,interrupt_slot=None):
+          def finish_slot(label,dst,attempt):
+              # Revalidate installed bytes and uniquely matching receipt before
+              # recording completion. Publish marker atomically, retaining any
+              # unfinished temporary marker for inspection rather than deleting it.
+              if not both_down() or read_regular(intent)!=intent_before: raise ValueError("service state changed")
+              if not os.path.lexists(dst) or pending_slot(label,dst)!=attempt: raise ValueError("slot not installed")
+              fd,tmp=tempfile.mkstemp(prefix="finish-"+label+"-",dir=attempt)
+              with os.fdopen(fd,"wb") as stream:
+                  stream.write(b"verified installed");stream.flush();os.fsync(stream.fileno())
+              done=attempt/("slot-"+label+".done")
+              if os.path.lexists(done): raise ValueError("completion already exists")
+              os.rename(tmp,done);syncdir(attempt)
+          def restore_copy(seal,expected,interrupt=False,interrupt_slot=None,interrupt_after_slot=None):
               # Exclusive with cooperative writers; no commands to runit, and no secret access.
               assert seal.parent==stage and not seal.is_symlink()
               with lockpath.open("rb") as lock:
@@ -399,11 +419,12 @@ jobs:
                       prior=pending_slot(label,dst)
                       if prior!=pending[label]: raise ValueError("slot state changed")
                       if prior is not None:
-                          # The original directory remains preserved. Resume only the
-                          # independently verified prepared directory from that receipt.
-                          os.rename(prior/("next-"+label),dst);syncdir(root);syncdir(prior)
-                          durable(prior/("slot-"+label+".done"),b"verified resumed")
-                          syncdir(prior)
+                          # Resume the authenticated prepared directory only if absent.
+                          # If already installed, preserve it and reconcile the receipt.
+                          if not os.path.lexists(dst):
+                              os.rename(prior/("next-"+label),dst);syncdir(root);syncdir(prior)
+                              if interrupt_after_slot==label: os._exit(83)
+                          finish_slot(label,dst,prior)
                           continue
                       newslot=hold/("next-"+label);newslot.mkdir()
                       v,data,raw=verified(seal/label)
@@ -416,7 +437,8 @@ jobs:
                       os.rename(dst,hold/("old-"+label));syncdir(root);syncdir(hold)
                       if interrupt_slot==label: os._exit(82)
                       os.rename(newslot,dst);syncdir(root);syncdir(hold)
-                      durable(hold/("slot-"+label+".done"),b"verified installed");syncdir(hold)
+                      if interrupt_after_slot==label: os._exit(83)
+                      finish_slot(label,dst,hold)
                   assert {n:digest(read_regular(root/n)) for n in refs["8.0.42"]}==refs["8.0.42"]
                   assert all(not os.path.lexists(root/n) for n in introduced)
                   assert verified(root/".luna_last_good")[0]==verified(root/".luna_last_good.previous")[0]=="8.0.42"
@@ -522,6 +544,69 @@ jobs:
                   assert {n:read_regular(root/n) for n in data_before}==data_before
                   print("QA_SLOT_RESUME_PASS",label,flush=True)
               print("QA_BOTH_SLOT_RENAME_WINDOWS_PASS: 2 process exits, 4 corruption refusals, 2 ambiguity refusals, 2 resumes; synthetic data and services preserved",flush=True)
+              # Kill the child after installation but before durable completion, on
+              # both the initial and resumed paths. Both last_good slots are tested.
+              for label,dst in (("last_good",root/".luna_last_good"),("previous",root/".luna_last_good.previous")):
+                  for resumed_path in (False,True):
+                      reset=Path(tempfile.mkdtemp(prefix="fixture-post-rename-",dir=lab))
+                      for name in refs["8.0.43"]:
+                          shutil.copy2(target/name,root/name)
+                      for name in (".luna_last_good",".luna_last_good.previous"):
+                          os.rename(root/name,reset/name)
+                          populate(root/name,"8.0.43" if name==".luna_last_good" else "8.0.42")
+                      expected=active_state();seal=prepare();prior=set(preserved.iterdir())
+                      if resumed_path:
+                          pid=os.fork()
+                          if pid==0:
+                              restore_copy(seal,expected,interrupt_slot=label);os._exit(99)
+                          _,st=os.waitpid(pid,0);assert os.waitstatus_to_exitcode(st)==82
+                          attempt,=set(preserved.iterdir())-prior
+                          assert not os.path.lexists(dst)
+                          seal=prepare();expected=active_state()
+                      pid=os.fork()
+                      if pid==0:
+                          restore_copy(seal,expected,interrupt_after_slot=label);os._exit(99)
+                      _,st=os.waitpid(pid,0);assert os.waitstatus_to_exitcode(st)==83
+                      if not resumed_path:
+                          attempt,=set(preserved.iterdir())-prior
+                      assert verified(dst)[0]=="8.0.42" and both_down()
+                      assert pending_slot(label,dst)==attempt
+                      assert not (attempt/("slot-"+label+".done")).exists()
+                      assert not os.path.lexists(attempt/("next-"+label))
+                      fresh=prepare();remaining=active_state()
+                      for targetdir in (dst,attempt/("old-"+label)):
+                          p=targetdir/"sabiduria_luna.py";original=p.read_bytes()
+                          p.write_bytes(b"# synthetic corruption")
+                          unchanged=snapshot(root)
+                          rejects(lambda:restore_copy(fresh,remaining))
+                          assert snapshot(root)==unchanged and both_down()
+                          p.write_bytes(original)
+                      # Even valid release bytes with a different manifest must not
+                      # satisfy the interrupted transaction's bound receipt.
+                      manifest=dst/"manifest.json";original=manifest.read_bytes()
+                      changed=json.loads(original);changed["creado"]="different verified snapshot"
+                      manifest.write_text(json.dumps(changed,sort_keys=True))
+                      assert verified(dst)[0]=="8.0.42"
+                      unchanged=snapshot(root)
+                      rejects(lambda:restore_copy(fresh,remaining))
+                      assert snapshot(root)==unchanged
+                      manifest.write_bytes(original)
+                      duplicate=Path(tempfile.mkdtemp(prefix="ambiguous-present-",dir=preserved))
+                      durable(duplicate/("slot-"+label+".json"),read_regular(attempt/("slot-"+label+".json")))
+                      unchanged=snapshot(root)
+                      rejects(lambda:restore_copy(fresh,remaining))
+                      assert snapshot(root)==unchanged
+                      os.rename(duplicate,reset/"ambiguous-preserved")
+                      inode=dst.stat().st_ino
+                      result=restore_copy(fresh,remaining)
+                      assert (result/"completed.json").is_file()
+                      assert dst.stat().st_ino==inode and verified(dst)[0]=="8.0.42"
+                      assert read_regular(attempt/("slot-"+label+".done"))==b"verified installed"
+                      assert pending_slot(label,dst) is None
+                      assert snapshot(backup)==saved and read_regular(intent)==intent_before and both_down()
+                      assert {n:read_regular(root/n) for n in data_before}==data_before
+                      print("QA_POST_RENAME_RECONCILED",label,"resumed" if resumed_path else "initial",flush=True)
+              print("QA_POST_RENAME_WINDOWS_PASS: 4 process exits after install, 16 negative controls, 4 receipt reconciliations without replacing installed slot",flush=True)
           finally:
               for p in procs:
                   p.terminate()
