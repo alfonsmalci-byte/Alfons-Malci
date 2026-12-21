@@ -1,0 +1,7 @@
+# Luna Ingresos 0.1 — candidato Termux
+
+Módulo privado del Proyecto 1 (no crea otro bot Telegram). Python estándar; consulta pública Remotive limitada a una cada 8 horas, atribución y enlaces originales, no redistribución, sin credenciales ni pagos. La consulta real devuelve coincidencias preliminares, no candidatos confirmados ni ingresos. Las entradas de resultados son declaradas por el propietario; se calcula margen previo a impuestos y EUR/h. No realiza transacciones, solicitudes ni contactos. Base SQLite separada ~/.luna-ingresos/mercado.sqlite3; no modifica datos Luna.
+
+Pruebas: `python -m unittest -v` desde este directorio (9 pasaron en Linux); llamada HTTP real desde entorno de trabajo: 4 coincidencias, ninguna comprobada como apta para el propietario. SHA256 luna_ingresos.py: 72ba6d72306fee4fed05d10f9eebc99375805ad852975286814d0bebf8ef26c8. Falta prueba Termux física, integración del comando Telegram y programación con supervisor existente. No alterar 8.0.43 ni publicar catálogo hasta aceptación.
+
+Uso: `python luna_ingresos.py scan`, `python luna_ingresos.py report`, `python luna_ingresos.py record traduccion --received 20 --cost 0 --minutes 60` (ejemplo, solo registrar ingresos verdaderos). Integrar scan en el mantenimiento existente una vez por 8 h; no iniciar consumidor Telegram duplicado. Revisar elegibilidad geográfica, derecho a trabajar y condiciones tributarias antes de actuar. Fuente: https://remotive.com/remote-jobs/api.
