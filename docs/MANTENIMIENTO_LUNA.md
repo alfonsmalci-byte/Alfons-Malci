@@ -15,6 +15,8 @@ El intento anterior desde `main` llegó a la llamada de arranque y recibió `404
 - [Intento de arranque rechazado](https://github.com/alfonsmalci-byte/Alfons-Malci/actions/runs/48431164984)
 - [Revisión auditada recuperable](https://github.com/alfonsmalci-byte/Alfons-Malci/commit/17abf5a664237056fb81f0678607c6b25b048c75)
 
+**Aclaración de alcance (21 dic.):** el [informe de capacidad de Milán](https://github.com/alfonsmalci-byte/Alfons-Malci/actions/runs/48557505639/job/149190613041) y el [arranque histórico](https://github.com/alfonsmalci-byte/Alfons-Malci/actions/runs/48431164984/job/148760968140) apuntaron ambos al compartimento raíz de la tenencia. No se demostró un desajuste entre esas dos solicitudes. El informe devolvió HTTP 404 para Micro y A1, sin código OCI ni identificador de solicitud en el resultado conservado: no es un resultado de capacidad agotada. El [permiso del informe es distinto del de arranque](https://docs.oracle.com/en-us/iaas/Content/Identity/policyreference/corepolicyreference_topic-Permissions_Required_for_Each_API_Operation.htm). Para cualquier diagnóstico posterior, contrastar en modo de solo lectura el compartimento realmente previsto y los permisos aplicables del principal de OCI; si hay evidencia nueva que justifique un diagnóstico, conservar código OCI e identificador de solicitud de forma privada. No ampliar permisos ni relanzar con los 404 históricos.
+
 ## Próximas verificaciones
 
 1. **Oracle y Termux.** Resolver el bloqueo de acceso y verificar el servicio real por SSH. Hacer el traspaso de un solo consumidor de Telegram conservando propietario, historial y cursor, con una única copia activa escribiendo. Verificar el retorno controlado a Termux.
