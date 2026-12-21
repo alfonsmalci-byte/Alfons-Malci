@@ -41,8 +41,8 @@ def count_events():
 RECORD = PRIVATE + "/no_backup/luna-submitted-draft.v1"
 
 
-def encrypted_record():
-    p = subprocess.run(("adb", "exec-out", "su", "0", "cat", RECORD),
+def encrypted_record(path=RECORD):
+    p = subprocess.run(("adb", "exec-out", "su", "0", "cat", path),
                        check=True, capture_output=True, timeout=15)
     data = p.stdout
     if not data.startswith(b"LUNADRF\x01") or not 54 < len(data) < 6500:
@@ -125,6 +125,29 @@ def main():
         raise AssertionError("Unauthenticated record or completed history was changed")
     offline()
     print("LUNA_CORRUPT_DRAFT_PRESERVED_NO_REPLAY_PASS",flush=True)
+
+    click(("Recuperación de borrador",), {APP})
+    click(("Cancelar",), {APP})
+    if encrypted_record()!=changed or read_history()!=committed:
+        raise AssertionError("Cancel changed the damaged draft or chat history")
+    click(("Recuperación de borrador",), {APP})
+    click(("Conservar aparte",), {APP})
+    need(("Conservé el archivo aparte. Puedes volver a enviar.",), {APP}, timeout=30)
+    if encrypted_record(RECORD+".invalid")!=changed or read_history()!=committed:
+        raise AssertionError("Explicit isolation did not preserve the damaged bytes and history")
+    if label(edit()).strip() != "Calcula 24 + 6":
+        raise AssertionError("New editable text changed during draft isolation")
+    click(("Enviar",), {APP})
+    need(("Herramienta local · guardado en este móvil",), {APP}, timeout=30)
+    final=read_history()
+    if (len(final)!=len(committed)+1 or final[:-1]!=committed or final[-1][2]!="Calcula 24 + 6"
+            or "= 30" not in final[-1][3] or count_events()!=events
+            or encrypted_record(RECORD+".invalid")!=changed):
+        raise AssertionError("Explicit recovery did not restore local chat or touched prior bytes")
+    restart(activity)
+    if read_history()!=final or label(edit()).strip() not in ("", "Escribe a Luna") or count_events()!=events:
+        raise AssertionError("Explicit recovery produced an unexpected replay after restart")
+    print("LUNA_CORRUPT_DRAFT_ISOLATION_USER_CONFIRMED_PASS",flush=True)
 
 
 if __name__ == "__main__":

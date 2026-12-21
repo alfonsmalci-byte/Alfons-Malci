@@ -18,6 +18,7 @@ import java.security.Key;
 import java.security.KeyStore;
 import java.util.Arrays;
 import java.util.UUID;
+import javax.crypto.AEADBadTagException;
 import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
 import javax.crypto.SecretKey;
@@ -68,6 +69,26 @@ final class SubmittedDraft {
         synchronized(LOCK){return readRecord();}
     }
 
+    private static final class InvalidRecord extends IOException {
+        InvalidRecord() {super("Registro de borrador no válido");}
+    }
+
+    // Only after explicit UI confirmation. Never discard an unreadable record,
+    // move one on transient I/O failure, or replace the previous archived copy.
+    boolean isolateInvalid() throws IOException, GeneralSecurityException {
+        synchronized(LOCK) {
+            try {
+                readRecord();
+                return false;
+            } catch(InvalidRecord|AEADBadTagException invalid) {
+                File archive=new File(file.getParentFile(),"luna-submitted-draft.v1.invalid");
+                if(!Files.notExists(archive.toPath()))throw new IOException("Ya existe un borrador apartado");
+                Files.move(file.toPath(),archive.toPath(),StandardCopyOption.ATOMIC_MOVE);
+                return true;
+            }
+        }
+    }
+
     private Entry readRecord() throws IOException, GeneralSecurityException {
         final byte[] record;
         try(InputStream in=Files.newInputStream(file.toPath())) {
@@ -75,7 +96,7 @@ final class SubmittedDraft {
         } catch(NoSuchFileException absent) {return null;}
         if(record.length<=FORMAT.length+NONCE+META+TAG||record.length>MAX_RECORD||
                 !Arrays.equals(FORMAT,0,FORMAT.length,record,0,FORMAT.length))
-            throw new IOException("Registro de borrador no válido");
+            throw new InvalidRecord();
         Cipher cipher=Cipher.getInstance(CIPHER);
         cipher.init(Cipher.DECRYPT_MODE,key(false),new GCMParameterSpec(TAG*8,record,FORMAT.length,NONCE));
         cipher.updateAAD(FORMAT);
@@ -86,10 +107,11 @@ final class SubmittedDraft {
             UUID id=new UUID(data.getLong(),data.getLong());
             int attachment=data.get();
             if(id.version()!=4||id.variant()!=2||attachment<0||attachment>1)
-                throw new IOException("Metadatos de borrador no válidos");
-            String text=StandardCharsets.UTF_8.newDecoder().decode(data).toString();
-            if(text.isBlank()||text.length()>MAX_CHARS)
-                throw new IOException("Texto de borrador no válido");
+                throw new InvalidRecord();
+            final String text;
+            try {text=StandardCharsets.UTF_8.newDecoder().decode(data).toString();}
+            catch(java.nio.charset.CharacterCodingException invalid){throw new InvalidRecord();}
+            if(text.isBlank()||text.length()>MAX_CHARS)throw new InvalidRecord();
             return new Entry(id,attachment==1,text);
         } finally {Arrays.fill(plain,(byte)0);}
     }

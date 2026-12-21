@@ -65,6 +65,7 @@ public final class MainActivity extends Activity {
     private InferenceStop submitStop;
     private LocalStore store;
     private SubmittedDraft submittedDraft;
+    private Button draftRecovery;
     private LocalEngine engine;
     private LunaDictation dictation;
     private TextToSpeech tts;
@@ -111,6 +112,9 @@ public final class MainActivity extends Activity {
         status=label(initialStatus(),13,DIM);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         root.addView(status);
+        draftRecovery=button("Recuperación de borrador",this::confirmDraftIsolation);
+        draftRecovery.setVisibility(View.GONE);
+        root.addView(draftRecovery);
         modelSetup=button("Descargar modelo local (647 MB)",this::showModelSetup);
         modelSetup.setVisibility(bundledModel||modelFile().isFile()?View.GONE:View.VISIBLE);
         root.addView(modelSetup);
@@ -288,6 +292,7 @@ public final class MainActivity extends Activity {
         final SubmittedDraft.Entry draft;
         try { draft=submittedDraft.read(); }
         catch(IOException|java.security.GeneralSecurityException failure){
+            showDraftRecovery();
             throw new LocalProblem("No se pudo leer el borrador protegido. Luna no lo sobrescribió.");
         }
         if(draft==null||store.containsTurn(draft.id.toString()))return;
@@ -298,6 +303,30 @@ public final class MainActivity extends Activity {
             draftHasAttachment=draft.attachment;
             status.setText("Recuperé el borrador enviado. Revísalo antes de volver a enviarlo.");
         });
+    }
+
+    private void showDraftRecovery() {
+        runOnUiThread(()->{if(!isDestroyed())draftRecovery.setVisibility(View.VISIBLE);});
+    }
+
+    private void confirmDraftIsolation() {
+        if(busy)return;
+        new AlertDialog.Builder(this).setTitle("Borrador protegido ilegible")
+            .setMessage("Puedes conservar el archivo aparte y volver a conversar. Esto no recupera su texto ni cambia tus chats.")
+            .setNegativeButton("Cancelar",null)
+            .setPositiveButton("Conservar aparte",(dialog,which)->runTask(()->{
+                final boolean setAside;
+                try { setAside=submittedDraft.isolateInvalid(); }
+                catch(IOException|java.security.GeneralSecurityException failure){
+                    throw new LocalProblem("No se pudo apartar el borrador. Luna no borró ningún archivo.");
+                }
+                if(!setAside)throw new LocalProblem("No se confirmó daño en el borrador. Luna no lo movió.");
+                runOnUiThread(()->{
+                    if(isDestroyed())return;
+                    draftRecovery.setVisibility(View.GONE);
+                    status.setText("Conservé el archivo aparte. Puedes volver a enviar.");
+                });
+            })).show();
     }
 
     private void submit() {
@@ -316,6 +345,7 @@ public final class MainActivity extends Activity {
             final SubmittedDraft.Entry draft;
             try { draft=submittedDraft.save(rawText,containsAttachment); }
             catch(IOException|java.security.GeneralSecurityException failure){
+                showDraftRecovery();
                 throw new LocalProblem("No se pudo proteger el borrador. Luna no inició la respuesta.");
             }
             File model=modelFile();
