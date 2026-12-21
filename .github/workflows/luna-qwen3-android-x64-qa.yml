@@ -14,10 +14,12 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 5
       - name: Preflight the disposable narrative harness before staging Android
         shell: bash
         run: |
           set -euo pipefail
+          python3 -m py_compile android-cognitive-qa/draft_upgrade_qa.py
           python3 -c '
           import ast, pathlib, subprocess, sys, tempfile
           workflow = pathlib.Path(".github/workflows/luna-qwen3-android-x64-qa.yml")
@@ -276,7 +278,27 @@ jobs:
           export QA_ONLY_PASS=$(openssl rand -hex 24)
           keytool -genkeypair -keystore "$f/lab.p12" -storetype PKCS12 -storepass:env QA_ONLY_PASS \
             -keyalg RSA -keysize 2048 -validity 2 -alias qa -dname 'CN=Luna bundled model QA only'
-          for code in 8; do
+          # Baseline implementation just before the draft feature; only the
+          # same-signer emulator fixtures use version codes 7 and 8 here.
+          baseline=972c9769a4c866bc44576e492ec4c5e9dc6946ec
+          git cat-file -e "$baseline^{commit}"
+          mkdir "$f/candidate-java"
+          for name in MainActivity LocalStore SubmittedDraft; do
+            mv "$src/$name.java" "$f/candidate-java/$name.java"
+          done
+          for name in MainActivity LocalStore; do
+            git show "$baseline:$src/$name.java" > "$src/$name.java"
+          done
+          cp "$file" "$f/candidate.gradle"
+          sed -i "s/versionCode (lunaCognitive ? 8 : 4)/versionCode (lunaCognitive ? 7 : 4)/; s/1\.3\.2-lfm25-qa/1.3.1-draft-baseline-qa/" "$file"
+          grep -F 'versionCode (lunaCognitive ? 7 : 4)' "$file"
+          gradle -I "$RUNNER_TEMP/luna-maven-repository.init.gradle" --no-daemon --no-build-cache --max-workers=2 -p android-autonoma -PlunaCognitive=true -PlunaDirectAssetReleaseCandidate=true :app:assembleRelease
+          "$bt/zipalign" -f -P 16 64 android-autonoma/app/build/outputs/apk/release/app-release-unsigned.apk "$f/7.aligned.apk"
+          cp "$f/candidate.gradle" "$file"
+          for name in MainActivity LocalStore SubmittedDraft; do
+            mv "$f/candidate-java/$name.java" "$src/$name.java"
+          done
+          for code in 7 8; do
             "$bt/apksigner" sign --alignment-preserved true --ks "$f/lab.p12" --ks-key-alias qa \
               --ks-pass env:QA_ONLY_PASS --out "$f/$code.apk" "$f/$code.aligned.apk"
             "$bt/apksigner" verify --min-sdk-version 35 --max-sdk-version 35 --print-certs "$f/$code.apk" | grep -F 'Signer #1 certificate SHA-256 digest:' > "$f/$code.cert"
@@ -290,6 +312,8 @@ jobs:
             test "$unsigned_offset" = "$signed_offset"
             test "$((signed_offset % 64))" = 0
           done
+          cmp "$f/7.cert" "$f/8.cert"
+          grep -F "versionName='1.3.1-draft-baseline-qa'" "$f/7.badge"
           grep -F "versionName='1.3.2-lfm25-qa'" "$f/8.badge"
           printf 'LUNA_CLEAN_ALIGNED_UNSIGNED_SHA256=%s\n' "$(sha256sum "$f/8.aligned.apk" | cut -d' ' -f1)"
       - name: Boot a clean Android 15 emulator
@@ -509,6 +533,16 @@ jobs:
         if: ${{ !cancelled() }}
         shell: bash
         run: timeout 340 python3 -u android-cognitive-qa/interrupted_submission_qa.py
+      - name: Verify that same-signer upgrade preserves prior chat and private profile
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          f="$RUNNER_TEMP/cognitive-profile"
+          test "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+          test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = 35
+          test -d /run/netns && test -e /run/netns/luna-qa
+          timeout 300 python3 -u android-cognitive-qa/draft_upgrade_qa.py "$f/7.apk" "$f/8.apk"
       - name: Stop isolated emulator
         if: always()
         shell: bash
