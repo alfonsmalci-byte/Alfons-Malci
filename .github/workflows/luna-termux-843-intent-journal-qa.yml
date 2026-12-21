@@ -1,0 +1,263 @@
+name: Luna Termux 8.0.43 - persistent service intention QA
+on:
+  push:
+    branches: [luna-termux-801-entrega]
+    paths: ['.github/workflows/luna-termux-843-intent-journal-qa.yml']
+permissions:
+  contents: read
+jobs:
+  update-pause:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify source and obtain isolated runit binaries
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$RUNNER_TEMP/luna-intent-journal"
+          mkdir -m 700 "$lab" "$lab/home" "$lab/tmp" "$lab/source" "$lab/bin" "$lab/deb"
+          echo '5fa5a52402d9a467ef8ed060811738d617d685acfa858ae82d69cfbe4f70a06e  termux/LUNA-Actualizacion-8.0.43.txt' | sha256sum -c -
+          base64 -d termux/desarrollo/fuente-8.0.43.tar.gz.b64 > "$lab/source.tar.gz"
+          echo "2769f0af1c51bc2c2afb2ed004d0bcf670c3637387f211a33c4c8f4513e4665d  $lab/source.tar.gz" | sha256sum -c -
+          cd "$lab/deb"
+          arch="$(dpkg --print-architecture)"
+          test "$arch" = amd64 && test "$(uname -m)" = x86_64
+          version="$(LC_ALL=C apt-cache policy "runit:$arch" | awk '/Candidate:/ {print $2; exit}')"
+          test -n "$version" && test "$version" != '(none)'
+          expected="$(apt-cache show "runit:$arch=$version" | awk '/^SHA256:/ {print $2; exit}')"
+          [[ "$expected" =~ ^[0-9a-f]{64}$ ]]
+          apt-get download "runit:$arch=$version"
+          shopt -s nullglob
+          debs=(runit_*.deb)
+          test "${#debs[@]}" -eq 1
+          deb="${debs[0]}"
+          printf '%s  %s\n' "$expected" "$deb" | sha256sum -c -
+          actual_arch="$(dpkg-deb -f "$deb" Architecture)"
+          actual_version="$(dpkg-deb -f "$deb" Version)"
+          printf "Runit package: %s %s\n" "$actual_arch" "$actual_version"
+          test "$actual_arch" = "$arch"
+          test "$actual_version" = "$version"
+          dpkg-deb -x "$deb" unpacked
+          for name in sv runsv; do
+            paths=()
+            while IFS= read -r -d '' candidate; do
+              file -- "$candidate"
+              if LC_ALL=C readelf -h "$candidate" 2>/dev/null | grep -E 'Machine:.*(X86-64|x86-64)'; then
+                paths+=("$candidate")
+              fi
+            done < <(find unpacked -type f -name "$name" -print0)
+            if (( ${#paths[@]} != 1 )); then
+              printf 'Expected one x86-64 ELF for %s; found %s\n' "$name" "${#paths[@]}" >&2
+              exit 1
+            fi
+            f="${paths[0]}"
+            install -m 700 -- "$f" "$lab/bin/$name"
+            cmp -- "$f" "$lab/bin/$name"
+          done
+          # Each CLI must actually start, exit normally and emit its own usage.
+          for name in sv runsv; do
+            set +e
+            output="$(env -i PATH=/usr/bin:/bin LC_ALL=C "$lab/bin/$name" 2>&1)"
+            rc=$?
+            set -e
+            printf "Runit CLI %s returned %s: %s\n" "$name" "$rc" "$output"
+            if [[ "$name" == sv ]]; then
+              test "$rc" -eq 100
+              [[ "$output" == "usage: sv "* ]]
+            else
+              test "$rc" -eq 1
+              [[ "$output" == "usage: $lab/bin/runsv dir" ]]
+            fi
+          done
+          echo "QA_RUNIT_ELF_AND_CLI_PREFLIGHT_PASS"
+      - name: Test durable intent and conservative legacy recovery offline
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$RUNNER_TEMP/luna-intent-journal"
+          cat >"$lab/check.py" <<'PY'
+          import ast, json, os, re, sqlite3, subprocess, sys, tarfile, time
+          from pathlib import Path
+          lab=Path(sys.argv[1]).resolve(strict=True)
+          assert Path.home()==lab/"home"
+          names=("luna-telegram","luna-automejora")
+          paths={n:lab/"services"/n for n in names}
+          with tarfile.open(lab/"source.tar.gz","r:gz") as archive:
+              members=archive.getmembers()
+              assert len(members)==112
+              for m in members:
+                  assert m.isfile() and re.fullmatch(r"[A-Za-z0-9_]+\.py",m.name)
+                  with (lab/"source"/m.name).open("xb") as f:
+                      f.write(archive.extractfile(m).read())
+          source=ast.parse((lab/"source"/"luna_actualizador_motor.py").read_text())
+          apply=next(x for x in source.body if isinstance(x,ast.FunctionDef) and x.name=="aplicar")
+          record=next(x.value for x in ast.walk(apply) if isinstance(x,ast.Assign)
+                      and any(isinstance(t,ast.Name) and t.id=="registro" for t in x.targets))
+          assert isinstance(record,ast.Dict)
+          assert {k.value for k in record.keys}=={"backup","archivos","objetivo"}
+          # Candidate only: append-only intent and snapshot, no service actions.
+          # All cooperating operators must use the same transaction protocol.
+          db=lab/"intent.sqlite"
+          def connect():
+              c=sqlite3.connect(db,timeout=2,isolation_level=None)
+              c.execute("PRAGMA synchronous=FULL")
+              c.execute("PRAGMA foreign_keys=ON")
+              return c
+          c=connect()
+          c.executescript("""
+          CREATE TABLE intent(seq INTEGER PRIMARY KEY, service TEXT NOT NULL CHECK(service IN ('luna-telegram','luna-automejora')), desired TEXT NOT NULL CHECK(desired IN ('up','down')));
+          CREATE TABLE snapshot(tx TEXT NOT NULL, service TEXT NOT NULL, seq INTEGER NOT NULL REFERENCES intent(seq), PRIMARY KEY(tx,service));
+          """)
+          c.close()
+          def latest(c,n):
+              return c.execute("SELECT seq,desired FROM intent WHERE service=? ORDER BY seq DESC LIMIT 1",(n,)).fetchone()
+          def set_intent(n,desired):
+              assert n in names and desired in ("up","down")
+              with connect() as c:
+                  c.execute("BEGIN IMMEDIATE")
+                  c.execute("INSERT INTO intent(service,desired) VALUES(?,?)",(n,desired))
+                  c.commit()
+          def begin(tx, observed):
+              with connect() as c:
+                  c.execute("BEGIN IMMEDIATE")
+                  if set(observed)!=set(names): raise ValueError("incomplete observations")
+                  for n in names:
+                      row=latest(c,n)
+                      if row is None or observed[n]!=row[1]:
+                          raise ValueError("unknown or conflicting intent")
+                      c.execute("INSERT INTO snapshot VALUES(?,?,?)",(tx,n,row[0]))
+                  c.commit()
+          def plan(tx,marker):
+              # No automatic up for a missing/legacy snapshot, newer command or
+              # persistent stop marker. A positive result is advisory, never execution.
+              with connect() as c:
+                  c.execute("BEGIN")
+                  rows=c.execute("SELECT s.service,s.seq,i.service,i.desired FROM snapshot s JOIN intent i ON i.seq=s.seq WHERE s.tx=?",(tx,)).fetchall()
+                  if len(rows)!=len(names) or {r[0] for r in rows}!=set(names):
+                      return dict.fromkeys(names,"hold")
+                  out={}
+                  for n,seq,origin,old in rows:
+                      current=latest(c,n)
+                      if origin!=n or current is None or marker(n) or current[1]=="down":
+                          out[n]="hold"
+                      elif current!=(seq,old):
+                          out[n]="hold"  # newer up also requires separate explicit handling
+                      else:
+                          out[n]="eligible-review" if old=="up" else "hold"
+                  return out
+          def rejects(fn):
+              try: fn()
+              except (ValueError,sqlite3.IntegrityError,sqlite3.OperationalError): return
+              raise AssertionError("unsafe input accepted")
+          procs={}
+          for p in paths.values():
+              p.mkdir(parents=True)
+              (p/"run").write_text("#!/bin/sh\nexec /bin/sleep 600\n")
+              (p/"run").chmod(0o700)
+          def command(op,n):
+              return subprocess.run([str(lab/"bin/sv"),op,str(paths[n])],capture_output=True,text=True,timeout=8)
+          def observe(n):
+              r=command("status",n)
+              line=r.stdout.strip().split(";",1)[0].strip()
+              if r.returncode or r.stderr.strip() or "paused" in line or "want " in line: return None
+              if line.startswith("run: ") and "(pid " in line and not (paths[n]/"down").exists(): return "up"
+              if line.startswith("down: "): return "down"
+              return None
+          def wait(n,want):
+              end=time.monotonic()+12
+              while time.monotonic()<end:
+                  if observe(n)==want: return
+                  time.sleep(.1)
+              raise AssertionError(str(command("status",n)))
+          def marker(n):
+              try: (paths[n]/"down").lstat()
+              except FileNotFoundError: return False
+              return True
+          hold=dict.fromkeys(names,"hold")
+          a,b=names
+          try:
+              for n,p in paths.items():
+                  procs[n]=subprocess.Popen([str(lab/"bin/runsv"),str(p)],start_new_session=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+                  wait(n,"up")
+              assert plan("legacy",marker)==hold
+              rejects(lambda:begin("unknown",{n:observe(n) for n in names}))
+              print("QA_INTENT_LEGACY_AND_UNKNOWN_HOLD",flush=True)
+              for n in names: set_intent(n,"up")
+              set_intent(a,"down")
+              (paths[a]/"down").touch(exist_ok=False)
+              assert command("down",a).returncode==0
+              wait(a,"down")
+              begin("mixed",{n:observe(n) for n in names})
+              assert plan("mixed",marker)=={a:"hold",b:"eligible-review"}
+              assert observe(a)=="down" and observe(b)=="up"
+              print("QA_INTENT_MIXED_PERSISTED",flush=True)
+              # A newer cooperating stop wins after snapshot, including after reopening DB.
+              set_intent(b,"down")
+              assert plan("mixed",marker)==hold
+              assert command("down",b).returncode==0
+              wait(b,"down")
+              print("QA_INTENT_NEW_STOP_WINS",flush=True)
+              set_intent(b,"up")
+              assert plan("mixed",marker)==hold
+              print("QA_INTENT_STALE_UP_NOT_REPLAYED",flush=True)
+              # A crash during a transaction must not publish half a snapshot or intent.
+              child=subprocess.run([sys.executable,"-c",
+                  "import sqlite3,os,sys;c=sqlite3.connect(sys.argv[1]);c.execute('PRAGMA synchronous=FULL');c.execute('BEGIN IMMEDIATE');c.execute(\"INSERT INTO intent(service,desired) VALUES('luna-automejora','down')\");c.execute(\"INSERT INTO snapshot SELECT 'crash',service,seq FROM intent WHERE seq=(SELECT max(seq) FROM intent)\");os._exit(73)",str(db)],timeout=10)
+              assert child.returncode==73
+              with connect() as c:
+                  assert latest(c,b)[1]=="up"
+                  assert c.execute("SELECT count(*) FROM snapshot WHERE tx='crash'").fetchone()[0]==0
+                  assert c.execute("PRAGMA integrity_check").fetchone()[0]=="ok"
+              assert plan("crash",marker)==hold
+              print("QA_INTENT_CRASH_ATOMIC",flush=True)
+              # Uncoordinated marker takes precedence over a previously eligible snapshot.
+              assert command("up",b).returncode==0
+              wait(b,"up")
+              begin("external",{n:observe(n) for n in names})
+              assert plan("external",marker)[b]=="eligible-review"
+              (paths[b]/"down").touch(exist_ok=False)
+              assert plan("external",marker)==hold
+              print("QA_INTENT_EXTERNAL_MARKER_HOLD",flush=True)
+              # Snapshot mismatch rolls back both rows, even when first one was inserted.
+              rejects(lambda:begin("conflict",{a:"down",b:"down"}))
+              assert plan("conflict",marker)==hold
+              with connect() as c:
+                  assert c.execute("SELECT count(*) FROM snapshot WHERE tx='conflict'").fetchone()[0]==0
+              print("QA_INTENT_CONFLICT_NO_PARTIAL_SNAPSHOT",flush=True)
+              # Old journal is preserved byte for byte; missing intent never upgraded by guessing.
+              legacy=lab/"legacy.json"
+              legacy.write_text(json.dumps({"backup":"synthetic","archivos":["fake.py"],"objetivo":"8.0.43"}))
+              original=legacy.read_bytes()
+              assert plan("legacy",marker)==hold and legacy.read_bytes()==original
+              print("QA_INTENT_LEGACY_PRESERVED",flush=True)
+              # A busy cooperating writer cannot be bypassed.
+              lock=connect()
+              try:
+                  lock.execute("BEGIN IMMEDIATE")
+                  rejects(lambda:set_intent(a,"up"))
+              finally:
+                  lock.rollback();lock.close()
+              assert plan("external",marker)==hold
+              print("QA_INTENT_LOCK_NO_BYPASS",flush=True)
+              print("QA_INTENT_JOURNAL_PASS: 9 directed controls; real SQLite/runit, synthetic data; advisory only",flush=True)
+          finally:
+              for n,proc in procs.items():
+                  if proc.poll() is not None: continue
+                  try:
+                      command("cont",n);command("exit",n);proc.wait(timeout=12)
+                  except Exception:
+                      import signal
+                      try: os.killpg(proc.pid,signal.SIGKILL)
+                      except ProcessLookupError: pass
+                      proc.wait(timeout=5)
+          PY
+          sudo unshare --net -- /bin/bash -c '
+            set -e
+            /usr/sbin/ip link set lo up
+            test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" TMPDIR="$2/tmp" PATH="$2/bin:/usr/bin:/bin" LANG=C.UTF-8 /usr/bin/python3 -I "$2/check.py" "$2"
+          ' _ "$(id -un)" "$lab"
