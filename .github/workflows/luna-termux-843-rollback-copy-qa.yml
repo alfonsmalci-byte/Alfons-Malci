@@ -925,6 +925,84 @@ jobs:
               assert snapshot(backup)==saved and read_regular(intent)==intent_before
               assert {n:read_regular(root/n) for n in data_before}==data_before
               print("QA_ORIGINAL_CONTROL_GUARD_PASS: 3 journal holds, 3 busy holds, 1 dangling journal hold, 2 permitted CLI actions under lock, 1 invalid action refusal; no production intent accepted",flush=True)
+              # Second integration seam: an explicit owner stop while the
+              # recovery journal is present must survive without touching runit.
+              # Keep the existing synthetic intent table; no second queue.
+              def stop_intent_rows():
+                  with sqlite3.connect(intent) as c:
+                      return c.execute("SELECT seq,service,desired FROM intent ORDER BY seq").fetchall()
+              def record_stop(checkpoint=lambda point:None):
+                  # The caller holds shared_lock. One transaction for all services.
+                  if intent.is_symlink() or not intent.is_file(): raise ValueError("unsafe intent database")
+                  c=sqlite3.connect(intent,timeout=0)
+                  try:
+                      c.execute("PRAGMA synchronous=FULL")
+                      c.execute("BEGIN IMMEDIATE")
+                      for i,n in enumerate(names):
+                          c.execute("INSERT INTO intent(service,desired) VALUES(?,?)",(n,"down"))
+                          checkpoint(i)
+                      c.commit()
+                      checkpoint("committed")
+                  except BaseException:
+                      c.rollback()
+                      raise
+                  finally:
+                      c.close()
+              # Exit 76 explicitly means recorded/deferred, not service stopped;
+              # the exact final production CLI contract still needs review.
+              def guarded_with_intent(accion,checkpoint=lambda point:None):
+                  if accion not in ("up","down","restart"): return 64
+                  try:
+                      with shared_lock():
+                          if os.path.lexists(journal):
+                              if accion!="down" or journal.is_symlink() or not journal.is_file(): return 75
+                              record_stop(checkpoint)
+                              return 76
+                          return original_control(accion)
+                  except (OSError,ValueError,sqlite3.Error): return 75
+              control.controlar_servicios=guarded_with_intent
+              def owner_child(point=None):
+                  pid=os.fork()
+                  if pid==0:
+                      def crash(p):
+                          if p==point: os._exit(91)
+                      control.controlar_servicios=lambda a:guarded_with_intent(a,crash)
+                      os._exit(control.main(["parar"]))
+                  _,st=os.waitpid(pid,0)
+                  return os.waitstatus_to_exitcode(st)
+              calls.clear()
+              old_rows=stop_intent_rows()
+              # A competing writer cannot acknowledge a stop it has not saved.
+              with shared_lock():
+                  assert owner_child()==75
+              assert stop_intent_rows()==old_rows and both_down()
+              # Death after the first insert must roll back both rows.
+              assert owner_child(0)==91
+              assert stop_intent_rows()==old_rows
+              # Death after commit must preserve both rows, even without CLI ACK.
+              assert owner_child("committed")==91
+              rows=stop_intent_rows()
+              assert rows[:len(old_rows)]==old_rows
+              assert [(s,d) for _,s,d in rows[len(old_rows):]]==[(n,"down") for n in names]
+              assert control.main(["parar"])==76
+              after=stop_intent_rows()
+              assert after[:len(rows)]==rows
+              assert [(s,d) for _,s,d in after[len(rows):]]==[(n,"down") for n in names]
+              assert control.main(["iniciar"])==75 and control.main(["reiniciar"])==75
+              assert stop_intent_rows()==after and not calls and both_down()
+              # No intent may be written through a replaced path.
+              saved_intent=lab/"owner-test-intent-original"
+              os.rename(intent,saved_intent)
+              try:
+                  intent.symlink_to(saved_intent)
+                  assert control.main(["parar"])==75
+                  intent.rename(lab/"owner-test-intent-symlink")
+              finally:
+                  if not os.path.lexists(intent): os.rename(saved_intent,intent)
+              assert stop_intent_rows()==after
+              assert snapshot(backup)==saved and journal.is_file() and both_down()
+              assert {n:read_regular(root/n) for n in data_before}==data_before
+              print("QA_OWNER_STOP_DURABLE_PASS: busy refused; 1 precommit process death atomic rollback; 1 postcommit process death preserves both stops; CLI deferred receipt; 2 start/restart refusals; unsafe intent path refused; no service effects",flush=True)
           finally:
               for p in procs:
                   p.terminate()
