@@ -1,0 +1,199 @@
+name: Luna Termux 8.0.43 - real runit pause QA
+on:
+  push:
+    branches: [luna-termux-801-entrega]
+    paths: ['.github/workflows/luna-termux-843-runit-persistent-pause-qa.yml']
+permissions:
+  contents: read
+jobs:
+  runit-pause:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify source and obtain isolated runit binaries
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$RUNNER_TEMP/luna-runit-pause"
+          mkdir -m 700 "$lab" "$lab/home" "$lab/tmp" "$lab/source" "$lab/bin" "$lab/deb"
+          echo '5fa5a52402d9a467ef8ed060811738d617d685acfa858ae82d69cfbe4f70a06e  termux/LUNA-Actualizacion-8.0.43.txt' | sha256sum -c -
+          base64 -d termux/desarrollo/fuente-8.0.43.tar.gz.b64 > "$lab/source.tar.gz"
+          echo "2769f0af1c51bc2c2afb2ed004d0bcf670c3637387f211a33c4c8f4513e4665d  $lab/source.tar.gz" | sha256sum -c -
+          if command -v sv >/dev/null && command -v runsv >/dev/null; then
+            cp "$(command -v sv)" "$(command -v runsv)" "$lab/bin/"
+          else
+            # Download and unpack distribution package only; no install or maintainer scripts.
+            cd "$lab/deb"
+            apt-cache policy runit
+            apt-get download runit
+            dpkg-deb --info ./*.deb | grep -E 'Version:|Package:'
+            dpkg-deb -x ./*.deb unpacked
+            for name in sv runsv; do
+              f="$(find unpacked -type f -name "$name" -print -quit)"
+              test -n "$f"
+              cp "$f" "$lab/bin/$name"
+            done
+          fi
+          sha256sum "$lab/bin/"*
+      - name: Exercise real runit with synthetic service, no network
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$RUNNER_TEMP/luna-runit-pause"
+          cat >"$lab/check.py" <<'PY'
+          import ast, os, re, subprocess, sys, tarfile, time
+          from pathlib import Path
+          lab=Path(sys.argv[1]).resolve(strict=True)
+          assert Path.home()==lab/"home"
+          with tarfile.open(lab/"source.tar.gz","r:gz") as archive:
+              members=archive.getmembers()
+              assert len(members)==112
+              for m in members:
+                  assert m.isfile() and re.fullmatch(r"[A-Za-z0-9_]+\.py",m.name)
+                  with (lab/"source"/m.name).open("xb") as f:
+                      f.write(archive.extractfile(m).read())
+          sys.path.insert(0,str(lab/"source"))
+          import automejora_luna as a
+          tree=ast.parse((lab/"source"/"automejora_luna.py").read_text())
+          matches=[n.name for n in tree.body if isinstance(n,ast.ClassDef)
+                   and {"_servicio_estado","_reiniciar_servicio"} <= {x.name for x in n.body if isinstance(x,ast.FunctionDef)}]
+          assert len(matches)==1
+          cls=getattr(a,matches[0])
+          prefix=lab/"prefix"
+          service=prefix/"var/service/luna-telegram"
+          service.mkdir(parents=True)
+          run=service/"run"
+          run.write_text("#!/bin/sh\nexec /bin/sleep 600\n")
+          run.chmod(0o700)
+          marker=service/"down"
+          sv=str(lab/"bin/sv")
+          supervisor=None
+          def command(op):
+              return subprocess.run([sv,op,str(service)],capture_output=True,text=True,timeout=8)
+          def state():
+              return command("status")
+          def primary(s):
+              return s.stdout.strip().split(";",1)[0].strip()
+          def pid(s):
+              m=re.search(r"\(pid ([1-9][0-9]*)\)",primary(s))
+              return int(m.group(1)) if m else None
+          def wait(predicate):
+              until=time.monotonic()+12
+              while time.monotonic()<until:
+                  result=state()
+                  if predicate(result): return result
+                  time.sleep(.1)
+              raise AssertionError("timeout: "+str(state()))
+          def running(s):
+              return s.returncode==0 and primary(s).startswith("run:") and pid(s) is not None
+          def stopped(s):
+              return s.returncode==0 and primary(s).startswith("down:")
+          def start():
+              global supervisor
+              supervisor=subprocess.Popen([str(lab/"bin/runsv"),str(service)],start_new_session=True,
+                                          stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+          def stop_supervisor():
+              global supervisor
+              assert command("exit").returncode==0
+              supervisor.wait(timeout=12)
+              supervisor=None
+          class Fixture:
+              def __init__(self):
+                  self.prefix=prefix
+                  self.calls=[]
+              def ejecutor(self,args,**kwargs):
+                  assert args[0]=="sv" and args[-1]=="luna-telegram"
+                  self.calls.append(args[1])
+                  return command(args[1])
+              def _servicio_estado(self):
+                  return cls._servicio_estado(self)
+          # Only observe; no automatic up/down, and never treat paused or
+          # normally-down processes as healthy. The marker is owned by runit.
+          def observe():
+              if marker.exists(): return False
+              result=state()
+              return result.returncode==0 and bool(re.fullmatch(
+                  r"run: "+re.escape(str(service))+r": \(pid [1-9][0-9]*\) [0-9]+s",primary(result)))
+          try:
+              start()
+              first=wait(running)
+              assert observe(),primary(first)
+              print("QA_REAL_RUN_HEALTHY",flush=True)
+              assert command("term").returncode==0
+              wait(lambda s: running(s) and pid(s)!=pid(first))
+              assert observe()
+              print("QA_REAL_RUNIT_CRASH_RESTART",flush=True)
+              assert command("down").returncode==0
+              wait(stopped)
+              assert not observe() and not marker.exists()
+              # An explicit sv down is not durable across runsv restart.
+              stop_supervisor()
+              start()
+              wait(running)
+              assert observe()
+              print("QA_REAL_VOLATILE_STOP_REPRODUCED",flush=True)
+              # Durable pause uses a down marker before stopping.
+              with marker.open("xb") as f:
+                  f.flush()
+                  os.fsync(f.fileno())
+              fd=os.open(service,os.O_RDONLY|os.O_DIRECTORY)
+              try: os.fsync(fd)
+              finally: os.close(fd)
+              assert command("down").returncode==0
+              wait(stopped)
+              assert not observe()
+              stop_supervisor()
+              start()
+              wait(stopped)
+              for _ in range(3):
+                  assert not observe() and stopped(state())
+                  time.sleep(.2)
+              print("QA_REAL_PERSISTENT_STOP_AFTER_RESTART",flush=True)
+              # Reproduce original blind up ONLY in this disposable service.
+              f=Fixture()
+              result=cls._reiniciar_servicio(f)
+              assert "up" in f.calls,f.calls
+              wait(running)
+              assert not observe() and marker.exists()
+              print("QA_REAL_ORIGINAL_OVERRIDES_DOWN_MARKER",flush=True)
+              assert command("down").returncode==0
+              wait(stopped)
+              # Explicit fixture-authorized resume, never automatic.
+              marker.rename(service/"down.qa-resumed")
+              assert command("up").returncode==0
+              wait(running)
+              assert observe()
+              print("QA_REAL_EXPLICIT_RESUME",flush=True)
+              assert command("pause").returncode==0
+              paused=wait(lambda s:"paused" in primary(s))
+              assert not observe(),primary(paused)
+              print("QA_REAL_PAUSED_NOT_HEALTHY",flush=True)
+              assert command("cont").returncode==0
+              wait(lambda s:running(s) and "paused" not in primary(s))
+              assert observe()
+              stop_supervisor()
+              assert not observe()
+              print("QA_REAL_SUPERVISOR_ABSENT",flush=True)
+              print("QA_RUNIT_PERSISTENT_PAUSE_PASS: 8 cases; real runit, synthetic service",flush=True)
+          finally:
+              if supervisor is not None:
+                  try:
+                      command("cont")
+                      command("exit")
+                      supervisor.wait(timeout=10)
+                  except Exception:
+                      import signal
+                      try: os.killpg(supervisor.pid,signal.SIGKILL)
+                      except ProcessLookupError: pass
+                      supervisor.wait(timeout=5)
+          PY
+          sudo unshare --net -- /bin/bash -c '
+            set -e
+            /usr/sbin/ip link set lo up
+            test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" TMPDIR="$2/tmp" PATH="$2/bin:/usr/bin:/bin" LANG=C.UTF-8 /usr/bin/python3 -I "$2/check.py" "$2"
+          ' _ "$(id -un)" "$lab"
