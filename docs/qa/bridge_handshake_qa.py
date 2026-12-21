@@ -157,6 +157,20 @@ class BridgeContractTests(unittest.TestCase):
             client.finish(reply, challenge=challenge, authenticated_peer_role="termux")
         client.begin()
 
+    def test_expired_attempt_cannot_consume_replacement(self):
+        now = [0]
+        client = Exchange("android", clock=lambda: now[0])
+        expired, old_hello = client.begin()
+        now[0] = 10
+        current, new_hello = client.begin()
+        client.cancel(expired)
+        old_reply = respond(old_hello, local_role="termux", authenticated_peer_role="android")
+        with self.assertRaises(InvalidHandshake):
+            client.finish(old_reply, challenge=expired, authenticated_peer_role="termux")
+        new_reply = respond(new_hello, local_role="termux", authenticated_peer_role="android")
+        self.assertEqual(client.finish(new_reply, challenge=current, authenticated_peer_role="termux"),
+                         {"health.read"})
+
     def test_concurrent_response_consumed_once(self):
         ready = Barrier(2)
 
