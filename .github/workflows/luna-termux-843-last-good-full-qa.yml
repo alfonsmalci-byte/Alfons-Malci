@@ -122,10 +122,10 @@ jobs:
           for n in desc:
               if n not in introduced: shutil.copy2(base/n,backup/n)
           for n in refs["8.0.43"]: shutil.copy2(target/n,root/n)
-          # These two known references exercise both directory slots, not a claim about
-          # the actual phone's previous version or whether a legacy absent slot was valid.
+          # Two seals of the same known base can coexist. This synthetic fixture
+          # does not assert which previous snapshot exists on the phone.
           populate(backup/".luna_last_good","8.0.42")
-          populate(backup/".luna_last_good.previous","8.0.43")
+          populate(backup/".luna_last_good.previous","8.0.42")
           (root/"memory.sqlite").write_bytes(b"synthetic memory preserved")
           lockpath=root/".luna_automejora.lock";lockpath.touch()
           journal=root/".luna_transaccion_actualizacion.json"
@@ -138,7 +138,7 @@ jobs:
                   if rec!={"backup":str(backup),"archivos":list(desc),"objetivo":"8.0.43"}: raise ValueError("unknown transaction")
                   if backup.is_symlink() or backup.parent!=Path.home(): raise ValueError("backup location")
                   old=verified(backup/".luna_last_good");prev=verified(backup/".luna_last_good.previous")
-                  if old[0]!="8.0.42": raise ValueError("wrong rollback base")
+                  if old[0]!="8.0.42" or prev[0]!="8.0.42": raise ValueError("wrong rollback base")
                   for n in desc:
                       p=backup/n
                       if n in introduced:
@@ -161,9 +161,11 @@ jobs:
                   durable(d/"complete.json",json.dumps({"journal":digest(j),"rollback":"8.0.42","service_action":"none"},sort_keys=True).encode())
                   syncdir(d);syncdir(stage)
                   return d
+          n="sabiduria_luna.py"
+          assert n in desc and n not in introduced
           before=snapshot(root);saved=snapshot(backup)
           d=prepare()
-          assert verified(d/"last_good")[0]=="8.0.42" and verified(d/"previous")[0]=="8.0.43"
+          assert verified(d/"last_good")[0]=="8.0.42" and verified(d/"previous")[0]=="8.0.42"
           assert {p.name:digest(p.read_bytes()) for p in (d/"rollback").iterdir()}==refs["8.0.42"]
           assert all((root/n).is_file() and not (d/"rollback"/n).exists() for n in introduced)
           print("QA_FULL_ROLLBACK_COPY_PASS",len(refs["8.0.42"]),"code files; both last_good slots; no active writes",flush=True)
