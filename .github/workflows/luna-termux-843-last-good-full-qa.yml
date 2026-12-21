@@ -1,0 +1,202 @@
+name: Luna Termux 8.0.43 - full last_good recovery QA
+on:
+  push:
+    branches: [luna-termux-801-entrega]
+    paths: ['.github/workflows/luna-termux-843-last-good-full-qa.yml']
+permissions:
+  contents: read
+jobs:
+  last-good:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify fixed source and package
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$RUNNER_TEMP/luna-full-stage"
+          mkdir -m 700 "$lab" "$lab/home" "$lab/tmp"
+          base64 -d termux/desarrollo/fuente-8.0.42.tar.gz.b64 > "$lab/8.0.42.tar.gz"
+          base64 -d termux/desarrollo/fuente-8.0.43.tar.gz.b64 > "$lab/8.0.43.tar.gz"
+          cp termux/LUNA-Actualizacion-8.0.43.txt "$lab/package.txt"
+          cd "$lab"
+          echo 'b62da4952801c0d47422ecef8ad194cbd394a9415c966b022fcb53d5acf0a124  8.0.42.tar.gz' | sha256sum -c -
+          echo '2769f0af1c51bc2c2afb2ed004d0bcf670c3637387f211a33c4c8f4513e4665d  8.0.43.tar.gz' | sha256sum -c -
+          echo '5fa5a52402d9a467ef8ed060811738d617d685acfa858ae82d69cfbe4f70a06e  package.txt' | sha256sum -c -
+      - name: Verify full backup and recovery staging without service actions
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$RUNNER_TEMP/luna-full-stage"
+          cat >"$lab/check.py" <<'PY'
+          import ast, fcntl, hashlib, importlib, json, os, re, shutil, stat, sys, tarfile, tempfile
+          from pathlib import Path
+          lab=Path(sys.argv[1]).resolve(strict=True)
+          assert Path.home()==lab/"home"
+          def digest(data): return hashlib.sha256(data).hexdigest()
+          def read_regular(p):
+              fd=os.open(p,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+              with os.fdopen(fd,"rb") as f:
+                  if not stat.S_ISREG(os.fstat(f.fileno()).st_mode): raise ValueError("not regular")
+                  data=f.read(4*1024*1024+1)
+                  if len(data)>4*1024*1024: raise ValueError("size")
+                  return data
+          def archive(v,count):
+              d=lab/v;d.mkdir()
+              with tarfile.open(lab/(v+".tar.gz"),"r:gz") as a:
+                  ms=a.getmembers()
+                  assert len(ms)==count and len({m.name for m in ms})==count
+                  for m in ms:
+                      assert m.isfile() and re.fullmatch(r"[A-Za-z0-9_]+\.py",m.name)
+                      (d/m.name).write_bytes(a.extractfile(m).read())
+              return {p.name:digest(p.read_bytes()) for p in d.iterdir()}
+          refs={"8.0.42":archive("8.0.42",109),"8.0.43":archive("8.0.43",112)}
+          sys.path.insert(0,str(lab/"8.0.43"))
+          from automejora_luna import SistemaAutomejora
+          import luna_actualizador_motor as motor
+          tree=ast.parse((lab/"package.txt").read_text())
+          assign=[n for n in tree.body if isinstance(n,ast.Assign) and len(n.targets)==1 and isinstance(n.targets[0],ast.Name) and n.targets[0].id=="BASES"]
+          assert len(assign)==1
+          motor.BASES=ast.literal_eval(assign[0].value)
+          base=lab/"8.0.42"; target=lab/"8.0.43"
+          desc=motor.BASES[motor.huella((base/"sabiduria_luna.py").read_text())]
+          new=motor.preparar(base)
+          introduced={n for n,v in desc.items() if v["base"] is None}
+          assert introduced==set(refs["8.0.43"])-set(refs["8.0.42"]) and len(introduced)==3
+          assert set(new)==set(desc)
+          for n in refs["8.0.43"]:
+              content=new[n].encode() if n in new else (base/n).read_bytes()
+              assert digest(content)==refs["8.0.43"][n],n
+          print("QA_TRANSITION_MANIFEST_PASS",len(desc),"changed or new;",len(introduced),"authenticated new files",flush=True)
+          def populate(d,v):
+              d.mkdir()
+              for n in refs[v]: shutil.copy2(lab/v/n,d/n)
+              (d/"manifest.json").write_text(json.dumps({"version":v,"creado":"synthetic fixture","files":refs[v]},sort_keys=True))
+          def snapshot(d):
+              return {str(p.relative_to(d)):digest(p.read_bytes()) for p in d.rglob("*") if p.is_file() and not p.is_symlink()}
+          def rejects(f):
+              try: f()
+              except (OSError,ValueError,TypeError,KeyError): return
+              raise AssertionError("unexpected acceptance")
+          # Reproduce original self-referential validation on disposable synthetic baselines.
+          root=lab/"original";root.mkdir()
+          baseline=root/".luna_last_good";populate(baseline,"8.0.42")
+          s=SistemaAutomejora(root)
+          assert s._baseline_valida()
+          n="sabiduria_luna.py"
+          m=json.loads((baseline/"manifest.json").read_text());m["files"]={n:refs["8.0.42"][n]}
+          (baseline/"manifest.json").write_text(json.dumps(m))
+          assert s._baseline_valida()
+          print("QA_ORIGINAL_PARTIAL_MANIFEST_ACCEPTED",flush=True)
+          (baseline/n).write_bytes(b"# synthetic untrusted code\n")
+          m["files"][n]=digest((baseline/n).read_bytes())
+          (baseline/"manifest.json").write_text(json.dumps(m))
+          assert s._baseline_valida()
+          print("QA_ORIGINAL_SELF_CONSISTENT_TAMPER_ACCEPTED",flush=True)
+          # Candidate: strict known full references; only direct regular flat files. No
+          # production writes, no services, no recovery authorization for unknown snapshots.
+          def verified(d):
+              if d.is_symlink() or not d.is_dir(): raise ValueError("snapshot absent or unsafe")
+              raw=read_regular(d/"manifest.json")
+              m=json.loads(raw)
+              if set(m)!={"version","creado","files"} or not isinstance(m["creado"],str): raise ValueError("manifest format")
+              v=m["version"]
+              if v not in refs or m["files"]!=refs[v]: raise ValueError("not complete trusted release")
+              if {p.name for p in d.iterdir()}!=set(refs[v])|{"manifest.json"}: raise ValueError("unexpected members")
+              data={n:read_regular(d/n) for n in refs[v]}
+              if {n:digest(b) for n,b in data.items()}!=refs[v] or read_regular(d/"manifest.json")!=raw: raise ValueError("snapshot mismatch")
+              return v,data,raw
+          def durable(p,data):
+              with p.open("xb") as f:
+                  f.write(data);f.flush();os.fsync(f.fileno())
+          def syncdir(p):
+              fd=os.open(p,os.O_RDONLY|os.O_DIRECTORY)
+              try: os.fsync(fd)
+              finally: os.close(fd)
+          root=lab/"candidate";root.mkdir()
+          backup=Path(tempfile.mkdtemp(prefix="luna-respaldo-auto-",dir=Path.home()))
+          for n in desc:
+              if n not in introduced: shutil.copy2(base/n,backup/n)
+          for n in refs["8.0.43"]: shutil.copy2(target/n,root/n)
+          # These two known references exercise both directory slots, not a claim about
+          # the actual phone's previous version or whether a legacy absent slot was valid.
+          populate(backup/".luna_last_good","8.0.42")
+          populate(backup/".luna_last_good.previous","8.0.43")
+          (root/"memory.sqlite").write_bytes(b"synthetic memory preserved")
+          lockpath=root/".luna_automejora.lock";lockpath.touch()
+          journal=root/".luna_transaccion_actualizacion.json"
+          journal.write_text(json.dumps({"backup":str(backup),"archivos":list(desc),"objetivo":"8.0.43"}))
+          stage=lab/"stage";stage.mkdir()
+          def prepare(interrupt=False):
+              with lockpath.open("rb") as lock:
+                  fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                  j=read_regular(journal);rec=json.loads(j)
+                  if rec!={"backup":str(backup),"archivos":list(desc),"objetivo":"8.0.43"}: raise ValueError("unknown transaction")
+                  if backup.is_symlink() or backup.parent!=Path.home(): raise ValueError("backup location")
+                  old=verified(backup/".luna_last_good");prev=verified(backup/".luna_last_good.previous")
+                  if old[0]!="8.0.42": raise ValueError("wrong rollback base")
+                  for n in desc:
+                      p=backup/n
+                      if n in introduced:
+                          if os.path.lexists(p): raise ValueError("unexpected backup for new file")
+                          if digest(read_regular(root/n))!=refs["8.0.43"][n]: raise ValueError("unknown new active file")
+                      elif digest(read_regular(p))!=refs["8.0.42"][n]: raise ValueError("old code mismatch")
+                  if {n:digest(read_regular(root/n)) for n in refs["8.0.43"]}!=refs["8.0.43"]: raise ValueError("unknown active code")
+                  d=Path(tempfile.mkdtemp(prefix="review-",dir=stage))
+                  code=d/"rollback";code.mkdir()
+                  for i,(n,data) in enumerate(old[1].items()):
+                      durable(code/n,data)
+                      if interrupt and i==5: os._exit(79)
+                  for label,record in (("last_good",old),("previous",prev)):
+                      dest=d/label;dest.mkdir()
+                      for n,data in record[1].items(): durable(dest/n,data)
+                      durable(dest/"manifest.json",record[2]);syncdir(dest)
+                  if read_regular(journal)!=j or verified(backup/".luna_last_good")!=old or verified(backup/".luna_last_good.previous")!=prev: raise ValueError("changed input")
+                  if {p.name:digest(read_regular(p)) for p in code.iterdir()}!=refs["8.0.42"]: raise ValueError("rollback mismatch")
+                  syncdir(code);syncdir(d)
+                  durable(d/"complete.json",json.dumps({"journal":digest(j),"rollback":"8.0.42","service_action":"none"},sort_keys=True).encode())
+                  syncdir(d);syncdir(stage)
+                  return d
+          before=snapshot(root);saved=snapshot(backup)
+          d=prepare()
+          assert verified(d/"last_good")[0]=="8.0.42" and verified(d/"previous")[0]=="8.0.43"
+          assert {p.name:digest(p.read_bytes()) for p in (d/"rollback").iterdir()}==refs["8.0.42"]
+          assert all((root/n).is_file() and not (d/"rollback"/n).exists() for n in introduced)
+          print("QA_FULL_ROLLBACK_COPY_PASS",len(refs["8.0.42"]),"code files; both last_good slots; no active writes",flush=True)
+          p=backup/".luna_last_good"/"manifest.json";orig=p.read_bytes()
+          m=json.loads(orig);m["files"].pop(n);p.write_text(json.dumps(m));rejects(prepare);p.write_bytes(orig)
+          print("QA_PARTIAL_MANIFEST_HOLD",flush=True)
+          p=backup/".luna_last_good"/n;orig=p.read_bytes();p.write_bytes(b"# corrupt")
+          mp=p.parent/"manifest.json";mo=mp.read_bytes();m=json.loads(mo);m["files"][n]=digest(p.read_bytes());mp.write_text(json.dumps(m));rejects(prepare);p.write_bytes(orig);mp.write_bytes(mo)
+          print("QA_SELF_CONSISTENT_TAMPER_HOLD",flush=True)
+          prev=backup/".luna_last_good.previous";prev.rename(backup/"held-prev");rejects(prepare);(backup/"held-prev").rename(prev)
+          print("QA_MISSING_PREVIOUS_HOLD",flush=True)
+          p=backup/".luna_last_good"/n;p.rename(backup/"held-link");p.symlink_to(backup/"held-link");rejects(prepare);p.rename(backup/"link-fixture");(backup/"held-link").rename(p);(backup/"link-fixture").unlink()
+          print("QA_SYMLINK_HOLD",flush=True)
+          p=backup/n;p.rename(backup/"held-code");rejects(prepare);(backup/"held-code").rename(p)
+          print("QA_MISSING_CHANGED_CODE_HOLD",flush=True)
+          p=root/sorted(introduced)[0];orig=p.read_bytes();p.write_bytes(b"# unknown new code");rejects(prepare);p.write_bytes(orig)
+          print("QA_UNKNOWN_NEW_CODE_HOLD",flush=True)
+          with lockpath.open("rb") as lock:
+              fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB);rejects(prepare)
+          print("QA_BUSY_LOCK_HOLD",flush=True)
+          prior=set(stage.iterdir());pid=os.fork()
+          if pid==0:
+              prepare(interrupt=True);os._exit(99)
+          _,status=os.waitpid(pid,0);assert os.waitstatus_to_exitcode(status)==79
+          partial,=set(stage.iterdir())-prior
+          assert not (partial/"complete.json").exists()
+          print("QA_INTERRUPTED_FULL_STAGE_HOLD",flush=True)
+          assert snapshot(root)==before and snapshot(backup)==saved
+          print("QA_LAST_GOOD_FULL_PASS: 9 candidate controls, 2 original defects, verified transition; no active restoration or service start",flush=True)
+          PY
+          sudo unshare --net -- /bin/bash -c '
+            set -e
+            /usr/sbin/ip link set lo up
+            test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" TMPDIR="$2/tmp" PATH=/usr/bin:/bin LANG=C.UTF-8 PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 -I "$2/check.py" "$2"
+          ' _ "$(id -un)" "$lab"
