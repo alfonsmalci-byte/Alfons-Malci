@@ -939,7 +939,14 @@ jobs:
                       c.execute("PRAGMA synchronous=FULL")
                       c.execute("BEGIN IMMEDIATE")
                       for i,n in enumerate(names):
-                          c.execute("INSERT INTO intent(service,desired) VALUES(?,?)",(n,"down"))
+                          latest=c.execute("SELECT desired FROM intent WHERE service=? ORDER BY seq DESC LIMIT 1",(n,)).fetchone()
+                          if latest is not None and latest[0] not in ("up","down"):
+                              raise ValueError("unknown desired state")
+                          # A repeated stop is a desired-state assertion, not an
+                          # independent effect. Keep history and coalesce only
+                          # against the latest state of each service.
+                          if latest != ("down",):
+                              c.execute("INSERT INTO intent(service,desired) VALUES(?,?)",(n,"down"))
                           checkpoint(i)
                       c.commit()
                       checkpoint("committed")
@@ -971,6 +978,10 @@ jobs:
                   _,st=os.waitpid(pid,0)
                   return os.waitstatus_to_exitcode(st)
               calls.clear()
+              # Explicit synthetic owner starts give the crash test two real
+              # state changes to commit, irrespective of earlier fixtures.
+              with shared_lock(), sqlite3.connect(intent) as c:
+                  c.executemany("INSERT INTO intent(service,desired) VALUES(?,?)",[(n,"up") for n in names])
               old_rows=stop_intent_rows()
               # A competing writer cannot acknowledge a stop it has not saved.
               with shared_lock():
@@ -986,8 +997,29 @@ jobs:
               assert [(s,d) for _,s,d in rows[len(old_rows):]]==[(n,"down") for n in names]
               assert control.main(["parar"])==76
               after=stop_intent_rows()
-              assert after[:len(rows)]==rows
-              assert [(s,d) for _,s,d in after[len(rows):]]==[(n,"down") for n in names]
+              assert after==rows  # ACK was lost but no duplicate desired state.
+              assert control.main(["parar"])==76 and stop_intent_rows()==after
+              # A later explicit start is not suppressed by an earlier stop.
+              with shared_lock(), sqlite3.connect(intent) as c:
+                  c.execute("INSERT INTO intent(service,desired) VALUES(?,?)",(names[1],"up"))
+              changed=stop_intent_rows()
+              assert control.main(["parar"])==76
+              after=stop_intent_rows()
+              assert after[:len(changed)]==changed
+              assert [(s,d) for _,s,d in after[len(changed):]]==[(names[1],"down")]
+              assert control.main(["parar"])==76 and stop_intent_rows()==after
+              # Mixed/invalid latest state must roll back a partial change.
+              with shared_lock(), sqlite3.connect(intent) as c:
+                  c.executemany("INSERT INTO intent(service,desired) VALUES(?,?)",[(names[0],"up"),(names[1],"unknown")])
+              invalid=stop_intent_rows()
+              assert control.main(["parar"])==75 and stop_intent_rows()==invalid
+              with shared_lock(), sqlite3.connect(intent) as c:
+                  c.execute("INSERT INTO intent(service,desired) VALUES(?,?)",(names[1],"up"))
+              valid=stop_intent_rows()
+              assert control.main(["parar"])==76
+              after=stop_intent_rows()
+              assert after[:len(valid)]==valid
+              assert [(s,d) for _,s,d in after[len(valid):]]==[(n,"down") for n in names]
               assert control.main(["iniciar"])==75 and control.main(["reiniciar"])==75
               assert stop_intent_rows()==after and not calls and both_down()
               # No intent may be written through a replaced path.
@@ -1002,6 +1034,7 @@ jobs:
               assert stop_intent_rows()==after
               assert snapshot(backup)==saved and journal.is_file() and both_down()
               assert {n:read_regular(root/n) for n in data_before}==data_before
+              print("QA_OWNER_STOP_IDEMPOTENT_PASS: lost ACK and repeated stop coalesced; later start preserved then new stop appended; mixed invalid state atomic rollback; valid retry succeeds; no service effects",flush=True)
               print("QA_OWNER_STOP_DURABLE_PASS: busy refused; 1 precommit process death atomic rollback; 1 postcommit process death preserves both stops; CLI deferred receipt; 2 start/restart refusals; unsafe intent path refused; no service effects",flush=True)
           finally:
               for p in procs:
