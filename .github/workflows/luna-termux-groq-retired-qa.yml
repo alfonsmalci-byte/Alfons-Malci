@@ -284,3 +284,32 @@ jobs:
             test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
             exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/install-home" TMPDIR="$2/install-tmp" PATH="$2/bin:/usr/bin:/bin" LANG=C.UTF-8 /usr/bin/python3 -I "$2/qa/install.py" install "$2"
           ' _ "$(id -un)" "$lab"
+      - name: Rehearse rollback and pending recovery for the exact Groq delta
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$RUNNER_TEMP/luna-groq-offline-regression"
+          mkdir -m 700 "$lab/rollback-home" "$lab/rollback-tmp"
+          cp termux/desarrollo/qa/ensayo_reversion_844.py "$lab/qa/rollback-original.py"
+          test "$(git hash-object "$lab/qa/rollback-original.py")" = 69d608c3f1269a2479caa74e3ded0008d61ec1a1
+          python3 -I - "$lab" <<'PY'
+          from pathlib import Path
+          import sys
+          qa = Path(sys.argv[1]) / "qa"
+          script = (qa / "rollback-original.py").read_text()
+          for old, new in (
+              ("ensayo_entrega_memoria_844.py", "install.py"),
+              ("72114a4d866c6c8f9c1e0506cf4090b0eba697da7f5b5cf03e2e677d6a1b8594", "457ee84e46bfa0d35d684b816d66cf359f35972af35fdd8b0f2d1aab935be185"),
+              ("b5fc1741716c07ee392584ab80ae781c63e7f6683fd7741d90a2f0efbef71bb8", "2e3d58c635617011d6d04d9a2fbdb3cae9110110f530cd3840f04d02f261d456"),
+          ):
+              assert script.count(old) == 1, old
+              script = script.replace(old, new, 1)
+          compile(script, "qa-groq-rollback", "exec")
+          (qa / "rollback.py").write_text(script)
+          PY
+          sudo unshare --net -- /bin/bash -c '
+            set -e
+            /usr/sbin/ip link set lo up
+            test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/rollback-home" TMPDIR="$2/rollback-tmp" PATH="$2/bin:/usr/bin:/bin" LANG=C.UTF-8 /usr/bin/python3 -I "$2/qa/rollback.py" "$2"
+          ' _ "$(id -un)" "$lab"
