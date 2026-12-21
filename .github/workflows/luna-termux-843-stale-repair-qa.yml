@@ -1,0 +1,250 @@
+name: Luna Termux 8.0.43 - stale repair guard QA
+on:
+  push:
+    branches: [luna-termux-801-entrega]
+    paths: ['.github/workflows/luna-termux-843-stale-repair-qa.yml']
+permissions:
+  contents: read
+jobs:
+  stale-repair:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify source and obtain isolated runit binaries
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$RUNNER_TEMP/luna-stale-repair"
+          mkdir -m 700 "$lab" "$lab/home" "$lab/tmp" "$lab/source" "$lab/bin" "$lab/deb"
+          echo '5fa5a52402d9a467ef8ed060811738d617d685acfa858ae82d69cfbe4f70a06e  termux/LUNA-Actualizacion-8.0.43.txt' | sha256sum -c -
+          base64 -d termux/desarrollo/fuente-8.0.43.tar.gz.b64 > "$lab/source.tar.gz"
+          echo "2769f0af1c51bc2c2afb2ed004d0bcf670c3637387f211a33c4c8f4513e4665d  $lab/source.tar.gz" | sha256sum -c -
+          cd "$lab/deb"
+          arch="$(dpkg --print-architecture)"
+          test "$arch" = amd64 && test "$(uname -m)" = x86_64
+          version="$(LC_ALL=C apt-cache policy "runit:$arch" | awk '/Candidate:/ {print $2; exit}')"
+          test -n "$version" && test "$version" != '(none)'
+          expected="$(apt-cache show "runit:$arch=$version" | awk '/^SHA256:/ {print $2; exit}')"
+          [[ "$expected" =~ ^[0-9a-f]{64}$ ]]
+          apt-get download "runit:$arch=$version"
+          shopt -s nullglob
+          debs=(runit_*.deb)
+          test "${#debs[@]}" -eq 1
+          deb="${debs[0]}"
+          printf '%s  %s\n' "$expected" "$deb" | sha256sum -c -
+          actual_arch="$(dpkg-deb -f "$deb" Architecture)"
+          actual_version="$(dpkg-deb -f "$deb" Version)"
+          printf "Runit package: %s %s\n" "$actual_arch" "$actual_version"
+          test "$actual_arch" = "$arch"
+          test "$actual_version" = "$version"
+          dpkg-deb -x "$deb" unpacked
+          for name in sv runsv; do
+            paths=()
+            while IFS= read -r -d '' candidate; do
+              file -- "$candidate"
+              if LC_ALL=C readelf -h "$candidate" 2>/dev/null | grep -E 'Machine:.*(X86-64|x86-64)'; then
+                paths+=("$candidate")
+              fi
+            done < <(find unpacked -type f -name "$name" -print0)
+            if (( ${#paths[@]} != 1 )); then
+              printf 'Expected one x86-64 ELF for %s; found %s\n' "$name" "${#paths[@]}" >&2
+              exit 1
+            fi
+            f="${paths[0]}"
+            install -m 700 -- "$f" "$lab/bin/$name"
+            cmp -- "$f" "$lab/bin/$name"
+          done
+          # Each CLI must actually start, exit normally and emit its own usage.
+          for name in sv runsv; do
+            set +e
+            output="$(env -i PATH=/usr/bin:/bin LC_ALL=C "$lab/bin/$name" 2>&1)"
+            rc=$?
+            set -e
+            printf "Runit CLI %s returned %s: %s\n" "$name" "$rc" "$output"
+            if [[ "$name" == sv ]]; then
+              test "$rc" -eq 100
+              [[ "$output" == "usage: sv "* ]]
+            else
+              test "$rc" -eq 1
+              [[ "$output" == "usage: $lab/bin/runsv dir" ]]
+            fi
+          done
+          echo "QA_RUNIT_ELF_AND_CLI_PREFLIGHT_PASS"
+      - name: Exercise real runit with synthetic service, no network
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$RUNNER_TEMP/luna-stale-repair"
+          cat >"$lab/check.py" <<'PY'
+          import ast, os, re, subprocess, sys, tarfile, time
+          from pathlib import Path
+          lab=Path(sys.argv[1]).resolve(strict=True)
+          assert Path.home()==lab/"home"
+          with tarfile.open(lab/"source.tar.gz","r:gz") as archive:
+              members=archive.getmembers()
+              assert len(members)==112
+              for m in members:
+                  assert m.isfile() and re.fullmatch(r"[A-Za-z0-9_]+\.py",m.name)
+                  with (lab/"source"/m.name).open("xb") as f:
+                      f.write(archive.extractfile(m).read())
+          sys.path.insert(0,str(lab/"source"))
+          import automejora_luna as a
+          tree=ast.parse((lab/"source"/"automejora_luna.py").read_text())
+          matches=[n.name for n in tree.body if isinstance(n,ast.ClassDef)
+                   and {"_servicio_estado","_reiniciar_servicio"} <= {x.name for x in n.body if isinstance(x,ast.FunctionDef)}]
+          assert len(matches)==1
+          cls=getattr(a,matches[0])
+          prefix=lab/"prefix"
+          service=prefix/"var/service/luna-telegram"
+          service.mkdir(parents=True)
+          run=service/"run"
+          run.write_text("#!/bin/sh\nexec /bin/sleep 600\n")
+          run.chmod(0o700)
+          marker=service/"down"
+          sv=str(lab/"bin/sv")
+          supervisor=None
+          def command(op):
+              return subprocess.run([sv,op,str(service)],capture_output=True,text=True,timeout=8)
+          def state():
+              return command("status")
+          def primary(s):
+              return s.stdout.strip().split(";",1)[0].strip()
+          def pid(s):
+              m=re.search(r"\(pid ([1-9][0-9]*)\)",primary(s))
+              return int(m.group(1)) if m else None
+          def wait(predicate):
+              until=time.monotonic()+12
+              while time.monotonic()<until:
+                  result=state()
+                  if predicate(result): return result
+                  time.sleep(.1)
+              raise AssertionError("timeout: "+str(state()))
+          def running(s):
+              return s.returncode==0 and primary(s).startswith("run:") and pid(s) is not None
+          def stopped(s):
+              return s.returncode==0 and primary(s).startswith("down:")
+          def start():
+              global supervisor
+              supervisor=subprocess.Popen([str(lab/"bin/runsv"),str(service)],start_new_session=True,
+                                          stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+          def stop_supervisor():
+              global supervisor
+              assert command("exit").returncode==0
+              supervisor.wait(timeout=12)
+              supervisor=None
+          class Fixture:
+              def __init__(self):
+                  self.prefix=prefix
+                  self.calls=[]
+              def ejecutor(self,args,**kwargs):
+                  assert args[0]=="sv" and args[-1]=="luna-telegram"
+                  self.calls.append(args[1])
+                  return command(args[1])
+              def _servicio_estado(self):
+                  return cls._servicio_estado(self)
+          # Candidate is only attached to the disposable fixture, never to the source.
+          # The existing repair entry point is called with an already queued finding.
+          def guarded_repair(self):
+              try:
+                  try:
+                      marker.lstat()
+                  except FileNotFoundError:
+                      pass
+                  else:
+                      return False, "persistent pause; no automatic start"
+                  r=self.ejecutor(["sv","status","luna-telegram"],timeout=8)
+                  pattern=r"run: (?:"+re.escape(str(service))+r"|luna-telegram): \(pid [1-9][0-9]*\) [0-9]+s"
+                  if r.returncode==0 and re.fullmatch(pattern,primary(r)):
+                      # Recheck the marker before reporting recovery. Observation only.
+                      try:
+                          marker.lstat()
+                      except FileNotFoundError:
+                          return True, "service already healthy; no automatic start"
+                  return False, "not confirmed healthy; no automatic start"
+              except (OSError,subprocess.SubprocessError):
+                  return False, "service state unavailable; no automatic start"
+          class RepairFixture(Fixture):
+              def __init__(self, candidate):
+                  super().__init__()
+                  self.estado={}
+                  self.events=[]
+                  self.candidate=candidate
+              def _evento(self,*args):
+                  self.events.append(args)
+              def _reiniciar_servicio(self):
+                  return guarded_repair(self) if self.candidate else cls._reiniciar_servicio(self)
+              def repair(self):
+                  result=cls.reparar(self,[a.Hallazgo("servicio_caido","critico","queued synthetic finding","reiniciar_servicio")])
+                  assert len(result)==1 and len(self.events)==1
+                  return result[0]
+          def candidate(expected,expected_calls):
+              f=RepairFixture(True)
+              r=f.repair()
+              assert r.ok is expected,(r,f.calls)
+              assert f.calls==expected_calls,f.calls
+              return f
+          try:
+              start()
+              wait(running)
+              # Queue a stale repair, then user stops the service persistently.
+              marker.touch(exist_ok=False)
+              assert command("down").returncode==0
+              wait(stopped)
+              f=RepairFixture(False)
+              r=f.repair()
+              assert "up" in f.calls and marker.exists(),f.calls
+              wait(running)
+              print("QA_STALE_ORIGINAL_REPAIR_OVERRIDES_PERSISTENT_STOP",flush=True)
+              assert command("down").returncode==0
+              wait(stopped)
+              candidate(False,[])
+              assert stopped(state()) and marker.exists()
+              print("QA_STALE_CANDIDATE_PRESERVES_PERSISTENT_STOP",flush=True)
+              marker.rename(service/"down.qa-resumed")
+              # Volatile stop is not proof of failure either.
+              candidate(False,["status"])
+              assert stopped(state())
+              print("QA_STALE_CANDIDATE_PRESERVES_VOLATILE_STOP",flush=True)
+              assert command("up").returncode==0
+              wait(running)
+              candidate(True,["status"])
+              print("QA_STALE_CANDIDATE_RECOGNIZES_RECOVERED_SERVICE",flush=True)
+              assert command("pause").returncode==0
+              wait(lambda s:"paused" in primary(s))
+              old=RepairFixture(False)
+              assert old._servicio_estado()[0] is True
+              candidate(False,["status"])
+              assert "paused" in primary(state())
+              print("QA_STALE_CANDIDATE_REJECTS_PAUSED_FALSE_HEALTH",flush=True)
+              assert command("cont").returncode==0
+              wait(lambda s:running(s) and "paused" not in primary(s))
+              f=candidate(True,["status"])
+              again=f.repair() if not f.events else cls.reparar(f,[a.Hallazgo("servicio_caido","critico","queued","reiniciar_servicio")])[0]
+              assert again.ok is False and f.calls==["status"]
+              print("QA_STALE_CANDIDATE_EXISTING_COOLDOWN",flush=True)
+              stop_supervisor()
+              candidate(False,["status"])
+              print("QA_STALE_CANDIDATE_SUPERVISOR_ABSENT",flush=True)
+              print("QA_STALE_REPAIR_PASS: 7 cases; actual reparar and real runit; candidate fixture only",flush=True)
+          finally:
+              if supervisor is not None:
+                  try:
+                      command("cont")
+                      command("exit")
+                      supervisor.wait(timeout=10)
+                  except Exception:
+                      import signal
+                      try: os.killpg(supervisor.pid,signal.SIGKILL)
+                      except ProcessLookupError: pass
+                      supervisor.wait(timeout=5)
+          PY
+          sudo unshare --net -- /bin/bash -c '
+            set -e
+            /usr/sbin/ip link set lo up
+            test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" TMPDIR="$2/tmp" PATH="$2/bin:/usr/bin:/bin" LANG=C.UTF-8 /usr/bin/python3 -I "$2/check.py" "$2"
+          ' _ "$(id -un)" "$lab"
