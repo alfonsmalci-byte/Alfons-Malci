@@ -1,4 +1,4 @@
-name: Luna Termux 8.0.43 - integrated guard and status classification QA
+name: Luna Termux 8.0.43 - unified observation and repair QA
 on:
   push:
     branches: [luna-termux-801-entrega]
@@ -116,7 +116,7 @@ jobs:
           clsnode=matches[0]
           method=next(x for x in clsnode.body if isinstance(x,ast.FunctionDef) and x.name=="_reiniciar_servicio")
           assert '"up"' in ast.get_source_segment(original,method)
-          replacement="    def _reiniciar_servicio(self) -> tuple[bool, str]:\n        marker = self.prefix / \"var/service/luna-telegram/down\"\n        try:\n            try:\n                marker.lstat()\n            except FileNotFoundError:\n                pass\n            else:\n                return False, \"parada persistente; sin arranque automatico\"\n            if shutil.which(\"sv\") is None:\n                return False, \"sv no disponible\"\n            entorno = os.environ.copy()\n            entorno[\"SVDIR\"] = str(self.prefix / \"var/service\")\n            result = self.ejecutor([\"sv\", \"status\", \"luna-telegram\"],\n                env=entorno, capture_output=True, text=True, timeout=15, check=False)\n            import re\n            primary = result.stdout.strip().split(\";\",1)[0].strip()\n            pattern = r\"run: (?:luna-telegram|\" + re.escape(str(marker.parent)) + r\"): \\(pid [1-9][0-9]*\\) [0-9]+s\"\n            if result.returncode == 0 and re.fullmatch(pattern, primary):\n                try:\n                    marker.lstat()\n                except FileNotFoundError:\n                    return True, \"servicio ya recuperado por runit; sin arranque automatico\"\n            return False, \"estado no confirmado; sin arranque automatico\"\n        except (OSError, subprocess.SubprocessError):\n            return False, \"estado no disponible; sin arranque automatico\"\n"
+          replacement="    def _reiniciar_servicio(self) -> tuple[bool, str]:\n        estado, detalle = self._servicio_estado()\n        if estado is True:\n            return True, \"servicio ya recuperado por runit; sin arranque automatico\"\n        return False, \"estado no confirmado; sin arranque automatico: \" + detalle\n"
           lines=original.splitlines(keepends=True)
           candidate="".join(lines[:method.lineno-1])+replacement+"\n"+"".join(lines[method.end_lineno:])
           # Single additional priority: fix false-positive health in the same extracted class.
@@ -273,6 +273,44 @@ jobs:
                   assert probe._servicio_estado()[0] is expected,(rc,stdout,expected)
                   assert probe.calls==["status"]
               print("QA_STATUS_CLASSIFICATION_PASS: 5 real-state observations and 12 synthetic format controls; not Telegram health",flush=True)
+              # Reuse the exact same classification in the repair path. Compare all
+              # adversarial outputs against queued repair(), not just the observer.
+              class RepairStatusFixture(RepairFixture):
+                  def __init__(self,rc,stdout,stderr=""):
+                      super().__init__(True)
+                      self.output=subprocess.CompletedProcess(["sv"],rc,stdout,stderr)
+                  def ejecutor(self,args,**kwargs):
+                      assert args==["sv","status","luna-telegram"]
+                      self.calls.append(args[1])
+                      return self.output
+              formats=[
+                  (0,"run: luna-telegram: (pid 42) 1s","",True),
+                  (0,"run: luna-telegram: (pid 42) 1s; down: log: 0s","",True),
+                  (0,"run: luna-telegram: (pid 42) 1s","supervisor warning",False),
+                  (0,"","run: luna-telegram: (pid 42) 1s",False),
+                  (1,"run: luna-telegram: (pid 42) 1s","",False),
+                  (0,"run: luna-telegram: (pid 42) 1s, paused","",False),
+                  (0,"run: luna-telegram: (pid 42) 1s, want down","",False),
+                  (0,"down: luna-telegram: 1s, normally up","",False),
+                  (0,"run: otro-servicio: (pid 42) 1s","",False),
+                  (0,"run: luna-telegram: invalid","",False),
+              ]
+              for rc,stdout,stderr,expected in formats:
+                  repair=RepairStatusFixture(rc,stdout,stderr)
+                  result=repair.repair()
+                  assert result.ok is expected,(rc,stdout,stderr,result)
+                  assert repair.calls==["status"]
+              # Simulate a stop marker appearing during a successful status call.
+              # The shared observer must recheck it before reporting recovery.
+              class StopDuringObservation(RepairStatusFixture):
+                  def ejecutor(self,args,**kwargs):
+                      result=super().ejecutor(args,**kwargs)
+                      marker.touch(exist_ok=False)
+                      return result
+              repair=StopDuringObservation(0,"run: luna-telegram: (pid 42) 1s")
+              assert repair.repair().ok is False and repair.calls==["status"] and marker.exists()
+              marker.rename(service/"down.qa-race")
+              print("QA_UNIFIED_GUARD_PASS: 10 queued repair formats and 1 stop-marker race; no up",flush=True)
           finally:
               if supervisor is not None:
                   try:
