@@ -1,0 +1,331 @@
+name: Luna · clean ARM64 colloquial calculation candidate
+on:
+  push:
+    branches: [luna-redmi-frase-calculo-qa]
+    paths: ['.github/workflows/luna-colloquial-133-clean-qa.yml']
+permissions:
+  contents: read
+jobs:
+  verify-combined-ui:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Preflight Android UI harness
+        shell: bash
+        run: |
+          set -euo pipefail
+          baseline=972c9769a4c866bc44576e492ec4c5e9dc6946ec
+          git cat-file -e "$baseline^{commit}"
+          for name in MainActivity LocalStore; do
+            git cat-file -e "$baseline:android-autonoma/app/src/main/java/org/luna/autonoma/$name.java"
+          done
+          python3 -m py_compile android-cognitive-qa/{clean_draft,draft_upgrade,redmi_reported_ui,practical_followup}_qa.py
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+          cache-disabled: true
+          dependency-graph: disabled
+      - name: Locate and check the Android SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [[ ! -d "$sdk_root" ]]; then
+            echo "::error::Android SDK directory not found: $sdk_root"
+            exit 1
+          fi
+          sdk_bin=
+          for candidate in "$sdk_root/cmdline-tools/latest/bin" "$sdk_root"/cmdline-tools/*/bin; do
+            if [[ -x "$candidate/sdkmanager" && -x "$candidate/avdmanager" ]]; then
+              sdk_bin="$candidate"
+              break
+            fi
+          done
+          if [[ -z "$sdk_bin" ]]; then
+            echo "::error::No executable sdkmanager and avdmanager pair under $sdk_root/cmdline-tools"
+            ls -la "$sdk_root/cmdline-tools" || true
+            exit 1
+          fi
+          printf 'Android SDK: %s\nAndroid CLI: %s\n' "$sdk_root" "$sdk_bin"
+          printf 'ANDROID_HOME=%s\nANDROID_SDK_ROOT=%s\nLUNA_SDK_BIN=%s\n' "$sdk_root" "$sdk_root" "$sdk_bin" >> "$GITHUB_ENV"
+          printf '%s\n' "$sdk_bin" "$sdk_root/platform-tools" "$sdk_root/emulator" >> "$GITHUB_PATH"
+          "$sdk_bin/sdkmanager" --sdk_root="$sdk_root" --version
+      - run: bash android-autonoma/release/prepare-cognitive-engine.sh
+      - name: Build and verify disposable release fixtures with the bundled model
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$LUNA_SDK_BIN/sdkmanager" --sdk_root="$ANDROID_HOME" 'build-tools;35.0.0' 'platforms;android-35' 'cmake;3.22.1'
+          ndk="$ANDROID_HOME/ndk/28.2.13676358"
+          ndk_ready() {
+            test -x "$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" &&
+              grep -Eq '^Pkg[.]Revision[[:space:]]*=[[:space:]]*28[.]2[.]13676358[[:space:]]*$' "$ndk/source.properties"
+          }
+          if ! ndk_ready; then
+            if ! "$LUNA_SDK_BIN/sdkmanager" --sdk_root="$ANDROID_HOME" 'ndk;28.2.13676358' 2>&1 | tee "$RUNNER_TEMP/luna-ndk-install.log"; then
+              if ! grep -Fq 'Error on ZipFile unknown archive' "$RUNNER_TEMP/luna-ndk-install.log"; then exit 1; fi
+              echo 'NDK archive unreadable; retrying only this package once.'
+              sleep 5
+              "$LUNA_SDK_BIN/sdkmanager" --sdk_root="$ANDROID_HOME" 'ndk;28.2.13676358'
+            fi
+          fi
+          ndk_ready
+          cat >"$RUNNER_TEMP/luna-maven-repository.init.gradle" <<'GROOVY'
+          import org.gradle.api.artifacts.repositories.MavenArtifactRepository
+          gradle.settingsEvaluated { settings ->
+              [settings.pluginManagement.repositories, settings.dependencyResolutionManagement.repositories].each { repositories ->
+                  repositories.withType(MavenArtifactRepository).configureEach { repo ->
+                      if (repo.url.host in ['repo.maven.apache.org', 'repo1.maven.org']) {
+                          repo.setUrl('https://maven-central.storage-download.googleapis.com/maven2/')
+                      }
+                  }
+              }
+          }
+          GROOVY
+          f="$RUNNER_TEMP/cognitive-profile"
+          mkdir -m 700 "$f"
+          file=android-autonoma/app/build.gradle
+          grep -F 'versionCode (lunaCognitive ? 7 : 4)' "$file"
+          sed -i 's/versionCode (lunaCognitive ? 7 : 4)/versionCode (lunaCognitive ? 9 : 4)/' "$file"
+          grep -F 'versionCode (lunaCognitive ? 9 : 4)' "$file"
+          sed -i 's/1[.]3[.]1-cognitive-test/1.3.3/' "$file"
+          grep -F "versionName (lunaCognitive ? '1.3.3' : '1.2.1')" "$file"
+          grep -Fx "    ndk { abiFilters (lunaCognitiveQa ?: 'arm64-v8a') }" "$file"
+          mkdir -p "$RUNNER_TEMP/luna-plan-unit"
+          src=android-autonoma/app/src/main/java/org/luna/autonoma
+          javac -d "$RUNNER_TEMP/luna-plan-unit" "$src"/{LunaBrain,LunaContext,LocalTools,LunaPlanShape,GroundedComparison}.java android-autonoma/tests/{LunaBrainTest,LunaPlanShapeTest}.java
+          java -cp "$RUNNER_TEMP/luna-plan-unit" org.luna.autonoma.LunaBrainTest
+          java -cp "$RUNNER_TEMP/luna-plan-unit" org.luna.autonoma.LunaPlanShapeTest
+          echo 'LUNA_APK_SCOPE=CLEAN_RELEASE_CANDIDATE_LAB_SIGNATURE_DO_NOT_DISTRIBUTE'
+          if grep -Fq 'LunaQaRetry' "$src/LunaBrain.java" android-autonoma/app/src/main/cpp/luna_gguf.cpp; then exit 1; fi
+          gradle -I "$RUNNER_TEMP/luna-maven-repository.init.gradle" --no-daemon --no-build-cache --max-workers=2 -p android-autonoma -PlunaCognitive=true -PlunaDirectAssetReleaseCandidate=true :app:assembleRelease
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          "$bt/zipalign" -f -P 16 64 android-autonoma/app/build/outputs/apk/release/app-release-unsigned.apk "$f/9.aligned.apk"
+          export QA_ONLY_PASS=$(openssl rand -hex 24)
+          keytool -genkeypair -keystore "$f/lab.p12" -storetype PKCS12 -storepass:env QA_ONLY_PASS \
+            -keyalg RSA -keysize 2048 -validity 2 -alias qa -dname 'CN=Luna bundled model QA only'
+          # Version 8 is the previously verified 1.3.2 application source.
+          # The only candidate application change is LocalTools.java.
+          baseline=e43c89d11be27e042e521d611c5f1e2d55fc7af3
+          git cat-file -e "$baseline^{commit}"
+          cp "$src/LocalTools.java" "$f/candidate-LocalTools.java"
+          git show "$baseline:$src/LocalTools.java" > "$src/LocalTools.java"
+          cp "$file" "$f/candidate.gradle"
+          sed -i "s/versionCode (lunaCognitive ? 9 : 4)/versionCode (lunaCognitive ? 8 : 4)/; s/1[.]3[.]3/1.3.2/" "$file"
+          grep -F 'versionCode (lunaCognitive ? 8 : 4)' "$file"
+          gradle -I "$RUNNER_TEMP/luna-maven-repository.init.gradle" --no-daemon --no-build-cache --max-workers=2 -p android-autonoma -PlunaCognitive=true -PlunaDirectAssetReleaseCandidate=true :app:assembleRelease
+          "$bt/zipalign" -f -P 16 64 android-autonoma/app/build/outputs/apk/release/app-release-unsigned.apk "$f/8.aligned.apk"
+          cp "$f/candidate.gradle" "$file"
+          cp "$f/candidate-LocalTools.java" "$src/LocalTools.java"
+          for code in 8 9; do
+            "$bt/apksigner" sign --alignment-preserved true --ks "$f/lab.p12" --ks-key-alias qa \
+              --ks-pass env:QA_ONLY_PASS --out "$f/$code.apk" "$f/$code.aligned.apk"
+            "$bt/apksigner" verify --min-sdk-version 35 --max-sdk-version 35 --print-certs "$f/$code.apk" | grep -F 'Signer #1 certificate SHA-256 digest:' > "$f/$code.cert"
+            "$bt/aapt" dump badging "$f/$code.apk" > "$f/$code.badge"
+            grep -F "package: name='org.luna.autonoma' versionCode='$code'" "$f/$code.badge"
+            grep -Fx "native-code: 'arm64-v8a'" "$f/$code.badge"
+            if grep -Fq 'application-debuggable' "$f/$code.badge"; then exit 1; fi
+            "$bt/zipalign" -c -P 16 64 "$f/$code.apk"
+            unsigned_offset=$(python3 android-cognitive-asset-qa/apk_zip_slice.py "$f/$code.aligned.apk")
+            signed_offset=$(python3 android-cognitive-asset-qa/apk_zip_slice.py "$f/$code.apk")
+            test "$unsigned_offset" = "$signed_offset"
+            test "$((signed_offset % 64))" = 0
+          done
+          cmp "$f/8.cert" "$f/9.cert"
+          grep -F "versionName='1.3.2'" "$f/8.badge"
+          grep -F "versionName='1.3.3'" "$f/9.badge"
+          printf 'LUNA_CLEAN_ALIGNED_UNSIGNED_SHA256=%s\n' "$(sha256sum "$f/9.aligned.apk" | cut -d' ' -f1)"
+      - name: Boot a clean Android 15 emulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          IMAGE='system-images;android-35;google_apis;x86_64'
+          "$LUNA_SDK_BIN/sdkmanager" --sdk_root="$ANDROID_HOME" "$IMAGE" 'platform-tools' emulator
+          export ANDROID_USER_HOME="$RUNNER_TEMP/luna-android-user"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          printf 'no\n' | "$LUNA_SDK_BIN/avdmanager" create avd --name luna-qa --package "$IMAGE" --path "$ANDROID_AVD_HOME/luna-qa.avd" --force
+          test -f "$ANDROID_AVD_HOME/luna-qa.ini"
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx luna-qa
+          # Download tooling before isolation; no physical, veth, or bridge interface
+          # is added to the namespace where emulator and its adb server run.
+          sudo ip netns add luna-qa
+          sudo ip -n luna-qa link set lo up
+          sudo ip -n luna-qa -brief link show
+          test "$(sudo ip -n luna-qa -o link show | wc -l)" = 1
+          if sudo ip -n luna-qa route get 192.0.2.1; then exit 1; fi
+          if sudo ip -n luna-qa -6 route get 2001:db8::1; then exit 1; fi
+          echo 'luna_host_netns_no_egress=PASS'
+          mkdir -p "$RUNNER_TEMP/luna-netns-bin"
+          cat >"$RUNNER_TEMP/luna-netns-bin/adb" <<'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          exec sudo nsenter --net=/run/netns/luna-qa --setgid "$(id -g)" --setuid "$(id -u)" -- \
+            /usr/bin/env HOME="$HOME" "$ANDROID_HOME/platform-tools/adb" "$@"
+          SH
+          chmod +x "$RUNNER_TEMP/luna-netns-bin/adb"
+          echo "$RUNNER_TEMP/luna-netns-bin" >> "$GITHUB_PATH"
+          export PATH="$RUNNER_TEMP/luna-netns-bin:$PATH"
+          nohup sudo nsenter --net=/run/netns/luna-qa --setgid "$(id -g)" --setuid "$(id -u)" -- \
+            /usr/bin/env HOME="$HOME" ANDROID_USER_HOME="$ANDROID_USER_HOME" ANDROID_EMULATOR_HOME="$ANDROID_EMULATOR_HOME" ANDROID_AVD_HOME="$ANDROID_AVD_HOME" \
+            "$ANDROID_HOME/emulator/emulator" -avd luna-qa -partition-size 4096 -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -memory 4096 > "$RUNNER_TEMP/emulator.log" 2>&1 < /dev/null &
+          timeout 240 adb wait-for-device || { tail -80 "$RUNNER_TEMP/emulator.log"; exit 1; }
+          for i in $(seq 1 90); do
+            if [[ $(adb shell getprop sys.boot_completed | tr -d '\r') == 1 ]]; then
+              adb shell getprop ro.build.version.sdk
+              adb shell getprop ro.product.cpu.abilist
+              exit 0
+            fi
+            sleep 3
+          done
+          tail -80 "$RUNNER_TEMP/emulator.log"
+          exit 1
+      - name: Verify isolation and install the ARM64 candidate in the disposable guest
+        shell: bash
+        run: |
+          set -euo pipefail
+          # adb must never consume the loop's remaining interface rows via its stdin.
+          shell() { timeout 12 adb shell -n "$@" </dev/null; }
+          test "$(shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+          test "$(shell getprop ro.build.version.sdk | tr -d '\r')" = 35
+          guest_abi=$(shell getprop ro.product.cpu.abi | tr -d '\r')
+          test "$guest_abi" = x86_64
+          echo 'LUNA_HOST_GUEST=x86_64; the ARM64 app requires guest translation'
+          guest_links() { shell su 0 ip -o link show "$@" | tr -d '\r'; }
+          only_loopback_up() {
+            local links
+            links=$(guest_links up) || return 1
+            printf 'Up guest interfaces:\n%s\n' "$links"
+            [[ "$links" =~ ^[0-9]+:[[:space:]]lo:[[:space:]] && "$links" != *$'\n'* ]]
+          }
+          isolate_guest() {
+            local links iface line
+            shell cmd connectivity airplane-mode enable || return 1
+            shell svc wifi disable || return 1
+            shell svc data disable || return 1
+            links=$(guest_links up) || return 1
+            printf 'Guest interfaces before shutdown:\n%s\n' "$links"
+            [[ -n "$links" ]] || return 1
+            while IFS= read -r line; do
+              if [[ "$line" =~ ^[0-9]+:[[:space:]]([a-zA-Z0-9._-]+)(@[^[:space:]]+)?:[[:space:]] ]]; then
+                iface=${BASH_REMATCH[1]}
+              else
+                printf 'Unrecognized interface row: %s\n' "$line" >&2; return 1
+              fi
+              [[ "$iface" == lo ]] && continue
+              printf 'Bringing down %s\n' "$iface"
+              shell su 0 ip link set dev "$iface" down || return 1
+            done <<<"$links"
+            only_loopback_up
+          }
+          offline=0
+          for attempt in 1 2 3; do
+            printf 'Guest isolation attempt %s/3\n' "$attempt"
+            if isolate_guest && { sleep 2; only_loopback_up; }; then offline=1; break; fi
+            sleep 2
+          done
+          test "$offline" = 1
+          echo 'luna_guest_only_loopback_up=PASS'
+          shell getprop ro.product.cpu.abilist | tr -d '\r' | grep -Eq '(^|,)arm64-v8a(,|$)'
+          timeout 180 adb install --no-incremental "$RUNNER_TEMP/cognitive-profile/9.apk"
+          shell dumpsys package org.luna.autonoma | tr -d '\r' | grep -E '^[[:space:]]+primaryCpuAbi=arm64-v8a$'
+          echo 'LUNA_QWEN_ARM64_APK_INSTALLED_IN_TRANSLATED_GUEST'
+      - name: Check Unicode calculations, decimal approximation and owner identity separately
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+          test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = 35
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          jar="$ANDROID_HOME/platforms/android-35/android.jar"
+          qa="$(mktemp -d "$RUNNER_TEMP/luna-qa-unicode.XXXXXX")"
+          mkdir "$qa/classes" "$qa/dex"
+          src=android-cognitive-qa/fixtures/unicode
+          javac -encoding UTF-8 --release 17 -cp "$jar" -d "$qa/classes" "$src/ComposeProbe.java"
+          "$bt/d8" --min-api 35 --lib "$jar" --output "$qa/dex" "$qa/classes/org/luna/qainput/ComposeProbe.class"
+          "$bt/aapt" package -f -M "$src/AndroidManifest.xml" -I "$jar" -F "$qa/raw.apk"
+          ( cd "$qa/dex"; "$bt/aapt" add "$qa/raw.apk" classes.dex )
+          "$bt/zipalign" -f 4 "$qa/raw.apk" "$qa/aligned.apk"
+          # Separate, disposable helper that only types fixed synthetic probes.
+          export QA_INPUT_PASS="$(openssl rand -hex 24)"
+          keytool -genkeypair -noprompt -storetype PKCS12 -keystore "$qa/lab.p12" -storepass:env QA_INPUT_PASS \
+            -keyalg RSA -keysize 2048 -validity 1 -alias qa -dname 'CN=Luna fixed fixture'
+          "$bt/apksigner" sign --ks "$qa/lab.p12" --ks-pass env:QA_INPUT_PASS --out "$qa/input.apk" "$qa/aligned.apk"
+          "$bt/apksigner" verify --min-sdk-version 35 "$qa/input.apk"
+          timeout 45 adb install "$qa/input.apk"
+          timeout 220 python3 -u android-cognitive-qa/redmi_reported_ui_qa.py
+      - name: Verify that an interrupted local draft survives an actual process stop
+        shell: bash
+        run: timeout 300 python3 -u android-cognitive-qa/clean_draft_qa.py
+      - name: Verify same-signer ARM64 update preserves prior chat and private profile
+        shell: bash
+        run: |
+          set -euo pipefail
+          f="$RUNNER_TEMP/cognitive-profile"
+          test "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+          test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = 35
+          test -d /run/netns && test -e /run/netns/luna-qa
+          timeout 300 python3 -u android-cognitive-qa/draft_upgrade_qa.py "$f/8.apk" "$f/9.apk" 8 9
+      - name: Check that a revised real-model draft keeps the unchanged details across reopening
+        shell: bash
+        run: timeout 360 python3 -u android-cognitive-qa/practical_followup_qa.py
+      - name: Preserve only unsigned verified rebuild fragments for owner-signing preparation
+        shell: bash
+        run: |
+          set -euo pipefail
+          f="$RUNNER_TEMP/cognitive-profile"
+          apk="$f/9.aligned.apk"
+          model=android-autonoma/.luna-cognitive/assets/luna-cognitive/qwen2.5-0.5b-instruct-q4_k_m.gguf
+          size=491400032
+          model_sha=74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db
+          test "$(stat -c %s "$model")" = "$size"
+          printf '%s  %s\n' "$model_sha" "$model" | sha256sum -c -
+          offset="$(python3 android-cognitive-asset-qa/apk_zip_slice.py "$apk")"
+          test "$offset" = "$(python3 android-cognitive-asset-qa/apk_zip_slice.py "$f/9.apk")"
+          total="$(stat -c %s "$apk")"
+          suffix="$((total - offset - size))"
+          test "$offset" -gt 0 && test "$offset" -lt 41943040
+          test "$suffix" -gt 0 && test "$suffix" -lt 8388608
+          out="$RUNNER_TEMP/luna-c9-clean-unsigned-slices"
+          mkdir -m 700 "$out"
+          head -c "$offset" "$apk" > "$out/luna-prefix.bin"
+          tail -c "$suffix" "$apk" > "$out/luna-suffix.bin"
+          { cat "$out/luna-prefix.bin" "$model" "$out/luna-suffix.bin"; } | cmp "$apk" -
+          {
+            printf 'revision=%s\npackage=org.luna.autonoma\nversion_code=9\nversion_name=1.3.3\n' "$GITHUB_SHA"
+            printf 'model_offset=%s\nmodel_bytes=%s\naligned_unsigned_bytes=%s\n' "$offset" "$size" "$total"
+            printf 'aligned_unsigned_sha256=%s\nmodel_sha256=%s\n' "$(sha256sum "$apk" | cut -d' ' -f1)" "$model_sha"
+            (cd "$out"; sha256sum luna-prefix.bin luna-suffix.bin)
+          } > "$out/manifest.txt"
+          printf 'LUNA_CLEAN_REBUILD_FRAGMENTS_VERIFIED\n'
+      - name: Retain unsigned fragments briefly, not an APK or publication
+        uses: actions/upload-artifact@v4
+        with:
+          name: luna-c9-clean-unsigned-slices-qa-only
+          retention-days: 1
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/luna-c9-clean-unsigned-slices/luna-prefix.bin
+            ${{ runner.temp }}/luna-c9-clean-unsigned-slices/luna-suffix.bin
+            ${{ runner.temp }}/luna-c9-clean-unsigned-slices/manifest.txt
+      - name: Stop isolated emulator
+        if: always()
+        shell: bash
+        run: |
+          if sudo ip netns list | grep -q '^luna-qa\b'; then
+            "$RUNNER_TEMP/luna-netns-bin/adb" emu kill || true
+            "$RUNNER_TEMP/luna-netns-bin/adb" kill-server || true
+            sudo ip netns delete luna-qa
+          fi

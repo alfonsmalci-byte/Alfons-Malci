@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Same-signer update of a pre-draft lab build: real Android, synthetic data only."""
+"""Same-signer update of a disposable lab build: real Android, synthetic data only."""
 import pathlib
 import sys
 import time
@@ -13,7 +13,7 @@ def version():
     return adb("shell", "dumpsys", "package", APP).split("versionCode=", 1)[1].split()[0]
 
 
-def main(previous_apk, updated_apk):
+def main(previous_apk, updated_apk, previous_code="7", updated_code="8"):
     guest()
     offline()
     # This package belongs only to the same disposable isolated CI guest.
@@ -21,12 +21,12 @@ def main(previous_apk, updated_apk):
     known = read_history()
     if not known or not any(row[2] == "Calcula 24 + 6" for row in known):
         raise AssertionError("Expected the earlier synthetic draft-recovery phase")
-    if version() != "8":
-        raise AssertionError("The installed disposable fixture was not version code 8")
+    if version() != updated_code:
+        raise AssertionError("Unexpected installed candidate version")
     adb("uninstall", APP)
     adb("install", str(previous_apk), timeout=80)
-    if version() != "7":
-        raise AssertionError("Expected lab version code 7 before the update")
+    if version() != previous_code:
+        raise AssertionError("Unexpected previous version before update")
     activity = installed_activity()
     restart(activity)
     if read_history():
@@ -37,8 +37,8 @@ def main(previous_apk, updated_apk):
     if len(rows) != 2:
         raise AssertionError("Two exact synthetic pre-update rows required")
     adb("install", "-r", str(updated_apk), timeout=80)
-    if version() != "8":
-        raise AssertionError("Expected an in-place code 7 to 8 update")
+    if version() != updated_code:
+        raise AssertionError("Expected an in-place update to candidate")
     activity = installed_activity()
     restart(activity)
     if read_history()!=rows or label(edit()).strip() not in ("", "Escribe a Luna"):
@@ -54,4 +54,7 @@ def main(previous_apk, updated_apk):
 
 
 if __name__ == "__main__":
-    main(*(pathlib.Path(x).resolve(strict=True) for x in sys.argv[1:]))
+    if len(sys.argv) not in (3, 5):
+        raise SystemExit("Pass old and new APKs, optionally old and new version codes.")
+    main(pathlib.Path(sys.argv[1]).resolve(strict=True),
+         pathlib.Path(sys.argv[2]).resolve(strict=True), *sys.argv[3:])
