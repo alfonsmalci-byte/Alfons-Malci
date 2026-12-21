@@ -2,7 +2,7 @@ name: Luna · LFM2.5 structured follow-up on native x86_64 Android (disposable)
 on:
   push:
     branches: [luna-cognitive-structured-plan-qa]
-    paths: ['.github/workflows/luna-qwen3-android-x64-qa.yml']
+    paths: ['.github/workflows/luna-qwen3-android-x64-qa.yml', 'android-cognitive-qa/interrupted_submission_qa.py']
 permissions:
   contents: read
 jobs:
@@ -19,7 +19,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 -c '
-          import pathlib, subprocess, sys, tempfile
+          import ast, pathlib, subprocess, sys, tempfile
           workflow = pathlib.Path(".github/workflows/luna-qwen3-android-x64-qa.yml")
           recipe = workflow.read_text(encoding="utf-8").splitlines()
           blocks = []
@@ -38,6 +38,29 @@ jobs:
               script.write_bytes(pathlib.Path("android-cognitive-qa/combined_comparison_model_qa.py").read_bytes())
               subprocess.run([sys.executable, "-", str(script)], input=matches[0], text=True, check=True)
               compile(script.read_text(encoding="utf-8"), str(script), "exec")
+          draft = pathlib.Path("android-cognitive-qa/interrupted_submission_qa.py")
+          tree = ast.parse(draft.read_text(encoding="utf-8"))
+          pid = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "app_pid")
+          code = compile(ast.Module(body=[pid], type_ignores=[]), str(draft), "exec")
+          def process_fixture(output):
+              def adb(*args):
+                  assert args == ("shell", "ps", "-A", "-o", "PID,NAME")
+                  if isinstance(output, Exception):
+                      raise output
+                  return output
+              ns = {"APP": "org.luna.autonoma", "adb": adb}
+              exec(code, ns)
+              return ns["app_pid"]()
+          assert process_fixture("PID NAME\n5 org.luna.autonoma\n") == "5"
+          assert process_fixture("PID NAME\n5 org.luna.autonoma:aux\n") == ""
+          for bad in ("Unexpected output", RuntimeError("adb transport unavailable")):
+              try:
+                  process_fixture(bad)
+              except (AssertionError, RuntimeError):
+                  pass
+              else:
+                  raise AssertionError("Invalid process observation accepted")
+          print("LUNA_PROCESS_LIST_PREFLIGHT_PASS")
           print("LUNA_GENERATED_HARNESS_PREFLIGHT_PASS")
           '
       - uses: actions/setup-java@v4
