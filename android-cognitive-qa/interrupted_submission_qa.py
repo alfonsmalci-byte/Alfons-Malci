@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Compare durable history and the submitted draft across a disposable Android process stop."""
+import base64
+import subprocess
 import time
 
-from core_rehearsal import (APP, adb, edit, installed_activity, label, launch, need,
-                            offline, read_history, require_no_model_copy, restart, send)
+from core_rehearsal import (APP, PRIVATE, adb, click, edit, installed_activity, label, launch, need,
+                            offline, qa_root, read_history, require_no_model_copy, restart, send)
 from explicit_comparison_rehearsal import guest
 
 
@@ -34,6 +36,20 @@ def count_events():
     lines = [line.strip() for line in text.splitlines()]
     return (sum(x.startswith("native=1 ") for x in lines),
             sum(x.startswith("phase=decode_done ") for x in lines))
+
+
+RECORD = PRIVATE + "/no_backup/luna-submitted-draft.v1"
+
+
+def encrypted_record():
+    p = subprocess.run(("adb", "exec-out", "su", "0", "cat", RECORD),
+                       check=True, capture_output=True, timeout=15)
+    data = p.stdout
+    if not data.startswith(b"LUNADRF\x01") or not 54 < len(data) < 6500:
+        raise AssertionError("Missing or unrecognized no-backup draft record")
+    if PROMPT.encode("utf-8") in data or b"taller de ceramica" in data:
+        raise AssertionError("Synthetic draft was found in the clear")
+    return data
 
 
 def main():
@@ -76,7 +92,39 @@ def main():
     offline()
     if not restored:
         raise AssertionError("A submitted draft was lost across process death")
+    need(("Recuperé el borrador enviado. Revísalo antes de volver a enviarlo.",), {APP})
+    first_ciphertext = encrypted_record()
     print("LUNA_PROCESS_STOP_DRAFT_RECOVERY_PASS",flush=True)
+
+    # The exact original prompt runs once only on explicit resubmission.
+    click(("Enviar",), {APP})
+    need(("Modelo en este móvil · guardado en este móvil",), {APP}, timeout=70)
+    committed = read_history()
+    if len(committed)!=len(previous)+1 or committed[:len(previous)] != previous or committed[-1][2]!=PROMPT:
+        raise AssertionError("Expected exactly one new committed turn after explicit send")
+    second_ciphertext=encrypted_record()
+    if second_ciphertext==first_ciphertext:
+        raise AssertionError("Explicit new send reused the prior encrypted draft record")
+    events=count_events()
+    restart(activity)
+    if label(edit()).strip() not in ("", "Escribe a Luna") or read_history()!=committed or count_events()!=events:
+        raise AssertionError("A committed submission was shown or sent again")
+    print("LUNA_COMMITTED_DRAFT_NOT_RESTORED_PASS",flush=True)
+
+    # Deliberately corrupt the authentication tag in the disposable emulator only.
+    changed=second_ciphertext[:-1]+bytes([second_ciphertext[-1]^1])
+    encoded=base64.b64encode(changed).decode("ascii")
+    adb("shell","am","force-stop",APP)
+    qa_root(f"printf '%s' '{encoded}' | base64 -d > '{RECORD}'")
+    launch(activity)
+    need(("No se pudo leer el borrador protegido. Luna no lo sobrescribió.",), {APP}, timeout=30)
+    need(("Enviar",), {APP}, timeout=15)
+    send("Calcula 24 + 6")
+    need(("No se pudo proteger el borrador. Luna no inició la respuesta.",), {APP}, timeout=30)
+    if encrypted_record()!=changed or read_history()!=committed or count_events()!=events:
+        raise AssertionError("Unauthenticated record or completed history was changed")
+    offline()
+    print("LUNA_CORRUPT_DRAFT_PRESERVED_NO_REPLAY_PASS",flush=True)
 
 
 if __name__ == "__main__":

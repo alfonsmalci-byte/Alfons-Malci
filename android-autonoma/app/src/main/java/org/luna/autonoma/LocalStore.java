@@ -133,11 +133,22 @@ public final class LocalStore extends SQLiteOpenHelper {
     }
 
     public void add(String prompt, String reply) {
+        add(UUID.randomUUID(), prompt, reply);
+    }
+
+    void add(UUID id, String prompt, String reply) {
         if (!validText(prompt) || !validText(reply)) {
             throw new IllegalArgumentException("El turno está vacío o supera el límite local");
         }
         getWritableDatabase().insertOrThrow(TABLE, null,
-            values(new Turn(UUID.randomUUID().toString(), prompt, reply)));
+            values(new Turn(id.toString(), prompt, reply)));
+    }
+
+    boolean containsTurn(String id) {
+        try (Cursor cursor = getReadableDatabase().query(TABLE, new String[]{"uid"}, "uid=?",
+                new String[]{id}, null, null, null, "1")) {
+            return cursor.moveToFirst();
+        }
     }
 
     private static boolean validText(String text) {

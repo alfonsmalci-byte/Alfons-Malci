@@ -64,6 +64,7 @@ public final class MainActivity extends Activity {
     private Button send, menu, dictationButton, modelSetup, stopInference;
     private InferenceStop submitStop;
     private LocalStore store;
+    private SubmittedDraft submittedDraft;
     private LocalEngine engine;
     private LunaDictation dictation;
     private TextToSpeech tts;
@@ -86,6 +87,7 @@ public final class MainActivity extends Activity {
         super.onCreate(saved);
         if(saved!=null) pendingCamera=CameraOutput.restore(this,saved.getString(CAMERA_PENDING));
         store=new LocalStore(getApplicationContext());
+        submittedDraft=new SubmittedDraft(getApplicationContext());
         engine=new LocalEngine(getApplicationContext());
         bundledModel=engine.hasBundledModel();
         downloads=new ModelDownloads(getApplicationContext());
@@ -125,7 +127,8 @@ public final class MainActivity extends Activity {
         prompt.setPadding(px(12),px(9),px(12),px(9));
         prompt.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_MULTI_LINE|InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
         prompt.setMaxLines(5);
-        prompt.setFilters(new InputFilter[]{new InputFilter.LengthFilter(1600)});
+        prompt.setSaveEnabled(false);
+        prompt.setFilters(new InputFilter[]{new InputFilter.LengthFilter(SubmittedDraft.MAX_CHARS)});
         root.addView(prompt,new LinearLayout.LayoutParams(-1,-2));
         LinearLayout row=new LinearLayout(this);
         dictation=new LunaDictation(this,status::setText,this::appendDraft);
@@ -146,9 +149,17 @@ public final class MainActivity extends Activity {
         }));
         boolean interrupted=saved!=null&&saved.getBoolean(RESTORE_PROMPT_INTERRUPTED);
         boolean exportInterrupted=saved!=null&&saved.getBoolean(BACKUP_INTERRUPTED);
-        runTask(()->loadHistory(interrupted ?
-            "Restauración interrumpida. Vuelve a elegir la copia. Luna no guardó la contraseña." :
-            exportInterrupted ? BACKUP_RETRY : initialStatus()));
+        prompt.setEnabled(false);
+        runTask(()->{
+            try {
+                loadHistory(interrupted ?
+                    "Restauración interrumpida. Vuelve a elegir la copia. Luna no guardó la contraseña." :
+                    exportInterrupted ? BACKUP_RETRY : initialStatus());
+                restoreSubmittedDraft();
+            } finally {
+                runOnUiThread(()->{if(!isDestroyed())prompt.setEnabled(true);});
+            }
+        });
     }
 
     private void addAction(LinearLayout row,Button item) {
@@ -273,9 +284,26 @@ public final class MainActivity extends Activity {
         status.setText("Deteniendo la respuesta local…");
     }
 
+    private void restoreSubmittedDraft() throws LocalProblem {
+        final SubmittedDraft.Entry draft;
+        try { draft=submittedDraft.read(); }
+        catch(IOException|java.security.GeneralSecurityException failure){
+            throw new LocalProblem("No se pudo leer el borrador protegido. Luna no lo sobrescribió.");
+        }
+        if(draft==null||store.containsTurn(draft.id.toString()))return;
+        runOnUiThread(()->{
+            if(isDestroyed())return;
+            prompt.setText(draft.text);
+            prompt.setSelection(draft.text.length());
+            draftHasAttachment=draft.attachment;
+            status.setText("Recuperé el borrador enviado. Revísalo antes de volver a enviarlo.");
+        });
+    }
+
     private void submit() {
         if(busy) return;
-        String text=prompt.getText().toString().strip();
+        final String rawText=prompt.getText().toString();
+        final String text=rawText.strip();
         if(text.isEmpty()) return;
         dictation.stop();
         status.setText("Procesando en el móvil…");
@@ -285,6 +313,11 @@ public final class MainActivity extends Activity {
         final boolean allowExternal=!bundledModel&&FREE_ACCOUNT_POLICY_VERIFIED&&!containsAttachment&&pref().getBoolean(FREE_OPT_IN,false)
             && vault.has("openrouter");
         runTask(()->{
+            final SubmittedDraft.Entry draft;
+            try { draft=submittedDraft.save(rawText,containsAttachment); }
+            catch(IOException|java.security.GeneralSecurityException failure){
+                throw new LocalProblem("No se pudo proteger el borrador. Luna no inició la respuesta.");
+            }
             File model=modelFile();
             List<String[]> recent=store.recentContext();
             // The embedded route is local-only, including first run. A local failure
@@ -326,9 +359,9 @@ public final class MainActivity extends Activity {
             if(stop!=null)stop.claimSave();
             if(updateName&&!profile.edit().putString("display_name",introduced).commit())
                 throw new LocalProblem("No se pudo guardar tu nombre en este móvil.");
-            store.add(text,answer.text);
+            store.add(draft.id,text,answer.text);
             runOnUiThread(()->{
-                if(!isDestroyed()&&prompt.getText().toString().strip().equals(text)){
+                if(!isDestroyed()&&prompt.getText().toString().equals(rawText)&&draftHasAttachment==containsAttachment){
                     prompt.setText("");draftHasAttachment=false;
                 }
             });
