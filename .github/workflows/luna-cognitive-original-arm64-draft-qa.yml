@@ -14,9 +14,17 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          fetch-depth: 5
+          fetch-depth: 0
       - name: Preflight Android UI harness
-        run: python3 -m py_compile android-cognitive-qa/{interrupted_submission,draft_upgrade,redmi_reported_ui,practical_followup}_qa.py
+        shell: bash
+        run: |
+          set -euo pipefail
+          baseline=972c9769a4c866bc44576e492ec4c5e9dc6946ec
+          git cat-file -e "$baseline^{commit}"
+          for name in MainActivity LocalStore; do
+            git cat-file -e "$baseline:android-autonoma/app/src/main/java/org/luna/autonoma/$name.java"
+          done
+          python3 -m py_compile android-cognitive-qa/{interrupted_submission,draft_upgrade,redmi_reported_ui,practical_followup}_qa.py
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
