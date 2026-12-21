@@ -23,6 +23,7 @@ public final class ComposeProbe extends Instrumentation {
             case "root_decimal" -> "√999998000001,000062";
             case "luna" -> "¿Cómo te llamas?";
             case "owner" -> "¿Y yo cómo me llamo?";
+            case "profile_overview" -> "¿Qué sabes de mí?";
             default -> null;
         };
         start();

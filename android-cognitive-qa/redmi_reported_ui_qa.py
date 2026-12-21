@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """The exact Unicode cases and confirmed profile in the unmodified chat UI."""
+import argparse
 import time
 
 from core_rehearsal import (APP, adb, click, edit, installed_activity, label,
@@ -52,7 +53,12 @@ def owner_reply(s):
     return s.strip() == "Me dijiste que te llamas Irene. Yo soy Luna."
 
 
-def main():
+def profile_overview_reply(s):
+    return s.strip() == ("Tengo guardado que te llamas Irene. Para consultar otros datos que hayas "
+                         "confirmado, abre Opciones → Datos privados confirmados.")
+
+
+def main(check_profile_overview=False):
     # Keep relationship assertions independent of capitalization accidents in the fixture.
     assert luna_self_reply("Soy Luna, tu asistente de IA local en Android.")
     assert not luna_self_reply("Soy Irene, tu asistente de IA local en Android.")
@@ -73,10 +79,14 @@ def main():
     turn(activity, "Me llamo Irene", "Entendido, Irene.", ("Tú eres Irene y yo soy Luna.",))
     fixed_input(activity, "luna", "¿Cómo te llamas?", luna_self_reply)
     fixed_input(activity, "owner", "¿Y yo cómo me llamo?", owner_reply)
+    if check_profile_overview:
+        fixed_input(activity, "profile_overview", "¿Qué sabes de mí?", profile_overview_reply)
     require_no_model_copy()
     offline()
     print("LUNA_REPORTED_REGRESSIONS_ANDROID_UI_PASS", flush=True)
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--check-profile-overview", action="store_true")
+    main(parser.parse_args().check_profile_overview)
