@@ -1,0 +1,122 @@
+name: Luna Termux 8.0.43 - supervisor pause QA
+on:
+  push:
+    branches: [luna-termux-801-entrega]
+    paths: ['.github/workflows/luna-termux-843-supervisor-pause-qa.yml']
+permissions:
+  contents: read
+jobs:
+  supervisor-pause:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify fixed source and package
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$RUNNER_TEMP/luna-supervisor-pause"
+          mkdir -m 700 "$lab" "$lab/home" "$lab/tmp" "$lab/source"
+          echo '5fa5a52402d9a467ef8ed060811738d617d685acfa858ae82d69cfbe4f70a06e  termux/LUNA-Actualizacion-8.0.43.txt' | sha256sum -c -
+          base64 -d termux/desarrollo/fuente-8.0.43.tar.gz.b64 > "$lab/source.tar.gz"
+          echo "2769f0af1c51bc2c2afb2ed004d0bcf670c3637387f211a33c4c8f4513e4665d  $lab/source.tar.gz" | sha256sum -c -
+          cat >"$lab/check.py" <<'PY'
+          import ast, os, re, shutil, subprocess, sys, tarfile, time
+          from pathlib import Path
+          from types import SimpleNamespace
+          from unittest.mock import patch
+          lab=Path(sys.argv[1]).resolve(strict=True)
+          assert Path.home()==lab/"home"
+          with tarfile.open(lab/"source.tar.gz","r:gz") as archive:
+              members=archive.getmembers()
+              assert len(members)==112
+              for m in members:
+                  assert m.isfile() and re.fullmatch(r"[A-Za-z0-9_]+\.py",m.name)
+                  with (lab/"source"/m.name).open("xb") as f:
+                      f.write(archive.extractfile(m).read())
+          sys.path.insert(0,str(lab/"source"))
+          import automejora_luna as a
+          tree=ast.parse((lab/"source"/"automejora_luna.py").read_text())
+          matches=[n.name for n in tree.body if isinstance(n,ast.ClassDef)
+                   and {"_servicio_estado","_reiniciar_servicio"} <= {x.name for x in n.body if isinstance(x,ast.FunctionDef)}]
+          assert len(matches)==1,matches
+          cls=getattr(a,matches[0])
+          # The executor is synthetic. No sv, bot, or remote effect is invoked.
+          class Fixture:
+              def __init__(self,status,rc=0,fail=False):
+                  self.prefix=lab/"fake-prefix"
+                  self.status=status
+                  self.rc=rc
+                  self.fail=fail
+                  self.calls=[]
+              def ejecutor(self,args,**kw):
+                  assert args[0]=="sv" and args[-1]=="luna-telegram"
+                  self.calls.append(args[1])
+                  if args[1]=="up":
+                      self.status="run: luna-telegram: (pid 42) 1s"
+                  if self.fail: raise OSError("synthetic status unavailable")
+                  return subprocess.CompletedProcess(args,self.rc,self.status,"")
+              def _servicio_estado(self):
+                  return cls._servicio_estado(self)
+          with patch.object(a.shutil,"which",return_value="/synthetic/sv"),patch.object(a.time,"sleep"):
+              for status in ("down: luna-telegram: 20s, normally up","down: luna-telegram: 20s"):
+                  f=Fixture(status)
+                  assert cls._reiniciar_servicio(f)[0] is True and f.calls==["up","status"]
+                  print("QA_BLIND_UP_REPRODUCED",flush=True)
+          # Candidate for review only: runit owns automatic restart. Never issue an
+          # autonomous up, which could override an operator's stop or recovery hold.
+          # The only action here is observing; it cannot resolve a dead supervisor.
+          def observe_only(self):
+              if shutil.which("sv") is None:
+                  return False,"sv no disponible"
+              env=os.environ.copy()
+              env["SVDIR"]=str(self.prefix/"var/service")
+              try:
+                  result=self.ejecutor(["sv","status","luna-telegram"],env=env,capture_output=True,text=True,timeout=15,check=False)
+              except (OSError,subprocess.SubprocessError):
+                  return False,"estado no disponible"
+              primary=(result.stdout or "").strip().split(";",1)[0].strip()
+              if (result.returncode!=0 or "\n" in primary or
+                  not re.fullmatch(r"run: luna-telegram: \(pid [1-9][0-9]*\) [0-9]+s",primary)):
+                  return False,"espera: estado no confirmado; no forzar arranque"
+              return True,"activo observado"
+          cases=[
+              ("operator_stop","down: luna-telegram: 20s, normally up",0,False,False),
+              ("persistent_down","down: luna-telegram: 20s",0,False,False),
+              ("runit_retry","down: luna-telegram: 0s, want up",0,False,False),
+              ("stopping","run: luna-telegram: (pid 42) 1s, want down",0,False,False),
+              ("normally_down","run: luna-telegram: (pid 42) 1s, normally down",0,False,False),
+              ("healthy","run: luna-telegram: (pid 42) 1s",0,False,True),
+              ("healthy_log","run: luna-telegram: (pid 42) 1s; run: log: (pid 43) 1s",0,False,True),
+              ("failed_status","run: luna-telegram: (pid 42) 1s",1,False,False),
+              ("wrong_service","run: another: (pid 42) 1s",0,False,False),
+              ("malformed","run: luna-telegram: (pid 0) 1s",0,False,False),
+              ("unavailable","",0,True,False),
+          ]
+          with patch.object(shutil,"which",return_value="/synthetic/sv"):
+              for name,status,rc,fail,expected in cases:
+                  f=Fixture(status,rc,fail)
+                  for _ in range(3):
+                      assert observe_only(f)[0] is expected,name
+                  assert f.calls==["status"]*3 and f.status==status,name
+                  print("QA_PAUSE_CASE_PASS",name,flush=True)
+          with patch.object(shutil,"which",return_value=None):
+              f=Fixture("")
+              assert observe_only(f)[0] is False and f.calls==[]
+              print("QA_PAUSE_CASE_PASS missing_sv",flush=True)
+          print("QA_SUPERVISOR_PAUSE_PASS: 12 cases, 2 reproductions; no actual runit or Telegram",flush=True)
+          PY
+      - name: Execute only in isolated network and synthetic home
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$RUNNER_TEMP/luna-supervisor-pause"
+          sudo unshare --net -- /bin/bash -c '
+            set -e
+            /usr/sbin/ip link set lo up
+            test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" TMPDIR="$2/tmp" PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 -I "$2/check.py" "$2"
+          ' _ "$(id -un)" "$lab"
