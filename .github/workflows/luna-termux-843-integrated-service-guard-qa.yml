@@ -78,7 +78,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          lab="$RUNNER_TEMP/luna-stale-repair"
+          lab="$RUNNER_TEMP/luna-integrated-guard"
           cat >"$lab/check.py" <<'PY'
           import ast, os, re, subprocess, sys, tarfile, time
           from pathlib import Path
@@ -243,10 +243,11 @@ jobs:
           set -euo pipefail
           lab="$RUNNER_TEMP/luna-integrated-guard"
           mkdir -m 700 "$lab/suite-home" "$lab/suite-tmp"
+          ln -s /usr/bin/python3 "$lab/bin/python"
           sudo unshare --net -- /bin/bash -c '
             set -e
             /usr/sbin/ip link set lo up
             test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
             cd "$2/source"
-            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/suite-home" TMPDIR="$2/suite-tmp" PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 -m unittest discover -v
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/suite-home" TMPDIR="$2/suite-tmp" PATH="$2/bin:/usr/bin:/bin" LANG=C.UTF-8 /usr/bin/python3 -m unittest discover -v
           ' _ "$(id -un)" "$lab"
