@@ -31,11 +31,16 @@ def unique_object(items):
     return result
 
 
+def reject_non_json_number(_):
+    raise InvalidHandshake("non-JSON number")
+
+
 def decode(raw):
     if not isinstance(raw, bytes) or not 0 < len(raw) <= MAX_BYTES:
         raise InvalidHandshake("invalid size")
     try:
-        value = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_object)
+        value = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_object,
+                           parse_constant=reject_non_json_number)
     except (ValueError, RecursionError) as exc:
         raise InvalidHandshake("malformed message") from exc
     if not isinstance(value, dict):
@@ -65,10 +70,14 @@ def request(role):
     return nonce, encode(dict(v=VERSION, kind="hello", role=role, nonce=nonce))
 
 
+def has_role(value):
+    return isinstance(value, str) and value in ROLES
+
+
 def respond(raw, *, local_role, authenticated_peer_role):
     data = decode(raw)
     check_fields(data, {"v", "kind", "role", "nonce"}, "hello")
-    if (local_role not in ROLES or authenticated_peer_role not in ROLES
+    if (not has_role(local_role) or not has_role(authenticated_peer_role)
             or local_role == authenticated_peer_role
             or data["role"] != authenticated_peer_role):
         raise InvalidHandshake("peer identity mismatch")
@@ -79,7 +88,7 @@ def respond(raw, *, local_role, authenticated_peer_role):
 def accept(raw, *, expected_nonce, authenticated_peer_role, local_role):
     data = decode(raw)
     check_fields(data, {"v", "kind", "role", "nonce", "capabilities"}, "health")
-    if (local_role not in ROLES or authenticated_peer_role not in ROLES
+    if (not has_role(local_role) or not has_role(authenticated_peer_role)
             or local_role == authenticated_peer_role
             or data["role"] != authenticated_peer_role):
         raise InvalidHandshake("peer identity mismatch")
@@ -184,6 +193,20 @@ class BridgeContractTests(unittest.TestCase):
     def test_unauthenticated_peer(self):
         with self.assertRaises(InvalidHandshake):
             self.finish(peer=None)
+
+    def test_malformed_authenticated_identity_is_protocol_error(self):
+        for role in ([], {}, True):
+            with self.subTest(role=role):
+                with self.assertRaises(InvalidHandshake):
+                    respond(self.hello, local_role="termux", authenticated_peer_role=role)
+                with self.assertRaises(InvalidHandshake):
+                    accept(self.reply, expected_nonce=self.challenge, local_role="android",
+                           authenticated_peer_role=role)
+
+    def test_non_json_numeric_constants_rejected(self):
+        for value in (b"NaN", b"Infinity", b"-Infinity"):
+            with self.subTest(value=value), self.assertRaises(InvalidHandshake):
+                decode(b'{"v":' + value + b"}")
 
     def test_same_role_rejected(self):
         with self.assertRaises(InvalidHandshake):
