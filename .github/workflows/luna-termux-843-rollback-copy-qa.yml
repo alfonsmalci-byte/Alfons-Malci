@@ -1145,6 +1145,73 @@ jobs:
               assert snapshot(backup)==saved
               assert {n:read_regular(root/n) for n in data_before}==data_before
               print("QA_OWNER_STOP_BUSY_REVISION_PASS: 3 bounded lock refusals, 1 SQLite busy refusal, stale unaccepted retry rejected, invalid revision rejected, fresh busy retry accepted, accepted replay preserves newer start; no service effects",flush=True)
+              # Ingress experiment: persist only authenticated (here synthetic)
+              # desired-stop intent, without acquiring the maintenance flock.
+              # It never invokes runit or changes code. Recovery must re-observe.
+              def ingress_child(mid,rev,point=None):
+                  pid=os.fork()
+                  if pid==0:
+                      def crash(p):
+                          if p==point: os._exit(91)
+                      try:
+                          record_stop(crash,message_id=mid,expected_revision=rev)
+                      except StaleOwnerOrder: os._exit(77)
+                      except (OSError,ValueError,sqlite3.Error): os._exit(75)
+                      os._exit(76)
+                  _,st=os.waitpid(pid,0)
+                  return os.waitstatus_to_exitcode(st)
+              initial=stop_intent_rows(); initial_receipts=receipts(); rev=revision_now()
+              with shared_lock():
+                  assert ingress_child("ingress-1",rev,"receipt")==91
+                  assert stop_intent_rows()==initial and receipts()==initial_receipts
+                  assert ingress_child("ingress-1",rev,"committed")==91
+                  accepted=stop_intent_rows()
+                  assert accepted[:len(initial)]==initial
+                  assert [(n,d) for _,n,d in accepted[len(initial):]]==[(n,"down") for n in names]
+                  assert receipts()==sorted(initial_receipts+[("ingress-1",)])
+                  assert ingress_child("ingress-1",rev)==76
+                  assert stop_intent_rows()==accepted
+                  assert ingress_child("ingress-stale",rev)==77
+                  assert stop_intent_rows()==accepted
+                  with sqlite3.connect(intent,timeout=0) as writer:
+                      writer.execute("BEGIN IMMEDIATE")
+                      assert ingress_child("ingress-busy",revision_now())==75
+                      writer.rollback()
+                  assert receipts()==sorted(initial_receipts+[("ingress-1",)])
+              # Reset the disposable code fixture to a known starting point.
+              reset=Path(tempfile.mkdtemp(prefix="fixture-ingress-",dir=lab))
+              for name in refs["8.0.43"]: shutil.copy2(target/name,root/name)
+              for name in (".luna_last_good",".luna_last_good.previous"):
+                  os.rename(root/name,reset/name)
+                  populate(root/name,"8.0.43" if name==".luna_last_good" else "8.0.42")
+              with shared_lock(), sqlite3.connect(intent) as c:
+                  c.executemany("INSERT INTO intent(service,desired) VALUES(?,?)",[(n,"up") for n in names])
+              intent_before=read_regular(intent)
+              rev=revision_now(); initial=stop_intent_rows(); initial_receipts=receipts()
+              seen=[]
+              def ingress_checkpoint(point):
+                  if point!="before-completion" or seen: return
+                  assert ingress_child("ingress-recovery",rev)==76
+                  seen.append((snapshot(root),snapshot(preserved),read_regular(intent)))
+              prior=set(preserved.iterdir())
+              rejects(lambda:restore_copy(prepare(),active_state(),external_checkpoint=ingress_checkpoint))
+              assert len(seen)==1
+              assert (snapshot(root),snapshot(preserved),read_regular(intent))==seen[0]
+              attempts=set(preserved.iterdir())-prior
+              assert attempts and all(not (d/"completed.json").exists() for d in attempts)
+              assert stop_intent_rows()[:len(initial)]==initial
+              assert [(n,d) for _,n,d in stop_intent_rows()[len(initial):]]==[(n,"down") for n in names]
+              assert receipts()==sorted(initial_receipts+[("ingress-recovery",)])
+              assert not calls and both_down() and journal.is_file()
+              # The test driver explicitly reviews the updated intent, rather
+              # than acknowledging a physical stop or automatically restarting.
+              intent_before=read_regular(intent)
+              result=restore_copy(prepare(),active_state())
+              assert (result/"completed.json").is_file() and both_down()
+              assert read_regular(intent)==intent_before and snapshot(backup)==saved
+              assert {n:read_regular(root/n) for n in data_before}==data_before
+              assert not calls
+              print("QA_OWNER_INGRESS_HOLD_PASS: precommit rollback, postcommit durable receipt under held flock, replay and stale rejection, SQLite contention unaccepted, actual recovery completion withheld on new intent, explicit review resumes; no service effects",flush=True)
           finally:
               for p in procs:
                   p.terminate()
