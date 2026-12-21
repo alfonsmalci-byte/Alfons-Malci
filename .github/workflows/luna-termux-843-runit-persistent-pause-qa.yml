@@ -23,25 +23,41 @@ jobs:
           echo '5fa5a52402d9a467ef8ed060811738d617d685acfa858ae82d69cfbe4f70a06e  termux/LUNA-Actualizacion-8.0.43.txt' | sha256sum -c -
           base64 -d termux/desarrollo/fuente-8.0.43.tar.gz.b64 > "$lab/source.tar.gz"
           echo "2769f0af1c51bc2c2afb2ed004d0bcf670c3637387f211a33c4c8f4513e4665d  $lab/source.tar.gz" | sha256sum -c -
-          if command -v sv >/dev/null && command -v runsv >/dev/null; then
-            cp "$(command -v sv)" "$(command -v runsv)" "$lab/bin/"
-          else
-            # Download and unpack distribution package only; no install or maintainer scripts.
-            cd "$lab/deb"
-            apt-cache policy runit
-            apt-get download runit
-            dpkg-deb --info ./*.deb | grep -E 'Version:|Package:'
-            dpkg-deb -x ./*.deb unpacked
-            for name in sv runsv; do
-              f="$(find unpacked -type f -name "$name" -print -quit)"
-              test -n "$f"
-              cp "$f" "$lab/bin/$name"
-            done
-          fi
-          chmod 700 "$lab/bin/sv" "$lab/bin/runsv"
-          test -x "$lab/bin/sv" && test -x "$lab/bin/runsv"
-          stat -c "%a %U %n" "$lab/bin/"*
-          sha256sum "$lab/bin/"*
+          cd "$lab/deb"
+          arch="$(dpkg --print-architecture)"
+          test "$arch" = amd64 && test "$(uname -m)" = x86_64
+          version="$(LC_ALL=C apt-cache policy "runit:$arch" | awk '/Candidate:/ {print $2; exit}')"
+          test -n "$version" && test "$version" != '(none)'
+          expected="$(apt-cache show "runit:$arch=$version" | awk '/^SHA256:/ {print $2; exit}')"
+          [[ "$expected" =~ ^[0-9a-f]{64}$ ]]
+          apt-get download "runit:$arch=$version"
+          shopt -s nullglob
+          debs=(runit_*.deb)
+          test "${#debs[@]}" -eq 1
+          deb="${debs[0]}"
+          printf '%s  %s\n' "$expected" "$deb" | sha256sum -c -
+          test "$(dpkg-deb -f "$deb" Architecture)" = "$arch"
+          test "$(dpkg-deb -f "$deb" Version)" = "$version"
+          dpkg-deb -x "$deb" unpacked
+          for name in sv runsv; do
+            mapfile -t paths < <(find unpacked -type f -name "$name" -print)
+            test "${#paths[@]}" -eq 1
+            f="${paths[0]}"
+            file -- "$f"
+            readelf -h "$f" | grep -Eq 'Machine:.*(X86-64|x86-64)'
+            install -m 700 -- "$f" "$lab/bin/$name"
+            cmp -- "$f" "$lab/bin/$name"
+          done
+          # Each CLI must actually start, exit normally and emit its own usage.
+          for name in sv runsv; do
+            set +e
+            output="$(env -i PATH=/usr/bin:/bin LC_ALL=C "$lab/bin/$name" 2>&1)"
+            rc=$?
+            set -e
+            test "$rc" -eq 100
+            [[ "$output" == "usage: $name "* ]]
+          done
+          echo "QA_RUNIT_ELF_AND_CLI_PREFLIGHT_PASS"
       - name: Exercise real runit with synthetic service, no network
         shell: bash
         run: |
