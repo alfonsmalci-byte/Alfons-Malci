@@ -131,7 +131,22 @@ jobs:
           journal=root/".luna_transaccion_actualizacion.json"
           journal.write_text(json.dumps({"backup":str(backup),"archivos":list(desc),"objetivo":"8.0.43"}))
           stage=lab/"stage";stage.mkdir()
-          def prepare(interrupt=False):
+          def active_state():
+              # A crash can leave a mixture of authenticated old/new code, or a
+              # not-yet-created new file. Nothing outside the release set is trusted.
+              observed={}
+              for n,want in refs["8.0.43"].items():
+                  p=root/n
+                  if n in introduced and not os.path.lexists(p):
+                      observed[n]=None
+                      continue
+                  value=digest(read_regular(p))
+                  allowed={want}
+                  if n not in introduced: allowed.add(refs["8.0.42"][n])
+                  if value not in allowed: raise ValueError("unknown active code")
+                  observed[n]=value
+              return observed
+          def prepare(interrupt=False, before_seal=None):
               with lockpath.open("rb") as lock:
                   fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
                   j=read_regular(journal);rec=json.loads(j)
@@ -139,13 +154,14 @@ jobs:
                   if backup.is_symlink() or backup.parent!=Path.home(): raise ValueError("backup location")
                   old=verified(backup/".luna_last_good");prev=verified(backup/".luna_last_good.previous")
                   if old[0]!="8.0.42" or prev[0]!="8.0.42": raise ValueError("wrong rollback base")
-                  for n in desc:
-                      p=backup/n
-                      if n in introduced:
-                          if os.path.lexists(p): raise ValueError("unexpected backup for new file")
-                          if digest(read_regular(root/n))!=refs["8.0.43"][n]: raise ValueError("unknown new active file")
-                      elif digest(read_regular(p))!=refs["8.0.42"][n]: raise ValueError("old code mismatch")
-                  if {n:digest(read_regular(root/n)) for n in refs["8.0.43"]}!=refs["8.0.43"]: raise ValueError("unknown active code")
+                  def verify_delta_backup():
+                      for n in desc:
+                          p=backup/n
+                          if n in introduced:
+                              if os.path.lexists(p): raise ValueError("unexpected backup for new file")
+                          elif digest(read_regular(p))!=refs["8.0.42"][n]: raise ValueError("old code mismatch")
+                  verify_delta_backup()
+                  observed=active_state()
                   d=Path(tempfile.mkdtemp(prefix="review-",dir=stage))
                   code=d/"rollback";code.mkdir()
                   for i,(n,data) in enumerate(old[1].items()):
@@ -155,6 +171,9 @@ jobs:
                       dest=d/label;dest.mkdir()
                       for n,data in record[1].items(): durable(dest/n,data)
                       durable(dest/"manifest.json",record[2]);syncdir(dest)
+                  if before_seal is not None: before_seal()  # synthetic fault injection only
+                  verify_delta_backup()
+                  if active_state()!=observed: raise ValueError("active state changed during preparation")
                   if read_regular(journal)!=j or verified(backup/".luna_last_good")!=old or verified(backup/".luna_last_good.previous")!=prev: raise ValueError("changed input")
                   if {p.name:digest(read_regular(p)) for p in code.iterdir()}!=refs["8.0.42"]: raise ValueError("rollback mismatch")
                   syncdir(code);syncdir(d)
@@ -195,6 +214,42 @@ jobs:
           print("QA_INTERRUPTED_FULL_STAGE_HOLD",flush=True)
           assert snapshot(root)==before and snapshot(backup)==saved
           print("QA_LAST_GOOD_FULL_PASS: 9 candidate controls, 2 original defects, verified transition; no active restoration or service start",flush=True)
+          # Exercise every prefix of the actual authenticated transition. Fixture
+          # modifications are confined to the synthetic root; prepare never writes it.
+          for name in desc:
+              p=root/name
+              if name in introduced: p.unlink()
+              else: shutil.copy2(base/name,p)
+          states=[]
+          for i in range(len(desc)+1):
+              observed=active_state()
+              fixture_before=snapshot(root)
+              stage_copy=prepare()
+              assert {p.name:digest(p.read_bytes()) for p in (stage_copy/"rollback").iterdir()}==refs["8.0.42"]
+              assert snapshot(root)==fixture_before and snapshot(backup)==saved
+              states.append(observed)
+              if i<len(desc):
+                  name=list(desc)[i];shutil.copy2(target/name,root/name)
+          assert len({json.dumps(x,sort_keys=True) for x in states})==len(desc)+1
+          print("QA_INTERRUPTED_TRANSITION_PREFIX_PASS",len(states),"authenticated active states; staging only",flush=True)
+          p=root/n;p.rename(root/"held-active");rejects(prepare);(root/"held-active").rename(p)
+          print("QA_MISSING_OLD_ACTIVE_HOLD",flush=True)
+          # Valid but changed bytes between initial read and seal must fail too.
+          prior=set(stage.iterdir())
+          rejects(lambda:prepare(before_seal=lambda:shutil.copy2(base/n,root/n)))
+          partial,=set(stage.iterdir())-prior
+          assert not (partial/"complete.json").exists()
+          shutil.copy2(target/n,root/n)
+          print("QA_LATE_ACTIVE_CHANGE_HOLD",flush=True)
+          p=backup/n;orig=p.read_bytes()
+          prior=set(stage.iterdir())
+          rejects(lambda:prepare(before_seal=lambda:p.write_bytes(b"# late corruption")))
+          partial,=set(stage.iterdir())-prior
+          assert not (partial/"complete.json").exists()
+          p.write_bytes(orig)
+          print("QA_LATE_DELTA_BACKUP_CHANGE_HOLD",flush=True)
+          assert snapshot(root)==before and snapshot(backup)==saved
+          print("QA_PARTIAL_ACTIVE_RECOVERY_PASS: authenticated partial states only; no active restoration or service action",flush=True)
           PY
           sudo unshare --net -- /bin/bash -c '
             set -e
