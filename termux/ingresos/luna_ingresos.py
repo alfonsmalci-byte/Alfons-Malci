@@ -41,6 +41,8 @@ def db_open(path):
     db.executescript("""
         CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY, title TEXT, company TEXT, url TEXT, region TEXT, salary TEXT, publication TEXT, track TEXT, observed INTEGER);
+        CREATE TABLE IF NOT EXISTS receipts(id TEXT PRIMARY KEY);
+        CREATE TABLE IF NOT EXISTS notified(id TEXT PRIMARY KEY);
         CREATE TABLE IF NOT EXISTS results(id INTEGER PRIMARY KEY, track TEXT NOT NULL, received INTEGER NOT NULL, cost INTEGER NOT NULL, minutes INTEGER NOT NULL, note TEXT, created INTEGER NOT NULL);
     """)
     os.chmod(path, 0o600)
@@ -79,6 +81,9 @@ def scan(db, loader=fetch, now=None):
     # Reserva persistente de la ventana incluso si la red falla: evita peticiones duplicadas.
     with db:
         db.execute("BEGIN IMMEDIATE")
+        paused = db.execute("SELECT v FROM meta WHERE k='paused'").fetchone()
+        if paused and paused[0]=="1":
+            return "Búsqueda pausada por el propietario."
         row = db.execute("SELECT v FROM meta WHERE k='attempt'").fetchone()
         if row and now - int(row[0]) < INTERVAL:
             return "Consulta omitida: próxima ventana cada 8 horas; usa report."
@@ -105,12 +110,19 @@ def cents(raw):
     except (InvalidOperation, ValueError, OverflowError):
         raise argparse.ArgumentTypeError("Importe EUR positivo o cero, hasta dos decimales")
 
-def record(db, track, received, cost, minutes, note):
+def record(db, track, received, cost, minutes, note, receipt=None):
     if track not in TRACKS or not all(type(v) is int and v >= 0 for v in (received,cost,minutes)):
         raise ValueError("Resultado inválido")
     with db:
+        db.execute("BEGIN IMMEDIATE")
+        if receipt is not None:
+            if not isinstance(receipt,str) or not re.fullmatch(r"-?\d+:\d+",receipt):
+                raise ValueError("Recibo inválido")
+            if db.execute("INSERT OR IGNORE INTO receipts VALUES(?)",(receipt,)).rowcount == 0:
+                return False
         db.execute("INSERT INTO results(track,received,cost,minutes,note,created) VALUES(?,?,?,?,?,?)",
                    (track, received, cost, minutes, clean(note), int(time.time())))
+    return True
 
 def report(db):
     meta = dict(db.execute("SELECT k,v FROM meta"))
@@ -134,6 +146,12 @@ def report(db):
         lines.append(f"- {track}: {n} registros, ingresos {income/100:.2f} EUR, costes {cost/100:.2f} EUR, margen antes de impuestos {net/100:.2f} EUR, {rate}")
     if not rows:
         lines.append("Sin ingresos comprobados. Probar un servicio pequeño antes de contratar nube.")
+    trained=[(track,(income-cost)*60/mins/100,n) for track,n,income,cost,mins in rows if n>=3 and mins>0]
+    if trained:
+        best=max(trained,key=lambda x:x[1])
+        lines.append(f"Prioridad aprendida de registros: {best[0]} ({best[1]:.2f} EUR/h; {best[2]} registros). Es un dato histórico, no una predicción. Revisar alternativas sin gasto.")
+    else:
+        lines.append("Aprendizaje: faltan al menos 3 resultados por actividad con tiempo registrado; no se presume rentabilidad.")
     lines.append(WARNING + " Toda candidatura, contacto, contratación o gasto requiere decisión del propietario.")
     return "\n".join(lines)
 
