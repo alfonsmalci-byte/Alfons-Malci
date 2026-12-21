@@ -1,0 +1,98 @@
+name: Luna Termux Groq retired candidate QA
+on:
+  push:
+    branches: [luna-termux-groq-retired-qa]
+    paths: ['.github/workflows/luna-termux-groq-retired-qa.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          base64 -d termux/desarrollo/fuente-8.0.43.tar.gz.b64 > "$RUNNER_TEMP/luna-source.tar.gz"
+          printf '%s  %s\n' 2769f0af1c51bc2c2afb2ed004d0bcf670c3637387f211a33c4c8f4513e4665d "$RUNNER_TEMP/luna-source.tar.gz" | sha256sum -c
+          # Never import the bot, access its .env, send a request or write back source.
+          python3 -I - "$RUNNER_TEMP/luna-source.tar.gz" <<'PY'
+          import ast
+          import re
+          import sys
+          import tarfile
+          import time
+          from types import SimpleNamespace
+          class LunaError(Exception):
+              pass
+          retired = ("llama-3.1-8b-instant", "llama-3.3-70b-versatile", "qwen/qwen3.6-27b",
+                     "groq/compound", "groq/compound-mini")
+          with tarfile.open(sys.argv[1]) as archive:
+              original = archive.extractfile("telegram_luna.py").read().decode()
+          def once(text, before, after):
+              assert text.count(before) == 1, before
+              return text.replace(before, after)
+          candidate = once(original, 'def _openrouter_gratis(modelo: str) -> bool:',
+                           'GROQ_RETIRADOS_GRATIS = frozenset(' + repr(retired) + ')\n\n\ndef _openrouter_gratis(modelo: str) -> bool:')
+          candidate = once(candidate,
+              '        (\"openai/gpt-oss-120b\", \"openai/gpt-oss-20b\", \"llama-3.1-8b-instant\"),',
+              '        (\"openai/gpt-oss-120b\", \"openai/gpt-oss-20b\"),')
+          candidate = once(candidate, '        if override:\n            if proveedor.nombre==\"openrouter\"',
+              '        if override:\n            if proveedor.nombre == \"groq\" and override.lower() in GROQ_RETIRADOS_GRATIS:\n'
+              '                raise LunaError(\"El modelo de Groq configurado fue retirado de la modalidad gratuita. Revisa GROQ_MODEL.\")\n'
+              '            if proveedor.nombre==\"openrouter\"')
+          candidate = once(candidate, '        modelos = list(dict.fromkeys(modelos))',
+              '        if proveedor.nombre == \"groq\":\n'
+              '            modelos = [m for m in modelos if m.lower() not in GROQ_RETIRADOS_GRATIS]\n'
+              '        modelos = list(dict.fromkeys(modelos))')
+          def funcs(text):
+              tree = ast.parse(text)
+              cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "MotorIA")
+              helpers = [n for n in tree.body if isinstance(n, ast.FunctionDef) and
+                         n.name in {"_modelo_valido","_puntuacion_modelo","_openrouter_gratis"}]
+              lookup = next(n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == "_listar_modelos")
+              route = next(n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == "_responder_con")
+              state = dict(time=time, re=re, LunaError=LunaError, Proveedor=SimpleNamespace)
+              state["GROQ_RETIRADOS_GRATIS"] = frozenset(retired)
+              exec(compile(ast.Module(body=helpers+[lookup,route],type_ignores=[]),"offline_ast","exec"),state)
+              return state
+          def attempt(state, provider, base, override="", fail=False, listed=(), route=False):
+              calls = []
+              def inventory(*a, **k):
+                  calls.append("inventory")
+                  if fail:
+                      raise LunaError("no catalog")
+                  return {"data":[{"id":n} for n in listed]}
+              p = SimpleNamespace(nombre=provider, clave_env="DUMMY", modelos_base=base, base_url="https://invalid.invalid")
+              s = SimpleNamespace(_modelos_cache={}, refresco_modelos=90, entorno={"DUMMY":"synthetic",provider.upper()+"_MODEL":override},
+                                  solicitante=inventory, _cabeceras=lambda _: {})
+              s._listar_modelos = lambda p: state["_listar_modelos"](s,p)
+              if route:
+                  state.update(PROVEEDORES={provider:p}, PROVEEDORES_PRIORIDAD_GRATIS={provider}, tipo_tarea=lambda _: "test")
+                  s.rendimiento=SimpleNamespace(ordenar=lambda xs:xs)
+                  s.configurados={provider}; s.orden=[provider]
+                  s.decisiones=SimpleNamespace(ordenar=lambda _,xs,__ : xs)
+                  s._completar=lambda *a, **k: (_ for _ in ()).throw(AssertionError("generation attempted"))
+              try:
+                  out = state["_responder_con"](s,[{"role":"user","content":"synthetic"}]) if route else s._listar_modelos(p)
+              except LunaError as exc:
+                  return str(exc), calls
+              return out, calls
+          before, after = funcs(original), funcs(candidate)
+          good=("openai/gpt-oss-120b","openai/gpt-oss-20b")
+          assert retired[0] in attempt(before,"groq",good+(retired[0],),listed=good)[0]
+          assert attempt(before,"groq",good,override=retired[0]) == ([retired[0]],[])
+          for unavailable in (False,True):
+              out,calls = attempt(after,"groq",good,fail=unavailable,listed=retired+good)
+              assert out == list(good) and calls == ["inventory"]
+          for model in retired:
+              diagnostic, calls = attempt(after,"groq",good,override=model.upper(),route=True)
+              assert not calls and "Revisa GROQ_MODEL" in diagnostic
+          assert attempt(after,"groq",good,override=good[1]) == ([good[1]],[])
+          assert attempt(before,"openrouter",("openrouter/free",),override="openrouter/auto") == attempt(after,"openrouter",("openrouter/free",),override="openrouter/auto") == ([],[])
+          assert attempt(before,"cerebras",("gpt-oss-120b",),override="synthetic") == attempt(after,"cerebras",("gpt-oss-120b",),override="synthetic")
+          print("GROQ_RETIRED_LOCAL_ONLY_PASS: two baseline reproductions, catalog normal/unavailable, five explicit-override stops before generation, unaffected other routes")
+          PY
