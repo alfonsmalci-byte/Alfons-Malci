@@ -180,6 +180,22 @@ jobs:
           populate(backup/".luna_last_good.previous","8.0.42")
           (root/"memory.sqlite").write_bytes(b"synthetic memory preserved")
           lockpath=root/".luna_automejora.lock";lockpath.touch()
+          # Prototype shared exclusion: keep one stable inode throughout the
+          # fixture. No replacement/unlink by a cooperative subsystem.
+          from contextlib import contextmanager
+          lock_id=(lockpath.stat().st_dev,lockpath.stat().st_ino)
+          @contextmanager
+          def shared_lock():
+              fd=os.open(lockpath,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_CLOEXEC)
+              try:
+                  st=os.fstat(fd)
+                  if not stat.S_ISREG(st.st_mode) or (st.st_dev,st.st_ino)!=lock_id: raise ValueError("unexpected lock inode")
+                  fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                  visible=os.lstat(lockpath)
+                  if (visible.st_dev,visible.st_ino)!=lock_id: raise ValueError("lock path changed")
+                  yield
+              finally:
+                  os.close(fd)
           journal=root/".luna_transaccion_actualizacion.json"
           journal.write_text(json.dumps({"backup":str(backup),"archivos":list(desc),"objetivo":"8.0.43"}))
           stage=lab/"stage";stage.mkdir()
@@ -199,8 +215,7 @@ jobs:
                   observed[n]=value
               return observed
           def prepare(interrupt=False, before_seal=None):
-              with lockpath.open("rb") as lock:
-                  fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+              with shared_lock():
                   j=read_regular(journal);rec=json.loads(j)
                   if rec!={"backup":str(backup),"archivos":list(desc),"objetivo":"8.0.43"}: raise ValueError("unknown transaction")
                   if backup.is_symlink() or backup.parent!=Path.home(): raise ValueError("backup location")
@@ -389,8 +404,7 @@ jobs:
                   if external_checkpoint is not None: external_checkpoint(point)
                   if not both_down() or read_regular(intent)!=intent_before:
                       raise ValueError("external service state or intent changed")
-              with lockpath.open("rb") as lock:
-                  fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+              with shared_lock():
                   if not both_down(): raise ValueError("services not stopped")
                   rec=json.loads(read_regular(seal/"complete.json"))
                   if rec!={"journal":digest(read_regular(journal)),"rollback":"8.0.42","service_action":"none"}: raise ValueError("seal mismatch")
@@ -735,6 +749,104 @@ jobs:
                   assert read_regular(intent)==intent_before and snapshot(backup)==saved
                   print("QA_EXTERNAL_CHANGE_HOLD_AND_REVIEW",point,kind,flush=True)
               print("QA_EXTERNAL_ORDER_GUARDS_PASS: 6 external changes refused; 6 explicit test-driver reviews and recoveries; no candidate service actions",flush=True)
+              # Cooperative adapters share the exact same lock as preparation
+              # and restore. The unresolved original transaction is a persistent
+              # maintenance hold even if a process exits and releases its flock.
+              # All actions below affect only disposable services and data.
+              def cooperative_action(kind):
+                  with shared_lock():
+                      if kind in ("code","service-up") and os.path.lexists(journal):
+                          raise ValueError("maintenance transaction unresolved")
+                      if kind=="code":
+                          durable(lab/"writer-probe",b"synthetic write")
+                      elif kind=="intent":
+                          with sqlite3.connect(intent) as c:
+                              c.execute("INSERT INTO intent(service,desired) VALUES(?,?)",(names[1],"down"))
+                      elif kind=="service-up":
+                          subprocess.run([str(lab/"bin/sv"),"up",str(paths[names[0]])],check=True,timeout=5)
+                      else: raise ValueError("unknown cooperative action")
+              def action_child(kind):
+                  pid=os.fork()
+                  if pid==0:
+                      try: cooperative_action(kind)
+                      except BlockingIOError: os._exit(75)
+                      except ValueError: os._exit(76)
+                      except BaseException: os._exit(98)
+                      os._exit(0)
+                  _,st=os.waitpid(pid,0)
+                  return os.waitstatus_to_exitcode(st)
+              # Prove three independent actors cannot obtain the shared lock
+              # while actual copy rollback runs; check before and after mutations.
+              seen=[]
+              def cooperative_checkpoint(point):
+                  if point not in ("before-code","before-first-rename:last_good","before-completion") or point in seen: return
+                  before_probe=(snapshot(root),snapshot(preserved),read_regular(intent))
+                  for kind in ("code","intent","service-up"):
+                      assert action_child(kind)==75,(point,kind)
+                  assert (snapshot(root),snapshot(preserved),read_regular(intent))==before_probe
+                  assert both_down() and not (lab/"writer-probe").exists()
+                  seen.append(point)
+              reset=Path(tempfile.mkdtemp(prefix="fixture-cooperative-",dir=lab))
+              for name in refs["8.0.43"]: shutil.copy2(target/name,root/name)
+              for name in (".luna_last_good",".luna_last_good.previous"):
+                  os.rename(root/name,reset/name)
+                  populate(root/name,"8.0.43" if name==".luna_last_good" else "8.0.42")
+              result=restore_copy(prepare(),active_state(),external_checkpoint=cooperative_checkpoint)
+              assert len(seen)==3 and (result/"completed.json").is_file()
+              assert both_down() and snapshot(backup)==saved
+              assert {n:read_regular(root/n) for n in data_before}==data_before
+              print("QA_COOPERATIVE_DURING_RESTORE_PASS: 9 independent busy refusals; no effects",flush=True)
+              # The recovery lock is reciprocal: another process holding the
+              # lock prevents preparation and restoration from mutating anything.
+              # Use pipes for a deterministic handoff, not scheduling sleeps.
+              import select
+              for kind in ("code","intent","service-up"):
+                  seal=prepare();expected=active_state()
+                  ready_r,ready_w=os.pipe();release_r,release_w=os.pipe()
+                  pid=os.fork()
+                  if pid==0:
+                      os.close(ready_r);os.close(release_w)
+                      try:
+                          with shared_lock():
+                              os.write(ready_w,b"1")
+                              if not select.select([release_r],[],[],10)[0]: os._exit(97)
+                              if os.read(release_r,1)!=b"1": os._exit(96)
+                      except BaseException: os._exit(98)
+                      os._exit(0)
+                  os.close(ready_w);os.close(release_r)
+                  try:
+                      assert select.select([ready_r],[],[],5)[0] and os.read(ready_r,1)==b"1",kind
+                      unchanged=(snapshot(root),snapshot(stage),snapshot(preserved),read_regular(intent))
+                      rejects(prepare);rejects(lambda:restore_copy(seal,expected))
+                      assert (snapshot(root),snapshot(stage),snapshot(preserved),read_regular(intent))==unchanged
+                  finally:
+                      os.write(release_w,b"1");os.close(release_w);os.close(ready_r)
+                      _,st=os.waitpid(pid,0);assert os.waitstatus_to_exitcode(st)==0
+              print("QA_RECIPROCAL_EXCLUSION_PASS: 6 busy refusals; no changes",flush=True)
+              # Flock release alone must not authorize service startup or a new
+              # writer when the persisted transaction is still unresolved.
+              unchanged=(snapshot(root),snapshot(preserved),read_regular(intent))
+              assert action_child("code")==76 and action_child("service-up")==76
+              assert (snapshot(root),snapshot(preserved),read_regular(intent))==unchanged
+              assert action_child("intent")==0
+              with sqlite3.connect(intent) as c:
+                  assert c.execute("SELECT service,desired FROM intent ORDER BY seq DESC LIMIT 1").fetchone()==(names[1],"down")
+              assert both_down() and not (lab/"writer-probe").exists()
+              assert {n:read_regular(root/n) for n in data_before}==data_before
+              assert snapshot(backup)==saved
+              intent_before=read_regular(intent)
+              print("QA_PERSISTENT_HOLD_PASS: 2 blocked effects; 1 durable owner intent",flush=True)
+              # Replacement and symbolic-link attempts are rejected, without
+              # touching the original lock inode or starting a service.
+              held=lab/"original-lock";os.rename(lockpath,held)
+              try:
+                  lockpath.touch();rejects(prepare);lockpath.rename(lab/"replacement-lock")
+                  lockpath.symlink_to(held);rejects(prepare);lockpath.rename(lab/"symlink-lock")
+              finally:
+                  if not os.path.lexists(lockpath): os.rename(held,lockpath)
+              assert (lockpath.stat().st_dev,lockpath.stat().st_ino)==lock_id
+              assert prepare().is_dir() and both_down()
+              print("QA_LOCK_IDENTITY_PASS: 2 unsafe paths refused; original reusable",flush=True)
           finally:
               for p in procs:
                   p.terminate()
