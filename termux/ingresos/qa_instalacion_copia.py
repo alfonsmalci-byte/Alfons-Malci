@@ -2,6 +2,9 @@ import os,sys,sqlite3,hashlib,subprocess
 from pathlib import Path
 from unittest.mock import patch
 ROOT=Path.home()/"luna"
+# Refuse live installations, even if the script is invoked accidentally.
+if os.environ.get("LUNA_QA_ISOLATED")!="YES_SYNTHETIC_ONLY" or Path.home().name!="luna-qa-income-disposable" or not ROOT.is_dir() or ROOT.is_symlink() or any(not p.is_file() or p.is_symlink() or p.suffix!=".py" for p in ROOT.iterdir()) or len(list(ROOT.iterdir()))!=112 or (Path.home()/".luna-ingresos").exists():
+    raise SystemExit("REFUSED: use only a freshly extracted 112-file source copy and disposable HOME; never run on your phone installation.")
 sys.path.insert(0,str(ROOT))
 import luna_actualizador_motor as motor
 import luna_canal_entrega as channel
