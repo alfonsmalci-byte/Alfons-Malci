@@ -1,0 +1,228 @@
+name: Luna Termux 8.0.43 - update pause preservation QA
+on:
+  push:
+    branches: [luna-termux-801-entrega]
+    paths: ['.github/workflows/luna-termux-843-update-pause-qa.yml']
+permissions:
+  contents: read
+jobs:
+  update-pause:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify source and obtain isolated runit binaries
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$RUNNER_TEMP/luna-update-pause"
+          mkdir -m 700 "$lab" "$lab/home" "$lab/tmp" "$lab/source" "$lab/bin" "$lab/deb"
+          echo '5fa5a52402d9a467ef8ed060811738d617d685acfa858ae82d69cfbe4f70a06e  termux/LUNA-Actualizacion-8.0.43.txt' | sha256sum -c -
+          base64 -d termux/desarrollo/fuente-8.0.43.tar.gz.b64 > "$lab/source.tar.gz"
+          echo "2769f0af1c51bc2c2afb2ed004d0bcf670c3637387f211a33c4c8f4513e4665d  $lab/source.tar.gz" | sha256sum -c -
+          cd "$lab/deb"
+          arch="$(dpkg --print-architecture)"
+          test "$arch" = amd64 && test "$(uname -m)" = x86_64
+          version="$(LC_ALL=C apt-cache policy "runit:$arch" | awk '/Candidate:/ {print $2; exit}')"
+          test -n "$version" && test "$version" != '(none)'
+          expected="$(apt-cache show "runit:$arch=$version" | awk '/^SHA256:/ {print $2; exit}')"
+          [[ "$expected" =~ ^[0-9a-f]{64}$ ]]
+          apt-get download "runit:$arch=$version"
+          shopt -s nullglob
+          debs=(runit_*.deb)
+          test "${#debs[@]}" -eq 1
+          deb="${debs[0]}"
+          printf '%s  %s\n' "$expected" "$deb" | sha256sum -c -
+          actual_arch="$(dpkg-deb -f "$deb" Architecture)"
+          actual_version="$(dpkg-deb -f "$deb" Version)"
+          printf "Runit package: %s %s\n" "$actual_arch" "$actual_version"
+          test "$actual_arch" = "$arch"
+          test "$actual_version" = "$version"
+          dpkg-deb -x "$deb" unpacked
+          for name in sv runsv; do
+            paths=()
+            while IFS= read -r -d '' candidate; do
+              file -- "$candidate"
+              if LC_ALL=C readelf -h "$candidate" 2>/dev/null | grep -E 'Machine:.*(X86-64|x86-64)'; then
+                paths+=("$candidate")
+              fi
+            done < <(find unpacked -type f -name "$name" -print0)
+            if (( ${#paths[@]} != 1 )); then
+              printf 'Expected one x86-64 ELF for %s; found %s\n' "$name" "${#paths[@]}" >&2
+              exit 1
+            fi
+            f="${paths[0]}"
+            install -m 700 -- "$f" "$lab/bin/$name"
+            cmp -- "$f" "$lab/bin/$name"
+          done
+          # Each CLI must actually start, exit normally and emit its own usage.
+          for name in sv runsv; do
+            set +e
+            output="$(env -i PATH=/usr/bin:/bin LC_ALL=C "$lab/bin/$name" 2>&1)"
+            rc=$?
+            set -e
+            printf "Runit CLI %s returned %s: %s\n" "$name" "$rc" "$output"
+            if [[ "$name" == sv ]]; then
+              test "$rc" -eq 100
+              [[ "$output" == "usage: sv "* ]]
+            else
+              test "$rc" -eq 1
+              [[ "$output" == "usage: $lab/bin/runsv dir" ]]
+            fi
+          done
+          echo "QA_RUNIT_ELF_AND_CLI_PREFLIGHT_PASS"
+      - name: Exercise update and recovery with real runit, synthetic state only
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$RUNNER_TEMP/luna-update-pause"
+          cat >"$lab/check.py" <<'PY'
+          import ast, json, os, re, subprocess, sys, tarfile, time, tempfile
+          from pathlib import Path
+          lab=Path(sys.argv[1]).resolve(strict=True)
+          assert Path.home()==lab/"home"
+          with tarfile.open(lab/"source.tar.gz","r:gz") as archive:
+              members=archive.getmembers()
+              assert len(members)==112
+              for m in members:
+                  assert m.isfile() and re.fullmatch(r"[A-Za-z0-9_]+\.py",m.name)
+                  with (lab/"source"/m.name).open("xb") as f:
+                      f.write(archive.extractfile(m).read())
+          sys.path.insert(0,str(lab/"source"))
+          import luna_actualizador_motor as motor
+          names=("luna-telegram","luna-automejora")
+          paths={n:lab/"services"/n for n in names}
+          processes={}
+          for p in paths.values():
+              p.mkdir(parents=True)
+              (p/"run").write_text("#!/bin/sh\nexec /bin/sleep 600\n")
+              (p/"run").chmod(0o700)
+          def command(op,n):
+              assert n in paths
+              return subprocess.run([str(lab/"bin/sv"),op,str(paths[n])],
+                                    capture_output=True,text=True,timeout=10)
+          def primary(r):
+              return r.stdout.strip().split(";",1)[0].strip()
+          def wait(n,predicate):
+              until=time.monotonic()+12
+              while time.monotonic()<until:
+                  r=command("status",n)
+                  if predicate(r): return r
+                  time.sleep(.1)
+              raise AssertionError(str(command("status",n)))
+          def running(r):
+              return r.returncode==0 and primary(r).startswith("run:") and "paused" not in primary(r)
+          def down(r):
+              return r.returncode==0 and primary(r).startswith("down:")
+          def setstate(n,op,pred):
+              assert command(op,n).returncode==0
+              return wait(n,pred)
+          calls=[]
+          def service(op,n):
+              calls.append((op,n))
+              return command(op,n)
+          motor.servicio=service
+          # Read-only candidate planner: no actions, no production changes.
+          def plan():
+              result={}
+              for n,p in paths.items():
+                  marker=(p/"down").exists()
+                  r=command("status",n)
+                  line=primary(r)
+                  # Reject any unknown, transient or contradictory observation.
+                  if r.returncode or "paused" in line or "want " in line:
+                      raise RuntimeError("estado ambiguo: "+n)
+                  if re.fullmatch(r"run: "+re.escape(str(p))+r": \(pid [1-9][0-9]*\) [0-9]+s",line) and not marker:
+                      result[n]="restore-running"
+                  elif re.fullmatch(r"down: "+re.escape(str(p))+r": [0-9]+s(?:, normally up)?",line):
+                      result[n]="keep-down"
+                  else:
+                      raise RuntimeError("estado ambiguo: "+n)
+              return result
+          def rejects():
+              try: plan()
+              except RuntimeError: return
+              raise AssertionError("ambiguous state accepted")
+          try:
+              for n,p in paths.items():
+                  processes[n]=subprocess.Popen([str(lab/"bin/runsv"),str(p)],start_new_session=True,
+                      stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+                  wait(n,running)
+              assert plan()==dict.fromkeys(names,"restore-running")
+              print("QA_UPDATE_PLAN_RUNNING",flush=True)
+              # Persistent stop plus volatile stop, both genuine runit states.
+              marker=paths[names[0]]/"down"
+              marker.touch(exist_ok=False)
+              for n in names: setstate(n,"down",down)
+              assert plan()==dict.fromkeys(names,"keep-down")
+              print("QA_UPDATE_PLAN_BOTH_STOPPED",flush=True)
+              calls.clear()
+              motor.iniciar()
+              assert calls[:2]==[("up",n) for n in names]
+              assert marker.exists() and all(running(command("status",n)) for n in names)
+              print("QA_UPDATE_ORIGINAL_START_OVERRIDES_BOTH_STOPS",flush=True)
+              rejects()
+              print("QA_UPDATE_PLAN_REJECTS_MARKER_CONFLICT",flush=True)
+              setstate(names[0],"down",down)
+              assert plan()=={names[0]:"keep-down",names[1]:"restore-running"}
+              print("QA_UPDATE_PLAN_MIXED",flush=True)
+              # Exercise original recovery of an interrupted update using disposable code.
+              root=lab/"copy"
+              root.mkdir()
+              backup=Path(tempfile.mkdtemp(prefix="luna-respaldo-auto-",dir=Path.home()))
+              name="synthetic_luna.py"
+              (backup/name).write_text("value = 1\n")
+              (root/name).write_text("value = 2\n")
+              diary=root/".luna_transaccion_actualizacion.json"
+              diary.write_text(json.dumps({"backup":str(backup),"archivos":[name],"objetivo":"8.0.43"}))
+              calls.clear()
+              assert motor.recuperar_pendiente(root)
+              assert (root/name).read_text()=="value = 1\n"
+              assert (backup/name).read_text()=="value = 1\n"
+              assert not diary.exists() and marker.exists()
+              assert all(running(command("status",n)) for n in names)
+              assert [op for op,n in calls].count("up")==2
+              print("QA_UPDATE_ORIGINAL_RECOVERY_OVERRIDES_PERSISTENT_STOP",flush=True)
+              marker.rename(paths[names[0]]/"down.qa-resumed")
+              setstate(names[1],"pause",lambda r:"paused" in primary(r))
+              assert motor.activo(names[1]) is True
+              rejects()
+              print("QA_UPDATE_ORIGINAL_PAUSED_FALSE_HEALTH",flush=True)
+              setstate(names[1],"cont",running)
+              assert plan()==dict.fromkeys(names,"restore-running")
+              print("QA_UPDATE_PLAN_EXPLICIT_RESUME",flush=True)
+              assert command("exit",names[0]).returncode==0
+              processes[names[0]].wait(timeout=12)
+              rejects()
+              print("QA_UPDATE_PLAN_MISSING_SUPERVISOR",flush=True)
+              # Confirm the existing transaction record has no desired service state.
+              source=ast.parse((lab/"source"/"luna_actualizador_motor.py").read_text())
+              apply=next(x for x in source.body if isinstance(x,ast.FunctionDef) and x.name=="aplicar")
+              record=next(x.value for x in ast.walk(apply) if isinstance(x,ast.Assign)
+                          and any(isinstance(t,ast.Name) and t.id=="registro" for t in x.targets))
+              assert isinstance(record,ast.Dict)
+              assert {k.value for k in record.keys}=={"backup","archivos","objetivo"}
+              print("QA_UPDATE_ORIGINAL_JOURNAL_NO_SERVICE_INTENT",flush=True)
+              print("QA_UPDATE_PAUSE_PASS: 10 checks; real runit; original iniciar/recuperar_pendiente/activo; read-only planning fixture",flush=True)
+          finally:
+              for n,proc in processes.items():
+                  if proc.poll() is not None: continue
+                  try:
+                      command("cont",n)
+                      command("exit",n)
+                      proc.wait(timeout=12)
+                  except Exception:
+                      import signal
+                      try: os.killpg(proc.pid,signal.SIGKILL)
+                      except ProcessLookupError: pass
+                      proc.wait(timeout=5)
+          PY
+          sudo unshare --net -- /bin/bash -c '
+            set -e
+            /usr/sbin/ip link set lo up
+            test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" TMPDIR="$2/tmp" PATH="$2/bin:/usr/bin:/bin" LANG=C.UTF-8 /usr/bin/python3 -I "$2/check.py" "$2"
+          ' _ "$(id -un)" "$lab"
