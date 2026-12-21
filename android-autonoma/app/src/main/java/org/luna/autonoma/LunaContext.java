@@ -219,10 +219,16 @@ public final class LunaContext {
     private static final Pattern PROFILE_OVERVIEW = Pattern.compile(
         "(?iu)^\\h*¿?\\h*(?:y\\h+)?qu[eé]\\h+(?:m[aá]s\\h+)?sabes\\h+(?:de|sobre)\\h+m[iíy]\\h*\\??\\h*$");
 
+    private static final Pattern TYPED_NAME_QUESTION = Pattern.compile(
+        "(?iu)^\\h*¿?\\h*cu[aá]l\\h+es\\h+m[iíy]\\h+nombre\\h*\\??\\h*$");
+
     /** A typed question may show the saved display name, never enumerate private facts. */
     static String profileOverviewReply(String user,String known,boolean hasAttachment) {
-        if(hasAttachment||user==null||user.length()>120||!PROFILE_OVERVIEW.matcher(user).matches())return null;
+        if(hasAttachment||user==null||user.length()>120)return null;
+        boolean name=TYPED_NAME_QUESTION.matcher(user).matches();
+        if(!name&&!PROFILE_OVERVIEW.matcher(user).matches())return null;
         String checked=known!=null&&known.length()<=64?introducedName("Me llamo "+known):null;
+        if(name)return profileReply("Cuál es mi nombre",checked,null);
         String summary=checked==null?"Todavía no tengo tu nombre guardado."
             :"Tengo guardado que te llamas "+checked+".";
         return summary+" Para consultar otros datos que hayas confirmado, abre Opciones → Datos privados confirmados.";
