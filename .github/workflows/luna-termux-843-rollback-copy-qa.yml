@@ -931,7 +931,8 @@ jobs:
               def stop_intent_rows():
                   with sqlite3.connect(intent) as c:
                       return c.execute("SELECT seq,service,desired FROM intent ORDER BY seq").fetchall()
-              def record_stop(checkpoint=lambda point:None, message_id=None):
+              class StaleOwnerOrder(ValueError): pass
+              def record_stop(checkpoint=lambda point:None, message_id=None, expected_revision=None):
                   # The caller holds shared_lock. One transaction for all services.
                   if intent.is_symlink() or not intent.is_file(): raise ValueError("unsafe intent database")
                   c=sqlite3.connect(intent,timeout=0)
@@ -944,6 +945,12 @@ jobs:
                           if c.execute("SELECT 1 FROM stop_receipt WHERE message_id=?",(message_id,)).fetchone():
                               c.rollback()
                               return
+                      # Synthetic optimistic precondition, after receipt lookup.
+                      if expected_revision is not None:
+                          if type(expected_revision) is not int or expected_revision<0:
+                              raise ValueError("invalid revision")
+                          revision=c.execute("SELECT COALESCE(MAX(seq),0) FROM intent").fetchone()[0]
+                          if revision!=expected_revision: raise StaleOwnerOrder("owner state changed")
                       for i,n in enumerate(names):
                           latest=c.execute("SELECT desired FROM intent WHERE service=? ORDER BY seq DESC LIMIT 1",(n,)).fetchone()
                           if latest is not None and latest[0] not in ("up","down"):
@@ -1054,7 +1061,7 @@ jobs:
               def receipts():
                   with sqlite3.connect(intent) as c:
                       return c.execute("SELECT message_id FROM stop_receipt ORDER BY message_id").fetchall()
-              def identified_stop(mid,point=None):
+              def identified_stop(mid,point=None,expected_revision=None):
                   pid=os.fork()
                   if pid==0:
                       def crash(p):
@@ -1062,7 +1069,8 @@ jobs:
                       try:
                           with shared_lock():
                               if not journal.is_file() or journal.is_symlink(): os._exit(75)
-                              record_stop(crash,message_id=mid)
+                              record_stop(crash,message_id=mid,expected_revision=expected_revision)
+                      except StaleOwnerOrder: os._exit(77)  # fixture only: review
                       except (OSError,ValueError,sqlite3.Error): os._exit(75)
                       os._exit(76)
                   _,st=os.waitpid(pid,0)
@@ -1094,6 +1102,49 @@ jobs:
               assert snapshot(backup)==saved
               assert {n:read_regular(root/n) for n in data_before}==data_before
               print("QA_OWNER_STOP_RECEIPT_PASS: 2 process deaths; atomic intent and receipt; stale replay after newer start ignored; 4 invalid IDs rejected; new ID accepted; duplicate new ID harmless; no service effects",flush=True)
+              # A never-accepted stop must not silently reorder a later start.
+              # Synthetic revision, not authenticated Telegram.
+              def revision_now():
+                  with sqlite3.connect(intent) as c:
+                      return c.execute("SELECT COALESCE(MAX(seq),0) FROM intent").fetchone()[0]
+              with shared_lock(), sqlite3.connect(intent) as c:
+                  c.executemany("INSERT INTO intent(service,desired) VALUES(?,?)",[(n,"up") for n in names])
+              initial=stop_intent_rows(); initial_receipts=receipts(); rev=revision_now()
+              with shared_lock():
+                  for _ in range(3):
+                      assert identified_stop("busy-old",expected_revision=rev)==75
+              assert stop_intent_rows()==initial and receipts()==initial_receipts
+              # SQLite contention despite free flock.
+              with sqlite3.connect(intent,timeout=0) as writer:
+                  writer.execute("BEGIN IMMEDIATE")
+                  assert identified_stop("busy-old",expected_revision=rev)==75
+                  writer.rollback()
+              assert stop_intent_rows()==initial and receipts()==initial_receipts
+              with shared_lock(), sqlite3.connect(intent) as c:
+                  c.executemany("INSERT INTO intent(service,desired) VALUES(?,?)",[(n,"up") for n in names])
+              later=stop_intent_rows(); later_rev=revision_now()
+              assert later_rev>rev
+              assert identified_stop("busy-old",expected_revision=rev)==77
+              assert stop_intent_rows()==later and receipts()==initial_receipts
+              assert identified_stop("invalid-revision",expected_revision=True)==75
+              assert stop_intent_rows()==later and receipts()==initial_receipts
+              with shared_lock():
+                  assert identified_stop("busy-new",expected_revision=later_rev)==75
+              assert receipts()==initial_receipts and stop_intent_rows()==later
+              assert identified_stop("busy-new",expected_revision=later_rev)==76
+              accepted_new=stop_intent_rows()
+              assert accepted_new[:len(later)]==later
+              assert [(n,d) for _,n,d in accepted_new[len(later):]]==[(n,"down") for n in names]
+              assert receipts()==sorted(initial_receipts+[("busy-new",)])
+              with shared_lock(), sqlite3.connect(intent) as c:
+                  c.executemany("INSERT INTO intent(service,desired) VALUES(?,?)",[(n,"up") for n in names])
+              newest=stop_intent_rows()
+              assert identified_stop("busy-new",expected_revision=later_rev)==76
+              assert stop_intent_rows()==newest and receipts()==sorted(initial_receipts+[("busy-new",)])
+              assert not calls and both_down() and journal.is_file()
+              assert snapshot(backup)==saved
+              assert {n:read_regular(root/n) for n in data_before}==data_before
+              print("QA_OWNER_STOP_BUSY_REVISION_PASS: 3 bounded lock refusals, 1 SQLite busy refusal, stale unaccepted retry rejected, invalid revision rejected, fresh busy retry accepted, accepted replay preserves newer start; no service effects",flush=True)
           finally:
               for p in procs:
                   p.terminate()
