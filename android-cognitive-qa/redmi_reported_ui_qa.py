@@ -58,6 +58,11 @@ def profile_overview_reply(s):
                          "confirmado, abre Opciones → Datos privados confirmados.")
 
 
+def profile_overview_without_name(s):
+    return s.strip() == ("Todavía no tengo tu nombre guardado. Para consultar otros datos que hayas "
+                         "confirmado, abre Opciones → Datos privados confirmados.")
+
+
 def main(check_profile_overview=False):
     # Keep relationship assertions independent of capitalization accidents in the fixture.
     assert luna_self_reply("Soy Luna, tu asistente de IA local en Android.")
@@ -76,6 +81,8 @@ def main(check_profile_overview=False):
     fixed_input(activity, "root", "√9", lambda s: s.strip() == "= 3")
     fixed_input(activity, "root_decimal", "√999998000001,000062",
                 lambda s: s.strip() == "≈ 999999")
+    if check_profile_overview:
+        fixed_input(activity, "profile_overview", "¿Qué sabes de mí?", profile_overview_without_name)
     turn(activity, "Me llamo Irene", "Entendido, Irene.", ("Tú eres Irene y yo soy Luna.",))
     fixed_input(activity, "luna", "¿Cómo te llamas?", luna_self_reply)
     fixed_input(activity, "owner", "¿Y yo cómo me llamo?", owner_reply)
