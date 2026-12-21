@@ -24,6 +24,7 @@ public final class ComposeProbe extends Instrumentation {
             case "luna" -> "¿Cómo te llamas?";
             case "owner" -> "¿Y yo cómo me llamo?";
             case "profile_overview" -> "¿Qué sabes de mí?";
+            case "profile_overview_variant" -> "y que más sabes de my?";
             default -> null;
         };
         start();

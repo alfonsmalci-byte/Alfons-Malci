@@ -62,3 +62,5 @@ Estado actualizado: la consulta histórica de Auditoría devolvió HTTP 404. El 
 ### P2 · Probar la consulta de perfil desde el compositor
 
 La rama local `codex/luna-profile-ui-fixture`, basada en bd4e6cd, añade una prueba optativa al arnés Android existente para «¿Qué sabes de mí?». El método de accesibilidad envía solo el texto fijo, y el arnés exige respuesta exacta con nombre sintético confirmado, una sola fila, conservación al reabrir y ausencia de inferencia. Las siete pruebas existentes siguen disponibles sin la opción nueva. Comprobados localmente el montaje del caso y el filtro exacto con llamadas simuladas. Pendiente ejecutar `redmi_reported_ui_qa.py --check-profile-overview` en Android aislado con el APK auxiliar reconstruido y trazas nativas de QA. Sin Actions, cambio de la candidata 1.3.3 ni modificación del móvil.
+
+Seguimiento sobre 37bdbc8: el mismo fixture optativo cubre ahora la segunda grafía literal. Se comprobó el envío simulado de las dos entradas y la respuesta exacta, sin datos adicionales. Android sigue pendiente y la prueba JVM remota es independiente. No se inició Actions ni se modificó 1.3.3.

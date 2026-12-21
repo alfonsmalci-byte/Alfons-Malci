@@ -81,6 +81,7 @@ def main(check_profile_overview=False):
     fixed_input(activity, "owner", "¿Y yo cómo me llamo?", owner_reply)
     if check_profile_overview:
         fixed_input(activity, "profile_overview", "¿Qué sabes de mí?", profile_overview_reply)
+        fixed_input(activity, "profile_overview_variant", "y que más sabes de my?", profile_overview_reply)
     require_no_model_copy()
     offline()
     print("LUNA_REPORTED_REGRESSIONS_ANDROID_UI_PASS", flush=True)
