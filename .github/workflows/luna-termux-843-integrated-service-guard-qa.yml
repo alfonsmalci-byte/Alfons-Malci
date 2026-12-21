@@ -9,11 +9,23 @@ jobs:
   stale-repair:
     if: github.event.repository.private == false
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 18
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+      - name: Preflight free OCR and voice dependencies on runner only
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v tesseract >/dev/null || ! command -v espeak >/dev/null || ! command -v ffmpeg >/dev/null || ! tesseract --list-langs 2>/dev/null | grep -Fxq eng; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng espeak ffmpeg
+          fi
+          command -v tesseract
+          command -v espeak
+          command -v ffmpeg
+          tesseract --list-langs | grep -Fx eng
       - name: Verify source and obtain isolated runit binaries
         shell: bash
         run: |
@@ -93,6 +105,8 @@ jobs:
                       f.write(archive.extractfile(m).read())
           sys.path.insert(0,str(lab/"source"))
           # Integrate the guard into the actual class in the extracted copy, not a fixture override.
+          import shutil
+          shutil.copytree(lab/"source",lab/"baseline")
           path=lab/"source"/"automejora_luna.py"
           original=path.read_text()
           tree=ast.parse(original)
@@ -250,4 +264,36 @@ jobs:
             test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
             cd "$2/source"
             exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/suite-home" TMPDIR="$2/suite-tmp" PATH="$2/bin:/usr/bin:/bin" LANG=C.UTF-8 /usr/bin/python3 -m unittest discover -v
+          ' _ "$(id -un)" "$lab"
+      - name: Verify and exercise original updater with guard-only candidate in synthetic copy
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$RUNNER_TEMP/luna-integrated-guard"
+          mkdir -m 700 "$lab/install-home" "$lab/install-tmp" "$lab/qa"
+          cp termux/desarrollo/qa/ensayo_entrega_memoria_844.py "$lab/qa/install-original.py"
+          test "$(git hash-object "$lab/qa/install-original.py")" = d7388f93c9d01722bd608716aaf6c9d08f0e9ccc
+          python3 - "$lab" <<'PY'
+          import pathlib,sys
+          lab=pathlib.Path(sys.argv[1])
+          (lab/"source").rename(lab/"candidate")
+          (lab/"baseline").rename(lab/"source")
+          p=lab/"candidate"/"sabiduria_luna.py"
+          s=p.read_text()
+          old='NUCLEO_VERSION = "8.0.43"'
+          assert s.count(old)==1
+          p.write_text(s.replace(old,'NUCLEO_VERSION = "8.0.44"',1))
+          assert {p.name for p in (lab/"source").glob("*.py") if p.read_bytes()!=(lab/"candidate"/p.name).read_bytes()}=={"automejora_luna.py","sabiduria_luna.py"}
+          s=(lab/"qa"/"install-original.py").read_text()
+          old='allowed={"automejora_luna.py","telegram_luna.py","luna_recuperacion_datos.py","luna_reparacion_segura.py","sabiduria_luna.py","test_memoria_exclusion_luna.py"}'
+          assert s.count(old)==1
+          s=s.replace(old,'allowed={"automejora_luna.py","sabiduria_luna.py"}',1)
+          compile(s,"qa-guard-install","exec")
+          (lab/"qa"/"install.py").write_text(s)
+          PY
+          sudo unshare --net -- /bin/bash -c '
+            set -e
+            /usr/sbin/ip link set lo up
+            test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/install-home" TMPDIR="$2/install-tmp" PATH="$2/bin:/usr/bin:/bin" LANG=C.UTF-8 /usr/bin/python3 -I "$2/qa/install.py" install "$2"
           ' _ "$(id -un)" "$lab"
