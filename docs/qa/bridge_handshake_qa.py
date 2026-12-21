@@ -4,6 +4,7 @@ This prototype only checks a read-only health handshake; no actions or user data
 Run: python3 bridge_handshake_qa.py
 """
 import json
+from pathlib import Path
 import re
 import secrets
 from threading import Barrier, Lock
@@ -185,6 +186,19 @@ class BridgeContractTests(unittest.TestCase):
         with ThreadPoolExecutor(2) as pool:
             results = [pool.submit(consumer) for _ in range(2)]
             self.assertCountEqual([r.result(timeout=3) for r in results], [True, False])
+
+    def test_shared_interoperability_vectors(self):
+        path = Path(__file__).with_name("bridge_handshake_v1_vectors.json")
+        vectors = json.loads(path.read_text(encoding="utf-8"))
+        self.assertCountEqual([v["initiator"] for v in vectors], ["android", "termux"])
+        for vector in vectors:
+            with self.subTest(initiator=vector["initiator"]):
+                initiator, responder = vector["initiator"], vector["responder"]
+                self.assertEqual(decode(respond(encode(vector["hello"]), local_role=responder,
+                                                authenticated_peer_role=initiator)), vector["reply"])
+                self.assertEqual(accept(encode(vector["reply"]), expected_nonce=vector["hello"]["nonce"],
+                                        local_role=initiator, authenticated_peer_role=responder),
+                                 {"health.read"})
 
     def test_roundtrip(self):
         self.assertEqual(self.finish(), {"health.read"})
