@@ -1,0 +1,169 @@
+name: Luna Termux 8.0.43 - legacy recovery staging QA
+on:
+  push:
+    branches: [luna-termux-801-entrega]
+    paths: ['.github/workflows/luna-termux-843-legacy-recovery-stage-qa.yml']
+permissions:
+  contents: read
+jobs:
+  legacy-recovery:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify fixed source and package
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$RUNNER_TEMP/luna-legacy-stage"
+          mkdir -m 700 "$lab" "$lab/home" "$lab/tmp" "$lab/source"
+          echo '5fa5a52402d9a467ef8ed060811738d617d685acfa858ae82d69cfbe4f70a06e  termux/LUNA-Actualizacion-8.0.43.txt' | sha256sum -c -
+          base64 -d termux/desarrollo/fuente-8.0.43.tar.gz.b64 > "$lab/source.tar.gz"
+          echo "2769f0af1c51bc2c2afb2ed004d0bcf670c3637387f211a33c4c8f4513e4665d  $lab/source.tar.gz" | sha256sum -c -
+      - name: Test isolated legacy code restoration staging
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$RUNNER_TEMP/luna-legacy-stage"
+          cat >"$lab/check.py" <<'PY'
+          import hashlib, importlib.util, json, os, re, stat, sys, tarfile, tempfile
+          from pathlib import Path
+          lab=Path(sys.argv[1]).resolve(strict=True)
+          assert Path.home()==lab/"home"
+          with tarfile.open(lab/"source.tar.gz","r:gz") as archive:
+              members=archive.getmembers()
+              assert len(members)==112
+              for m in members:
+                  assert m.isfile() and re.fullmatch(r"[A-Za-z0-9_]+\.py",m.name)
+                  with (lab/"source"/m.name).open("xb") as f:
+                      f.write(archive.extractfile(m).read())
+          spec=importlib.util.spec_from_file_location("motor",(lab/"source"/"luna_actualizador_motor.py"))
+          motor=importlib.util.module_from_spec(spec);spec.loader.exec_module(motor)
+          names=("sabiduria_luna.py","automejora_luna.py")
+          def digest(data): return hashlib.sha256(data).hexdigest()
+          # Independent reference, derived from the verified release archive, not from the legacy backup.
+          expected={n:digest((lab/"source"/n).read_bytes()) for n in names}
+          def fixture(label):
+              root=lab/label;root.mkdir()
+              backup=Path(tempfile.mkdtemp(prefix="luna-respaldo-auto-",dir=Path.home()))
+              for n in names:
+                  (root/n).write_bytes(b"# synthetic interrupted update\n")
+                  (backup/n).write_bytes((lab/"source"/n).read_bytes())
+              (root/"memory.sqlite").write_bytes(b"synthetic data untouched")
+              journal=root/".luna_transaccion_actualizacion.json"
+              journal.write_text(json.dumps({"backup":str(backup),"archivos":list(names),"objetivo":"8.0.44"}))
+              return root,backup,journal
+          # Original recovery on disposable files only; service calls replaced with a recorder.
+          root,backup,journal=fixture("original")
+          calls=[]
+          motor.detener=lambda: calls.append("down")
+          motor.iniciar=lambda: calls.append("up")
+          (backup/names[1]).rename(backup/"missing-for-test")
+          motor.restaurar(root,json.loads(journal.read_text()))
+          assert calls==["down","up"] and not (root/names[1]).exists()
+          assert any((p/names[1]).is_file() for p in backup.glob("intento-*"))
+          assert (root/"memory.sqlite").read_bytes()==b"synthetic data untouched"
+          print("QA_ORIGINAL_MISSING_BACKUP_REMOVES_LIVE_CODE_AND_REQUESTS_UP: reproduced with synthetic code and simulated services",flush=True)
+          # Candidate: prepare a reviewable staging directory only. Never invoke sv,
+          # change active code, alter a journal, or authorize starting services.
+          # Legacy backup must match an independently trusted release manifest exactly.
+          staging=lab/"staging";staging.mkdir(mode=0o700)
+          def read_regular(path):
+              fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+              with os.fdopen(fd,"rb") as f:
+                  if not stat.S_ISREG(os.fstat(f.fileno()).st_mode): raise ValueError("not regular")
+                  data=f.read(4*1024*1024+1)
+                  if len(data)>4*1024*1024: raise ValueError("size")
+                  return data
+          def durable(path,data):
+              with path.open("xb") as f:
+                  f.write(data);f.flush();os.fsync(f.fileno())
+          def syncdir(path):
+              fd=os.open(path,os.O_DIRECTORY|os.O_RDONLY)
+              try: os.fsync(fd)
+              finally: os.close(fd)
+          def prepare(journal,manifest,interrupt=False):
+              if manifest!=expected: raise ValueError("unknown trusted baseline")
+              original=read_regular(journal)
+              rec=json.loads(original)
+              if set(rec)!={"backup","archivos","objetivo"} or rec["archivos"]!=list(names):
+                  raise ValueError("unsupported legacy record")
+              b=Path(rec["backup"])
+              if b.is_symlink() or b.parent.resolve()!=Path.home() or not b.name.startswith("luna-respaldo-auto-") or not b.is_dir():
+                  raise ValueError("invalid backup")
+              data={n:read_regular(b/n) for n in names}
+              if any(digest(data[n])!=manifest[n] for n in names): raise ValueError("backup mismatch")
+              d=Path(tempfile.mkdtemp(prefix="review-",dir=staging))
+              for i,n in enumerate(names):
+                  durable(d/n,data[n])
+                  if interrupt and i==0: os._exit(79)
+              if read_regular(journal)!=original: raise ValueError("journal changed")
+              for n in names:
+                  if digest(read_regular(d/n))!=manifest[n]: raise ValueError("staging mismatch")
+              syncdir(d)
+              durable(d/"complete.json",json.dumps({"code":manifest,"journal":digest(original),"service_action":"none"},sort_keys=True).encode())
+              syncdir(d);syncdir(staging)
+              return d
+          def eligible(d,journal):
+              try:
+                  rec=json.loads(read_regular(d/"complete.json"))
+                  return rec=={"code":expected,"journal":digest(read_regular(journal)),"service_action":"none"} and all(digest(read_regular(d/n))==expected[n] for n in names)
+              except (OSError,ValueError,TypeError): return False
+          def rejects(fn):
+              try: fn()
+              except (OSError,ValueError,TypeError): return
+              raise AssertionError("unexpected acceptance")
+          def snapshot(root,journal):
+              return {n:(root/n).read_bytes() for n in names+("memory.sqlite",)}|{"journal":journal.read_bytes()}
+          root,backup,journal=fixture("candidate")
+          before=snapshot(root,journal)
+          copies={n:(backup/n).read_bytes() for n in names}
+          d=prepare(journal,expected)
+          assert eligible(d,journal) and snapshot(root,journal)==before
+          print("QA_STAGE_KNOWN_BASELINE_NO_ACTIVE_WRITES",flush=True)
+          assert {n:(backup/n).read_bytes() for n in names}==copies
+          rejects(lambda:prepare(journal,{}))
+          print("QA_STAGE_UNKNOWN_BASELINE_HOLD",flush=True)
+          (backup/names[1]).rename(backup/"held-original")
+          rejects(lambda:prepare(journal,expected))
+          (backup/"held-original").rename(backup/names[1])
+          print("QA_STAGE_MISSING_BACKUP_HOLD",flush=True)
+          (backup/names[0]).rename(backup/"held-tamper")
+          (backup/names[0]).write_bytes(b"wrong code")
+          rejects(lambda:prepare(journal,expected))
+          (backup/names[0]).rename(backup/"tampered-fixture")
+          (backup/"held-tamper").rename(backup/names[0])
+          print("QA_STAGE_HASH_MISMATCH_HOLD",flush=True)
+          (backup/names[0]).rename(backup/"held-link")
+          (backup/names[0]).symlink_to(backup/"held-link")
+          rejects(lambda:prepare(journal,expected))
+          (backup/names[0]).rename(backup/"link-fixture")
+          (backup/"held-link").rename(backup/names[0])
+          print("QA_STAGE_SYMLINK_HOLD",flush=True)
+          old=set(staging.iterdir())
+          pid=os.fork()
+          if pid==0:
+              prepare(journal,expected,interrupt=True)
+              os._exit(99)
+          _,status=os.waitpid(pid,0)
+          assert os.waitstatus_to_exitcode(status)==79
+          partial,=set(staging.iterdir())-old
+          assert not eligible(partial,journal) and (partial/names[0]).is_file()
+          assert snapshot(root,journal)==before
+          print("QA_STAGE_INTERRUPTED_COPY_NOT_ELIGIBLE",flush=True)
+          (d/names[0]).write_bytes(b"changed staging fixture")
+          assert not eligible(d,journal)
+          print("QA_STAGE_CHANGED_STAGING_NOT_ELIGIBLE",flush=True)
+          assert snapshot(root,journal)==before and {n:(backup/n).read_bytes() for n in names}==copies
+          assert calls==["down","up"] # only the original synthetic reproduction
+          print("QA_LEGACY_STAGE_PASS: 7 candidate controls; original defect reproduced; no actual restoration or service start",flush=True)
+          PY
+          sudo unshare --net -- /bin/bash -c '
+            set -e
+            /usr/sbin/ip link set lo up
+            test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" TMPDIR="$2/tmp" PATH=/usr/bin:/bin LANG=C.UTF-8 PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 -I "$2/check.py" "$2"
+          ' _ "$(id -un)" "$lab"
