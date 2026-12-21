@@ -11,6 +11,24 @@ PROMPT = ("Redacta un aviso nuevo en dos frases sobre un taller de ceramica. "
           "Di que sera en la biblioteca municipal el jueves a las 16:30.")
 
 
+def app_pid():
+    # Keep adb transport failures fatal. Unlike pidof, a successful process
+    # listing also exits zero when the exact app process is not present.
+    rows = adb("shell", "ps", "-A", "-o", "PID,NAME").splitlines()
+    if not rows or rows[0].split() != ["PID", "NAME"]:
+        raise AssertionError("Unexpected Android process listing")
+    matches = []
+    for row in rows[1:]:
+        parts = row.split(None, 1)
+        if len(parts) != 2 or not parts[0].isdigit():
+            raise AssertionError("Invalid Android process row")
+        if parts[1] == APP:
+            matches.append(parts[0])
+    if len(matches) > 1:
+        raise AssertionError("More than one exact Luna process")
+    return matches[0] if matches else ""
+
+
 def count_events():
     text = adb("logcat", "-d", "-v", "raw", "-s", "LunaQaRetry:I", "*:S")
     lines = [line.strip() for line in text.splitlines()]
@@ -33,12 +51,12 @@ def main():
         time.sleep(0.20)
     if count_events() != (before[0]+1,before[1]):
         raise AssertionError("No uncompleted native generation observed for interruption")
-    old_pid = adb("shell","pidof",APP).strip()
+    old_pid = app_pid()
     if not old_pid:
         raise AssertionError("Expected a live Luna process")
     adb("shell","am","force-stop",APP)
     events = count_events()
-    if adb("shell","pidof",APP).strip():
+    if app_pid():
         raise AssertionError("The Android process did not stop")
     stopped = read_history()
     if events[1] != before[1] or stopped != previous:
@@ -47,7 +65,7 @@ def main():
     need(("Enviar",), {APP}, timeout=30)
     reopened = read_history()
     restored = label(edit()).strip() == PROMPT
-    new_pid = adb("shell","pidof",APP).strip()
+    new_pid = app_pid()
     if not new_pid or new_pid == old_pid or reopened != previous:
         raise AssertionError("Expected a new process and exact preserved completed history")
     time.sleep(1.0)
