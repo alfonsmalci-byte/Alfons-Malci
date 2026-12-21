@@ -382,9 +382,13 @@ jobs:
               done=attempt/("slot-"+label+".done")
               if os.path.lexists(done): raise ValueError("completion already exists")
               os.rename(tmp,done);syncdir(attempt)
-          def restore_copy(seal,expected,interrupt=False,interrupt_slot=None,interrupt_after_slot=None,interrupt_before_slot=None):
+          def restore_copy(seal,expected,interrupt=False,interrupt_slot=None,interrupt_after_slot=None,interrupt_before_slot=None, external_checkpoint=None):
               # Exclusive with cooperative writers; no commands to runit, and no secret access.
               assert seal.parent==stage and not seal.is_symlink()
+              def guard(point):
+                  if external_checkpoint is not None: external_checkpoint(point)
+                  if not both_down() or read_regular(intent)!=intent_before:
+                      raise ValueError("external service state or intent changed")
               with lockpath.open("rb") as lock:
                   fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
                   if not both_down(): raise ValueError("services not stopped")
@@ -407,17 +411,20 @@ jobs:
                           durable(hold/n,data)
                   syncdir(hold);syncdir(preserved)
                   if active_state()!=expected: raise ValueError("late change")
-                  if not both_down(): raise ValueError("services not stopped")
+                  guard("before-code")
                   changes=0
                   for n in desc:
                       p=root/n
                       if n in introduced:
                           if os.path.lexists(p):
+                              guard("before-code-write")
                               os.rename(p,hold/("retired-"+n));syncdir(root);syncdir(hold)
                               changes+=1
                       elif digest(read_regular(p))!=refs["8.0.42"][n]:
+                          guard("before-code-write")
                           copy_atomic(seal/"rollback"/n,p,hold);changes+=1
                       if interrupt and changes==1: os._exit(81)
+                      if changes: guard("after-code")
                   # Preserve old snapshot directories by renaming, then install independently
                   # verified copies. This fixture intentionally never starts any service.
                   for label,dst in slots:
@@ -427,13 +434,16 @@ jobs:
                       if prior is not None:
                           # Resume from the authenticated pre-rename state if present.
                           if os.path.lexists(dst) and os.path.lexists(prior/("next-"+label)):
-                              if pending_slot(label,dst)!=prior or not both_down() or read_regular(intent)!=intent_before: raise ValueError("slot changed")
+                              if pending_slot(label,dst)!=prior: raise ValueError("slot changed")
+                              guard("before-first-rename:"+label)
                               os.rename(dst,prior/("old-"+label));syncdir(root);syncdir(prior)
                               if interrupt_slot==label: os._exit(82)
                           # If already installed, preserve it and reconcile the receipt.
                           if not os.path.lexists(dst):
+                              guard("before-second-rename:"+label)
                               os.rename(prior/("next-"+label),dst);syncdir(root);syncdir(prior)
                               if interrupt_after_slot==label: os._exit(83)
+                          guard("before-slot-completion:"+label)
                           finish_slot(label,dst,prior)
                           continue
                       newslot=hold/("next-"+label);newslot.mkdir()
@@ -444,11 +454,13 @@ jobs:
                       receipt={"slot":label,"journal":digest(read_regular(journal)),"old_manifest":digest(old[2]),"new_manifest":digest(new[2])}
                       durable(hold/("slot-"+label+".json"),json.dumps(receipt,sort_keys=True).encode());syncdir(hold)
                       if interrupt_before_slot==label: os._exit(84)
-                      if not both_down() or read_regular(intent)!=intent_before: raise ValueError("service state changed")
+                      guard("before-first-rename:"+label)
                       os.rename(dst,hold/("old-"+label));syncdir(root);syncdir(hold)
                       if interrupt_slot==label: os._exit(82)
+                      guard("before-second-rename:"+label)
                       os.rename(newslot,dst);syncdir(root);syncdir(hold)
                       if interrupt_after_slot==label: os._exit(83)
+                      guard("before-slot-completion:"+label)
                       finish_slot(label,dst,hold)
                   assert {n:digest(read_regular(root/n)) for n in refs["8.0.42"]}==refs["8.0.42"]
                   assert all(not os.path.lexists(root/n) for n in introduced)
@@ -456,6 +468,7 @@ jobs:
                   assert both_down()
                   assert {n:read_regular(root/n) for n in data_before}==data_before
                   assert read_regular(intent)==intent_before
+                  guard("before-completion")
                   durable(hold/"completed.json",b'{"code":"8.0.42","service_action":"none"}')
                   syncdir(hold)
                   return hold
@@ -663,6 +676,65 @@ jobs:
                   assert {n:read_regular(root/n) for n in data_before}==data_before
                   print("QA_PRE_RENAME_RESUMED",label,flush=True)
               print("QA_PRE_RENAME_WINDOWS_PASS: 4 process exits, 6 negative controls, 2 complete recoveries",flush=True)
+              # A separate process bypasses the cooperative lock deliberately.
+              # Guard observations are not atomic with the next filesystem syscall.
+              # No service command is issued by the recovery candidate itself.
+              cases=(("before-code","intent"),("after-code","intent"),
+                     ("before-first-rename:last_good","service"),
+                     ("before-second-rename:last_good","intent"),
+                     ("before-slot-completion:previous","service"),
+                     ("before-completion","intent"))
+              for point,kind in cases:
+                  reset=Path(tempfile.mkdtemp(prefix="fixture-external-",dir=lab))
+                  for name in refs["8.0.43"]: shutil.copy2(target/name,root/name)
+                  for name in (".luna_last_good",".luna_last_good.previous"):
+                      os.rename(root/name,reset/name)
+                      populate(root/name,"8.0.43" if name==".luna_last_good" else "8.0.42")
+                  initial=active_state();seal=prepare();prior=set(preserved.iterdir())
+                  observed=[]
+                  def external_checkpoint(where):
+                      if where!=point or observed: return
+                      pid=os.fork()
+                      if pid==0:
+                          if kind=="intent":
+                              with sqlite3.connect(intent) as c:
+                                  c.execute("INSERT INTO intent(service,desired) VALUES(?,?)",(names[1],"down"))
+                          else:
+                              subprocess.run([str(lab/"bin/sv"),"up",str(paths[names[0]])],check=True,timeout=5)
+                              for _ in range(50):
+                                  if status(names[0]).startswith("run: "): break
+                                  time.sleep(.1)
+                              else: os._exit(96)
+                          os._exit(0)
+                      _,st=os.waitpid(pid,0);assert os.waitstatus_to_exitcode(st)==0
+                      observed.append((snapshot(root),snapshot(preserved),read_regular(intent)))
+                  rejects(lambda:restore_copy(seal,initial,external_checkpoint=external_checkpoint))
+                  assert len(observed)==1
+                  assert (snapshot(root),snapshot(preserved),read_regular(intent))==observed[0]
+                  attempts=set(preserved.iterdir())-prior
+                  assert attempts and all(not (d/"completed.json").exists() for d in attempts)
+                  assert {n:read_regular(root/n) for n in data_before}==data_before
+                  if kind=="intent":
+                      assert read_regular(intent)!=intent_before
+                      with sqlite3.connect(intent) as c:
+                          assert c.execute("SELECT service,desired FROM intent ORDER BY seq DESC LIMIT 1").fetchone()==(names[1],"down")
+                  else:
+                      assert status(names[0]).startswith("run: ")
+                      # Only the test driver reestablishes maintenance hold.
+                      subprocess.run([str(lab/"bin/sv"),"down",str(paths[names[0]])],check=True,timeout=5)
+                      for _ in range(50):
+                          if both_down(): break
+                          time.sleep(.1)
+                      else: raise AssertionError("test driver did not stop synthetic service")
+                  # Explicit fresh observation by the test driver, not automatic
+                  # approval or reversal of an external order. Keep the new rows.
+                  intent_before=read_regular(intent)
+                  result=restore_copy(prepare(),active_state())
+                  assert (result/"completed.json").is_file() and both_down()
+                  assert {n:read_regular(root/n) for n in data_before}==data_before
+                  assert read_regular(intent)==intent_before and snapshot(backup)==saved
+                  print("QA_EXTERNAL_CHANGE_HOLD_AND_REVIEW",point,kind,flush=True)
+              print("QA_EXTERNAL_ORDER_GUARDS_PASS: 6 external changes refused; 6 explicit test-driver reviews and recoveries; no candidate service actions",flush=True)
           finally:
               for p in procs:
                   p.terminate()
