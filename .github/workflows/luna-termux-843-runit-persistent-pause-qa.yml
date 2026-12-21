@@ -36,15 +36,25 @@ jobs:
           test "${#debs[@]}" -eq 1
           deb="${debs[0]}"
           printf '%s  %s\n' "$expected" "$deb" | sha256sum -c -
-          test "$(dpkg-deb -f "$deb" Architecture)" = "$arch"
-          test "$(dpkg-deb -f "$deb" Version)" = "$version"
+          actual_arch="$(dpkg-deb -f "$deb" Architecture)"
+          actual_version="$(dpkg-deb -f "$deb" Version)"
+          printf "Runit package: %s %s\n" "$actual_arch" "$actual_version"
+          test "$actual_arch" = "$arch"
+          test "$actual_version" = "$version"
           dpkg-deb -x "$deb" unpacked
           for name in sv runsv; do
-            mapfile -t paths < <(find unpacked -type f -name "$name" -print)
-            test "${#paths[@]}" -eq 1
+            paths=()
+            while IFS= read -r -d '' candidate; do
+              file -- "$candidate"
+              if LC_ALL=C readelf -h "$candidate" 2>/dev/null | grep -E 'Machine:.*(X86-64|x86-64)'; then
+                paths+=("$candidate")
+              fi
+            done < <(find unpacked -type f -name "$name" -print0)
+            if (( ${#paths[@]} != 1 )); then
+              printf 'Expected one x86-64 ELF for %s; found %s\n' "$name" "${#paths[@]}" >&2
+              exit 1
+            fi
             f="${paths[0]}"
-            file -- "$f"
-            readelf -h "$f" | grep -Eq 'Machine:.*(X86-64|x86-64)'
             install -m 700 -- "$f" "$lab/bin/$name"
             cmp -- "$f" "$lab/bin/$name"
           done
@@ -54,6 +64,7 @@ jobs:
             output="$(env -i PATH=/usr/bin:/bin LC_ALL=C "$lab/bin/$name" 2>&1)"
             rc=$?
             set -e
+            printf "Runit CLI %s returned %s: %s\n" "$name" "$rc" "$output"
             test "$rc" -eq 100
             [[ "$output" == "usage: $name "* ]]
           done
