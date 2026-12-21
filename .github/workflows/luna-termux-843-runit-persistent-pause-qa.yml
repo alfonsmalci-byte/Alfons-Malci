@@ -65,8 +65,13 @@ jobs:
             rc=$?
             set -e
             printf "Runit CLI %s returned %s: %s\n" "$name" "$rc" "$output"
-            test "$rc" -eq 100
-            [[ "$output" == "usage: $name "* ]]
+            if [[ "$name" == sv ]]; then
+              test "$rc" -eq 100
+              [[ "$output" == "usage: sv "* ]]
+            else
+              test "$rc" -eq 1
+              [[ "$output" == "usage: $lab/bin/runsv dir" ]]
+            fi
           done
           echo "QA_RUNIT_ELF_AND_CLI_PREFLIGHT_PASS"
       - name: Exercise real runit with synthetic service, no network
