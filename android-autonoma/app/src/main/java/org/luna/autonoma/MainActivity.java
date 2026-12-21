@@ -375,7 +375,8 @@ public final class MainActivity extends Activity {
             // Stored history has no attachment provenance. Learn only from the current typed draft.
             String introduced=LunaContext.introducedNameFromDraft(text,containsAttachment);
             boolean updateName=introduced!=null&&!introduced.equals(known);
-            String simple=LunaContext.profileReply(text,updateName?introduced:known,introduced);
+            String simple=LunaContext.profileOverviewReply(text,known,containsAttachment);
+            if(simple==null)simple=LunaContext.profileReply(text,updateName?introduced:known,introduced);
             LunaBrain.Result answer;
             try{answer=simple!=null?new LunaBrain.Result(simple,LunaBrain.Route.IDENTITY):
                     LunaBrain.answer(text,recent,local,external);}

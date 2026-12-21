@@ -1,0 +1,22 @@
+name: Luna · private profile wording host QA
+on:
+  push:
+    branches: [luna-redmi-perfil-pregunta-qa]
+    paths: ['.github/workflows/luna-redmi-perfil-pregunta-qa.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/luna-profile"
+          javac -encoding UTF-8 -d "$RUNNER_TEMP/luna-profile" android-autonoma/app/src/main/java/org/luna/autonoma/LunaContext.java android-autonoma/tests/{LunaContextTest,ProfileOverviewTest}.java
+          java -cp "$RUNNER_TEMP/luna-profile" org.luna.autonoma.LunaContextTest
+          java -cp "$RUNNER_TEMP/luna-profile" org.luna.autonoma.ProfileOverviewTest

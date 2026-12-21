@@ -216,6 +216,18 @@ public final class LunaContext {
         return name;
     }
 
+    private static final Pattern PROFILE_OVERVIEW = Pattern.compile(
+        "(?iu)^\\h*¿?\\h*(?:y\\h+)?qu[eé]\\h+(?:m[aá]s\\h+)?sabes\\h+(?:de|sobre)\\h+m[iíy]\\h*\\??\\h*$");
+
+    /** A typed question may show the saved display name, never enumerate private facts. */
+    static String profileOverviewReply(String user,String known,boolean hasAttachment) {
+        if(hasAttachment||user==null||user.length()>120||!PROFILE_OVERVIEW.matcher(user).matches())return null;
+        String checked=known!=null&&known.length()<=64?introducedName("Me llamo "+known):null;
+        String summary=checked==null?"Todavía no tengo tu nombre guardado."
+            :"Tengo guardado que te llamas "+checked+".";
+        return summary+" Para consultar otros datos que hayas confirmado, abre Opciones → Datos privados confirmados.";
+    }
+
     static String profileReply(String user,String known,String introduced) {
         if(introduced!=null)return "Entendido, "+introduced+". Tú eres "+introduced+" y yo soy Luna.";
         if(user==null||user.length()>120)return null;
