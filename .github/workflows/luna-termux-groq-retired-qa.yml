@@ -18,7 +18,7 @@ jobs:
           set -euo pipefail
           base64 -d termux/desarrollo/fuente-8.0.43.tar.gz.b64 > "$RUNNER_TEMP/luna-source.tar.gz"
           printf '%s  %s\n' 2769f0af1c51bc2c2afb2ed004d0bcf670c3637387f211a33c4c8f4513e4665d "$RUNNER_TEMP/luna-source.tar.gz" | sha256sum -c
-          # Never import the bot, access its .env, send a request or write back source.
+          # No live bot, .env, provider requests or edits to shipped source.
           python3 -I - "$RUNNER_TEMP/luna-source.tar.gz" <<'PY'
           import ast
           import re
@@ -95,4 +95,53 @@ jobs:
           assert attempt(before,"openrouter",("openrouter/free",),override="openrouter/auto") == attempt(after,"openrouter",("openrouter/free",),override="openrouter/auto") == ([],[])
           assert attempt(before,"cerebras",("gpt-oss-120b",),override="synthetic") == attempt(after,"cerebras",("gpt-oss-120b",),override="synthetic")
           print("GROQ_RETIRED_LOCAL_ONLY_PASS: two baseline reproductions, catalog normal/unavailable, five explicit-override stops before generation, unaffected other routes")
+          # Integrate the same in-memory candidate into a disposable isolated application.
+          from pathlib import Path
+          import os
+          import subprocess
+          import tempfile
+          with tempfile.TemporaryDirectory(prefix="luna-groq-bot-qa-") as work:
+              folder = Path(work)
+              with tarfile.open(sys.argv[1]) as archive:
+                  for member in archive:
+                      name = Path(member.name)
+                      if member.isfile() and name.name == member.name and name.suffix == ".py":
+                          (folder / name.name).write_bytes(archive.extractfile(member).read())
+              (folder / "telegram_luna.py").write_text(candidate, encoding="utf-8")
+              qa_path = folder / "test_groq_entrypoint.py"
+              qa_path.write_text('''
+          import sys
+          from pathlib import Path
+          def deny(*args, **kwargs):
+              raise AssertionError("unexpected network")
+          def audit(event, args):
+              if event.startswith('socket.') or event == 'subprocess.Popen':
+                  deny()
+          sys.addaudithook(audit)
+          sys.path.insert(0,str(Path(__file__).parent))
+          import telegram_luna as bot
+          bot.cerebro.modo = lambda: "nube"
+          class Relay:
+              def __init__(self): self.replies = []
+              def escribiendo(self, chat): assert chat == 11
+              def enviar(self, chat, text): self.replies.append((chat,text))
+          out = Relay()
+          provider_calls = []
+          def provider(*args,**kwargs):
+              provider_calls.append("request")
+              return deny()
+          motor = bot.MotorIA({"LUNA_PROVIDERS":"groq,openai", "GROQ_MODEL":"llama-3.1-8b-instant",
+                               "GROQ_API_KEY":"synthetic", "OPENAI_API_KEY":"synthetic"},
+                               solicitante=provider, solicitante_multipart=provider)
+          app = bot.Aplicacion(out,motor)
+          msg = {"chat":{"id":11,"type":"private"},"text":"Escribe una frase sobre una ventana azul"}
+          snapshot = app.memoria_chat.obtener(11)
+          app.manejar(msg)
+          assert not provider_calls, provider_calls
+          assert out.replies == [(11,"❌ No pude completar la respuesta: El modelo de Groq configurado fue retirado de la modalidad gratuita. Revisa GROQ_MODEL.")], out.replies
+          assert app.memoria_chat.obtener(11) == snapshot
+          print("GROQ_RETIRED_BOT_ENTRYPOINT_PASS: one local diagnostic, zero provider requests, no new chat history")
+          ''', encoding="utf-8")
+              subprocess.run([sys.executable,"-I",str(qa_path)],check=True,cwd=folder,timeout=30,
+                             env={"HOME":str(folder),"PATH":os.defpath,"LC_ALL":"C.UTF-8"})
           PY
