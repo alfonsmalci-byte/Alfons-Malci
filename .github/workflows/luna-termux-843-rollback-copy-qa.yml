@@ -931,13 +931,19 @@ jobs:
               def stop_intent_rows():
                   with sqlite3.connect(intent) as c:
                       return c.execute("SELECT seq,service,desired FROM intent ORDER BY seq").fetchall()
-              def record_stop(checkpoint=lambda point:None):
+              def record_stop(checkpoint=lambda point:None, message_id=None):
                   # The caller holds shared_lock. One transaction for all services.
                   if intent.is_symlink() or not intent.is_file(): raise ValueError("unsafe intent database")
                   c=sqlite3.connect(intent,timeout=0)
                   try:
                       c.execute("PRAGMA synchronous=FULL")
                       c.execute("BEGIN IMMEDIATE")
+                      if message_id is not None:
+                          if not isinstance(message_id,str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,80}",message_id):
+                              raise ValueError("invalid synthetic message id")
+                          if c.execute("SELECT 1 FROM stop_receipt WHERE message_id=?",(message_id,)).fetchone():
+                              c.rollback()
+                              return
                       for i,n in enumerate(names):
                           latest=c.execute("SELECT desired FROM intent WHERE service=? ORDER BY seq DESC LIMIT 1",(n,)).fetchone()
                           if latest is not None and latest[0] not in ("up","down"):
@@ -948,6 +954,9 @@ jobs:
                           if latest != ("down",):
                               c.execute("INSERT INTO intent(service,desired) VALUES(?,?)",(n,"down"))
                           checkpoint(i)
+                      if message_id is not None:
+                          c.execute("INSERT INTO stop_receipt(message_id) VALUES(?)",(message_id,))
+                          checkpoint("receipt")
                       c.commit()
                       checkpoint("committed")
                   except BaseException:
@@ -1036,6 +1045,55 @@ jobs:
               assert {n:read_regular(root/n) for n in data_before}==data_before
               print("QA_OWNER_STOP_IDEMPOTENT_PASS: lost ACK and repeated stop coalesced; later start preserved then new stop appended; mixed invalid state atomic rollback; valid retry succeeds; no service effects",flush=True)
               print("QA_OWNER_STOP_DURABLE_PASS: busy refused; 1 precommit process death atomic rollback; 1 postcommit process death preserves both stops; CLI deferred receipt; 2 start/restart refusals; unsafe intent path refused; no service effects",flush=True)
+              # A receipt is metadata in the same fixture DB, not a second
+              # command queue. Only a trusted, authenticated caller may supply
+              # an ID in production; this test deliberately uses synthetic IDs.
+              with shared_lock(), sqlite3.connect(intent) as c:
+                  c.execute("CREATE TABLE stop_receipt(message_id TEXT PRIMARY KEY NOT NULL)")
+                  c.executemany("INSERT INTO intent(service,desired) VALUES(?,?)",[(n,"up") for n in names])
+              def receipts():
+                  with sqlite3.connect(intent) as c:
+                      return c.execute("SELECT message_id FROM stop_receipt ORDER BY message_id").fetchall()
+              def identified_stop(mid,point=None):
+                  pid=os.fork()
+                  if pid==0:
+                      def crash(p):
+                          if p==point: os._exit(91)
+                      try:
+                          with shared_lock():
+                              if not journal.is_file() or journal.is_symlink(): os._exit(75)
+                              record_stop(crash,message_id=mid)
+                      except (OSError,ValueError,sqlite3.Error): os._exit(75)
+                      os._exit(76)
+                  _,st=os.waitpid(pid,0)
+                  return os.waitstatus_to_exitcode(st)
+              before=stop_intent_rows()
+              assert identified_stop("synthetic-1","receipt")==91
+              assert stop_intent_rows()==before and receipts()==[]
+              assert identified_stop("synthetic-1","committed")==91
+              accepted=stop_intent_rows()
+              assert accepted[:len(before)]==before
+              assert [(s,d) for _,s,d in accepted[len(before):]]==[(n,"down") for n in names]
+              assert receipts()==[("synthetic-1",)]
+              # A lost ACK replay must not override a newer owner start.
+              with shared_lock(), sqlite3.connect(intent) as c:
+                  c.executemany("INSERT INTO intent(service,desired) VALUES(?,?)",[(n,"up") for n in names])
+              newer=stop_intent_rows()
+              assert identified_stop("synthetic-1")==76
+              assert stop_intent_rows()==newer and receipts()==[("synthetic-1",)]
+              for mid in ("","bad id","x"*81,17):
+                  assert identified_stop(mid)==75
+                  assert stop_intent_rows()==newer and receipts()==[("synthetic-1",)]
+              assert identified_stop("synthetic-2")==76
+              last=stop_intent_rows()
+              assert last[:len(newer)]==newer
+              assert [(s,d) for _,s,d in last[len(newer):]]==[(n,"down") for n in names]
+              assert receipts()==[("synthetic-1",),("synthetic-2",)]
+              assert identified_stop("synthetic-2")==76 and stop_intent_rows()==last
+              assert both_down() and not calls and journal.is_file()
+              assert snapshot(backup)==saved
+              assert {n:read_regular(root/n) for n in data_before}==data_before
+              print("QA_OWNER_STOP_RECEIPT_PASS: 2 process deaths; atomic intent and receipt; stale replay after newer start ignored; 4 invalid IDs rejected; new ID accepted; duplicate new ID harmless; no service effects",flush=True)
           finally:
               for p in procs:
                   p.terminate()
