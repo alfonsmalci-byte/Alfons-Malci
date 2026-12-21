@@ -26,6 +26,15 @@ final class LocalTools {
     private static final Pattern INLINE_CALCULATION = Pattern.compile(
         "(?iu)^\\s*¿?\\s*(cu[aá]nto\\s+(?:es|da)\\s+)?([0-9+×÷−*/(),.\\- \\t]{1,96}?)"
         +NUMERIC_ONLY+"\\s*[?!.]?\\s*$");
+    // Colloquial Spanish requests still need a clearly written binary operation.
+    // Do not extract numbers freely from prose, references, dates, times or quoted text.
+    private static final Pattern COLLOQUIAL_CALCULATION = Pattern.compile(
+        "(?iu)^\\h*¿?\\h*(?:(?:me\\h+puedes\\h+decir|puedes\\h+decirme|dime)\\h+)?"
+        + "(?:(?:cu[aá]nto|cu[aá]ndo|qu[aá]n[dt]o)\\h+(?:hace|hase)"
+        + "|cu[aá]nto\\h+(?:es|da))(?:\\h*:\\h*|\\h+)"
+        + "([0-9+×÷−*/(),.\\- \\t]{1,96}?)"+NUMERIC_ONLY+"\\h*[?!.]?\\h*$");
+    private static final Pattern COLLOQUIAL_BINARY =
+        Pattern.compile("[0-9)](?:\\h*[+×÷*]\\h*|\\h+[-−/]\\h+)[-+−(0-9]");
     private static final Pattern UNAMBIGUOUS_BINARY = Pattern.compile("[0-9)]\\s*[×÷]\\s*[-−(0-9]");
     private static final Pattern SIMPLE_ROOT = Pattern.compile(
         "(?iu)^\\s*¿?\\s*(?:/calcular\\s+|calcula\\s+|cu[aá]nto\\s+es\\s+|cu[aá]l\\s+es\\s+la\\s+)?"
@@ -218,11 +227,18 @@ final class LocalTools {
                 numericOnly=match.group(2)!=null;
             } else {
                 var inline=INLINE_CALCULATION.matcher(raw);
-                if (!inline.matches()) return null;
-                expression=inline.group(2).trim();
-                if (inline.group(1) == null && !UNAMBIGUOUS_BINARY.matcher(expression).find()) return null;
-                if (!ARITHMETIC_SIGN.matcher(expression).find()) return null;
-                numericOnly=inline.group(3)!=null;
+                if (inline.matches()) {
+                    expression=inline.group(2).trim();
+                    if (inline.group(1) == null && !UNAMBIGUOUS_BINARY.matcher(expression).find()) return null;
+                    if (!ARITHMETIC_SIGN.matcher(expression).find()) return null;
+                    numericOnly=inline.group(3)!=null;
+                } else {
+                    var colloquial=COLLOQUIAL_CALCULATION.matcher(raw);
+                    if (!colloquial.matches()) return null;
+                    expression=colloquial.group(1).trim();
+                    if (!COLLOQUIAL_BINARY.matcher(expression).find()) return null;
+                    numericOnly=colloquial.group(2)!=null;
+                }
             }
         }
         expression=expression.replace('×', '*').replace('÷', '/').replace('−', '-');

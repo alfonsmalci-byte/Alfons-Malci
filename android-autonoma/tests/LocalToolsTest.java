@@ -7,6 +7,7 @@ import java.time.ZoneId;
 public final class LocalToolsTest {
     public static void main(String[] args) {
         workEstimate();
+        colloquialCalculation();
         Clock clock = Clock.fixed(Instant.parse("2026-12-10T23:15:00Z"), ZoneId.of("Europe/Tirane"));
         check("Hoy es viernes 11 de diciembre de 2026.", LocalTools.route("¿Qué día es hoy?", clock));
         check("Son las 00:15 (hora del móvil).", LocalTools.route("/hora", clock));
@@ -72,6 +73,25 @@ public final class LocalToolsTest {
         check(null, LocalTools.routeWithHistory("¿Cuál es la superficie total del techo?",walls));
         prefix("Para calcular", LocalTools.routeWithHistory(area,null));
     }
+    private static void colloquialCalculation() {
+        check("= 87", LocalTools.route("¿Quando hase: 17+35×2?"));
+        check("= 20", LocalTools.route("¿Puedes decirme quanto hase 10×4÷2?"));
+        check("= 20", LocalTools.route("¿Me puedes decir cuanto hace 10×4÷2?"));
+        check("= 12", LocalTools.route("Dime cuánto es 3+9"));
+        check("12", LocalTools.route("¿Cuánto hace: 3 + 9, responde solo con el número?"));
+        check("= 11", LocalTools.route("¿Cuánto hace 17 - 6?"));
+        check("= 3", LocalTools.route("¿Cuanto hace 9 / 3?"));
+        for (String text : java.util.List.of("¿Cuándo hace frío?", "¿Cuándo hace: 20/12/2026?",
+                "¿Cuanto hace: 12-10-2026?", "¿Cuándo hace 17:35?", "Dime cuánto es 123-456",
+                "Traduce: ¿Quando hase: 17+35×2?", "Dime cuánto hace 2+3 euros",
+                "Dime cuándo llamó al 17+35×2", "Dime cuánto hace 2+3 y comenta el resultado",
+                "¿Cuánto hace 2+3? ¿y 4+5?", "¿Cuánto hace: «2+3»?")) {
+            check(null, LocalTools.route(text));
+        }
+        prefix("No se puede", LocalTools.route("¿Cuánto hase 1÷0?"));
+        System.out.println("COLLOQUIAL_CALC_PASS: exact arithmetic and ambiguity guards");
+    }
+
     static void check(String expected, String actual) {
         if (!java.util.Objects.equals(expected, actual)) throw new AssertionError(expected + " != " + actual);
     }

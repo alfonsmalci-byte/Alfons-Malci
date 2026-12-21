@@ -17,6 +17,8 @@ public final class ComposeProbe extends Instrumentation {
         String fixture = args == null ? "" : args.getString("fixture", "");
         value = switch (fixture) {
             case "precedence" -> "17+35×2";
+            case "colloquial_precedence" -> "¿Quando hase: 17+35×2?";
+            case "colloquial_division" -> "¿Puedes decirme quanto hase 10×4÷2?";
             case "root" -> "√9";
             case "root_decimal" -> "√999998000001,000062";
             case "luna" -> "¿Cómo te llamas?";
