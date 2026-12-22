@@ -1,8 +1,8 @@
 name: Luna · Offline raw vs embedded model parity (Linux only)
 on:
   push:
-    branches: [luna-cognitive-structured-plan-qa]
-    paths: ['.github/workflows/luna-cognitive-role-host-qa.yml', 'android-cognitive-qa/role_framing_host_qa.py', 'android-cognitive-qa/LunaContinuationProbe.java']
+    branches: [luna-cognitive-structured-plan-qa, codex/luna-plan-downside-labels]
+    paths: ['.github/workflows/luna-cognitive-role-host-qa.yml', 'android-cognitive-qa/role_framing_host_qa.py', 'android-cognitive-qa/LunaContinuationProbe.java', 'android-cognitive-qa/LunaPlanModelProbe.java']
 permissions:
   contents: read
 jobs:
@@ -14,7 +14,21 @@ jobs:
         with:
           persist-credentials: false
       - run: bash android-autonoma/release/prepare-cognitive-engine.sh
+      - name: Check plan format with the pinned release model on Linux
+        if: github.ref == 'refs/heads/codex/luna-plan-downside-labels'
+        shell: bash
+        run: |
+          set -euo pipefail
+          app="$PWD/android-autonoma"
+          lab=$(mktemp -d "$RUNNER_TEMP/luna-plan-host.XXXXXX")
+          python3 android-cognitive-qa/role_framing_host_qa.py prepare "$lab" "$app"
+          cmake -S "$lab/cpp" -B "$lab/build" -DCMAKE_BUILD_TYPE=Release -DLUNA_LLAMA_SRC="$app/.luna-cognitive/llama"
+          cmake --build "$lab/build" --target luna_gguf_smoke --parallel 3
+          src="$app/app/src/main/java/org/luna/autonoma"
+          javac --release 17 -Xlint:all,-serial -Werror -d "$lab" "$src"/{LunaBrain,LunaContext,LocalTools,LunaPlanShape,GroundedComparison}.java android-cognitive-qa/LunaPlanModelProbe.java
+          timeout 270 java -cp "$lab" org.luna.autonoma.LunaPlanModelProbe "$lab/build/luna_gguf_smoke" "$app/.luna-cognitive/assets/luna-cognitive/qwen2.5-0.5b-instruct-q4_k_m.gguf"
       - name: Compare the same verified model from path and embedded descriptor on Linux
+        if: github.ref != 'refs/heads/codex/luna-plan-downside-labels'
         shell: bash
         run: |
           set -euo pipefail
