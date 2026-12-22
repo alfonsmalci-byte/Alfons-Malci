@@ -3,6 +3,7 @@ package org.luna.autonoma;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.regex.Pattern;
 import java.util.concurrent.TimeUnit;
 
 /** Fixed synthetic requests through the actual Java plan route and pinned Linux engine. */
@@ -20,6 +21,29 @@ public final class LunaPlanModelProbe {
             return new String(process.getInputStream().readNBytes(8193), StandardCharsets.UTF_8);
         } finally {
             if (process.isAlive()) process.destroyForcibly();
+        }
+    }
+
+    private static final Pattern DECISION_WORD = Pattern.compile(
+        "(?iu)\\b(elijo|elecci[oó]n|elegir[ií]a|recomiendo|escojo)\\b");
+    private static final Pattern LABEL_WORD = Pattern.compile("(?iu)\\b[a-e1-5]\\b");
+
+    private static void reportDecisionShape(int caseNumber, int attempt, String reply) {
+        int lineNumber = 0;
+        for (String line : reply.lines().toList()) {
+            lineNumber++;
+            var marker = DECISION_WORD.matcher(line);
+            while (marker.find()) {
+                String prefix = line.substring(0, marker.start()).strip();
+                String suffix = line.substring(marker.end());
+                var label = LABEL_WORD.matcher(suffix);
+                boolean hasLabel = label.find();
+                System.out.printf("LUNA_DECISION_SHAPE case=%d attempt=%d line=%d prefix=%s separator=%s label_offset=%d%n",
+                    caseNumber, attempt, lineNumber,
+                    prefix.isEmpty() ? "start" : prefix.matches("[*#>0-9.() -]+") ? "markup" : "prose",
+                    suffix.stripLeading().startsWith(":") ? "colon" : "other",
+                    hasLabel ? label.start() : -1);
+            }
         }
     }
 
@@ -50,9 +74,12 @@ public final class LunaPlanModelProbe {
                     if (attempts[0] == 1) retainedOptions[0] = plan.optionsOnly(cleanReply);
                     String measured = attempts[0] == 2 && retainedOptions[0] != null
                         && !plan.complete(cleanReply) ? retainedOptions[0] + "\n" + cleanReply : cleanReply;
+                    var verdict = plan.verdict(measured);
                     System.out.printf("LUNA_PLAN_VERDICT case=%d attempt=%d retained=%b verdict=%s%n",
                         caseNumber, attempts[0], attempts[0] == 2 && retainedOptions[0] != null,
-                        plan.verdict(measured));
+                        verdict);
+                    if (verdict == LunaPlanShape.Verdict.MISSING_DECISION)
+                        reportDecisionShape(caseNumber, attempts[0], reply);
                     return reply;
                 }, null);
                 valid = result.route == LunaBrain.Route.LOCAL && plan.complete(result.text);
