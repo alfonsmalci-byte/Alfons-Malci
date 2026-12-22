@@ -39,27 +39,19 @@ final class LunaPlanShape {
         });
     }
 
-    private String fullPlanInstructions() {
-        String labels = String.join(", ", List.of("A", "B", "C", "D", "E").subList(0, count));
-        return "\nEscribe exactamente " + (count + 1) + " líneas, sin introducción. "
-            + "Una opción breve por línea. Empieza cada línea de opción con su letra y un punto. "
-            + "Usa estas letras en orden: " + labels + ". "
-            + "Última línea: Elijo A porque [motivo concreto]; desventaja: [efecto concreto]. "
-            + "Cambia A por la letra de la opción elegida y sustituye los corchetes por tu explicación.";
-    }
-
     String firstPrompt(String user, List<String[]> recent) {
-        return LunaContext.prompt(user + fullPlanInstructions(), recent);
+        return LunaContext.prompt(user + "\nResponde en español y no omitas la última línea. "
+            + "Da las opciones pedidas en una línea cada una con su etiqueta. "
+            + "Termina con «Elijo [etiqueta] porque [motivo]; desventaja: [efecto concreto]».", recent);
     }
 
     String retryPrompt(String user, List<String[]> recent, String options) {
-        if (options == null) return LunaContext.prompt(user + "\nReescribe el plan completo."
-            + fullPlanInstructions(), recent);
-        return "Opciones:\n" + options + "\n"
-            + "Devuelve una sola línea en español con la letra o el número de una de esas opciones. "
-            + "Escribe primero el motivo y después un efecto concreto. No repitas la lista.\n"
-            + "Formato: Elijo [etiqueta] porque [motivo]; desventaja: [efecto concreto]. "
-            + "Sustituye los corchetes por tu respuesta.";
+        if (options == null) return LunaContext.prompt(user + "\nResponde de nuevo: da " + count
+            + " opciones muy breves. Última línea: Elijo [etiqueta] porque [motivo]; desventaja: [efecto concreto].", recent);
+        return "Devuelve una sola línea en español. Elige una de las opciones, explica por qué "
+            + "y una desventaja real. No repitas la lista ni inventes datos.\n"
+            + "Formato: Elijo [etiqueta] porque [motivo]; desventaja: [efecto concreto].\n"
+            + options;
     }
 
     /** Return existing options safe to retain, not a purported semantic evaluation. */
@@ -69,29 +61,42 @@ final class LunaPlanShape {
         return optionsBlock(decision.find() ? reply.substring(0, decision.start()) : reply);
     }
 
+    enum Verdict {
+        COMPLETE, LENGTH, MISSING_DECISION, DECISION_FORMAT, INVALID_OPTIONS, INVALID_LABEL,
+        INVALID_REASON, MISSING_DOWNSIDE, INVALID_DOWNSIDE, INCOMPLETE_END
+    }
+
     boolean complete(String reply) {
-        if (reply == null || reply.length() > 2600) return false;
+        return verdict(reply) == Verdict.COMPLETE;
+    }
+
+    Verdict verdict(String reply) {
+        if (reply == null || reply.length() > 2600) return Verdict.LENGTH;
         String s = fold(reply);
         Matcher verdict = VERDICT.matcher(s);
-        if (!verdict.find()) return false;
+        if (!verdict.find()) return Verdict.MISSING_DECISION;
         boolean headingBold = verdict.group("headingBold") != null;
         boolean labelBold = verdict.group("labelBold") != null;
         boolean closingBold = verdict.group("closingBold") != null;
-        if ((headingBold && labelBold) || (headingBold || labelBold) != closingBold) return false;
+        if ((headingBold && labelBold) || (headingBold || labelBold) != closingBold) return Verdict.DECISION_FORMAT;
         char selected = verdict.group("label").charAt(0);
         int choice = index(selected);
         String options = optionsBlock(reply.substring(0, verdict.start()));
-        if (choice >= count || options == null) return false;
+        if (options == null) return Verdict.INVALID_OPTIONS;
+        if (choice >= count) return Verdict.INVALID_LABEL;
         Matcher labels = LABEL.matcher(options);
-        if (!labels.find() || (Character.toLowerCase(labels.group(1).charAt(0)) >= 'a') != (selected >= 'a')) return false;
+        if (!labels.find() || (Character.toLowerCase(labels.group(1).charAt(0)) >= 'a') != (selected >= 'a')) return Verdict.INVALID_LABEL;
         String part = s.substring(verdict.end()).strip();
-        if (part.contains("\n") || !part.matches("(?s).*\\b(?:porque|ya que|por)\\s+.+")) return false;
+        if (part.contains("\n") || !part.matches("(?s).*\\b(?:porque|ya que|por)\\s+.+")) return Verdict.INVALID_REASON;
         Matcher downside = CONTRAST.matcher(part);
-        if (!downside.find()) return false;
+        if (!downside.find()) return Verdict.MISSING_DOWNSIDE;
         String consequence = part.substring(downside.end()).strip();
         String reason = part.substring(0, downside.start()).strip();
-        return reason.matches("(?s)^(?:porque|ya que|por)\\s+.+") && words(reason) >= 3 && words(consequence) >= 3
-            && !consequence.matches("(?:no tiene|no hay)\\s+.*") && part.matches("(?s).*[.!?]$");
+        if (!reason.matches("(?s)^(?:porque|ya que|por)\\s+.+") || words(reason) < 3)
+            return Verdict.INVALID_REASON;
+        if (words(consequence) < 3 || consequence.matches("(?:no tiene|no hay)\\s+.*"))
+            return Verdict.INVALID_DOWNSIDE;
+        return part.matches("(?s).*[.!?]$") ? Verdict.COMPLETE : Verdict.INCOMPLETE_END;
     }
 
     private String optionsBlock(String reply) {

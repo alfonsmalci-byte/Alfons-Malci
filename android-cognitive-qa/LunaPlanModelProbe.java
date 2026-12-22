@@ -34,6 +34,7 @@ public final class LunaPlanModelProbe {
             if (plan == null) throw new AssertionError("Fixture must use plan route");
             int caseNumber = i + 1;
             int[] attempts = {0};
+            String[] retainedOptions = {null};
             boolean valid;
             try {
                 var result = LunaBrain.answer(request, List.of(), prompt -> {
@@ -45,6 +46,13 @@ public final class LunaPlanModelProbe {
                         plan.optionsOnly(reply) != null, plan.complete(reply),
                         java.util.regex.Pattern.compile("(?iu)\\b(elijo|elecci[oó]n|recomiendo|escojo)\\b").matcher(reply).find(),
                         java.util.regex.Pattern.compile("(?iu)\\b(desventajas?|contras?|limitaci[oó]n|limitaciones|pero|aunque)\\b").matcher(reply).find());
+                    String cleanReply = reply.strip();
+                    if (attempts[0] == 1) retainedOptions[0] = plan.optionsOnly(cleanReply);
+                    String measured = attempts[0] == 2 && retainedOptions[0] != null
+                        && !plan.complete(cleanReply) ? retainedOptions[0] + "\n" + cleanReply : cleanReply;
+                    System.out.printf("LUNA_PLAN_VERDICT case=%d attempt=%d retained=%b verdict=%s%n",
+                        caseNumber, attempts[0], attempts[0] == 2 && retainedOptions[0] != null,
+                        plan.verdict(measured));
                     return reply;
                 }, null);
                 valid = result.route == LunaBrain.Route.LOCAL && plan.complete(result.text);
