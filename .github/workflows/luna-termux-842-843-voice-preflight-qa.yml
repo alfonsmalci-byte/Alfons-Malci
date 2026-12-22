@@ -32,18 +32,15 @@ jobs:
           curl --proto '=https' --tlsv1.2 -fsS --max-time 25 https://raw.githubusercontent.com/alfonsmalci-byte/Alfons-Malci/0f08032394b26dac9aa56fe4efd9ee87c4c2a311/termux/LUNA-Actualizacion-8.0.43.txt -o "$lab/package.txt"
           curl --proto '=https' --tlsv1.2 -fsS --max-time 25 https://raw.githubusercontent.com/alfonsmalci-byte/Alfons-Malci/52f4fe7390299d4989aab0880ddf50e156f593e1/termux/ingresos/qa/voice-ram-portability.patch -o "$lab/voice.patch"
           test "$(git hash-object "$lab/voice.patch")" = 3340dda109f979474c31d0dc06b239622ac6b676
-          cat >"$lab/python-no-link" <<'PY'
+          cat >"$lab/python-voice-ram" <<'PY'
           #!/usr/bin/env python3
           import os
           import sys
           assert sys.argv[1] == "-c" and len(sys.argv) >= 3
-          del os.link
-          assert not hasattr(os, "link")
           sys.executable = os.path.realpath(sys.argv[0])
           body = sys.argv[2]
           sys.argv = ["-c", *sys.argv[3:]]
           sys.path[0] = ""  # Preserve real python -c import semantics for the staged checkout.
-          print("LUNA_QA_CHILD_OS_LINK_ABSENT", flush=True)
           from pathlib import Path
           if Path("luna_voz_local.py").is_file() and Path("luna_recursos.py").is_file():
               import luna_recursos
@@ -61,7 +58,7 @@ jobs:
               luna_recursos.memoria_kb = ram
           exec(compile(body, "<qa-child>", "exec"), {"__name__": "__main__"})
           PY
-          chmod 700 "$lab/python-no-link"
+          chmod 700 "$lab/python-voice-ram"
           cat >"$lab/verify.py" <<'PY'
           import ast
           import hashlib
@@ -120,9 +117,7 @@ jobs:
           
           assert Path(motor.__file__).parent == root
           assert 'NUCLEO_VERSION = "8.0.42"' in (root / "sabiduria_luna.py").read_text()
-          sys.executable = str(lab / "python-no-link")
-          del os.link
-          assert not hasattr(os, "link")
+          sys.executable = str(lab / "python-voice-ram")
           
           payloads = {".env": b"QA_SYNTHETIC=true\n", "memoria_telegram.json": b'{"qa":[]}',
                       "memoria_telegram_offset.json": b"123\n", "memoria_privada.json": b'{"qa":true}',
@@ -149,7 +144,7 @@ jobs:
                   motor.aplicar(root, package, "8.0.43", verificar=True)
               assert {p.name: read(p) for p in root.iterdir() if p.is_file()} == before
               untouched()
-              print("LUNA_EXACT_842_TO_843_VERIFY_NO_OS_LINK_PASS", flush=True)
+              print("LUNA_EXACT_842_TO_843_VERIFY_LOW_RAM_PASS", flush=True)
 
           states = {"luna-automejora": "run", "luna-telegram": "run"}
           events = []
@@ -160,15 +155,28 @@ jobs:
                   states[name] = "run" if op == "up" else "down"
               return subprocess.CompletedProcess(["sv", op, name], 0, states[name] + ": " + name, "")
           real_which = motor.shutil.which
+          real_run = motor.subprocess.run
+          def observe(args, **kw):
+              if list(args[:2]) == [sys.executable, "-c"]:
+                  try:
+                      result = real_run(args, **kw, capture_output=True, text=True)
+                  except subprocess.CalledProcessError as exc:
+                      print((exc.stdout or "") + (exc.stderr or ""), flush=True)
+                      raise
+                  print((result.stdout or "") + (result.stderr or ""), flush=True)
+                  return result
+              return real_run(args, **kw)
           with patch.object(motor, "servicio", side_effect=sv), patch.object(
               motor.shutil, "which", side_effect=lambda n: "/qa/synthetic-sv" if n == "sv" else real_which(n)
-          ):
+          ), patch.object(motor.subprocess, "run", side_effect=observe):
               if variant == "canonical":
                   try:
                       motor.aplicar(root, package, "8.0.43")
-                  except Exception as exc:
-                      message = str(exc)
+                  except subprocess.CalledProcessError as exc:
+                      message = (exc.stdout or "") + (exc.stderr or "")
+                      assert exc.returncode == 1
                       assert "Protección de RAM" in message and "QA_VOICE_RAM_FIXTURE_256_MIB" in message, message
+                      assert "Ran 551 tests" in message and "FAILED (errors=1)" in message, message
                       assert {p.name: read(p) for p in root.iterdir() if p.is_file()} == before
                       assert not events, events
                       untouched()
@@ -182,7 +190,7 @@ jobs:
           backup, = (lab / "home").glob("luna-respaldo-auto-*")
           assert all(read(backup / k) == before[k] for k in patches if k in before)
           untouched()
-          print("LUNA_EXACT_842_TO_843_INSTALL_NO_OS_LINK_PASS data=preserved supervisor=synthetic", flush=True)
+          print("LUNA_EXACT_842_TO_843_INSTALL_LOW_RAM_PASS data=preserved supervisor=synthetic", flush=True)
           PY
       - name: Run exact legacy updater offline in an isolated synthetic copy
         shell: bash
