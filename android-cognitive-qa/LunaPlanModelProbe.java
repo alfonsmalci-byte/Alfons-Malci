@@ -50,7 +50,9 @@ public final class LunaPlanModelProbe {
     public static void main(String[] args) throws Exception {
         List<String> requests = List.of(
             "Dame dos opciones para reducir el uso de batería del móvil. Elige una y explica su contra.",
-            "Dame dos formas de ordenar apuntes sin internet. Elige una y explica sus limitaciones.");
+            "Dame dos formas de ordenar apuntes sin internet. Elige una y explica sus limitaciones.",
+            "Dame tres alternativas para organizar una biblioteca pequeña. Escoge una y explica su inconveniente.",
+            "Dame dos opciones para preparar una comida sin horno. Recomienda una y explica su desventaja.");
         int passed = 0;
         for (int i = 0; i < requests.size(); i++) {
             String request = requests.get(i);
