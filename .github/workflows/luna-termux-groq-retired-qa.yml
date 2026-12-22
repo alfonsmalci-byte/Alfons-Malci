@@ -324,9 +324,14 @@ jobs:
           curl --proto '=https' --tlsv1.2 -fsS --max-time 25 "$base/ingresos/qa_instalacion_copia.py" -o "$lab/combined/qa/income-install.py"
           printf '%s  %s\n' b9c16751246732ae6fd0f1e51978b60dfdd464c77e7cf7f892429163b70f8e44 "$lab/combined/income.txt" | sha256sum -c
           test "$(git hash-object "$lab/combined/qa/income-install.py")" = 1b63854a2fd6796542cf1ec57b6c47071e6a514e
+          patches=https://raw.githubusercontent.com/alfonsmalci-byte/Alfons-Malci/e4e09bc120f005b81c25ce787e4017d6d6a3b335/termux/ingresos/qa
+          curl --proto '=https' --tlsv1.2 -fsS --max-time 25 "$patches/test_alert_batch_eligibility.py" -o "$lab/combined/qa/alert.py"
+          curl --proto '=https' --tlsv1.2 -fsS --max-time 25 "$patches/qa_income_timing.py" -o "$lab/combined/qa/timing.py"
+          test "$(git hash-object "$lab/combined/qa/alert.py")" = 43060c4d470d47a5ffffbbc4e88b63f0065876a9
+          test "$(git hash-object "$lab/combined/qa/timing.py")" = 74b71c7e6ff89f240815caedb88807c2b0b20757
           python3 -I - "$lab" <<'PY'
           from pathlib import Path
-          import ast, hashlib, shutil, subprocess, sys
+          import ast, hashlib, runpy, shutil, subprocess, sys
           lab = Path(sys.argv[1])
           combined = lab / "combined"
           old, groq = lab / "source", lab / "candidate"
@@ -380,6 +385,20 @@ jobs:
                   (candidate/name).write_text(m.stdout)
               else:
                   (candidate/name).write_text(incoming)
+          for name, script, hash_name in (
+              ("luna_ingresos_integracion.py","alert.py","BASE_SHA"),
+              ("luna_ingresos.py","timing.py","EXPECTED"),
+          ):
+              qa = combined / "qa"
+              file = candidate / name
+              module = runpy.run_path(str(qa / script))
+              original = file.read_text()
+              assert sha(original) == module[hash_name] == changes[name]["final"]
+              (qa / ("original-" + name)).write_text(original)
+              patched = module["candidate"](original)
+              assert patched != original
+              ast.parse(patched)
+              file.write_text(patched)
           test_change = {"test_telegram_luna.py"}
           builder = (lab/"qa"/"install.py").read_text()
           previous = 'allowed={"telegram_luna.py","test_telegram_luna.py","sabiduria_luna.py"}'
@@ -394,5 +413,9 @@ jobs:
             set -e
             /usr/sbin/ip link set lo up
             test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
+            for pair in alert.py:original-luna_ingresos_integracion.py timing.py:original-luna_ingresos.py; do
+              /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/luna-qa-income-disposable" TMPDIR="$2/combined-tmp" PATH="$2/bin:/usr/bin:/bin" LANG=C.UTF-8 /usr/bin/python3 -I "$2/combined/qa/${pair%:*}" "$2/combined/qa/${pair#*:}"
+            done
+            echo QA_INCOME_BATCH_AND_TIMING_FIXTURES_PASS
             exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/luna-qa-income-disposable" TMPDIR="$2/combined-tmp" PATH="$2/bin:/usr/bin:/bin" LANG=C.UTF-8 LUNA_QA_ISOLATED=YES_SYNTHETIC_ONLY /usr/bin/python3 -I "$2/combined/qa/income-install.py" "$2/combined/candidato-8.0.44.txt"
           ' _ "$(id -un)" "$lab"
