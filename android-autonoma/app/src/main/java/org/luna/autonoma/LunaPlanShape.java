@@ -39,19 +39,27 @@ final class LunaPlanShape {
         });
     }
 
+    private String fullPlanInstructions() {
+        String labels = String.join(", ", List.of("A", "B", "C", "D", "E").subList(0, count));
+        return "\nEscribe exactamente " + (count + 1) + " líneas, sin introducción. "
+            + "Una opción breve por línea. Empieza cada línea de opción con su letra y un punto. "
+            + "Usa estas letras en orden: " + labels + ". "
+            + "Última línea: Elijo A porque [motivo concreto]; desventaja: [efecto concreto]. "
+            + "Cambia A por la letra de la opción elegida y sustituye los corchetes por tu explicación.";
+    }
+
     String firstPrompt(String user, List<String[]> recent) {
-        return LunaContext.prompt(user + "\nResponde en español y no omitas la última línea. "
-            + "Da las opciones pedidas en una línea cada una con su etiqueta. "
-            + "Termina con «Elijo [etiqueta] porque [motivo]; desventaja: [efecto concreto]».", recent);
+        return LunaContext.prompt(user + fullPlanInstructions(), recent);
     }
 
     String retryPrompt(String user, List<String[]> recent, String options) {
-        if (options == null) return LunaContext.prompt(user + "\nResponde de nuevo: da " + count
-            + " opciones muy breves. Última línea: Elijo [etiqueta] porque [motivo]; desventaja: [efecto concreto].", recent);
-        return "Devuelve una sola línea en español. Elige una de las opciones, explica por qué "
-            + "y una desventaja real. No repitas la lista ni inventes datos.\n"
-            + "Formato: Elijo [etiqueta] porque [motivo]; desventaja: [efecto concreto].\n"
-            + options;
+        if (options == null) return LunaContext.prompt(user + "\nReescribe el plan completo."
+            + fullPlanInstructions(), recent);
+        return "Opciones:\n" + options + "\n"
+            + "Devuelve una sola línea en español con la letra o el número de una de esas opciones. "
+            + "Escribe primero el motivo y después un efecto concreto. No repitas la lista.\n"
+            + "Formato: Elijo [etiqueta] porque [motivo]; desventaja: [efecto concreto]. "
+            + "Sustituye los corchetes por tu respuesta.";
     }
 
     /** Return existing options safe to retain, not a purported semantic evaluation. */
