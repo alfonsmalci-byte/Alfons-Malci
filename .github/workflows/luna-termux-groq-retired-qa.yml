@@ -332,9 +332,20 @@ jobs:
           old, groq = lab / "source", lab / "candidate"
           source = combined / "source"
           candidate = combined / "candidate"
-          shutil.copytree(old, source, ignore=shutil.ignore_patterns("__pycache__"))
-          shutil.copytree(groq, candidate, ignore=shutil.ignore_patterns("__pycache__"))
+          import re, tarfile
+          with tarfile.open(lab.parent / "luna-source.tar.gz") as archive:
+              members = archive.getmembers()
+              assert len(members) == len({m.name for m in members}) == 112
+              assert all(m.isfile() and re.fullmatch(r"[A-Za-z0-9_]+\.py", m.name) for m in members)
+              source.mkdir(mode=0o700)
+              candidate.mkdir(mode=0o700)
+              for m in members:
+                  raw = archive.extractfile(m).read()
+                  assert (old / m.name).read_bytes() == raw, m.name
+                  (source / m.name).write_bytes(raw)
+                  (candidate / m.name).write_bytes((groq / m.name).read_bytes())
           shutil.copytree(source, lab / "luna-qa-income-disposable" / "luna")
+          assert len(list((lab / "luna-qa-income-disposable" / "luna").iterdir())) == 112
           sha = lambda s: hashlib.sha256(s.encode()).hexdigest()
           norm = lambda s: s.rstrip("\n") + "\n"
           node, = ast.parse((combined / "income.txt").read_text()).body
