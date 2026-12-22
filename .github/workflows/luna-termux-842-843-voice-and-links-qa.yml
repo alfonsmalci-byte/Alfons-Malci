@@ -268,6 +268,54 @@ jobs:
               assert winner != loser and target.read_bytes()==winner.encode()*10_000
               assert (d/loser).read_bytes()==loser.encode()*10_000
           print("QA_843_ATOMIC_BACKUP_PASS: dangling symlink, simulated EPERM/ENOTSUP, prepublish fsync failure, real two-writer race",flush=True)
+          from contextlib import closing
+          import builtins
+          real_import=builtins.__import__
+          def without_ctypes(name, globals=None, locals=None, fromlist=(), level=0):
+              if name=="ctypes" and (globals or {}).get("__name__")==recovery.__name__:
+                  raise ImportError("QA: exclusive rename unavailable")
+              return real_import(name,globals,locals,fromlist,level)
+          with tempfile.TemporaryDirectory(dir=lab/"tmp") as work:
+              d=Path(work)
+              ledger=d/".luna_backups"/"automejora"
+              old=ledger/"memoria-001"
+              fresh=ledger/"memoria-002"
+              old.mkdir(parents=True)
+              fresh.mkdir()
+              name, = [name for name in recovery.BASES if name=="memoria.sqlite3"] if "memoria.sqlite3" in recovery.BASES else [sorted(recovery.BASES)[0]]
+              db_path=d/name
+              chat=d/"memoria_privada.json"
+              assert chat.name in recovery.JSONS
+              chat.write_bytes(b'{"revision":1}')
+              with closing(sqlite3.connect(db_path)) as db, db:
+                  db.execute("CREATE TABLE fixture(revision INT)")
+                  db.execute("INSERT INTO fixture VALUES(1)")
+              def rev(db_file):
+                  with closing(sqlite3.connect(db_file)) as db:
+                      return db.execute("SELECT revision FROM fixture").fetchone()[0]
+              with patch.object(builtins,"__import__",side_effect=without_ctypes):
+                  recovery.guardar_diario(d,old)
+              assert not list(old.iterdir()) and recovery.ensayar(d)==(0,0,2)
+              recovery.guardar_diario(d,old)
+              assert recovery.ensayar(d)==(2,0,0) and rev(old/name)==1
+              chat.write_bytes(b'{"revision":2}')
+              with closing(sqlite3.connect(db_path)) as db, db:
+                  db.execute("UPDATE fixture SET revision=2")
+              snapshot_old={p.name:p.read_bytes() for p in old.iterdir()}
+              snapshot_live={p.name:p.read_bytes() for p in (db_path,chat)}
+              with patch.object(builtins,"__import__",side_effect=without_ctypes):
+                  recovery.guardar_diario(d,fresh)
+              assert not list(fresh.iterdir())
+              assert recovery.ensayar(d)==(2,0,0)
+              assert {p.name:p.read_bytes() for p in old.iterdir()}==snapshot_old
+              assert {p.name:p.read_bytes() for p in (db_path,chat)}==snapshot_live
+              print("QA_843_DIARY_NO_BACKEND_PASS: no artifact, two pending without history, historical audit not freshness",flush=True)
+              recovery.guardar_diario(d,fresh)
+              assert len(list(fresh.iterdir()))==2 and rev(fresh/name)==2 and rev(old/name)==1
+              assert (fresh/chat.name).read_bytes()==snapshot_live[chat.name]
+              assert {p.name:p.read_bytes() for p in old.iterdir()}==snapshot_old
+              assert {p.name:p.read_bytes() for p in (db_path,chat)}==snapshot_live
+              print("QA_843_DIARY_RETRY_PASS: restored backend writes fresh copies without changing history or live files",flush=True)
           PY
       - name: Run exact legacy updater offline in an isolated synthetic copy
         shell: bash
