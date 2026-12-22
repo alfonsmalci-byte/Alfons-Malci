@@ -51,7 +51,7 @@ final class LunaPlanShape {
         var labels = new ArrayList<String>();
         var option = LABEL.matcher(options);
         while (option.find()) labels.add(option.group(1));
-        return options + "\nDevuelve una sola línea en español. "
+        return "Solicitud original: " + user + "\nOpciones:\n" + options + "\nDevuelve una sola línea en español. "
             + "Después de Elijo, escribe una de estas etiquetas: " + String.join(", ", labels) + ". "
             + "Usa este formato: Elijo " + labels.get(0)
             + " porque evita repetir el trabajo; desventaja: requiere más tiempo al principio. "

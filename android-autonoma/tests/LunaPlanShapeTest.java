@@ -39,7 +39,7 @@ public final class LunaPlanShapeTest {
         AtomicInteger calls=new AtomicInteger();
         var result=LunaBrain.answer(REQUEST,List.of(),prompt->{
             if(calls.incrementAndGet()==1)return OPTIONS;
-            check(prompt.contains(OPTIONS)&&prompt.contains("una sola línea"));
+            check(prompt.contains(REQUEST)&&prompt.contains(OPTIONS)&&prompt.contains("una sola línea"));
             return END;
         },p->{throw new AssertionError("Unexpected external route");});
         check(result.route==LunaBrain.Route.LOCAL&&calls.get()==2&&result.text.equals(OPTIONS+"\n"+END));
