@@ -54,8 +54,8 @@ final class LunaPlanShape {
         return options + "\nDevuelve una sola línea en español. "
             + "Después de Elijo, escribe una de estas etiquetas: " + String.join(", ", labels) + ". "
             + "Usa este formato: Elijo " + labels.get(0)
-            + " porque [motivo]; desventaja: [efecto concreto]. "
-            + "Usa la etiqueta que corresponda a tu elección y explica el motivo y la desventaja.";
+            + " porque evita repetir el trabajo; desventaja: requiere más tiempo al principio. "
+            + "Sustituye el ejemplo por el motivo y la desventaja de tu opción. Conserva la palabra porque.";
     }
 
     /** Return existing options safe to retain, not a purported semantic evaluation. */
