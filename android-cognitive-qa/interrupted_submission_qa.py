@@ -131,6 +131,19 @@ def main(resubmit_timeout):
     click(("Cancelar",), {APP})
     if encrypted_record()!=changed or read_history()!=committed:
         raise AssertionError("Cancel changed the damaged draft or chat history")
+    # An occupied archive must survive a second isolation attempt unchanged.
+    archive = RECORD + ".invalid"
+    archive_fixture = base64.b64encode(second_ciphertext).decode("ascii")
+    qa_root(f"printf '%s' '{archive_fixture}' | base64 -d > '{archive}'")
+    click(("Recuperación de borrador",), {APP})
+    click(("Conservar aparte",), {APP})
+    need(("No se pudo apartar el borrador. Luna no borró ningún archivo.",), {APP}, timeout=30)
+    if (encrypted_record(archive) != second_ciphertext or encrypted_record() != changed
+            or read_history() != committed or count_events() != events):
+        raise AssertionError("An occupied archive altered a draft, history, or inference count")
+    qa_root(f"rm -- '{archive}'")  # Only the synthetic archive created above.
+    print("LUNA_OCCUPIED_DRAFT_ARCHIVE_PRESERVED_PASS", flush=True)
+
     click(("Recuperación de borrador",), {APP})
     click(("Conservar aparte",), {APP})
     need(("Conservé el archivo aparte. Puedes volver a enviar.",), {APP}, timeout=30)
