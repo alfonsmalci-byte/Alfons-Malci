@@ -200,6 +200,21 @@ class BridgeContractTests(unittest.TestCase):
                                         local_role=initiator, authenticated_peer_role=responder),
                                  {"health.read"})
 
+    def test_shared_interoperability_rejections(self):
+        path = Path(__file__).with_name("bridge_handshake_v1_vectors.json")
+        vectors = json.loads(path.read_text(encoding="utf-8"))
+        for vector in vectors:
+            initiator = vector["initiator"]
+            nonce = vector["hello"]["nonce"]
+            for peer in vector["rejected_peer_roles"]:
+                with self.subTest(initiator=initiator, peer=peer), self.assertRaises(InvalidHandshake):
+                    accept(encode(vector["reply"]), expected_nonce=nonce,
+                           local_role=initiator, authenticated_peer_role=peer)
+            for index, reply in enumerate(vector["rejected_replies"]):
+                with self.subTest(initiator=initiator, reply=index), self.assertRaises(InvalidHandshake):
+                    accept(encode(reply), expected_nonce=nonce, local_role=initiator,
+                           authenticated_peer_role=vector["responder"])
+
     def test_roundtrip(self):
         self.assertEqual(self.finish(), {"health.read"})
 
