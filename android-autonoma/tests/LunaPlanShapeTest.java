@@ -14,6 +14,11 @@ public final class LunaPlanShapeTest {
         LunaPlanShape plan=LunaPlanShape.detect(REQUEST);
         check(plan!=null && !plan.complete(OPTIONS) && plan.complete(OPTIONS+"\n"+END));
         check(plan.optionsOnly(OPTIONS).equals(OPTIONS));
+        for (String label : List.of("contra", "contras", "limitaciones")) {
+            check(plan.complete(OPTIONS+"\n"+END.replace("desventaja", label)));
+            check(!plan.complete(OPTIONS+"\nElijo A sin dar motivos; "+label
+                +": porque se pierde parte del contexto."));
+        }
         // A decision must use the identifiers actually present in the list and explain
         // its reason before the disadvantage, not somewhere in the disadvantage.
         check(!plan.complete(OPTIONS+"\nElijo 1 porque reduce el texto procesado; desventaja: se pierde parte del contexto."));

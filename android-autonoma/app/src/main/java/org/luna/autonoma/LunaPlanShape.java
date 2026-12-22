@@ -20,7 +20,7 @@ final class LunaPlanShape {
         "(?im)^\\h*(?:[-*]\\h+)?(?:\\*\\*)?(?:elijo|elegiria|eleccion|escojo|recomiendo)\\h*:?\\h*"
         + "(?:\\*\\*)?(?:(?:la\\h+)?opcion\\h+)?([a-e1-5])\\b");
     private static final Pattern CONTRAST = Pattern.compile(
-        "\\b(?:desventajas?|inconvenientes?|contrapartidas?|limitacion|pero|aunque|sin embargo|a costa de)\\b[\\s:;,]*");
+        "\\b(?:desventajas?|inconvenientes?|contrapartidas?|contras?|limitacion(?:es)?|pero|aunque|sin embargo|a costa de)\\b[\\s:;,]*");
     private final int count;
     private LunaPlanShape(int count) { this.count = count; }
 
