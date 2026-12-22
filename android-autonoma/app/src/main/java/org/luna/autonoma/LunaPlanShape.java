@@ -17,8 +17,8 @@ final class LunaPlanShape {
     private static final Pattern LABEL = Pattern.compile(
         "(?im)^\\h*(?:[-*]\\h+)?(?:\\*\\*)?([a-e1-5])[.):](?:\\*\\*)?\\h+");
     private static final Pattern VERDICT = Pattern.compile(
-        "(?im)^\\h*(?:[-*]\\h+)?(?:\\*\\*)?(?:elijo|elegiria|eleccion|escojo|recomiendo)\\h*:?\\h*"
-        + "(?:\\*\\*)?(?:(?:la\\h+)?opcion\\h+)?([a-e1-5])\\b");
+        "(?im)^\\h*(?:[-*]\\h+)?(?<headingBold>\\*\\*)?(?:elijo|elegiria|eleccion|escojo|recomiendo)\\h*:?\\h*"
+        + "(?<labelBold>\\*\\*)?(?:(?:la\\h+)?opcion\\h+)?(?<label>[a-e1-5])\\b(?<closingBold>\\*\\*)?");
     private static final Pattern CONTRAST = Pattern.compile(
         "\\b(?:desventajas?|inconvenientes?|contrapartidas?|contras?|limitacion(?:es)?|pero|aunque|sin embargo|a costa de)\\b[\\s:;,]*");
     private final int count;
@@ -66,7 +66,11 @@ final class LunaPlanShape {
         String s = fold(reply);
         Matcher verdict = VERDICT.matcher(s);
         if (!verdict.find()) return false;
-        char selected = verdict.group(1).charAt(0);
+        boolean headingBold = verdict.group("headingBold") != null;
+        boolean labelBold = verdict.group("labelBold") != null;
+        boolean closingBold = verdict.group("closingBold") != null;
+        if ((headingBold && labelBold) || (headingBold || labelBold) != closingBold) return false;
+        char selected = verdict.group("label").charAt(0);
         int choice = index(selected);
         String options = optionsBlock(reply.substring(0, verdict.start()));
         if (choice >= count || options == null) return false;
