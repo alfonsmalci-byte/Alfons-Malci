@@ -32,12 +32,20 @@ public final class LunaPlanModelProbe {
             String request = requests.get(i);
             LunaPlanShape plan = LunaPlanShape.detect(request);
             if (plan == null) throw new AssertionError("Fixture must use plan route");
+            int caseNumber = i + 1;
             int[] attempts = {0};
             boolean valid;
             try {
                 var result = LunaBrain.answer(request, List.of(), prompt -> {
                     if (++attempts[0] > 2) throw new AssertionError("Retry budget exceeded");
-                    return infer(args, prompt);
+                    String reply = infer(args, prompt);
+                    // Report only shape, even though every request in this probe is synthetic.
+                    System.out.printf("LUNA_PLAN_SHAPE case=%d attempt=%d lines=%d chars=%d options=%b complete=%b decision_marker=%b contrast_marker=%b%n",
+                        caseNumber, attempts[0], reply.strip().lines().count(), reply.length(),
+                        plan.optionsOnly(reply) != null, plan.complete(reply),
+                        java.util.regex.Pattern.compile("(?iu)\\b(elijo|elecci[oó]n|recomiendo|escojo)\\b").matcher(reply).find(),
+                        java.util.regex.Pattern.compile("(?iu)\\b(desventajas?|contras?|limitaci[oó]n|limitaciones|pero|aunque)\\b").matcher(reply).find());
+                    return reply;
                 }, null);
                 valid = result.route == LunaBrain.Route.LOCAL && plan.complete(result.text);
             } catch (IOException rejected) {
