@@ -313,3 +313,75 @@ jobs:
             test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
             exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/rollback-home" TMPDIR="$2/rollback-tmp" PATH="$2/bin:/usr/bin:/bin" LANG=C.UTF-8 /usr/bin/python3 -I "$2/qa/rollback.py" "$2"
           ' _ "$(id -un)" "$lab"
+      - name: Check Groq and Ingresos composition without promoting either
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$RUNNER_TEMP/luna-groq-offline-regression"
+          mkdir -m 700 "$lab/combined" "$lab/combined/qa" "$lab/combined-tmp" "$lab/luna-qa-income-disposable"
+          base=https://raw.githubusercontent.com/alfonsmalci-byte/Alfons-Malci/9cbfbcc0f8a6fc7d9e3de87e7fcb1fc74184a6aa/termux
+          curl --proto '=https' --tlsv1.2 -fsS --max-time 25 "$base/LUNA-Actualizacion-8.0.44.txt" -o "$lab/combined/income.txt"
+          curl --proto '=https' --tlsv1.2 -fsS --max-time 25 "$base/ingresos/qa_instalacion_copia.py" -o "$lab/combined/qa/income-install.py"
+          printf '%s  %s\n' b9c16751246732ae6fd0f1e51978b60dfdd464c77e7cf7f892429163b70f8e44 "$lab/combined/income.txt" | sha256sum -c
+          test "$(git hash-object "$lab/combined/qa/income-install.py")" = 1b63854a2fd6796542cf1ec57b6c47071e6a514e
+          python3 -I - "$lab" <<'PY'
+          from pathlib import Path
+          import ast, hashlib, shutil, subprocess, sys
+          lab = Path(sys.argv[1])
+          combined = lab / "combined"
+          old, groq = lab / "source", lab / "candidate"
+          source = combined / "source"
+          candidate = combined / "candidate"
+          shutil.copytree(old, source, ignore=shutil.ignore_patterns("__pycache__"))
+          shutil.copytree(groq, candidate, ignore=shutil.ignore_patterns("__pycache__"))
+          shutil.copytree(source, lab / "luna-qa-income-disposable" / "luna")
+          sha = lambda s: hashlib.sha256(s.encode()).hexdigest()
+          norm = lambda s: s.rstrip("\n") + "\n"
+          node, = ast.parse((combined / "income.txt").read_text()).body
+          assert isinstance(node, ast.Assign) and len(node.targets) == 1 and node.targets[0].id == "BASES"
+          base, = ast.literal_eval(node.value).items()
+          key, changes = base
+          assert key == sha(norm((source / "sabiduria_luna.py").read_text()))
+          added = {"luna_ingresos.py","luna_ingresos_integracion.py","test_luna_ingresos.py","test_luna_ingresos_integracion.py"}
+          runtime = {"telegram_luna.py","sabiduria_luna.py"}
+          assert set(changes) == added | runtime
+          for name, change in changes.items():
+              if name in added:
+                  assert change["base"] is None and not (source/name).exists()
+                  incoming = change["nuevo"]
+              else:
+                  baseline = norm((source/name).read_text())
+                  assert change["base"] == sha(baseline)
+                  lines = baseline.splitlines(keepends=True)
+                  for start, end, replacement in reversed(change["ediciones"]):
+                      lines[start:end] = [replacement]
+                  incoming = "".join(lines)
+              assert sha(incoming) == change["final"],name
+              if name == "sabiduria_luna.py":
+                  assert incoming == (candidate/name).read_text()
+              elif name == "telegram_luna.py":
+                  original = combined / "qa" / "telegram-income.py"
+                  original.write_text(incoming)
+                  m = subprocess.run(["diff3","-m",str(candidate/name),str(source/name),str(original)],
+                                    capture_output=True,text=True,check=True)
+                  ast.parse(m.stdout)
+                  assert "GROQ_RETIRADOS_GRATIS" in m.stdout and "ingresos.IncomeWorker" in m.stdout
+                  (candidate/name).write_text(m.stdout)
+              else:
+                  (candidate/name).write_text(incoming)
+          test_change = {"test_telegram_luna.py"}
+          builder = (lab/"qa"/"install.py").read_text()
+          previous = 'allowed={"telegram_luna.py","test_telegram_luna.py","sabiduria_luna.py"}'
+          assert builder.count(previous)==1
+          replacement = "allowed={" + ",".join(repr(x) for x in sorted(added|runtime|test_change)) + "}"
+          namespace = {"__name__":"qa_combined_delta"}
+          exec(compile(builder.replace(previous,replacement),"qa-combined-delta","exec"),namespace)
+          namespace["delta"](combined)
+          print("QA_GROQ_INCOME_COMPOSE_PASS: exact baseline, pinned candidates, no merge conflict; temporary delta only",flush=True)
+          PY
+          sudo unshare --net -- /bin/bash -c '
+            set -e
+            /usr/sbin/ip link set lo up
+            test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/luna-qa-income-disposable" TMPDIR="$2/combined-tmp" PATH="$2/bin:/usr/bin:/bin" LANG=C.UTF-8 LUNA_QA_ISOLATED=YES_SYNTHETIC_ONLY /usr/bin/python3 -I "$2/combined/qa/income-install.py" "$2/combined/candidato-8.0.44.txt"
+          ' _ "$(id -un)" "$lab"
