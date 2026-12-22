@@ -289,6 +289,12 @@ class BridgeContractTests(unittest.TestCase):
                 with self.assertRaises(InvalidHandshake):
                     decode(raw)
 
+    def test_wire_byte_limit_includes_json_whitespace(self):
+        padded = self.reply.ljust(MAX_BYTES, b" ")
+        with self.assertRaises(InvalidHandshake):
+            decode(padded + b" ")
+        self.assertEqual(self.finish(padded), frozenset({"health.read"}))
+
     def test_failed_response_consumes_challenge(self):
         with self.assertRaises(InvalidHandshake):
             self.finish(b"{}")
