@@ -1,0 +1,197 @@
+name: Luna Termux 8.0.42 to 8.0.43 voice preflight QA
+on:
+  push:
+    branches: [luna-termux-groq-retired-qa]
+    paths: ['.github/workflows/luna-termux-842-843-voice-preflight-qa.yml']
+permissions:
+  contents: read
+jobs:
+  compare-exact-package:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [canonical, candidate]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Prepare disposable lab and free local test tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v tesseract >/dev/null || ! command -v espeak >/dev/null || ! command -v ffmpeg >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng espeak ffmpeg
+          fi
+          lab="$RUNNER_TEMP/luna-artifact42"
+          mkdir -m 700 "$lab" "$lab/home" "$lab/tmp"
+          base64 -d termux/desarrollo/fuente-8.0.42.tar.gz.b64 > "$lab/source.tar.gz"
+          curl --proto '=https' --tlsv1.2 -fsS --max-time 25 https://raw.githubusercontent.com/alfonsmalci-byte/Alfons-Malci/0f08032394b26dac9aa56fe4efd9ee87c4c2a311/termux/LUNA-Actualizacion-8.0.43.txt -o "$lab/package.txt"
+          curl --proto '=https' --tlsv1.2 -fsS --max-time 25 https://raw.githubusercontent.com/alfonsmalci-byte/Alfons-Malci/52f4fe7390299d4989aab0880ddf50e156f593e1/termux/ingresos/qa/voice-ram-portability.patch -o "$lab/voice.patch"
+          test "$(git hash-object "$lab/voice.patch")" = 3340dda109f979474c31d0dc06b239622ac6b676
+          cat >"$lab/python-no-link" <<'PY'
+          #!/usr/bin/env python3
+          import os
+          import sys
+          assert sys.argv[1] == "-c" and len(sys.argv) >= 3
+          del os.link
+          assert not hasattr(os, "link")
+          sys.executable = os.path.realpath(sys.argv[0])
+          body = sys.argv[2]
+          sys.argv = ["-c", *sys.argv[3:]]
+          sys.path[0] = ""  # Preserve real python -c import semantics for the staged checkout.
+          print("LUNA_QA_CHILD_OS_LINK_ABSENT", flush=True)
+          from pathlib import Path
+          if Path("luna_voz_local.py").is_file() and Path("luna_recursos.py").is_file():
+              import luna_recursos
+              actual_ram = luna_recursos.memoria_kb
+              def ram():
+                  frame = sys._getframe()
+                  for _ in range(12):
+                      if frame is None:
+                          break
+                      if frame.f_globals.get("__name__") == "luna_voz_local" and frame.f_code.co_name == "sintetizar":
+                          print("QA_VOICE_RAM_FIXTURE_256_MIB", flush=True)
+                          return {"MemAvailable":256*1024}
+                      frame = frame.f_back
+                  return actual_ram()
+              luna_recursos.memoria_kb = ram
+          exec(compile(body, "<qa-child>", "exec"), {"__name__": "__main__"})
+          PY
+          chmod 700 "$lab/python-no-link"
+          cat >"$lab/verify.py" <<'PY'
+          import ast
+          import hashlib
+          import io
+          import os
+          from pathlib import Path
+          import sqlite3
+          import subprocess
+          import sys
+          import tarfile
+          from unittest.mock import patch
+          
+          lab = Path(sys.argv[1]).resolve(strict=True)
+          assert Path.home() == lab / "home"
+          variant = sys.argv[2]
+          assert variant in {"canonical", "candidate"}
+          root = lab / "install"
+          root.mkdir(mode=0o700)
+          read = Path.read_bytes
+          archive = read(lab / "source.tar.gz")
+          assert hashlib.sha256(archive).hexdigest() == "b62da4952801c0d47422ecef8ad194cbd394a9415c966b022fcb53d5acf0a124"
+          with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tar:
+              entries = tar.getmembers()
+              assert len(entries) == 109 and len({m.name for m in entries}) == 109
+              assert all(m.isfile() and m.name == Path(m.name).name and m.name.endswith(".py") for m in entries)
+              tar.extractall(root, members=entries, filter="data")
+          raw = read(lab / "package.txt")
+          assert hashlib.sha256(raw).hexdigest() == "5fa5a52402d9a467ef8ed060811738d617d685acfa858ae82d69cfbe4f70a06e"
+          package = raw.decode("utf-8")
+          statements = ast.parse(package).body
+          assert len(statements) == 1 and isinstance(statements[0], ast.Assign)
+          bases = ast.literal_eval(statements[0].value)
+          patches, = bases.values()
+          assert len(patches) == 9
+          if variant == "candidate":
+              edit = lab / "voice-edit"
+              edit.mkdir(mode=0o700)
+              changed = ("luna_voz_local.py","test_luna_voz_recuperacion_843.py")
+              for name in changed:
+                  d = patches[name]
+                  assert d["base"] is None
+                  text = d["nuevo"]
+                  assert hashlib.sha256(text.encode()).hexdigest() == d["final"]
+                  (edit/name).write_text(text)
+              subprocess.run(["patch","--batch","--forward","--fuzz=0","-p1","-i",str(lab/"voice.patch")],
+                             check=True,cwd=edit,timeout=10)
+              for name in changed:
+                  text = (edit/name).read_text()
+                  ast.parse(text)
+                  patches[name]["nuevo"] = text
+                  patches[name]["final"] = hashlib.sha256(text.encode()).hexdigest()
+              package = "BASES = " + repr(bases) + "\n"
+              print("QA_VOICE_FIXTURE_DELTA_SHA256",hashlib.sha256(package.encode()).hexdigest(),flush=True)
+          sys.path.insert(0, str(root))
+          import luna_actualizador_motor as motor
+          
+          assert Path(motor.__file__).parent == root
+          assert 'NUCLEO_VERSION = "8.0.42"' in (root / "sabiduria_luna.py").read_text()
+          sys.executable = str(lab / "python-no-link")
+          del os.link
+          assert not hasattr(os, "link")
+          
+          payloads = {".env": b"QA_SYNTHETIC=true\n", "memoria_telegram.json": b'{"qa":[]}',
+                      "memoria_telegram_offset.json": b"123\n", "memoria_privada.json": b'{"qa":true}',
+                      "modelo-qa.gguf": b"GGUFsynthetic"}
+          for name, data in payloads.items():
+              (root / name).write_bytes(data)
+          db_path = root / "qa_memoria.sqlite"
+          db = sqlite3.connect(db_path)
+          with db:
+              db.execute("create table memoria (dato text)")
+              db.execute("insert into memoria values ('sintetico')")
+          db.close()
+          payloads[db_path.name] = read(db_path)
+          protected = {name: read(root / name) for name in
+                       ("luna_actualizador_motor.py", "luna_canal_entrega.py")}
+          before = {p.name: read(p) for p in root.iterdir() if p.is_file()}
+          
+          def untouched():
+              assert all(read(root / k) == b for k, b in {**payloads, **protected}.items())
+              assert not (root / ".luna_transaccion_actualizacion.json").exists()
+          
+          if variant == "candidate":
+              with patch.object(motor, "servicio", side_effect=AssertionError("Read-only verification must not touch services")):
+                  motor.aplicar(root, package, "8.0.43", verificar=True)
+              assert {p.name: read(p) for p in root.iterdir() if p.is_file()} == before
+              untouched()
+              print("LUNA_EXACT_842_TO_843_VERIFY_NO_OS_LINK_PASS", flush=True)
+
+          states = {"luna-automejora": "run", "luna-telegram": "run"}
+          events = []
+          def sv(op, name):
+              assert name in states and op in {"status", "up", "down"}
+              events.append((op, name))
+              if op != "status":
+                  states[name] = "run" if op == "up" else "down"
+              return subprocess.CompletedProcess(["sv", op, name], 0, states[name] + ": " + name, "")
+          real_which = motor.shutil.which
+          with patch.object(motor, "servicio", side_effect=sv), patch.object(
+              motor.shutil, "which", side_effect=lambda n: "/qa/synthetic-sv" if n == "sv" else real_which(n)
+          ):
+              if variant == "canonical":
+                  try:
+                      motor.aplicar(root, package, "8.0.43")
+                  except Exception as exc:
+                      message = str(exc)
+                      assert "Protección de RAM" in message and "QA_VOICE_RAM_FIXTURE_256_MIB" in message, message
+                      assert {p.name: read(p) for p in root.iterdir() if p.is_file()} == before
+                      assert not events, events
+                      untouched()
+                      print("QA_CANONICAL_843_LOW_RAM_REJECTED_BEFORE_UPDATE",flush=True)
+                      sys.exit(0)
+                  raise AssertionError("Canonical voice test unexpectedly passed under synthetic low RAM")
+              motor.aplicar(root, package, "8.0.43")
+          assert all(s == "run" for s in states.values())
+          assert {(op, name) for op in ("up", "down") for name in states} <= set(events)
+          assert all(motor.huella((root / k).read_text(encoding="utf-8")) == p["final"] for k, p in patches.items())
+          backup, = (lab / "home").glob("luna-respaldo-auto-*")
+          assert all(read(backup / k) == before[k] for k in patches if k in before)
+          untouched()
+          print("LUNA_EXACT_842_TO_843_INSTALL_NO_OS_LINK_PASS data=preserved supervisor=synthetic", flush=True)
+          PY
+      - name: Run exact legacy updater offline in an isolated synthetic copy
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$RUNNER_TEMP/luna-artifact42"
+          sudo unshare --net -- /bin/bash -c '
+            set -e
+            /usr/sbin/ip link set lo up
+            test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" TMPDIR="$2/tmp" PATH=/usr/bin:/bin LANG=C.UTF-8 PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 -I "$2/verify.py" "$2" "$3"
+          ' _ "$(id -un)" "$lab" "${{ matrix.variant }}"
