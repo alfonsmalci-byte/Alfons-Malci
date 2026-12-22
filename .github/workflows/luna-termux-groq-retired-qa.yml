@@ -329,6 +329,8 @@ jobs:
           curl --proto '=https' --tlsv1.2 -fsS --max-time 25 "$patches/qa_income_timing.py" -o "$lab/combined/qa/timing.py"
           test "$(git hash-object "$lab/combined/qa/alert.py")" = 43060c4d470d47a5ffffbbc4e88b63f0065876a9
           test "$(git hash-object "$lab/combined/qa/timing.py")" = 74b71c7e6ff89f240815caedb88807c2b0b20757
+          curl --proto '=https' --tlsv1.2 -fsS --max-time 25 https://raw.githubusercontent.com/alfonsmalci-byte/Alfons-Malci/52f4fe7390299d4989aab0880ddf50e156f593e1/termux/ingresos/qa/qa_income_bounds.py -o "$lab/combined/qa/bounds.py"
+          test "$(git hash-object "$lab/combined/qa/bounds.py")" = 6dd3acbe7fed7ed8ec506b35d32815dff0cbbc07
           python3 -I - "$lab" <<'PY'
           from pathlib import Path
           import ast, hashlib, runpy, shutil, subprocess, sys
@@ -399,6 +401,23 @@ jobs:
               assert patched != original
               ast.parse(patched)
               file.write_text(patched)
+          qa = combined / "qa"
+          bounds = runpy.run_path(str(qa / "bounds.py"))
+          core = candidate / "luna_ingresos.py"
+          original_core = (qa / "original-luna_ingresos.py").read_text()
+          assert sha(original_core) == bounds["SOURCE_SHA"]
+          def once(text, old, new):
+              assert text.count(old) == 1, old
+              return text.replace(old, new, 1)
+          fixed = bounds["candidate"](core.read_text())
+          fixed = once(fixed, 'def record(db, track, received', 'class ResultadoFueraLimites(ValueError):\n    pass\n\n\ndef record(db, track, received')
+          fixed = once(fixed, 'raise ValueError("Resultado fuera de límites:', 'raise ResultadoFueraLimites("Resultado fuera de límites:')
+          core.write_text(fixed)
+          adapter = candidate / "luna_ingresos_integracion.py"
+          adapter.write_text(once(adapter.read_text(), '            except (ValueError,TypeError,core.argparse.ArgumentTypeError):',
+              '            except core.ResultadoFueraLimites as exc:\n                return str(exc)\n            except (ValueError,TypeError,core.argparse.ArgumentTypeError):'))
+          ast.parse(core.read_text())
+          ast.parse(adapter.read_text())
           test_change = {"test_telegram_luna.py"}
           builder = (lab/"qa"/"install.py").read_text()
           previous = 'allowed={"telegram_luna.py","test_telegram_luna.py","sabiduria_luna.py"}'
@@ -409,13 +428,41 @@ jobs:
           namespace["delta"](combined)
           print("QA_GROQ_INCOME_COMPOSE_PASS: exact baseline, pinned candidates, no merge conflict; temporary delta only",flush=True)
           PY
+          cat >"$lab/combined/qa/test-installed-bounds.py" <<'PY'
+          from contextlib import closing
+          from pathlib import Path
+          import sys
+          home = Path.home()
+          assert home.name == "luna-qa-income-disposable"
+          sys.path.insert(0,str(home/"luna"))
+          import luna_ingresos as core
+          import luna_ingresos_integracion as adapter
+          assert Path(adapter.__file__).parent == home/"luna"
+          db_path = home/".luna-ingresos"/"mercado.sqlite3"
+          with closing(core.db_open(db_path)) as db:
+              previous = db.execute("SELECT id,received,cost,minutes FROM results").fetchall()
+              assert len(previous)==1
+          bad=adapter.command("/ingresos_resultado","web | 10 | 0 | "+str(10**40),42,11,path=db_path)
+          assert "fuera de límites" in bad and "525600" in bad
+          with closing(core.db_open(db_path)) as db:
+              assert db.execute("SELECT id,received,cost,minutes FROM results").fetchall()==previous
+              assert not db.execute("SELECT * FROM receipts").fetchall()
+          good=adapter.command("/ingresos_resultado","web | 10 | 0 | 60",42,11,path=db_path)
+          repeat=adapter.command("/ingresos_resultado","web | 10 | 0 | 60",42,11,path=db_path)
+          assert "Resultado registrado" in good and "ya se registró" in repeat
+          with closing(core.db_open(db_path)) as db:
+              rows=db.execute("SELECT id,received,cost,minutes FROM results ORDER BY id").fetchall()
+              assert rows[:1]==previous and len(rows)==2 and rows[-1][1:]==(1000,0,60)
+          print("QA_INSTALLED_INCOME_BOUNDS_PASS: explicit adapter error; no row or receipt; corrected retry and dedup")
+          PY
           sudo unshare --net -- /bin/bash -c '
             set -e
             /usr/sbin/ip link set lo up
             test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
-            for pair in alert.py:original-luna_ingresos_integracion.py timing.py:original-luna_ingresos.py; do
+            for pair in alert.py:original-luna_ingresos_integracion.py timing.py:original-luna_ingresos.py bounds.py:original-luna_ingresos.py; do
               /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/luna-qa-income-disposable" TMPDIR="$2/combined-tmp" PATH="$2/bin:/usr/bin:/bin" LANG=C.UTF-8 /usr/bin/python3 -I "$2/combined/qa/${pair%:*}" "$2/combined/qa/${pair#*:}"
             done
             echo QA_INCOME_BATCH_AND_TIMING_FIXTURES_PASS
-            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/luna-qa-income-disposable" TMPDIR="$2/combined-tmp" PATH="$2/bin:/usr/bin:/bin" LANG=C.UTF-8 LUNA_QA_ISOLATED=YES_SYNTHETIC_ONLY /usr/bin/python3 -I "$2/combined/qa/income-install.py" "$2/combined/candidato-8.0.44.txt"
+            /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/luna-qa-income-disposable" TMPDIR="$2/combined-tmp" PATH="$2/bin:/usr/bin:/bin" LANG=C.UTF-8 LUNA_QA_ISOLATED=YES_SYNTHETIC_ONLY /usr/bin/python3 -I "$2/combined/qa/income-install.py" "$2/combined/candidato-8.0.44.txt"
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/luna-qa-income-disposable" TMPDIR="$2/combined-tmp" PATH="$2/bin:/usr/bin:/bin" LANG=C.UTF-8 /usr/bin/python3 -I "$2/combined/qa/test-installed-bounds.py"
           ' _ "$(id -un)" "$lab"
