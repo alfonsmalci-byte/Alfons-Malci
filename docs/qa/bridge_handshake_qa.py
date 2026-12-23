@@ -306,6 +306,16 @@ class BridgeContractTests(unittest.TestCase):
         with self.assertRaises(InvalidHandshake):
             self.finish()
 
+    def test_late_cancellation_leaves_replacement_pending(self):
+        self.client.cancel(self.challenge)
+        replacement, hello = self.client.begin()
+        reply = respond(hello, local_role="termux", authenticated_peer_role="android")
+        self.client.cancel(self.challenge)
+        self.assertEqual(
+            self.client.finish(reply, challenge=replacement, authenticated_peer_role="termux"),
+            {"health.read"},
+        )
+
     def test_two_pending_challenges_rejected(self):
         with self.assertRaises(InvalidHandshake):
             self.client.begin()
