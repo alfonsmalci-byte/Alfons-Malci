@@ -598,3 +598,17 @@ jobs:
             test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
             exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/baseline-home" TMPDIR="$2/tmp" PATH=/usr/bin:/bin LANG=C.UTF-8 PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 -s "$3" "$2/luna-qa-income-disposable/luna"
           ' _ "$(id -un)" "$RUNNER_TEMP/luna-income-joint" "$script"
+
+
+      - name: Check unsafe offer links on installed candidate (QA only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          script="$GITHUB_WORKSPACE/termux/ingresos/qa/qa_income_public_link.py"
+          test "$(git hash-object "$script")" = 3cd1a0f13255526c0671da980d2fa29f3a663455
+          sudo unshare --net -- /bin/bash -c '
+            set -euo pipefail
+            /usr/sbin/ip link set lo up
+            test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/baseline-home" TMPDIR="$2/tmp" PATH=/usr/bin:/bin LANG=C.UTF-8 PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 -s "$3" "$2/luna-qa-income-disposable/luna/luna_ingresos.py"
+          ' _ "$(id -un)" "$RUNNER_TEMP/luna-income-joint" "$script"
