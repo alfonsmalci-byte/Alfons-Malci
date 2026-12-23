@@ -204,11 +204,12 @@ jobs:
             exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/baseline-home" TMPDIR="$2/tmp" PATH="$2/bin:/usr/bin:/bin" LANG=C.UTF-8 PYTHONDONTWRITEBYTECODE=1 /bin/bash -c "
               set -euo pipefail
               python3 -I \"\$1/compose.py\" \"\$2\" \"\$1\"
+              cp -a \"\$1/source\" \"\$1/luna-qa-income-disposable/luna\"
+              echo QA_PRISTINE_INSTALL_COPY_CREATED_BEFORE_BASELINE
               cd \"\$1/source\"
               python3 -m unittest discover 2>&1 | tee \"\$1/baseline.log\"
               grep -E \"^Ran 551 tests\" \"\$1/baseline.log\"
               grep -Fx OK \"\$1/baseline.log\"
-              cp -a \"\$1/source\" \"\$1/luna-qa-income-disposable/luna\"
               HOME=\"\$1/luna-qa-income-disposable\" LUNA_QA_ISOLATED=YES_SYNTHETIC_ONLY python3 -I \"\$2/termux/ingresos/qa_instalacion_copia.py\" \"\$1/candidate-qa.txt\"
               cd \"\$1/luna-qa-income-disposable/luna\"
               HOME=\"\$1/luna-qa-income-disposable\" python3 -m unittest discover 2>&1 | tee \"\$1/candidate.log\"
