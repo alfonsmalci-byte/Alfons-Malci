@@ -43,6 +43,7 @@ jobs:
           3da965d19a84341f78dcfec0eb0aed78ff93d563 qa_income_metadata.py
           386068ff617d90f9f453a16c10881df8de8ce19b qa_legacy_provider_isolation.py
           9e4e2b9a7758eb16c80820877a48f5e37199d33c qa_legacy_fail_closed.py
+          eb5563b2b0b2f6f73ac5ff56fcc84560f8355130 qa_income_public_link_integrated.py
           PINS
           cd "$GITHUB_WORKSPACE"
           actual="$(git hash-object termux/ingresos/qa_instalacion_copia.py)"
@@ -106,6 +107,17 @@ jobs:
           a=prefix+"def command("+command
           assert sha(shutdown.compose(base)[an])=="521193dac8a7efd616083374b59b651d9af5f7006ac23f7c41f640fc803620e9"
           a=shutdown.compose({cn:c,an:a})[an]
+          # Validate exact previous joint function before grafting the stricter URL policy.
+          qa_link=(root/"termux/ingresos/qa/qa_income_public_link_integrated.py").read_text()
+          def fn(s,name):
+              return next(n for n in ast.parse(s).body if isinstance(n,ast.FunctionDef) and n.name==name)
+          actual=fn(c,"public_link")
+          expected=fn(qa_link,"previous_joint")
+          expected.name="public_link"
+          assert ast.dump(actual)==ast.dump(expected), "Unexpected previous joint link guard"
+          new=fn(qa_link,"candidate")
+          replacement=ast.get_source_segment(qa_link,new).replace("def candidate(","def public_link(",1)
+          c=once(c,ast.get_source_segment(c,actual),replacement)
           for n,s in ((cn,c),(an,a)):
               ast.parse(s); print("QA_JOINT_MODULE",n,sha(s),flush=True)
           tree=ast.parse(raw.decode()); assert len(tree.body)==1 and isinstance(tree.body[0],ast.Assign)
@@ -604,8 +616,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          script="$GITHUB_WORKSPACE/termux/ingresos/qa/qa_income_public_link.py"
-          test "$(git hash-object "$script")" = 3cd1a0f13255526c0671da980d2fa29f3a663455
+          script="$GITHUB_WORKSPACE/termux/ingresos/qa/qa_income_public_link_integrated.py"
+          test "$(git hash-object "$script")" = eb5563b2b0b2f6f73ac5ff56fcc84560f8355130
           sudo unshare --net -- /bin/bash -c '
             set -euo pipefail
             /usr/sbin/ip link set lo up
