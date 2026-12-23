@@ -583,3 +583,18 @@ jobs:
             test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
             exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/baseline-home" TMPDIR="$2/tmp" PATH=/usr/bin:/bin LANG=C.UTF-8 PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 -s "$3"
           ' _ "$(id -un)" "$RUNNER_TEMP/luna-income-joint" "$script"
+
+      - name: Check legacy refusal semantics on installed candidate (QA only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          script="$GITHUB_WORKSPACE/termux/ingresos/qa/qa_legacy_failure_semantics.py"
+          test "$(git hash-object "$script")" = 6466e6dd4e93dffb76b64ecf5ac35678a29dde1c
+          test "$(git hash-object "$(dirname "$script")/qa_legacy_fail_closed.py")" = 9e4e2b9a7758eb16c80820877a48f5e37199d33c
+          test "$(git hash-object "$(dirname "$script")/qa_legacy_provider_isolation.py")" = 386068ff617d90f9f453a16c10881df8de8ce19b
+          sudo unshare --net -- /bin/bash -c '
+            set -euo pipefail
+            /usr/sbin/ip link set lo up
+            test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/baseline-home" TMPDIR="$2/tmp" PATH=/usr/bin:/bin LANG=C.UTF-8 PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 -s "$3" "$2/luna-qa-income-disposable/luna"
+          ' _ "$(id -un)" "$RUNNER_TEMP/luna-income-joint" "$script"
