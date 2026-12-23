@@ -187,6 +187,87 @@ jobs:
           extra=textwrap.indent(textwrap.dedent(extra).strip("\n"),"    ")+"\n\n"
           test=once(test,'if __name__=="__main__": unittest.main()',extra+'if __name__=="__main__": unittest.main()')
           update(name,test)
+          # Compose the existing Groq donor (e0343a0), not another implementation.
+          # Compare direct application to the exact three-way merge; fail on any conflict.
+          import difflib, subprocess
+          def norm(s):
+              return s.rstrip("\n")+"\n"
+          def reconstruct(name, change):
+              original=norm((lab/"source"/name).read_text())
+              assert sha(original)==change["base"]
+              lines=original.splitlines(keepends=True)
+              for start,end,replacement in reversed(change["ediciones"]):
+                  lines[start:end]=[replacement]
+              incoming="".join(lines)
+              assert sha(incoming)==change["final"],name
+              return original,incoming
+          def edit_entry(name,original,new):
+              ast.parse(new)
+              left,right=original.splitlines(keepends=True),new.splitlines(keepends=True)
+              edits=[(i,j,"".join(right[k:l])) for tag,i,j,k,l in difflib.SequenceMatcher(None,left,right,autojunk=False).get_opcodes() if tag!="equal"]
+              assert edits
+              result=left[:]
+              for i,j,value in reversed(edits):
+                  result[i:j]=[value]
+              assert "".join(result)==new
+              return dict(base=sha(original),final=sha(new),ediciones=edits)
+          retired = ("llama-3.1-8b-instant", "llama-3.3-70b-versatile", "qwen/qwen3.6-27b",
+                     "groq/compound", "groq/compound-mini")
+          def groq_candidate(original):
+              candidate = once(original, 'def _openrouter_gratis(modelo: str) -> bool:',
+                               'GROQ_RETIRADOS_GRATIS = frozenset(' + repr(retired) + ')\n\n\ndef _openrouter_gratis(modelo: str) -> bool:')
+              candidate = once(candidate,
+                  '        (\"openai/gpt-oss-120b\", \"openai/gpt-oss-20b\", \"llama-3.1-8b-instant\"),',
+                  '        (\"openai/gpt-oss-120b\", \"openai/gpt-oss-20b\"),')
+              candidate = once(candidate, '        if override:\n            if proveedor.nombre==\"openrouter\"',
+                  '        if override:\n            if proveedor.nombre == \"groq\" and override.lower() in GROQ_RETIRADOS_GRATIS:\n'
+                  '                raise LunaError(\"El modelo de Groq configurado fue retirado de la modalidad gratuita. Revisa GROQ_MODEL.\")\n'
+                  '            if proveedor.nombre==\"openrouter\"')
+              candidate = once(candidate, '        modelos = list(dict.fromkeys(modelos))',
+                  '        if proveedor.nombre == \"groq\":\n'
+                  '            modelos = [m for m in modelos if m.lower() not in GROQ_RETIRADOS_GRATIS]\n'
+                  '        modelos = list(dict.fromkeys(modelos))')
+              candidate = once(candidate,
+                  '                if nombre=="openrouter":vistos=[m for m in vistos if _openrouter_gratis(m)]',
+                  '                if nombre=="openrouter":vistos=[m for m in vistos if _openrouter_gratis(m)]\n'
+                  '                if nombre == "groq": vistos = [m for m in vistos if m.lower() not in GROQ_RETIRADOS_GRATIS]')
+              candidate = once(candidate,
+                  '                return True, f"autenticación OK; {len(datos[\'data\'])} modelo(s) visibles"',
+                  '                if nombre == "groq":\n'
+                  '                    override = self.entorno.get("GROQ_MODEL", "").strip()\n'
+                  '                    if override.lower() in GROQ_RETIRADOS_GRATIS:\n'
+                  '                        return True, "catálogo accesible; GROQ_MODEL retirado; generación no comprobada"\n'
+                  '                    if not vistos:\n'
+                  '                        return True, "catálogo accesible; sin modelos compatibles visibles; generación no comprobada"\n'
+                  '                    return True, f"catálogo accesible; {len(vistos)} modelo(s) candidatos; generación no comprobada"\n'
+                  '                return True, f"autenticación OK; {len(datos[\'data\'])} modelo(s) visibles"')
+              candidate = once(candidate,
+                  '                actual=self.entorno.get(f"{nombre.upper()}_MODEL", "").strip()\n                if not salud[0]',
+                  '                actual=self.entorno.get(f"{nombre.upper()}_MODEL", "").strip()\n'
+                  '                if nombre == "groq" and actual.lower() in GROQ_RETIRADOS_GRATIS:\n'
+                  '                    lineas.append("groq: GROQ_MODEL retirado; generación no comprobada");continue\n'
+                  '                if not salud[0]')
+              return candidate
+          key, changes = next(iter(bases.items()))
+          assert len(bases)==1 and set(changes)=={"telegram_luna.py","sabiduria_luna.py",cn,an,"test_luna_ingresos.py","test_luna_ingresos_integracion.py"}
+          original,income=reconstruct("telegram_luna.py",changes["telegram_luna.py"])
+          groq=groq_candidate(original)
+          for n,value in (("groq",groq),("original",original),("income",income)):
+              (lab/(n+".py")).write_text(value)
+          merged_bot=subprocess.run(["/usr/bin/diff3","-m",str(lab/"groq.py"),str(lab/"original.py"),str(lab/"income.py")],text=True,capture_output=True,check=True).stdout
+          assert merged_bot==groq_candidate(income)
+          assert "GROQ_RETIRADOS_GRATIS" in merged_bot and "ingresos.IncomeWorker" in merged_bot
+          changes["telegram_luna.py"]=edit_entry("telegram_luna.py",original,merged_bot)
+          test_source=norm((lab/"source"/"test_telegram_luna.py").read_text())
+          tests = [node for node in ast.walk(ast.parse(test_source)) if isinstance(node, ast.FunctionDef)
+                   and node.name == "test_salud_detecta_api_activa_y_caida_sin_generar"]
+          assert len(tests) == 1
+          old_case = ast.get_source_segment(test_source, tests[0])
+          changed_case = once(old_case, "autenticación OK; 1 modelo(s) visibles",
+                              "catálogo accesible; 1 modelo(s) candidatos; generación no comprobada")
+          changed_test=once(test_source,old_case,changed_case)
+          changes["test_telegram_luna.py"]=edit_entry("test_telegram_luna.py",test_source,changed_test)
+          print("QA_GROQ_JOINT_COMPOSE_PASS",sha(merged_bot),sha(changed_test),flush=True)
           packet="BASES = "+repr(bases)+"\n"
           (lab/"candidate-qa.txt").write_text(packet,encoding="utf-8")
           print("QA_JOINT_DELTA_SHA256",sha(packet),flush=True)
