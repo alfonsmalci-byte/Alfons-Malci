@@ -295,6 +295,13 @@ class BridgeContractTests(unittest.TestCase):
             decode(padded + b" ")
         self.assertEqual(self.finish(padded), frozenset({"health.read"}))
 
+    def test_responder_enforces_same_wire_byte_limit(self):
+        padded = self.hello.ljust(MAX_BYTES, b" ")
+        with self.assertRaises(InvalidHandshake):
+            respond(padded + b" ", local_role="termux", authenticated_peer_role="android")
+        reply = respond(padded, local_role="termux", authenticated_peer_role="android")
+        self.assertEqual(self.finish(reply), {"health.read"})
+
     def test_failed_response_consumes_challenge(self):
         with self.assertRaises(InvalidHandshake):
             self.finish(b"{}")
