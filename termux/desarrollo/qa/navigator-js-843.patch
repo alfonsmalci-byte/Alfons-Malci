@@ -97,7 +97,7 @@
          marker="Termux: contenido servido por una conexión HTTP real en el laboratorio."
 --- /dev/null
 +++ b/luna_navigator_js.py
-@@ -0,0 +1,277 @@
+@@ -0,0 +1,282 @@
 +"""Renderizado real de un documento público con Chromium, sin red del navegador.
 +
 +El lector HTTP de Luna obtiene el HTML. Chromium recibe sólo una copia pública
@@ -215,7 +215,12 @@
 +    nombres = [line.split(":")[0].strip() for line in Path("/proc/net/dev").read_text().splitlines()[2:] if ":" in line]
 +    if nombres != ["lo"]:
 +        raise NavigatorJSError("El namespace no está aislado.")
-+    if len(Path("/proc/net/route").read_text().splitlines()) != 1:
++    # Algunos kernels presentan una tabla vacía o rutas de loopback.
++    # No confundir líneas vacías con rutas ni aceptar otra interfaz/default.
++    rutas=[line.split() for line in Path("/proc/net/route").read_text().splitlines() if line.strip()]
++    if rutas and rutas[0][0]!="Iface":
++        raise NavigatorJSError("Tabla de rutas no reconocida.")
++    if any(len(r)<2 or r[0]!="lo" or r[1]=="00000000" for r in rutas[1:]):
 +        raise NavigatorJSError("Ruta de red inesperada.")
 +
 +
@@ -377,7 +382,7 @@
 +            raise SystemExit(2)
 --- /dev/null
 +++ b/test_luna_navigator_js.py
-@@ -0,0 +1,56 @@
+@@ -0,0 +1,63 @@
 +"""Pruebas offline de puertas; Chrome real se valida por separado en CI."""
 +import unittest
 +from unittest.mock import Mock, patch
@@ -410,6 +415,13 @@
 +        with patch("luna_navigator_js.os.readlink",return_value="net:[2]"),patch("luna_navigator_js.Path.read_text",return_value="a\nb\n lo: 0\n eth0: 0"):
 +            with self.assertRaisesRegex(NavigatorJSError,"aislado"):
 +                _comprobar_red("net:[1]")
++    def test_rutas_loopback_y_tabla_vacia(self):
++        for table in ("", "Iface Destination Gateway\n", "Iface Destination Gateway\nlo 0000007F 00000000\n\n"):
++            with patch("luna_navigator_js.os.readlink",return_value="net:[2]"),patch("luna_navigator_js.Path.read_text",side_effect=["a\nb\n lo: 0",table]):
++                _comprobar_red("net:[1]")
++        for table in ("Iface Destination Gateway\neth0 00000000 00000000\n","Iface Destination Gateway\nlo 00000000 00000000\n"):
++            with patch("luna_navigator_js.os.readlink",return_value="net:[2]"),patch("luna_navigator_js.Path.read_text",side_effect=["a\nb\n lo: 0",table]):
++                with self.assertRaises(NavigatorJSError):_comprobar_red("net:[1]")
 +    def test_public_page_reader(self):
 +        result={"texto":"Texto real","motor":"Chrome/mock","clic":"no solicitado","botones":["Ver más"]}
 +        with patch("luna_navegacion.descargar_publico",return_value=("https://example.com/final","<p>Texto</p>")) as read,patch("luna_navigator_js.renderizar_documento",return_value=result) as render:
