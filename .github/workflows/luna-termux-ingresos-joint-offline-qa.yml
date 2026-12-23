@@ -126,6 +126,12 @@ jobs:
           c=once(c,timing.OLD,timing.NEW)
           # Apply the same validated link policy to historical reports, without deleting rows.
           c=once(c,'| Remotive: {url}")','| Remotive: {url if public_link(url) else chr(91)+ \'enlace no válido; no abrir\' +chr(93)}")')
+          # Reuse the metadata cleaner at display time for older rows; never rewrite history.
+          c=once(c,"{title} — {company}","{clean(title)} — {clean(company)}")
+          c=once(c,"{region or 'sin dato'}","{clean(region) or 'sin dato'}")
+          c=once(c,"{salary or 'sin dato'}","{clean(salary) or 'sin dato'}")
+          c=once(c,"{pub or 'fecha desconocida'}","{clean(pub) or 'fecha desconocida'}")
+          a=once(a,"- {title} | {region} | Remotive: {url}","- {core.clean(title)} | {core.clean(region)} | Remotive: {url}")
           for n,s in ((cn,c),(an,a)):
               ast.parse(s); print("QA_JOINT_MODULE",n,sha(s),flush=True)
           tree=ast.parse(raw.decode()); assert len(tree.body)==1 and isinstance(tree.body[0],ast.Assign)
@@ -267,6 +273,30 @@ jobs:
                           self.assertEqual(list(db.iterdump()),before)
                           self.assertEqual(db.execute("SELECT url FROM jobs WHERE id='1'").fetchone(),(bad,))
                       self.assertIn("enlace no válido; no abrir",i.command("/ingresos","",42,20,path=self.path))
+
+              def test_joint_historical_metadata_display(self):
+                  with core.db_open(self.path) as db:
+                      valid=dict(self.job,id="1",candidate_required_location="Worldwide")
+                      self.assertIn("1 coincidencias",core.scan(db,lambda:[valid]))
+                      historical=("Multilingual Translator\nINJECTED\u202e", "Société\tX", "Worldwide", "10\nEUR", "2026\u206623")
+                      with db:
+                          db.execute("UPDATE jobs SET title=?,company=?,region=?,salary=?,publication=? WHERE id='1'",historical)
+                      before=list(db.iterdump())
+                      out=core.report(db)
+                      self.assertIn("Multilingual Translator INJECTED",out)
+                      self.assertIn("Société X",out)
+                      self.assertIn("10 EUR",out)
+                      self.assertIn(valid["url"],out)
+                      for unsafe in ("\nINJECTED","\u202e","\u2066","\tX"):
+                          self.assertNotIn(unsafe,out)
+                      self.assertEqual(list(db.iterdump()),before)
+                      alert=i.new_alert(db)
+                      self.assertIn("Multilingual Translator INJECTED",alert)
+                      self.assertNotIn("\nINJECTED",alert)
+                      self.assertNotIn("\u202e",alert)
+                      self.assertIn(valid["url"],alert)
+                      self.assertEqual(i.new_alert(db),"")
+                      self.assertEqual(db.execute("SELECT title,company,region,salary,publication FROM jobs WHERE id='1'").fetchone(),historical)
 
               def test_joint_metadata_no_collision(self):
                   with core.db_open(self.path) as db:
