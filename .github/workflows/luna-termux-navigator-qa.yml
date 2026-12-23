@@ -2,7 +2,7 @@ name: Luna Termux 8.0.43 - Navigator QA
 on:
   push:
     branches: [luna-termux-navigator-qa]
-    paths: [.github/workflows/luna-termux-navigator-qa.yml, termux/desarrollo/qa/navigator-843.patch]
+    paths: [.github/workflows/luna-termux-navigator-qa.yml, termux/desarrollo/qa/navigator-843.patch, termux/desarrollo/qa/navigator-js-843.patch, termux/desarrollo/qa/ensayo_navigator_instalacion.py, termux/desarrollo/qa/ensayo_navigator_js_real.py]
 permissions:
   contents: read
 jobs:
@@ -39,7 +39,9 @@ jobs:
                   (pathlib.Path(sys.argv[1])/m.name).write_bytes(t.extractfile(m).read())
           print("SOURCE_SHA_OK")
           PY
+          cp -a "$lab/source" "$lab/base"
           patch -d "$lab/source" -p1 --fuzz=0 < termux/desarrollo/qa/navigator-843.patch
+          patch -d "$lab/source" -p1 --fuzz=0 < termux/desarrollo/qa/navigator-js-843.patch
       - name: Suite completa sin salida externa (loopback fixture)
         run: |
           set -euo pipefail
@@ -69,3 +71,16 @@ jobs:
                   print("HTTP_PUBLIC_FAILED",u,f.get("error","sin resultado"))
           assert any(f.get("pagina",{}).get("texto") for f in filas.values()), "Sin lectura pública confirmada"
           PY
+      - name: Ensayo real del actualizador y reversión en copia (runit simulado)
+        run: |
+          set -euo pipefail
+          lab="$RUNNER_TEMP/luna-navigator"
+          qa="$GITHUB_WORKSPACE/termux/desarrollo/qa/ensayo_navigator_instalacion.py"
+          sudo unshare --net -- /usr/sbin/runuser -u "$(id -un)" -- /usr/bin/env -i HOME="$lab/home" PATH=/usr/bin:/bin LANG=C.UTF-8 PYTHONDONTWRITEBYTECODE=1 python3 "$qa" "$lab/base" "$lab/source"
+      - name: JavaScript y clic reales con Chromium aislado (fixture, sin cuentas)
+        run: |
+          set -euo pipefail
+          lab="$RUNNER_TEMP/luna-navigator"
+          qa="$GITHUB_WORKSPACE/termux/desarrollo/qa/ensayo_navigator_js_real.py"
+          hostnet="$(readlink /proc/self/ns/net)"
+          sudo unshare --net -- /usr/sbin/runuser -u "$(id -un)" -- /usr/bin/env -i HOME="$lab/home" PATH=/usr/bin:/bin LANG=C.UTF-8 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$lab/source" python3 "$qa" "$hostnet"
