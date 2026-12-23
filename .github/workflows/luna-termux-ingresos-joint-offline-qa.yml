@@ -421,9 +421,9 @@ jobs:
                       m.entorno["GROQ_TRANSCRIPTION_MODEL"]=good
                       self.assertEqual(m.transcribir_audio(b"synthetic"),"synthetic transcription")
                       self.assertEqual(self.audio_calls[-1][1]["campos"]["model"],good.strip())
-                  m.modo_motor="local"
-                  with self.assertRaises(LunaError):
-                      m.transcribir_audio(b"synthetic")
+                  with patch.object(type(m),"modo_motor","local"):
+                      with self.assertRaises(LunaError):
+                          m.transcribir_audio(b"synthetic")
                   self.assertEqual(len(self.audio_calls),2)
 
               def test_health_never_confuses_catalog_with_generation(self):
@@ -450,6 +450,24 @@ jobs:
           assert changed_test.endswith("\n") and not changed_test.endswith("\n\n")
           ast.parse(changed_test)
           changes["test_telegram_luna.py"]=edit_entry("test_telegram_luna.py",test_source,changed_test)
+          # The stricter policy deliberately rejects fake model identifiers used
+          # as stand-ins in old behavior tests. Retain every existing test and
+          # every assertion; change only the eligible synthetic model fixtures.
+          # The new integrated tests explicitly assert rejection of unknown IDs.
+          fixtures = (
+              ("test_luna_continuacion_818.py",'def motor(self,api,proveedor="groq",modelo="prueba",**extra):',
+               'def motor(self,api,proveedor="groq",modelo="openai/gpt-oss-20b",**extra):',1),
+              ("test_luna_decisiones_817.py",'"GROQ_MODEL":"g"','"GROQ_MODEL":"openai/gpt-oss-20b"',4),
+              ("test_luna_experiencia_815.py",'"GROQ_MODEL":"prueba"','"GROQ_MODEL":"openai/gpt-oss-20b"',1),
+              ("test_luna_respuesta_806.py",'"GROQ_MODEL":"prueba"','"GROQ_MODEL":"openai/gpt-oss-20b"',4),
+          )
+          for name,old,new,expected in fixtures:
+              baseline=norm((lab/"source"/name).read_text())
+              assert name not in changes and baseline.count(old)==expected,name
+              adjusted=baseline.replace(old,new)
+              assert adjusted.replace(new,old)==baseline,name
+              changes[name]=edit_entry(name,baseline,adjusted)
+              print("QA_MODEL_FIXTURE_ONLY",name,expected,sha(adjusted),flush=True)
           print("QA_GROQ_JOINT_COMPOSE_PASS",sha(merged_bot),sha(changed_test),flush=True)
           packet="BASES = "+repr(bases)+"\n"
           (lab/"candidate-qa.txt").write_text(packet,encoding="utf-8")
