@@ -28,7 +28,9 @@ jobs:
           # Fixed donors. No secrets, production data, upload, cache, or provider calls.
           cd termux/ingresos/qa
           while read -r hash file; do
-            test "$(git hash-object "$file")" = "$hash"
+            actual="$(git hash-object "$file")"
+            echo "QA_DONOR_BLOB $file expected=$hash actual=$actual"
+            test "$actual" = "$hash"
           done <<'PINS'
           56708771e220d8257cd9b5fb0a9572f2a9bc2eb5 qa_income_joint_freshness.py
           ab675d2ba974d08df4636a91066adf4555994dfb qa_income_scan_modules.py
@@ -41,7 +43,9 @@ jobs:
           3da965d19a84341f78dcfec0eb0aed78ff93d563 qa_income_metadata.py
           PINS
           cd "$GITHUB_WORKSPACE"
-          test "$(git hash-object termux/ingresos/qa_instalacion_copia.py)" = 1b63854a2fd6796542cf1ec57b6c47071e6a514e
+          actual="$(git hash-object termux/ingresos/qa_instalacion_copia.py)"
+          echo "QA_INSTALL_HELPER_BLOB actual=$actual"
+          test "$actual" = 1b63854a2fd6796542cf1ec57b6c47071e6a514e
           cat >"$lab/compose.py" <<'PY'
           import ast, base64, hashlib, io, pathlib, re, sys, tarfile
           root, lab = map(pathlib.Path,sys.argv[1:])
