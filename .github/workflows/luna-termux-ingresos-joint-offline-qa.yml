@@ -479,4 +479,57 @@ jobs:
           for model in ("openrouter/auto","openrouter/free"):
               assert send(before,model,"openrouter")==send(after,model,"openrouter")
           print("QA_GROQ_CACHE_DIRECT_LOCAL_ONLY_PASS: 4 cache cases, 4 blocked direct, 3 eligible direct, 2 unchanged OpenRouter; transport intercepted, no provider or account tested",flush=True)
+          # A rejected model selection must not prevent a permitted fallback.
+          route_candidate=once(candidate,
+              '            modelos = self._listar_modelos(proveedor)',
+              '            try:\n'
+              '                modelos = self._listar_modelos(proveedor)\n'
+              '            except LunaError:\n'
+              '                if nombre != "groq":\n'
+              '                    raise\n'
+              '                errores.append("groq: seleccion de modelo no acreditada o no disponible")\n'
+              '                continue\n'
+              '            if not modelos and nombre == "groq":\n'
+              '                errores.append("groq: sin modelos de chat acreditados")\n'
+              '                continue')
+          def route_check(source, override, permitted=None, cache=(), fallback=True):
+              env=state(source)
+              cls=next(n for n in ast.parse(source).body if isinstance(n,ast.ClassDef) and n.name=="MotorIA")
+              node=next(n for n in cls.body if isinstance(n,ast.FunctionDef) and n.name=="_responder_con")
+              hits=[]
+              def complete(p,model,msg,**kw):
+                  hits.append((p.nombre,model))
+                  return "synthetic reply"
+              groq=SimpleNamespace(nombre="groq",clave_env="G",modelos_base=(safe,),base_url="https://invalid.invalid")
+              other=SimpleNamespace(nombre="openrouter",clave_env="O",modelos_base=("openrouter/free",),base_url="https://invalid.invalid")
+              env.update(PROVEEDORES={"groq":groq,"openrouter":other},PROVEEDORES_PRIORIDAD_GRATIS={"groq","openrouter"},
+                         tipo_tarea=lambda _: "test",AVISO_CORTE="CUT",completar_tramos=lambda t,*a,**kw:t)
+              exec(compile(ast.Module(body=[node],type_ignores=[]),"routeqa","exec"),env)
+              def no_network(*a,**kw):
+                  raise AssertionError("unexpected network")
+              s=SimpleNamespace(_modelos_cache={"groq":(time.time(),list(cache))},refresco_modelos=90,
+                  entorno={"G":"synthetic","O":"synthetic","GROQ_MODEL":override,"OPENROUTER_MODEL":"openrouter/free"},
+                  solicitante=no_network,_cabeceras=lambda _: {},max_tokens=10,max_tramos=1,autocontinuar=False,
+                  orden=["groq","openrouter"],configurados={"groq","openrouter"} if fallback else {"groq"},
+                  rendimiento=SimpleNamespace(ordenar=lambda xs:xs,registrar=lambda *a:None),
+                  decisiones=SimpleNamespace(ordenar=lambda _,xs,__ :xs,prever=lambda *a:None,registrar=lambda *a:None),
+                  _modelo_exitoso={},_completar=complete)
+              s._listar_modelos=lambda p:env["_listar_modelos"](s,p)
+              try:
+                  result=env["_responder_con"](s,[{"role":"user","content":"synthetic"}],permitted)
+              except LunaError as exc:
+                  return str(exc),hits
+              return result,hits
+          message,hits=route_check(candidate,unknown)
+          assert "no acreditado" in message and not hits
+          print("QA_REPRODUCED_GROQ_REJECTION_ABORTS_FALLBACK",flush=True)
+          expected=(("synthetic reply","openrouter","openrouter/free"),[("openrouter","openrouter/free")])
+          assert route_check(route_candidate,unknown)==expected
+          assert route_check(route_candidate,"",cache=(unknown,))==expected
+          assert route_check(route_candidate,safe)==(("synthetic reply","groq",safe),[("groq",safe)])
+          for allowed,configured in (({"groq"},True),(None,False)):
+              msg,hits=route_check(route_candidate,unknown,permitted=allowed,fallback=configured)
+              assert "groq:" in msg and not hits
+          assert route_check(route_candidate,unknown,permitted={"openrouter"})==expected
+          print("QA_GROQ_FALLBACK_LOCAL_ONLY_PASS: 6 routes, no network, transport or model execution",flush=True)
           PY
