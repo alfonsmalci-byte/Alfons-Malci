@@ -16,19 +16,31 @@ jobs:
         run: |
           set -euo pipefail
           test -c /dev/kvm
-          sudo chmod 666 /dev/kvm
+          sudo setfacl -m "u:$(id -un):rw" /dev/kvm
           sdk="${ANDROID_HOME:?}"
           export PATH="$sdk/cmdline-tools/latest/bin:$sdk/emulator:$sdk/platform-tools:$PATH"
+          printf '%s\n' "$sdk/platform-tools" "$sdk/emulator" >> "$GITHUB_PATH"
+          printf '%s\n' 'ANDROID_SERIAL=emulator-5554' >> "$GITHUB_ENV"
           sdkmanager --install "platforms;android-35" "build-tools;35.0.0" "platform-tools" "emulator" "system-images;android-35;google_apis;x86_64"
-          echo no | avdmanager create avd --force --name luna-webview-qa --package "system-images;android-35;google_apis;x86_64"
-          emulator -avd luna-webview-qa -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -memory 4096 -partition-size 4096 >"$RUNNER_TEMP/luna-webview-emulator.log" 2>&1 &
-          timeout 240 adb wait-for-device
+          emulator -version
+          emulator -accel-check
+          printf 'no\n' | avdmanager create avd --force --name luna-webview-qa --package "system-images;android-35;google_apis;x86_64"
+          emulator -list-avds | grep -Fx luna-webview-qa
+          log="$RUNNER_TEMP/luna-webview-emulator.log"
+          adb start-server
+          nohup emulator -avd luna-webview-qa -port 5554 -no-window -no-audio -no-snapshot -no-boot-anim -gpu software -memory 3072 -partition-size 4096 >"$log" 2>&1 </dev/null &
+          pid=$!
+          echo "$pid" > "$RUNNER_TEMP/luna-webview-emulator.pid"
+          trap 'rc=$?; if [ "$rc" -ne 0 ]; then tail -n 100 "$log" || true; adb devices -l || true; fi' EXIT
           for i in $(seq 1 120); do
-            if [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ]; then break; fi
+            if ! kill -0 "$pid" 2>/dev/null; then echo "Emulator exited before boot"; exit 1; fi
+            boot=$(timeout 5 adb -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)
+            if [ "$boot" = 1 ]; then break; fi
             sleep 3
           done
-          test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
-          test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = 35
+          test "${boot:-}" = 1
+          test "$(timeout 10 adb -s emulator-5554 shell getprop ro.build.version.sdk | tr -d '\r')" = 35
+          test "$(timeout 10 adb -s emulator-5554 shell getenforce | tr -d '\r')" = Enforcing
       - name: Build a synthetic WebView fixture without INTERNET permission
         shell: bash
         run: |
@@ -128,14 +140,15 @@ jobs:
           "$bt/apksigner" sign --ks qa.jks --ks-pass pass:labonly --key-pass pass:labonly --out proof.apk aligned.apk
           "$bt/apksigner" verify proof.apk
           # Refuse any network permission in the finished test APK.
-          if "$bt/aapt" dump permissions proof.apk | grep -q 'android.permission.INTERNET'; then exit 1; fi
+          permissions=$("$bt/aapt" dump permissions proof.apk)
+          if grep -Fq 'android.permission.INTERNET' <<< "$permissions"; then exit 1; fi
       - name: Exercise actual Android WebView with synthetic content only
         shell: bash
         run: |
           set -euo pipefail
           adb shell input keyevent 82
           adb install "$RUNNER_TEMP/luna-webview-proof/proof.apk"
-          adb shell dumpsys webviewupdate | head -15
+          adb shell dumpsys webviewupdate | sed -n '1,15p'
           adb logcat -c
           adb shell am start -n org.luna.qa.webview/.ProofActivity
           for i in $(seq 1 30); do
@@ -148,4 +161,14 @@ jobs:
           exit 1
       - name: Stop disposable emulator
         if: always()
-        run: adb emu kill || true
+        shell: bash
+        run: |
+          log="$RUNNER_TEMP/luna-webview-emulator.log"
+          if [ -f "$log" ]; then tail -n 100 "$log"; fi
+          if [ -x "${ANDROID_HOME:?}/platform-tools/adb" ]; then
+            timeout 15 "$ANDROID_HOME/platform-tools/adb" -s emulator-5554 emu kill || true
+          fi
+          if [ -f "$RUNNER_TEMP/luna-webview-emulator.pid" ]; then
+            pid=$(cat "$RUNNER_TEMP/luna-webview-emulator.pid")
+            if [[ "$pid" =~ ^[0-9]+$ ]]; then kill "$pid" 2>/dev/null || true; fi
+          fi
