@@ -377,3 +377,106 @@ jobs:
           assert call(before,provider="openrouter",override="openrouter/auto")==call(after,provider="openrouter",override="openrouter/auto")
           print("QA_GROQ_CHAT_ALLOWLIST_LOCAL_ONLY_PASS: 6 unsafe overrides rejected, 3 eligible overrides, 2 inventory paths, other provider unchanged; no account or generation tested",flush=True)
           PY
+
+      - name: Audit Groq cached and direct chat boundaries offline
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$RUNNER_TEMP/luna-income-joint"
+          sudo unshare --net -- /bin/bash -c '
+            set -euo pipefail
+            /usr/sbin/ip link set lo up
+            test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/baseline-home" PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 -I - "$2"
+          ' _ "$(id -un)" "$lab" <<'PY'
+          import ast, hashlib, pathlib, re, sys, time
+          from types import SimpleNamespace
+          original=(pathlib.Path(sys.argv[1])/"luna-qa-income-disposable/luna/telegram_luna.py").read_text()
+          assert hashlib.sha256(original.encode()).hexdigest()=="dd5fc276dea5bef1bdf76b411db6f0142daa48f3ae8bd52e1720b764aafc86b8"
+          free=frozenset(("openai/gpt-oss-120b","openai/gpt-oss-20b","qwen/qwen3.8-27b"))
+          class LunaError(Exception): pass
+          class HttpJsonError(Exception): pass
+          class ReachedTransport(Exception): pass
+          def once(s,a,b):
+              assert s.count(a)==1,a
+              return s.replace(a,b,1)
+          # Compose only the prior allowlist experiment and enforce it at both entry points.
+          candidate=once(original,
+              'if proveedor.nombre == "groq" and override.lower() in GROQ_RETIRADOS_GRATIS:',
+              'if proveedor.nombre == "groq" and override not in GROQ_CHAT_GRATIS:')
+          candidate=once(candidate,
+              'El modelo de Groq configurado fue retirado de la modalidad gratuita. Revisa GROQ_MODEL.',
+              'Modelo Groq no acreditado para chat gratuito. Revisa GROQ_MODEL.')
+          candidate=once(candidate,
+              'modelos = [m for m in modelos if m.lower() not in GROQ_RETIRADOS_GRATIS]',
+              'modelos = [m for m in modelos if m in GROQ_CHAT_GRATIS]')
+          candidate=once(candidate,
+              '        cache = self._modelos_cache.get(proveedor.nombre)',
+              '        if proveedor.nombre == "groq":\n'
+              '            override = self.entorno.get("GROQ_MODEL", "").strip()\n'
+              '            if override and override not in GROQ_CHAT_GRATIS:\n'
+              '                raise LunaError("Modelo Groq no acreditado para chat gratuito. Revisa GROQ_MODEL.")\n'
+              '            if override:\n'
+              '                return [override]\n'
+              '        cache = self._modelos_cache.get(proveedor.nombre)')
+          candidate=once(candidate,
+              '            return cache[1]',
+              '            if proveedor.nombre == "groq":\n'
+              '                return [m for m in cache[1] if m in GROQ_CHAT_GRATIS]\n'
+              '            return cache[1]')
+          candidate=once(candidate,
+              '        url = proveedor.base_url.rstrip("/") + "/chat/completions"',
+              '        if proveedor.nombre == "groq" and modelo not in GROQ_CHAT_GRATIS:\n'
+              '            raise LunaError("Modelo Groq no acreditado para chat gratuito.")\n'
+              '        url = proveedor.base_url.rstrip("/") + "/chat/completions"')
+          def state(source):
+              tree=ast.parse(source)
+              cls=next(n for n in tree.body if isinstance(n,ast.ClassDef) and n.name=="MotorIA")
+              helpers=[n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name in {"_modelo_valido","_puntuacion_modelo","_openrouter_gratis"}]
+              methods=[n for n in cls.body if isinstance(n,ast.FunctionDef) and n.name in {"_listar_modelos","_completar"}]
+              retired=next(n for n in tree.body if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id=="GROQ_RETIRADOS_GRATIS" for t in n.targets))
+              env=dict(time=time,re=re,LunaError=LunaError,HttpJsonError=HttpJsonError,Proveedor=SimpleNamespace,GROQ_CHAT_GRATIS=free)
+              exec(compile(ast.Module(body=[retired]+helpers+methods,type_ignores=[]),"qa","exec"),env)
+              return env
+          def fixture(provider="groq", override="", cache=()):
+              calls=[]
+              def transport(*a,**kw):
+                  calls.append((a,kw));raise ReachedTransport
+              p=SimpleNamespace(nombre=provider,clave_env="DUMMY",modelos_base=("openai/gpt-oss-20b",),base_url="https://invalid.invalid")
+              s=SimpleNamespace(_modelos_cache={provider:(time.time(),list(cache))},refresco_modelos=90,entorno={provider.upper()+"_MODEL":override},solicitante=transport,_cabeceras=lambda _: {},max_tokens=10)
+              return p,s,calls
+          def lookup(env, **kw):
+              p,s,hits=fixture(**kw)
+              try:
+                  return env["_listar_modelos"](s,p),hits
+              except LunaError:
+                  return "blocked",hits
+          def send(env, model, provider="groq"):
+              p,s,hits=fixture(provider=provider)
+              try:
+                  env["_completar"](s,p,model,[{"role":"user","content":"synthetic"}])
+              except LunaError:
+                  return "blocked",hits
+              except ReachedTransport:
+                  return "transport",hits
+              raise AssertionError("unexpected response")
+          before,after=state(original),state(candidate)
+          unknown="synthetic/paid-chat"
+          safe="openai/gpt-oss-20b"
+          assert lookup(before,cache=(unknown,safe))==([unknown,safe],[])
+          assert lookup(before,override=unknown,cache=(safe,))==([safe],[])
+          assert send(before,unknown)[0]=="transport"
+          print("QA_REPRODUCED_GROQ_CACHE_AND_DIRECT_BYPASS",flush=True)
+          assert lookup(after,cache=(unknown,safe))==([safe],[])
+          assert lookup(after,cache=(unknown,))==([],[])
+          assert lookup(after,override=unknown,cache=(safe,))==("blocked",[])
+          assert lookup(after,override=safe,cache=(unknown,))==([safe],[])
+          for bad in (unknown,"whisper-large-v3","llama-3.1-8b-instant","OPENAI/GPT-OSS-20B"):
+              assert send(after,bad)==("blocked",[])
+          for good in sorted(free):
+              result,hits=send(after,good)
+              assert result=="transport" and len(hits)==1 and hits[0][1]["cuerpo"]["model"]==good
+          for model in ("openrouter/auto","openrouter/free"):
+              assert send(before,model,"openrouter")==send(after,model,"openrouter")
+          print("QA_GROQ_CACHE_DIRECT_LOCAL_ONLY_PASS: 4 cache cases, 4 blocked direct, 3 eligible direct, 2 unchanged OpenRouter; transport intercepted, no provider or account tested",flush=True)
+          PY
