@@ -298,3 +298,82 @@ jobs:
               echo QA_JOINT_FULL_SUITE_AND_INSTALL_PASS
             " _ "$2" "$3"
           ' _ "$(id -un)" "$lab" "$GITHUB_WORKSPACE"
+
+      - name: Audit Groq free chat eligibility in the composed candidate (no provider calls)
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$RUNNER_TEMP/luna-income-joint"
+          sudo unshare --net -- /bin/bash -c '
+            set -euo pipefail
+            /usr/sbin/ip link set lo up
+            test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/baseline-home" PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 -I - "$2"
+          ' _ "$(id -un)" "$lab" <<'PY'
+          import ast, hashlib, pathlib, re, sys, time
+          from types import SimpleNamespace
+          lab=pathlib.Path(sys.argv[1])
+          original=(lab/"luna-qa-income-disposable/luna/telegram_luna.py").read_text()
+          assert hashlib.sha256(original.encode()).hexdigest()=="dd5fc276dea5bef1bdf76b411db6f0142daa48f3ae8bd52e1720b764aafc86b8"
+          # Official Free Plan table checked 2026-12-23:
+          # https://console.groq.com/docs/rate-limits
+          # Chat only. Not a certification of the owner's plan, quota, or future pricing.
+          free=frozenset(("openai/gpt-oss-120b","openai/gpt-oss-20b","qwen/qwen3.8-27b"))
+          class LunaError(Exception): pass
+          def once(s,a,b):
+              assert s.count(a)==1,a
+              return s.replace(a,b,1)
+          candidate=once(original,
+              'if proveedor.nombre == "groq" and override.lower() in GROQ_RETIRADOS_GRATIS:',
+              'if proveedor.nombre == "groq" and override not in GROQ_CHAT_GRATIS:')
+          candidate=once(candidate,
+              'El modelo de Groq configurado fue retirado de la modalidad gratuita. Revisa GROQ_MODEL.',
+              'Modelo Groq no acreditado para chat gratuito. Revisa GROQ_MODEL.')
+          candidate=once(candidate,
+              'modelos = [m for m in modelos if m.lower() not in GROQ_RETIRADOS_GRATIS]',
+              'modelos = [m for m in modelos if m in GROQ_CHAT_GRATIS]')
+          def state(source):
+              tree=ast.parse(source)
+              cls=next(n for n in tree.body if isinstance(n,ast.ClassDef) and n.name=="MotorIA")
+              helpers=[n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name in {"_modelo_valido","_puntuacion_modelo","_openrouter_gratis"}]
+              lookup=next(n for n in cls.body if isinstance(n,ast.FunctionDef) and n.name=="_listar_modelos")
+              route=next(n for n in cls.body if isinstance(n,ast.FunctionDef) and n.name=="_responder_con")
+              retired=next(n for n in tree.body if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id=="GROQ_RETIRADOS_GRATIS" for t in n.targets))
+              env=dict(time=time,re=re,LunaError=LunaError,Proveedor=SimpleNamespace,GROQ_CHAT_GRATIS=free)
+              exec(compile(ast.Module(body=[retired]+helpers+[lookup,route],type_ignores=[]),"qa","exec"),env)
+              return env
+          def call(env,override="",listed=(),fail=False,provider="groq",route=False,base=None):
+              hits=[]
+              def inventory(*a,**k):
+                  hits.append("inventory")
+                  if fail: raise LunaError("unavailable")
+                  return {"data":[{"id":n} for n in listed]}
+              p=SimpleNamespace(nombre=provider,clave_env="DUMMY",modelos_base=base or ("openai/gpt-oss-120b","openai/gpt-oss-20b"),base_url="https://invalid.invalid")
+              s=SimpleNamespace(_modelos_cache={},refresco_modelos=90,entorno={"DUMMY":"synthetic",provider.upper()+"_MODEL":override},solicitante=inventory,_cabeceras=lambda _: {})
+              s._listar_modelos=lambda p:env["_listar_modelos"](s,p)
+              if route:
+                  env.update(PROVEEDORES={provider:p},PROVEEDORES_PRIORIDAD_GRATIS={provider},tipo_tarea=lambda _: "test")
+                  s.rendimiento=SimpleNamespace(ordenar=lambda xs:xs)
+                  s.configurados={provider};s.orden=[provider]
+                  s.decisiones=SimpleNamespace(ordenar=lambda _,xs,__ :xs)
+                  s._completar=lambda *a,**k: (_ for _ in ()).throw(AssertionError("generation attempted"))
+              try:
+                  result=env["_responder_con"](s,[{"role":"user","content":"synthetic"}]) if route else s._listar_modelos(p)
+              except LunaError as exc:
+                  return str(exc),hits
+              return result,hits
+          before,after=state(original),state(candidate)
+          unknown="synthetic/paid-chat"
+          assert call(before,override=unknown)==([unknown],[])
+          print("QA_REPRODUCED_UNKNOWN_OVERRIDE_ACCEPTED",flush=True)
+          for name in (unknown,"whisper-large-v3","meta-llama/llama-prompt-guard-2-22m","openai/gpt-oss-safeguard-20b","llama-3.1-8b-instant","OPENAI/GPT-OSS-20B"):
+              message,hits=call(after,override=name,route=True)
+              assert not hits and "no acreditado" in message,(name,message,hits)
+          for name in sorted(free):
+              assert call(after,override=name)==([name],[])
+          for unavailable in (False,True):
+              out,hits=call(after,listed=tuple(sorted(free))+(unknown,),fail=unavailable,base=("openai/gpt-oss-20b",unknown))
+              assert out and set(out)<=free and hits==["inventory"],(out,hits)
+          assert call(before,provider="openrouter",override="openrouter/auto")==call(after,provider="openrouter",override="openrouter/auto")
+          print("QA_GROQ_CHAT_ALLOWLIST_LOCAL_ONLY_PASS: 6 unsafe overrides rejected, 3 eligible overrides, 2 inventory paths, other provider unchanged; no account or generation tested",flush=True)
+          PY
