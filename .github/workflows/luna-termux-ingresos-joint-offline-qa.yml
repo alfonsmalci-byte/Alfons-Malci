@@ -187,6 +187,33 @@ jobs:
                   self.assertNotIn("private synthetic path",result)
                   self.assertNotIn("LUNA INGRESOS —",result)
 
+              def test_joint_url_batch_worker_and_preserved_history(self):
+                  # Real classifier, planner, SQLite and worker; no actual network or Telegram.
+                  with core.db_open(self.path) as db:
+                      core.record(db,"web",100,0,10,"synthetic","42:99")
+                  root=self.job["url"]
+                  def mixed():
+                      self.calls+=1
+                      invalid=[root+"\n",root+"\ud800",root.replace("remotive.com","@remotive.com"),
+                               root+"/../other",root+"/%2f",root+"/%zz",123]
+                      return [dict(self.job,id=10+n,url=url) for n,url in enumerate(invalid)]+[
+                          self.job,dict(self.job,id=2,url=root+"-%C3%A9"),self.job]
+                  worker=i.IncomeWorker(self.telegram,self.owner,self.path,mixed)
+                  worker.once();worker.once()
+                  self.assertEqual(self.calls,1)
+                  self.assertEqual(len(self.msg),1)
+                  self.assertEqual(self.msg[0][0],42)
+                  self.assertIn(root+"-%C3%A9",self.msg[0][1])
+                  self.assertNotIn("@remotive.com",self.msg[0][1])
+                  with core.db_open(self.path) as db:
+                      self.assertEqual(db.execute("SELECT id,url FROM jobs ORDER BY id").fetchall(),
+                                       [("1",root),("2",root+"-%C3%A9")])
+                      self.assertEqual(db.execute("SELECT id FROM notified ORDER BY id").fetchall(),
+                                       [("1",),("2",)])
+                      self.assertEqual(db.execute("SELECT received FROM results").fetchall(),[(100,)])
+                      self.assertEqual(db.execute("SELECT id FROM receipts").fetchall(),[("42:99",)])
+                      self.assertEqual(db.execute("SELECT v FROM meta WHERE k='status'").fetchone(),("Lectura correcta",))
+
               def test_joint_metadata_no_collision(self):
                   with core.db_open(self.path) as db:
                       good=dict(self.job,id="a b")
