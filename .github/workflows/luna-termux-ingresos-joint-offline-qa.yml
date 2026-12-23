@@ -44,6 +44,7 @@ jobs:
           386068ff617d90f9f453a16c10881df8de8ce19b qa_legacy_provider_isolation.py
           9e4e2b9a7758eb16c80820877a48f5e37199d33c qa_legacy_fail_closed.py
           eb5563b2b0b2f6f73ac5ff56fcc84560f8355130 qa_income_public_link_integrated.py
+          74b71c7e6ff89f240815caedb88807c2b0b20757 qa_income_timing.py
           PINS
           cd "$GITHUB_WORKSPACE"
           actual="$(git hash-object termux/ingresos/qa_instalacion_copia.py)"
@@ -118,6 +119,11 @@ jobs:
           new=fn(qa_link,"candidate")
           replacement=ast.get_source_segment(qa_link,new).replace("def candidate(","def public_link(",1)
           c=once(c,ast.get_source_segment(c,actual),replacement)
+          # Reuse the previously verified economic-learning donor, lost in the later report graft.
+          import qa_income_timing as timing
+          assert timing.EXPECTED==sha(base[cn])
+          assert timing.candidate(base[cn])==once(base[cn],timing.OLD,timing.NEW)
+          c=once(c,timing.OLD,timing.NEW)
           for n,s in ((cn,c),(an,a)):
               ast.parse(s); print("QA_JOINT_MODULE",n,sha(s),flush=True)
           tree=ast.parse(raw.decode()); assert len(tree.body)==1 and isinstance(tree.body[0],ast.Assign)
@@ -213,6 +219,33 @@ jobs:
                       self.assertEqual(db.execute("SELECT received FROM results").fetchall(),[(100,)])
                       self.assertEqual(db.execute("SELECT id FROM receipts").fetchall(),[("42:99",)])
                       self.assertEqual(db.execute("SELECT v FROM meta WHERE k='status'").fetchone(),("Lectura correcta",))
+
+              def test_joint_learning_requires_complete_time(self):
+                  with core.db_open(self.path) as db:
+                      for n,(track,received,cost,minutes) in enumerate((
+                          ("web",10000,0,0),("web",10000,0,0),("web",1000,0,60),
+                          ("traduccion",2000,500,60),("traduccion",2000,500,60),("traduccion",2000,500,60),
+                      ),1):
+                          core.record(db,track,received,cost,minutes,"synthetic",f"42:{n}")
+                      before=list(db.iterdump())
+                      out=core.report(db)
+                      self.assertIn("margen antes de impuestos 210.00 EUR",out)
+                      self.assertIn("1/3 registros con minutos positivos",out)
+                      self.assertNotIn("210.00 EUR/h",out)
+                      self.assertIn("Prioridad aprendida de registros: traduccion (15.00 EUR/h; 3 registros)",out)
+                      self.assertEqual(list(db.iterdump()),before)
+                  out=i.command("/ingresos","",42,20,path=self.path)
+                  self.assertIn("Prioridad aprendida de registros: traduccion",out)
+
+              def test_joint_learning_never_prioritizes_loss(self):
+                  with core.db_open(self.path) as db:
+                      for n in range(3):
+                          core.record(db,"web",1000,2000,60,"synthetic",f"42:{n}")
+                          core.record(db,"atencion",1000,1000,60,"synthetic",f"43:{n}")
+                      out=core.report(db)
+                      self.assertIn("margen antes de impuestos -30.00 EUR",out)
+                      self.assertIn("ninguna actividad comparable presenta margen positivo",out)
+                      self.assertNotIn("Prioridad aprendida",out)
 
               def test_joint_metadata_no_collision(self):
                   with core.db_open(self.path) as db:
