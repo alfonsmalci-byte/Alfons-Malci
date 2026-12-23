@@ -22,6 +22,15 @@ jobs:
           printf '%s\n' "$sdk/platform-tools" "$sdk/emulator" >> "$GITHUB_PATH"
           printf '%s\n' 'ANDROID_SERIAL=emulator-5554' >> "$GITHUB_ENV"
           sdkmanager --install "platforms;android-35" "build-tools;35.0.0" "platform-tools" "emulator" "system-images;android-35;google_apis;x86_64"
+          # CI 51463289183: QEMU failed to load libpulse.so.0 even with -no-audio.
+          if ! ldconfig -p | grep 'libpulse.so.0' >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends libpulse0
+          fi
+          qemu="$sdk/emulator/qemu/linux-x86_64/qemu-system-x86_64"
+          deps=$(ldd "$qemu")
+          printf '%s\n' "$deps"
+          if grep -F 'not found' <<< "$deps"; then exit 1; fi
           emulator -version
           emulator -accel-check
           printf 'no\n' | avdmanager create avd --force --name luna-webview-qa --package "system-images;android-35;google_apis;x86_64"
