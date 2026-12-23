@@ -41,6 +41,8 @@ jobs:
           720e7acd22eeeef7d6b1cf0715e573091f5ce341 qa_income_open_cleanup.py
           4fb5d789fc41e486f208f9d84d04b74295c66a78 qa_income_worker_shutdown.py
           3da965d19a84341f78dcfec0eb0aed78ff93d563 qa_income_metadata.py
+          386068ff617d90f9f453a16c10881df8de8ce19b qa_legacy_provider_isolation.py
+          9e4e2b9a7758eb16c80820877a48f5e37199d33c qa_legacy_fail_closed.py
           PINS
           cd "$GITHUB_WORKSPACE"
           actual="$(git hash-object termux/ingresos/qa_instalacion_copia.py)"
@@ -446,7 +448,35 @@ jobs:
                   self.assertEqual(self.audio_calls,[])
           '''
           # The original updater hashes canonical source ending in exactly one newline.
-          changed_test=norm(changed_test+"\n"+textwrap.dedent(extra_tests))
+          legacy_tests=r'''
+          class LegacyInstalledAcceptance(unittest.TestCase):
+              def test_legacy_import_and_probe_are_inert(self):
+                  import runpy
+                  from pathlib import Path
+                  root=Path(__file__).resolve().parent
+                  a=runpy.run_path(str(root/"luna_auto_updater.py"))
+                  self.assertEqual(a["probar_y_limpiar_keys"](),dict.fromkeys(("GROQ","GEMINI","OPENROUTER","CEREBRAS"),False))
+                  with self.assertRaises(RuntimeError):
+                      a["cargar_env"]()
+                  with self.assertRaises(RuntimeError) as err:
+                      a["agregar_nueva_key"]("SYNTHETIC","dummy")
+                  self.assertNotIn("dummy",str(err.exception))
+              def test_legacy_master_refuses_sync_and_generation(self):
+                  import runpy
+                  from pathlib import Path
+                  b=runpy.run_path(str(Path(__file__).resolve().parent/"luna_master_system.py"))
+                  self.assertIs(b["sincronizar_nube"](),False)
+                  self.assertEqual(b["respuesta_inteligente"]("dummy")[1],"NINGUNO")
+              def test_legacy_cli_fails_explicitly(self):
+                  import contextlib,io,runpy
+                  from pathlib import Path
+                  with contextlib.redirect_stdout(io.StringIO()) as out:
+                      with self.assertRaises(SystemExit) as err:
+                          runpy.run_path(str(Path(__file__).resolve().parent/"luna_auto_updater.py"),run_name="__main__")
+                  self.assertEqual(err.exception.code,78)
+                  self.assertIn("deshabilitada",out.getvalue())
+          '''
+          changed_test=norm(changed_test+"\n"+textwrap.dedent(extra_tests)+"\n"+textwrap.dedent(legacy_tests))
           assert changed_test.endswith("\n") and not changed_test.endswith("\n\n")
           ast.parse(changed_test)
           changes["test_telegram_luna.py"]=edit_entry("test_telegram_luna.py",test_source,changed_test)
@@ -468,6 +498,17 @@ jobs:
               assert adjusted.replace(new,old)==baseline,name
               changes[name]=edit_entry(name,baseline,adjusted)
               print("QA_MODEL_FIXTURE_ONLY",name,expected,sha(adjusted),flush=True)
+          # Laboratory composition only: preserve legacy names and signatures but
+          # make the unapproved side effects inert. Never modify the channel motor.
+          import qa_legacy_fail_closed as legacy
+          for name,stub in zip(legacy.LEGACY,(legacy.AUTO,legacy.MASTER)):
+              baseline=norm((lab/"source"/name).read_text())
+              candidate=norm(stub)
+              assert name not in changes
+              assert legacy.signatures(baseline)==legacy.signatures(candidate)
+              assert not any(isinstance(n,(ast.Import,ast.ImportFrom)) for n in ast.walk(ast.parse(candidate)))
+              changes[name]=edit_entry(name,baseline,candidate)
+              print("QA_LEGACY_COMPOSE",name,sha(candidate),flush=True)
           print("QA_GROQ_JOINT_COMPOSE_PASS",sha(merged_bot),sha(changed_test),flush=True)
           packet="BASES = "+repr(bases)+"\n"
           (lab/"candidate-qa.txt").write_text(packet,encoding="utf-8")
@@ -497,6 +538,8 @@ jobs:
               HOME=\"\$1/luna-qa-income-disposable\" python3 -m unittest discover 2>&1 | tee \"\$1/candidate.log\"
               grep -Fx OK \"\$1/candidate.log\"
               HOME=\"\$1/luna-qa-income-disposable\" python3 -m unittest -v test_telegram_luna.GroqPolicyJointAcceptance
+              HOME=\"\$1/luna-qa-income-disposable\" python3 -m unittest -v test_telegram_luna.LegacyInstalledAcceptance
+              echo QA_LEGACY_INTEGRATED_FULL_SUITE_AND_INSTALL_PASS
               echo QA_GROQ_INTEGRATED_FULL_SUITE_AND_INSTALL_PASS
             " _ "$2" "$3"
           ' _ "$(id -un)" "$lab" "$GITHUB_WORKSPACE"
