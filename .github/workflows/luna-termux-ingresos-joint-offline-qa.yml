@@ -500,4 +500,15 @@ jobs:
               echo QA_GROQ_INTEGRATED_FULL_SUITE_AND_INSTALL_PASS
             " _ "$2" "$3"
           ' _ "$(id -un)" "$lab" "$GITHUB_WORKSPACE"
-
+      - name: Audit legacy provider bypasses with synthetic transport only
+        shell: bash
+        run: |
+          set -euo pipefail
+          script="$GITHUB_WORKSPACE/termux/ingresos/qa/qa_legacy_provider_isolation.py"
+          test "$(git hash-object "$script")" = 386068ff617d90f9f453a16c10881df8de8ce19b
+          sudo unshare --net -- /bin/bash -c '
+            set -euo pipefail
+            /usr/sbin/ip link set lo up
+            test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/baseline-home" TMPDIR="$2/tmp" PATH=/usr/bin:/bin LANG=C.UTF-8 PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 -I "$3"
+          ' _ "$(id -un)" "$RUNNER_TEMP/luna-income-joint" "$script"
