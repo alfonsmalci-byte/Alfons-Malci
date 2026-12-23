@@ -84,3 +84,102 @@ jobs:
           qa="$GITHUB_WORKSPACE/termux/desarrollo/qa/ensayo_navigator_js_real.py"
           hostnet="$(readlink /proc/self/ns/net)"
           sudo unshare --net -- /usr/sbin/runuser -u "$(id -un)" -- /usr/bin/env -i HOME="$lab/home" PATH=/usr/bin:/bin LANG=C.UTF-8 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$lab/source" python3 "$qa" "$hostnet"
+      - name: Reconstruir variante .43 instalada (solo código reproducible; sin datos del teléfono)
+        run: |
+          set -euo pipefail
+          lab="$RUNNER_TEMP/luna-navigator"
+          curl --proto '=https' --tlsv1.2 --max-time 25 --fail --silent --show-error \
+            'https://raw.githubusercontent.com/alfonsmalci-byte/Alfons-Malci/fb65eb92b4b5958866a6586e88602157533fa416/termux/desarrollo/qa/instalar-843-verificacion-local.py' \
+            --output "$lab/instalador-43.py.txt"
+          printf '%s  %s\n' fbfee71efbcc6c60b33a67fc7d2d3b0ae9348bc227b6b84652ce4824b7732fc8 "$lab/instalador-43.py.txt" | sha256sum --check
+          sudo unshare --net -- /usr/sbin/runuser -u "$(id -un)" -- /usr/bin/env -i HOME="$lab/home" PATH=/usr/bin:/bin LANG=C.UTF-8 PYTHONDONTWRITEBYTECODE=1 python3 - "$lab" "$GITHUB_WORKSPACE/termux/desarrollo/fuente-8.0.42.tar.gz.b64" <<'PY'
+          import ast, base64, hashlib, io, pathlib, re, shutil, subprocess, sys, tarfile
+          lab=pathlib.Path(sys.argv[1])
+          sha=lambda b:hashlib.sha256(b).hexdigest()
+          blob=base64.b64decode(pathlib.Path(sys.argv[2]).read_bytes().strip(),validate=True)
+          assert sha(blob)=="b62da4952801c0d47422ecef8ad194cbd394a9415c966b022fcb53d5acf0a124"
+          b42=lab/"base42";b42.mkdir(mode=0o700)
+          with tarfile.open(fileobj=io.BytesIO(blob),mode="r:gz") as t:
+              entries=t.getmembers()
+              assert len(entries)==109 and len({m.name for m in entries})==109
+              assert all(m.isfile() and re.fullmatch(r"[a-zA-Z0-9_]+[.]py",m.name) for m in entries)
+              assert sum(m.size for m in entries)<10_000_000
+              for m in entries:
+                  (b42/m.name).write_bytes(t.extractfile(m).read())
+          sys.path.insert(0,str(b42))
+          import luna_actualizador_motor as motor
+          raw=(lab/"instalador-43.py.txt").read_bytes()
+          assert sha(raw)=="fbfee71efbcc6c60b33a67fc7d2d3b0ae9348bc227b6b84652ce4824b7732fc8"
+          # Interpretar SOLO el literal del paquete. No ejecutar el instalador ni sus funciones.
+          (assignment,)=tuple(n for n in ast.parse(raw).body if isinstance(n,ast.Assign) and len(n.targets)==1 and isinstance(n.targets[0],ast.Name) and n.targets[0].id=="PACKAGE")
+          package=ast.literal_eval(assignment.value)
+          assert sha(package.encode())=="16d285105c5d95346efc58d2e042ad60463c28e0756e03e45bf6a1462477bd20"
+          (a,)=ast.parse(package).body
+          assert isinstance(a,ast.Assign) and len(a.targets)==1 and isinstance(a.targets[0],ast.Name) and a.targets[0].id=="BASES"
+          bases=ast.literal_eval(a.value)
+          assert len(bases)==1
+          key=motor.huella((b42/"sabiduria_luna.py").read_text())
+          desc=bases[key]
+          assert len(desc)==9
+          portable=lab/"portable43";shutil.copytree(b42,portable)
+          for name,d in desc.items():
+              assert re.fullmatch(r"[a-zA-Z0-9_]+[.]py",name)
+              f=portable/name
+              if d["base"] is None:
+                  assert not f.exists()
+                  new=motor.normalizar(d["nuevo"])
+              else:
+                  old=motor.normalizar(f.read_text())
+                  assert motor.huella(old)==d["base"],name
+                  lines=old.splitlines(keepends=True)
+                  previous=len(lines)
+                  for start,end,replacement in sorted(d["ediciones"],key=lambda e:(e[0],e[1]),reverse=True):
+                      assert 0<=start<=end<=previous,(name,start,end,previous)
+                      lines[start:end]=[replacement]
+                      previous=start
+                  new=motor.normalizar("".join(lines))
+              assert motor.huella(new)==d["final"],name
+              f.write_text(new,encoding="utf-8")
+              print("PORTABLE_FILE_SHA_OK",name,d["final"],flush=True)
+          assert 'NUCLEO_VERSION = "8.0.43"' in (portable/"sabiduria_luna.py").read_text()
+          for name in ("luna_actualizador_motor.py","luna_canal_entrega.py"):
+              assert (portable/name).read_bytes()==(b42/name).read_bytes()
+          # Comparar con base canónica y componer Navigator en tres vías. Si hay
+          # conflicto real, detener QA; nunca sustituir la variante por la canónica.
+          canonical=lab/"base";nav=lab/"source";candidate=lab/"portable44"
+          shutil.copytree(portable,candidate)
+          def files(root):
+              return {p.name:p.read_bytes() for p in root.glob("*.py")}
+          c,p,n=map(files,(canonical,portable,nav))
+          assert c.keys()<=p.keys() and c.keys()<=n.keys()
+          print("PORTABLE_VS_CANONICAL",sorted(k for k in c.keys()|p.keys() if c.get(k)!=p.get(k)),flush=True)
+          for name,proposed in n.items():
+              if proposed==c.get(name):continue
+              target=candidate/name
+              if name not in c:
+                  assert name not in p
+                  target.write_bytes(proposed)
+              elif p[name]==c[name]:
+                  target.write_bytes(proposed)
+              else:
+                  result=subprocess.run(["git","merge-file","-p",str(portable/name),str(canonical/name),str(nav/name)],capture_output=True,timeout=10)
+                  assert result.returncode==0,("PORTABLE_NAV_CONFLICT",name,result.returncode)
+                  target.write_bytes(result.stdout)
+                  print("PORTABLE_NAV_THREE_WAY_OK",name,flush=True)
+          for name in ("luna_actualizador_motor.py","luna_canal_entrega.py"):
+              assert (candidate/name).read_bytes()==(portable/name).read_bytes()
+          print("PORTABLE_NAV_RECONSTRUCTED",len(files(portable)),len(files(candidate)),"solo fuente reproducible; sin archivos adicionales del teléfono",flush=True)
+          PY
+      - name: Suite y ensayo del actualizador sobre variante portátil reconstruida (no móvil)
+        run: |
+          set -euo pipefail
+          lab="$RUNNER_TEMP/luna-navigator"
+          sudo unshare --net -- /bin/bash -c '
+            set -e
+            /usr/sbin/ip link set lo up
+            test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
+            cd "$2/portable44"
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" PATH=/usr/bin:/bin LANG=C.UTF-8 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -v
+          ' _ "$(id -un)" "$lab"
+          qa="$GITHUB_WORKSPACE/termux/desarrollo/qa/ensayo_navigator_instalacion.py"
+          sudo unshare --net -- /usr/sbin/runuser -u "$(id -un)" -- /usr/bin/env -i HOME="$lab/home" PATH=/usr/bin:/bin LANG=C.UTF-8 PYTHONDONTWRITEBYTECODE=1 python3 "$qa" "$lab/portable43" "$lab/portable44"
