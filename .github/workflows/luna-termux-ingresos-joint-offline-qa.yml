@@ -162,6 +162,17 @@ jobs:
               '        if conflicts:\n'
               '            lines.append(f"Identificadores ambiguos omitidos en última lectura correcta: {conflicts}.")\n'
               '        ts =')
+          # Corrupt persisted pause generations must fail closed before any source request.
+          # Reuse a single predicate for both the reservation and confirmation paths.
+          c=once(c,'def set_paused(db,value):',
+              'def valid_pause_generation(value):\n'
+              '    return isinstance(value,str) and (value == "" or re.fullmatch(r"[0-9a-f]{32}",value) is not None)\n\n'
+              'def set_paused(db,value):')
+          c=once(c,'            elif meta.get("paused","0") not in ("0","1"): reason="pausa dañada"\n',
+              '            elif meta.get("paused","0") not in ("0","1"): reason="pausa dañada"\n'
+              '            elif not valid_pause_generation(meta.get("pause_generation","")): reason="generación de pausa dañada"\n')
+          c=once(c,'    if generation and not re.fullmatch(r"[0-9a-f]{32}",generation):\n',
+              '    if not valid_pause_generation(generation):\n')
           for n,s in ((cn,c),(an,a)):
               ast.parse(s); print("QA_JOINT_MODULE",n,sha(s),flush=True)
           tree=ast.parse(raw.decode()); assert len(tree.body)==1 and isinstance(tree.body[0],ast.Assign)
@@ -368,6 +379,34 @@ jobs:
                           self.assertIn("Identificadores ambiguos omitidos: 1",core.scan(db,lambda:rows,now=now))
                           self.assertIsNone(db.execute("SELECT id FROM jobs WHERE id='1'").fetchone())
                           self.assertEqual(db.execute("SELECT id FROM jobs WHERE observed=?",(now,)).fetchall(),[("2",)])
+
+              def test_joint_corrupt_generation_blocks_source_before_reservation(self):
+                  now=100000
+                  with core.db_open(self.path) as db:
+                      self.assertIn("1 coincidencias",core.scan(db,lambda:[self.job],now=now))
+                      core.record(db,"web",100,0,10,"synthetic","42:99")
+                      history=db.execute("SELECT * FROM jobs").fetchall()
+                      results=db.execute("SELECT * FROM results").fetchall()
+                      receipts=db.execute("SELECT * FROM receipts").fetchall()
+                      later=now+core.INTERVAL
+                      for bad in ("invalid","a"*31,"A"*32,"a"*32+"\n"):
+                          with db:
+                              core._put(db,"pause_generation",bad)
+                          before=core._get(db,"attempt")
+                          self.assertIn("generación de pausa dañada",core.scan(db,lambda:self.fail("unexpected source call"),now=later))
+                          self.assertEqual(core._get(db,"attempt"),before)
+                          self.assertEqual(core._get(db,"pause_generation"),bad)
+                          self.assertEqual(i.new_alert(db),"")
+                          self.assertEqual(db.execute("SELECT * FROM jobs").fetchall(),history)
+                          self.assertEqual(db.execute("SELECT * FROM results").fetchall(),results)
+                          self.assertEqual(db.execute("SELECT * FROM receipts").fetchall(),receipts)
+                      # Explicit authorized pause/resume repairs generation, not stored results.
+                      core.set_paused(db,True)
+                      core.set_paused(db,False)
+                      self.assertIn("1 coincidencias",core.scan(db,lambda:[self.job],now=later))
+                      self.assertEqual(core.confirmed_scan(dict(db.execute("SELECT k,v FROM meta"))),later)
+                      self.assertEqual(db.execute("SELECT * FROM results").fetchall(),results)
+                      self.assertEqual(db.execute("SELECT * FROM receipts").fetchall(),receipts)
 
               def test_joint_metadata_no_collision(self):
                   with core.db_open(self.path) as db:
