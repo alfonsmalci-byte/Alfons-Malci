@@ -132,6 +132,36 @@ jobs:
           c=once(c,"{salary or 'sin dato'}","{clean(salary) or 'sin dato'}")
           c=once(c,"{pub or 'fecha desconocida'}","{clean(pub) or 'fecha desconocida'}")
           a=once(a,"- {title} | {region} | Remotive: {url}","- {core.clean(title)} | {core.clean(region)} | Remotive: {url}")
+          # Reject conflicting classified records with the same ID in a single source response.
+          # Identical duplicates remain harmless. Prior history is not overwritten by an ambiguous ID.
+          c=once(c,'        rows=list({r[0]:r for r in rows}.values())\n',
+              '        unique, conflicts = {}, set()\n'
+              '        for row in rows:\n'
+              '            ident = row[0]\n'
+              '            if ident in conflicts:\n'
+              '                continue\n'
+              '            if ident in unique and unique[ident] != row:\n'
+              '                conflicts.add(ident)\n'
+              '                unique.pop(ident)\n'
+              '            else:\n'
+              '                unique[ident] = row\n'
+              '        rows = list(unique.values())\n')
+          c=once(c,'def _finish(db,now,token,generation,rows=None,error=None):',
+              'def _finish(db,now,token,generation,rows=None,error=None,conflicts=0):')
+          c=once(c,'        _put(db,"success",str(now)); _put(db,"success_generation",generation); _put(db,"status","Lectura correcta")',
+              '        _put(db,"scan_conflicts",str(conflicts))\n'
+              '        _put(db,"success",str(now)); _put(db,"success_generation",generation); _put(db,"status","Lectura correcta")')
+          c=once(c,'if not _finish(db,now,token,generation,rows=rows):',
+              'if not _finish(db,now,token,generation,rows=rows,conflicts=len(conflicts)):')
+          c=once(c,'    return f"Remotive: {len(rows)} coincidencias preliminares. No equivalen a ofertas disponibles para Alfons."',
+              '    suffix = f" Identificadores ambiguos omitidos: {len(conflicts)}." if conflicts else ""\n'
+              '    return f"Remotive: {len(rows)} coincidencias preliminares. No equivalen a ofertas disponibles para Alfons." + suffix')
+          c=once(c,'    if success is not None:\n        ts =',
+              '    if success is not None:\n'
+              '        conflicts = _epoch(meta.get("scan_conflicts"))\n'
+              '        if conflicts:\n'
+              '            lines.append(f"Identificadores ambiguos omitidos en última lectura correcta: {conflicts}.")\n'
+              '        ts =')
           for n,s in ((cn,c),(an,a)):
               ast.parse(s); print("QA_JOINT_MODULE",n,sha(s),flush=True)
           tree=ast.parse(raw.decode()); assert len(tree.body)==1 and isinstance(tree.body[0],ast.Assign)
@@ -297,6 +327,47 @@ jobs:
                       self.assertIn(valid["url"],alert)
                       self.assertEqual(i.new_alert(db),"")
                       self.assertEqual(db.execute("SELECT title,company,region,salary,publication FROM jobs WHERE id='1'").fetchone(),historical)
+
+              def test_joint_conflicting_ids_preserve_history(self):
+                  now=100000
+                  old=dict(self.job,id="1",title="Translator previous",candidate_required_location="Worldwide")
+                  a=dict(old,title="Translator version A")
+                  b=dict(old,title="Translator version B",url="https://remotive.com/remote-jobs/writing/test-99")
+                  good=dict(old,id="2",title="Translator independent",url="https://remotive.com/remote-jobs/writing/test-2")
+                  with core.db_open(self.path) as db:
+                      self.assertIn("1 coincidencias",core.scan(db,lambda:[old],now=now))
+                      before=db.execute("SELECT * FROM jobs WHERE id='1'").fetchone()
+                      later=now+core.INTERVAL
+                      result=core.scan(db,lambda:[a,b,a,good,good],now=later)
+                      self.assertIn("1 coincidencias",result)
+                      self.assertIn("Identificadores ambiguos omitidos: 1",result)
+                      self.assertEqual(db.execute("SELECT * FROM jobs WHERE id='1'").fetchone(),before)
+                      self.assertEqual(db.execute("SELECT id FROM jobs WHERE observed=?",(later,)).fetchall(),[("2",)])
+                      out=core.report(db)
+                      self.assertIn("Identificadores ambiguos omitidos en última lectura correcta: 1",out)
+                      self.assertNotIn("Translator version",out)
+                      self.assertIn("Translator independent",out)
+                      msg=i.new_alert(db)
+                      self.assertIn("Translator independent",msg)
+                      self.assertNotIn("Translator version",msg)
+                      self.assertNotIn("Translator previous",msg)
+                      self.assertEqual(db.execute("SELECT id FROM notified").fetchall(),[("2",)])
+                      result=core.scan(db,lambda:[a,a],now=later+core.INTERVAL)
+                      self.assertIn("1 coincidencias",result)
+                      self.assertNotIn("Identificadores ambiguos",core.report(db))
+                      self.assertEqual(db.execute("SELECT title FROM jobs WHERE id='1'").fetchone(),("Translator version A",))
+                      self.assertIn("Translator version A",i.new_alert(db))
+
+              def test_joint_conflicting_ids_order_independent(self):
+                  a=dict(self.job,id="1",title="Translator version A")
+                  b=dict(a,title="Translator version B")
+                  other=dict(a,id="2",title="Translator independent")
+                  with core.db_open(self.path) as db:
+                      for j,rows in enumerate(([a,b,a,other],[b,a,other,b])):
+                          now=100000+j*core.INTERVAL
+                          self.assertIn("Identificadores ambiguos omitidos: 1",core.scan(db,lambda:rows,now=now))
+                          self.assertIsNone(db.execute("SELECT id FROM jobs WHERE id='1'").fetchone())
+                          self.assertEqual(db.execute("SELECT id FROM jobs WHERE observed=?",(now,)).fetchall(),[("2",)])
 
               def test_joint_metadata_no_collision(self):
                   with core.db_open(self.path) as db:
