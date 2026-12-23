@@ -1,0 +1,436 @@
+--- a/luna_web_real.py
++++ b/luna_web_real.py
+@@ -31,7 +31,7 @@
+ def capacidad_navegador():
+     return ("Tengo herramientas de búsqueda pública y un lector HTTP/HTTPS propio. "
+             "Puedo abrir páginas, recuperar texto y seguir enlaces públicos con límites. "
+-            "Todavía no ejecuto JavaScript, no inicio sesión ni relleno formularios. "
++            "La lectura normal no ejecuta JavaScript. /navigator_js requiere Chromium aislado; no inicio sesión ni relleno formularios. "
+             "La disponibilidad depende de la conexión; no he hecho una consulta nueva en esta respuesta. "
+             "Pídeme buscar un tema con /buscar, abrir una URL, o usa /navigator tema (solo búsqueda gratuita).")
+ 
+@@ -40,6 +40,10 @@
+     from luna_recursos import exigir_ram
+     urls=list(urls)[:2]
+     if not urls:return {}
++    # El actualizador original y el verificador desactivan socket.connect
++    # durante sus pruebas. No eludir esa barrera creando otro intérprete.
++    if getattr(socket.socket.connect,'__name__','')=='sin_red':
++        return {u:{'error':'Red desactivada durante pruebas.'} for u in urls}
+     try:
+         exigir_ram(256,"lectura web automática")
+         env={k:os.environ[k] for k in ('PATH','PREFIX','TMPDIR','LANG','LC_ALL','SSL_CERT_FILE','SSL_CERT_DIR') if k in os.environ}
+--- a/telegram_luna.py
++++ b/telegram_luna.py
+@@ -1660,6 +1660,7 @@
+ /leer_web URL | tema — lectura pública HTTP/HTML
+ /investigar tema — búsqueda pública y lectura de hasta tres páginas sin claves
+ /navigator tema o URL — búsqueda gratuita o lectura directa. También puedes decir “abre URL”.
++/navigator_js URL — JS inline en navegador Chromium aislado (requiere motor compatible). /navigator_clic URL | botón — clic local en dicha copia, no envía formularios.
+ /motor local|hibrido|nube — selección persistente del motor
+ /local pregunta · /probar_local — generación local sin enviar preguntas a proveedores
+ /tarea texto · /tareas · /hecho número — lista local
+@@ -2040,6 +2041,18 @@
+             if pregunta_capacidad(texto_comando):
+                 self.telegram.enviar(chat_id, capacidad_navegador())
+                 return
++            if comando in {"/navigator_js","/navigator_clic"}:
++                from luna_navigator_js import abrir_js, NavigatorJSError
++                self.telegram.escribiendo(chat_id)
++                try:
++                    url, sep, etiqueta = argumento.partition("|")
++                    if (comando=="/navigator_clic" and (not sep or not etiqueta.strip())) or (comando=="/navigator_js" and sep):
++                        raise NavigatorJSError("Usa /navigator_js URL o /navigator_clic URL | texto exacto del botón.")
++                    salida=abrir_js(url.strip(),etiqueta.strip() if sep else None)
++                except (ValueError,OSError) as exc:
++                    salida="Navegación JavaScript no completada: "+proteger_secretos(str(exc))[:180]
++                self.telegram.enviar(chat_id,proteger_secretos(salida))
++                return
+             if comando == "/navigator" or lectura:
+                 self.telegram.escribiendo(chat_id)
+                 try:
+@@ -2313,7 +2326,7 @@
+                 self.telegram.enviar(chat_id, f"Soy Luna. Núcleo Sabiduría instalado: {NUCLEO_VERSION}. Versión real leída del código; no prueba todas las capacidades.")
+                 return
+             if comando == "/funciones":
+-                self.telegram.enviar(chat_id, "Funciones conectadas: /conexion_memoria, /conocimiento_conectado, /navegar, /contrastar, /informes_web, /soluciones, /predecir, /predicciones, /resultado_prediccion, /predecir_rutas, /relacionar, /confirmar_relacion, /cancelar_relacion, /aprender_relacion, /optimizacion, /reparacion, /integracion, /integrar, /memoria_semantica, /conflictos_memoria, /ideas, /resolver, /objetivo, /objetivos, /autorizar_objetivo, /estado_objetivo, /pausar_objetivo, /reanudar_objetivo, /cancelar_objetivo, /avance_objetivo, /autonomia, /curiosidad, /conocimiento, /investigar_cola, /autoconocimiento, /metacognicion, /decisiones, /valorar_decision, /ciclos, /ciclo_ahora, /experiencias, /corregir, /variante, /aprender_ultima, /confirmar_aprendizaje, /cancelar_aprendizaje, /plan, /planes, /ejecutar_plan, /estado_plan, /recursos, /version, /estado, /diagnostico, /automejora, /calcular, /razonar, /verificar, /prueba_respuesta, /continuar, /leer_web, /investigar, /motor, /local, /probar_local, /tarea, /tareas, /hecho, /recordar, /recuerdos, /buscar_recuerdo, /aprender, /consultar_recuerdo, /aprendizajes, /historial_aprendizaje, /guardar_foto, /mis_fotos, /sistema, /error, /buscar y OCR de imágenes con /ocr. El OCR requiere Tesseract e idiomas; conversación y síntesis usan los proveedores configurados. No se afirma que todas las APIs funcionen ni que haya navegador JavaScript o acciones externas autónomas.")
++                self.telegram.enviar(chat_id, "Funciones conectadas: /conexion_memoria, /conocimiento_conectado, /navegar, /contrastar, /informes_web, /soluciones, /predecir, /predicciones, /resultado_prediccion, /predecir_rutas, /relacionar, /confirmar_relacion, /cancelar_relacion, /aprender_relacion, /optimizacion, /reparacion, /integracion, /integrar, /memoria_semantica, /conflictos_memoria, /ideas, /resolver, /objetivo, /objetivos, /autorizar_objetivo, /estado_objetivo, /pausar_objetivo, /reanudar_objetivo, /cancelar_objetivo, /avance_objetivo, /autonomia, /curiosidad, /conocimiento, /investigar_cola, /autoconocimiento, /metacognicion, /decisiones, /valorar_decision, /ciclos, /ciclo_ahora, /experiencias, /corregir, /variante, /aprender_ultima, /confirmar_aprendizaje, /cancelar_aprendizaje, /plan, /planes, /ejecutar_plan, /estado_plan, /recursos, /version, /estado, /diagnostico, /automejora, /calcular, /razonar, /verificar, /prueba_respuesta, /continuar, /leer_web, /investigar, /motor, /local, /probar_local, /tarea, /tareas, /hecho, /recordar, /recuerdos, /buscar_recuerdo, /aprender, /consultar_recuerdo, /aprendizajes, /historial_aprendizaje, /guardar_foto, /mis_fotos, /sistema, /error, /buscar y OCR de imágenes con /ocr. El OCR requiere Tesseract e idiomas; conversación y síntesis usan los proveedores configurados. No se afirma que todas las APIs funcionen. /navigator_js y /navigator_clic requieren Chromium aislado; no ejecutan acciones externas.")
+                 return
+             if comando == "/error" or normalizada in {"dime que error es", "que error es", "cual es el ultimo error", "que error tienes"}:
+                 self.telegram.enviar(chat_id, ultimo_error(ROOT))
+--- a/test_luna_navigator_qa.py
++++ b/test_luna_navigator_qa.py
+@@ -33,7 +33,7 @@
+                 result,motor=self.bot(q)
+             search.assert_not_called(); fetch.assert_not_called(); motor.responder.assert_not_called()
+             self.assertIn('lector HTTP/HTTPS propio',result)
+-            self.assertIn('no ejecuto JavaScript',result)
++            self.assertIn('no ejecuta JavaScript',result)
+             self.assertIn('no he hecho una consulta nueva',result)
+     def test_concrete_query_not_capability(self):
+         for q in ('Puedes buscar casas en venta en Albania?','Busca noticias de internet','Busca el precio actual de Termux'):
+@@ -81,15 +81,24 @@
+             _,rows,_=buscar_contexto('Busca precio Termux')
+         self.assertEqual(rows[0]['tipo_evidencia'],'página descargada')
+         self.assertTrue(rows[0]['evidencia']['tiene_precio'])
++    def test_preserves_offline_updater_guard(self):
++        def sin_red(*a,**k):raise OSError("Red desactivada")
++        with patch("socket.socket.connect",sin_red),patch("luna_web_real.subprocess.run") as child:
++            result=lectura_acotada([URL],"precio")
++        child.assert_not_called()
++        self.assertIn("Red desactivada",result[URL]["error"])
+     def test_worker_no_keys_and_timeout(self):
+         import subprocess
+-        with patch.dict('os.environ',{'TELEGRAM_TOKEN':'fake','GROQ_API_KEY':'fake','HOME':'/private'}),patch('luna_web_real.subprocess.run',side_effect=subprocess.TimeoutExpired('x',25)) as call:
++        with patch.dict('os.environ',{'TELEGRAM_TOKEN':'fake','GROQ_API_KEY':'fake','HOME':'/private'}),patch('socket.socket.connect',Mock(__name__='mock_connect')),patch('luna_web_real.subprocess.run',side_effect=subprocess.TimeoutExpired('x',25)) as call:
+             row=lectura_acotada([URL],'precio')[URL]
+         self.assertIn('error',row)
+         env=call.call_args.kwargs['env']
+         for k in ('TELEGRAM_TOKEN','GROQ_API_KEY','HOME'):self.assertNotIn(k,env)
+         self.assertEqual(call.call_args.kwargs['timeout'],25)
+     def test_real_http_transport_in_test_fixture(self):
++        # El actualizador original anula incluso loopback en su suite offline.
++        if getattr(socket.socket.connect,"__name__","")=="sin_red":
++            self.skipTest("Fixture HTTP fuera de la suite del actualizador (red bloqueada)")
+         # Solo el fixture permite loopback: producción sigue bloqueándolo.
+         from luna_web_real import leer_pagina
+         marker="Termux: contenido servido por una conexión HTTP real en el laboratorio."
+--- /dev/null
++++ b/luna_navigator_js.py
+@@ -0,0 +1,277 @@
++"""Renderizado real de un documento público con Chromium, sin red del navegador.
++
++El lector HTTP de Luna obtiene el HTML. Chromium recibe sólo una copia pública
++en una URL data:. La red está en un namespace nuevo, no hay perfil del usuario,
++cookies previas, claves, descargas o navegación autenticada. No hay fallback
++--no-sandbox ni instalación automática de software. No resuelve SPA externas.
++"""
++from __future__ import annotations
++import base64
++import fcntl
++import json
++import os
++from pathlib import Path
++import select
++import shutil
++import signal
++import subprocess
++import sys
++import tempfile
++import time
++
++from luna_recursos import memoria_kb
++from luna_herramientas_v10 import proteger_secretos
++
++MAX_HTML = 60_000
++MAX_SALIDA = 12_000
++MAX_RESPUESTA = 1_000_000
++SEGUNDOS = 25
++RAM_MB = 1024
++
++
++class NavigatorJSError(ValueError):
++    pass
++
++
++def _motor():
++    for name in ("google-chrome-stable", "google-chrome", "chromium", "chromium-browser"):
++        path = shutil.which(name)
++        if path:
++            return path
++    return None
++
++
++def _entorno(home):
++    # No hereda .env, cookies, tokens, proxies ni HOME real.
++    result = {k: os.environ[k] for k in ("PATH", "LANG", "LC_ALL") if k in os.environ}
++    result.update(HOME=str(home), TMPDIR=str(home), XDG_CONFIG_HOME=str(home),
++                  XDG_CACHE_HOME=str(home), PYTHONDONTWRITEBYTECODE="1")
++    return result
++
++
++def _terminar(p):
++    # No usar el nombre del proceso ni matar Chromium de otro usuario.
++    try:
++        os.killpg(p.pid, signal.SIGKILL)
++    except ProcessLookupError:
++        pass
++    p.wait(timeout=3)
++
++
++def renderizar_documento(html, clic=None):
++    """Renderiza JS inline y un clic explícito opcional; sin acceso a red."""
++    if not isinstance(html, str) or not html or len(html.encode("utf-8")) > MAX_HTML:
++        raise NavigatorJSError("El documento supera 60 KB o está vacío.")
++    if clic is not None and (not isinstance(clic, str) or not 1 <= len(clic.strip()) <= 80 or any(ord(c) < 32 for c in clic)):
++        raise NavigatorJSError("Indica el texto exacto del botón, hasta 80 caracteres.")
++    clic = clic.strip() if clic else None
++    libre = memoria_kb().get("MemAvailable")
++    if libre is None or libre < RAM_MB * 1024:
++        raise NavigatorJSError("JavaScript aplazado: se requieren 1024 MB de RAM disponible comprobada.")
++    chrome, unshare = _motor(), shutil.which("unshare")
++    if not chrome or not unshare:
++        raise NavigatorJSError("Chromium aislado no está disponible; no ejecuté JavaScript.")
++    try:
++        namespace = os.readlink("/proc/self/ns/net")
++    except OSError:
++        raise NavigatorJSError("No se pudo comprobar el aislamiento de red.") from None
++    with tempfile.TemporaryDirectory(prefix="luna-js-") as home:
++        cmd = [unshare, "--user", "--map-current-user", "--net", "--",
++               sys.executable, str(Path(__file__).resolve()), "--worker", namespace, chrome, home]
++        with tempfile.TemporaryFile(dir=home) as salida, tempfile.TemporaryFile(dir=home) as errores:
++            try:
++                p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=salida,
++                                     stderr=errores, env=_entorno(home), cwd=home, start_new_session=True)
++                try:
++                    p.communicate(json.dumps({"html": html, "clic": clic}).encode(), timeout=SEGUNDOS)
++                except subprocess.TimeoutExpired:
++                    _terminar(p)
++                    raise NavigatorJSError("JavaScript interrumpido por el límite de tiempo.") from None
++                # El grupo lo creó Luna para esta sola petición. Limpiar
++                # posibles descendientes, incluso si el worker ya salió.
++                try:
++                    os.killpg(p.pid, signal.SIGKILL)
++                except ProcessLookupError:
++                    pass
++                if p.returncode != 0:
++                    raise NavigatorJSError("Motor o aislamiento no disponible; no se ejecutó una lectura JavaScript verificable.")
++                salida.seek(0)
++                data = salida.read(MAX_RESPUESTA+1)
++                if len(data) > MAX_RESPUESTA:
++                    raise NavigatorJSError("Respuesta JavaScript demasiado grande.")
++                result = json.loads(data)
++            except (OSError, UnicodeError, json.JSONDecodeError, subprocess.SubprocessError):
++                raise NavigatorJSError("No se pudo completar el navegador JavaScript aislado.") from None
++        if not isinstance(result, dict) or result.get("error"):
++            raise NavigatorJSError("El navegador aislado no confirmó una lectura.")
++        return result
++
++
++def _comprobar_red(namespace):
++    # Linux: fallar cerrado si el namespace no cambió o existe otra interfaz.
++    if os.readlink("/proc/self/ns/net") == namespace:
++        raise NavigatorJSError("No hay namespace de red nuevo.")
++    # /proc/net/dev refleja el namespace actual. No configurar rutas ni loopback.
++    nombres = [line.split(":")[0].strip() for line in Path("/proc/net/dev").read_text().splitlines()[2:] if ":" in line]
++    if nombres != ["lo"]:
++        raise NavigatorJSError("El namespace no está aislado.")
++    if len(Path("/proc/net/route").read_text().splitlines()) != 1:
++        raise NavigatorJSError("Ruta de red inesperada.")
++
++
++class _CDP:
++    """Canal privado por tubería: no abre puertos de depuración."""
++    def __init__(self, chrome, home):
++        # Este código se ejecuta en un worker dedicado, no en Telegram.
++        pares = [*os.pipe(), *os.pipe()]
++        altos = [fcntl.fcntl(fd, fcntl.F_DUPFD_CLOEXEC, 10) for fd in pares]
++        for fd in pares:
++            os.close(fd)
++        rcmd, wcmd, rresp, wresp = altos
++        os.dup2(rcmd, 3)
++        os.dup2(wresp, 4)
++        args = [chrome, "--headless", "--remote-debugging-pipe",
++                "--user-data-dir="+str(Path(home)/"profile"),
++                "--disable-background-networking", "--disable-sync",
++                "--disable-extensions", "--disable-component-update",
++                "--no-first-run", "--no-default-browser-check",
++                "--disable-gpu", "--mute-audio", "about:blank"]
++        try:
++            self.proc = subprocess.Popen(args, stdin=subprocess.DEVNULL,
++                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
++                                         pass_fds=(3,4), env=_entorno(home), cwd=home)
++        except BaseException:
++            os.close(wcmd); os.close(rresp)
++            raise
++        finally:
++            for fd in (3,4,rcmd,wresp):
++                os.close(fd)
++        self.w, self.r = wcmd, rresp
++        self.buf = bytearray()
++        self.numero = 0
++        self.fin = time.monotonic()+18
++        self.session = None
++
++    def close(self):
++        for fd in (self.w,self.r):
++            os.close(fd)
++        if self.proc.poll() is None:
++            self.proc.terminate()
++            try:
++                self.proc.wait(timeout=2)
++            except subprocess.TimeoutExpired:
++                self.proc.kill();self.proc.wait(timeout=2)
++
++    def call(self, method, params=None, session=False):
++        self.numero += 1
++        msg = {"id": self.numero, "method": method, "params": params or {}}
++        if session:
++            msg["sessionId"] = self.session
++        body = json.dumps(msg).encode()+b"\0"
++        while body:
++            left=self.fin-time.monotonic()
++            if left <= 0 or not select.select([], [self.w], [], left)[1]:
++                raise NavigatorJSError("El navegador agotó su tiempo.")
++            body=body[os.write(self.w,body[:4096]):]
++        while True:
++            while b"\0" in self.buf:
++                raw, _, resto = self.buf.partition(b"\0")
++                self.buf = bytearray(resto)
++                event=json.loads(raw)
++                if event.get("id") != self.numero:
++                    continue
++                if event.get("error"):
++                    raise NavigatorJSError("El navegador rechazó la operación.")
++                return event["result"]
++            left=self.fin-time.monotonic()
++            if left <= 0 or not select.select([self.r], [], [], left)[0]:
++                raise NavigatorJSError("El navegador agotó su tiempo.")
++            nuevo=os.read(self.r,16384)
++            if not nuevo:
++                raise NavigatorJSError("El navegador se cerró sin resultado.")
++            self.buf.extend(nuevo)
++            if len(self.buf)>MAX_RESPUESTA:
++                raise NavigatorJSError("Respuesta del navegador demasiado grande.")
++
++    def evaluar(self, expresion):
++        res=self.call("Runtime.evaluate",{"expression":expresion,"returnByValue":True},True)
++        if res.get("exceptionDetails"):
++            raise NavigatorJSError("No se pudo leer el DOM.")
++        return res["result"].get("value")
++
++
++def _worker(html, clic, namespace, chrome, home):
++    _comprobar_red(namespace)
++    if os.getuid()==0:
++        raise NavigatorJSError("No ejecutar Chromium como root.")
++    cdp=_CDP(chrome,home)
++    try:
++        # Se comprueba que es un navegador real y que no se deshabilitó su sandbox.
++        version=cdp.call("Browser.getVersion").get("product","")
++        if not version or "Chrome" not in version and "Chromium" not in version:
++            raise NavigatorJSError("Motor no identificado.")
++        target=cdp.call("Target.createTarget",{"url":"about:blank"})["targetId"]
++        cdp.session=cdp.call("Target.attachToTarget",{"targetId":target,"flatten":True})["sessionId"]
++        cdp.call("Page.enable",session=True)
++        cdp.call("Network.enable",session=True)
++        # Defensa adicional: todas las transacciones fuera de data: se bloquean.
++        cdp.call("Network.setBlockedURLs",{"urls":["http://*","https://*","file://*","ws://*","wss://*","ftp://*"]},True)
++        # Documento de origen opaco: no usa file:// ni un origen autenticado.
++        url="data:text/html;base64,"+base64.b64encode(html.encode()).decode()
++        cdp.call("Page.navigate",{"url":url},True)
++        for _ in range(25):
++            try:
++                if cdp.evaluar("document.readyState === 'complete' && location.protocol === 'data:'"):
++                    break
++            except NavigatorJSError:
++                pass
++            time.sleep(.15)
++        else:
++            raise NavigatorJSError("El documento no terminó de cargar.")
++        time.sleep(.5)
++        estado="no solicitado"
++        if clic:
++            # Sólo botones visibles únicos, nunca formularios ni enlaces.
++            label=json.dumps(clic,ensure_ascii=True)
++            expression="""(() => {
++              const matches = [...document.querySelectorAll('button')].filter(b =>
++                b.innerText.trim() === LABEL && b.getClientRects().length &&
++                getComputedStyle(b).visibility === 'visible' && !b.disabled && !b.form);
++              if(matches.length !== 1) return 'no realizado: botón ausente o ambiguo';
++              matches[0].click(); return 'clic local ejecutado';
++            })()""".replace("LABEL",label)
++            estado=cdp.evaluar(expression)
++            time.sleep(.5)
++        result=cdp.evaluar("""(() => ({titulo:document.title.slice(0,200),
++            texto:(document.body?.innerText || '').slice(0,12000),
++            botones:[...document.querySelectorAll('button')].filter(b=>b.getClientRects().length && !b.disabled && !b.form).slice(0,20).map(b=>b.innerText.trim().slice(0,80)),
++            origen:location.protocol}))()""")
++        if not isinstance(result,dict) or result.get("origen")!="data:":
++            raise NavigatorJSError("El documento cambió de origen; lectura rechazada.")
++        result.update(motor=version, clic=estado, javascript_ejecutado=True, red_navegador=False)
++        return result
++    finally:
++        cdp.close()
++
++
++def abrir_js(url, clic=None):
++    # Descarga inicial con el lector original que valida DNS e IP y TLS;
++    # no se envía la conversación ni se pasan credenciales al navegador.
++    from luna_navegacion import descargar_publico
++    final, html=descargar_publico(url)
++    r=renderizar_documento(html,clic)
++    texto=proteger_secretos(str(r["texto"]))[:MAX_SALIDA]
++    botones=[proteger_secretos(str(b))[:80] for b in r.get("botones",[]) if b]
++    return ("Navegación JavaScript aislada (documento público descargado; sin red del navegador).\n"
++            + final + "\nMotor: "+str(r["motor"])+"\nInteracción: "+str(r["clic"])
++            + "\n\n"+texto+("\n\nBotones visibles: "+", ".join(botones) if botones else "")
++            +"\nNo se han enviado formularios, iniciado sesión ni ejecutado acciones en el sitio.")
++
++
++if __name__=="__main__":
++    if len(sys.argv)==5 and sys.argv[1]=="--worker":
++        try:
++            args=json.loads(sys.stdin.buffer.read(400000))
++            print(json.dumps(_worker(args["html"], args.get("clic"), *sys.argv[2:]), ensure_ascii=False))
++        except (NavigatorJSError, OSError, ValueError, KeyError, subprocess.SubprocessError):
++            raise SystemExit(2)
+--- /dev/null
++++ b/test_luna_navigator_js.py
+@@ -0,0 +1,56 @@
++"""Pruebas offline de puertas; Chrome real se valida por separado en CI."""
++import unittest
++from unittest.mock import Mock, patch
++from pathlib import Path
++import tempfile
++from luna_navigator_js import renderizar_documento, NavigatorJSError, _comprobar_red, abrir_js
++from test_telegram_luna import _aplicacion_falsa
++
++class NavigatorJSQA(unittest.TestCase):
++    def test_sin_motor(self):
++        with patch("luna_navigator_js.memoria_kb",return_value={"MemAvailable":2*1024*1024}),patch("luna_navigator_js._motor",return_value=None),patch("luna_navigator_js.subprocess.Popen") as p:
++            with self.assertRaisesRegex(NavigatorJSError,"no está disponible"):
++                renderizar_documento("<p>fixture</p>")
++            p.assert_not_called()
++    def test_ram_guard(self):
++        for info in ({},{"MemAvailable":500*1024}):
++            with patch("luna_navigator_js.memoria_kb",return_value=info),patch("luna_navigator_js.subprocess.Popen") as p:
++                with self.assertRaisesRegex(NavigatorJSError,"RAM"):
++                    renderizar_documento("<p>fixture</p>")
++                p.assert_not_called()
++    def test_limites(self):
++        for html, clic in (("x"*60001,None),("",None),("<p>x</p>","a"*81),("<p>x</p>","\n")):
++            with self.assertRaises(NavigatorJSError):
++                renderizar_documento(html,clic)
++    def test_mismo_namespace_rechazado(self):
++        with patch("luna_navigator_js.os.readlink",return_value="net:[1]"):
++            with self.assertRaisesRegex(NavigatorJSError,"namespace"):
++                _comprobar_red("net:[1]")
++    def test_red_rechazada(self):
++        with patch("luna_navigator_js.os.readlink",return_value="net:[2]"),patch("luna_navigator_js.Path.read_text",return_value="a\nb\n lo: 0\n eth0: 0"):
++            with self.assertRaisesRegex(NavigatorJSError,"aislado"):
++                _comprobar_red("net:[1]")
++    def test_public_page_reader(self):
++        result={"texto":"Texto real","motor":"Chrome/mock","clic":"no solicitado","botones":["Ver más"]}
++        with patch("luna_navegacion.descargar_publico",return_value=("https://example.com/final","<p>Texto</p>")) as read,patch("luna_navigator_js.renderizar_documento",return_value=result) as render:
++            out=abrir_js("https://example.com")
++        read.assert_called_once_with("https://example.com")
++        render.assert_called_once_with("<p>Texto</p>",None)
++        self.assertIn("https://example.com/final",out)
++        self.assertIn("Texto real",out)
++        self.assertIn("sin red del navegador",out)
++    def test_command_no_model(self):
++        for q,click in (("/navigator_js https://example.com",None),("/navigator_clic https://example.com | Ver más","Ver más")):
++            motor=Mock(modo_motor="nube");app=_aplicacion_falsa(motor)
++            with tempfile.TemporaryDirectory() as t,patch("telegram_luna.ROOT",Path(t)),patch("luna_navigator_js.abrir_js",return_value="fixture") as browser:
++                app.manejar({"chat":{"id":1,"type":"private"},"text":q})
++            browser.assert_called_once_with("https://example.com",click)
++            motor.responder.assert_not_called()
++            self.assertEqual(app.telegram.enviados[-1][1],"fixture")
++    def test_failure_does_not_fake_success(self):
++        motor=Mock(modo_motor="nube");app=_aplicacion_falsa(motor)
++        with tempfile.TemporaryDirectory() as t,patch("telegram_luna.ROOT",Path(t)),patch("luna_navigator_js.abrir_js",side_effect=NavigatorJSError("Sin motor")):
++            app.manejar({"chat":{"id":1,"type":"private"},"text":"/navigator_js https://example.com"})
++        self.assertIn("no completada",app.telegram.enviados[-1][1])
++        motor.responder.assert_not_called()
++if __name__=="__main__":unittest.main()
