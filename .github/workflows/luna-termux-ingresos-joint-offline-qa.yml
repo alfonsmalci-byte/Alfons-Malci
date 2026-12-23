@@ -533,3 +533,61 @@ jobs:
           assert route_check(route_candidate,unknown,permitted={"openrouter"})==expected
           print("QA_GROQ_FALLBACK_LOCAL_ONLY_PASS: 6 routes, no network, transport or model execution",flush=True)
           PY
+
+      - name: Audit Groq transcription model boundary offline
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$RUNNER_TEMP/luna-income-joint"
+          sudo unshare --net -- /bin/bash -c '
+            set -euo pipefail
+            /usr/sbin/ip link set lo up
+            test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/baseline-home" PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 -I - "$2"
+          ' _ "$(id -un)" "$lab" <<'PY'
+          import ast, hashlib, pathlib, sys
+          from types import SimpleNamespace
+          original=(pathlib.Path(sys.argv[1])/"luna-qa-income-disposable/luna/telegram_luna.py").read_text()
+          assert hashlib.sha256(original.encode()).hexdigest()=="dd5fc276dea5bef1bdf76b411db6f0142daa48f3ae8bd52e1720b764aafc86b8"
+          # Separate STT capability; documented Free-plan candidates, NOT account proof.
+          free=frozenset(("whisper-large-v3","whisper-large-v3-turbo"))
+          anchor='        respuesta = self.solicitante_multipart(\n            "https://api.groq.com/openai/v1/audio/transcriptions",'
+          assert original.count(anchor)==1
+          candidate=original.replace(anchor,
+              '        if modelo not in GROQ_STT_GRATIS:\n'
+              '            raise LunaError("Modelo Groq no acreditado para transcripcion gratuita.")\n'
+              +anchor,1)
+          class LunaError(Exception): pass
+          def method(source):
+              cls=next(n for n in ast.parse(source).body if isinstance(n,ast.ClassDef) and n.name=="MotorIA")
+              node=next(n for n in cls.body if isinstance(n,ast.FunctionDef) and n.name=="transcribir_audio")
+              env=dict(LunaError=LunaError,MAX_DOWNLOAD_BYTES=12*1024*1024,GROQ_STT_GRATIS=free)
+              exec(compile(ast.Module(body=[node],type_ignores=[]),"sttqa","exec"),env)
+              return env["transcribir_audio"]
+          before,after=method(original),method(candidate)
+          def call(fn, model=None, mode="auto", key="synthetic", audio=b"synthetic"):
+              hits=[]
+              def transport(url,**kw):
+                  assert url=="https://api.groq.com/openai/v1/audio/transcriptions"
+                  assert kw["contenido"]==audio
+                  hits.append(kw["campos"]["model"])
+                  return {"text":"synthetic transcription"}
+              env={"GROQ_API_KEY":key}
+              if model is not None: env["GROQ_TRANSCRIPTION_MODEL"]=model
+              obj=SimpleNamespace(modo_motor=mode,entorno=env,solicitante_multipart=transport)
+              try:
+                  return fn(obj,audio),hits
+              except LunaError as exc:
+                  return str(exc),hits
+          assert call(before,"synthetic/paid-stt")==("synthetic transcription",["synthetic/paid-stt"])
+          print("QA_REPRODUCED_GROQ_STT_UNKNOWN_OVERRIDE",flush=True)
+          for model in ("synthetic/paid-stt","openai/gpt-oss-20b","WHISPER-LARGE-V3","", "canopylabs/orpheus-v1-english"):
+              msg,hits=call(after,model)
+              assert "no acreditado" in msg and not hits,(model,msg,hits)
+          for model,expected in ((None,"whisper-large-v3-turbo"),("whisper-large-v3","whisper-large-v3"),(" whisper-large-v3-turbo ","whisper-large-v3-turbo")):
+              assert call(after,model)==("synthetic transcription",[expected])
+          for kwargs in (dict(mode="local"),dict(key=""),dict(audio=b"x"*(12*1024*1024+1))):
+              old=call(before,**kwargs)
+              assert old==call(after,**kwargs) and not old[1]
+          print("QA_GROQ_STT_ALLOWLIST_LOCAL_ONLY_PASS: 5 rejected overrides, 3 eligible/default, 3 existing privacy/key/size guards unchanged; synthetic transport only",flush=True)
+          PY
