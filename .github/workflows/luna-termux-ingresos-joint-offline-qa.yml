@@ -445,7 +445,9 @@ jobs:
                   self.assertTrue(all(k.get("cuerpo") is None for _,k in self.calls))
                   self.assertEqual(self.audio_calls,[])
           '''
-          changed_test += "\n"+textwrap.dedent(extra_tests)+"\n"
+          # The original updater hashes canonical source ending in exactly one newline.
+          changed_test=norm(changed_test+"\n"+textwrap.dedent(extra_tests))
+          assert changed_test.endswith("\n") and not changed_test.endswith("\n\n")
           ast.parse(changed_test)
           changes["test_telegram_luna.py"]=edit_entry("test_telegram_luna.py",test_source,changed_test)
           print("QA_GROQ_JOINT_COMPOSE_PASS",sha(merged_bot),sha(changed_test),flush=True)
