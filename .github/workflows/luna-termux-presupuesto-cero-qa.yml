@@ -1,0 +1,230 @@
+name: Luna Termux 8.0.44 - QA presupuesto cero
+on:
+  push:
+    branches: [luna-termux-navigator-qa]
+    paths: ['.github/workflows/luna-termux-presupuesto-cero-qa.yml']
+permissions:
+  contents: read
+jobs:
+  zero-budget:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 34c63d6b72ecf311be91558e6aa3cb85af77ffdb
+          persist-credentials: false
+      - name: Preparar solo fuentes públicas fijas
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$RUNNER_TEMP/luna-budget-zero"
+          mkdir -m 700 "$lab" "$lab/home"
+          if ! command -v tesseract >/dev/null || ! command -v espeak >/dev/null || ! command -v ffmpeg >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng espeak ffmpeg
+          fi
+          curl --proto '=https' --tlsv1.2 --max-time 25 --fail --silent --show-error \
+            'https://raw.githubusercontent.com/alfonsmalci-byte/Alfons-Malci/fb65eb92b4b5958866a6586e88602157533fa416/termux/desarrollo/qa/instalar-843-verificacion-local.py' \
+            --output "$lab/installer.txt"
+          printf '%s  %s\n' fbfee71efbcc6c60b33a67fc7d2d3b0ae9348bc227b6b84652ce4824b7732fc8 "$lab/installer.txt" | sha256sum --check
+          cp termux/desarrollo/fuente-8.0.42.tar.gz.b64 "$lab/base.b64"
+          cp termux/desarrollo/qa/LUNA-Actualizacion-8.0.44-integrada-qa.txt "$lab/integrated.txt"
+          printf '%s  %s\n' 087436b4eeebe367d834d162ed68ce99be65a26c392108ccb7b75b04532d441d "$lab/integrated.txt" | sha256sum --check
+      - name: Reproducir e imponer presupuesto 0 en copia; suite e instalación aisladas
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$RUNNER_TEMP/luna-budget-zero"
+          cat >"$lab/qa.py" <<'PY'
+          import ast, base64, hashlib, io, json, os, re, shutil, sqlite3, sys, tarfile
+          from pathlib import Path
+          from unittest.mock import patch
+          lab=Path(sys.argv[1])
+          sha=lambda b:hashlib.sha256(b).hexdigest()
+          blob=base64.b64decode((lab/"base.b64").read_bytes().strip(),validate=True)
+          assert sha(blob)=="b62da4952801c0d47422ecef8ad194cbd394a9415c966b022fcb53d5acf0a124"
+          b42=lab/"base42";b42.mkdir()
+          with tarfile.open(fileobj=io.BytesIO(blob),mode="r:gz") as t:
+              entries=t.getmembers()
+              assert len(entries)==109 and len({m.name for m in entries})==109
+              assert all(m.isfile() and re.fullmatch(r"[a-zA-Z0-9_]+[.]py",m.name) for m in entries)
+              assert sum(m.size for m in entries)<10_000_000
+              for m in entries:(b42/m.name).write_bytes(t.extractfile(m).read())
+          sys.path.insert(0,str(b42))
+          import luna_actualizador_motor as motor
+          raw=(lab/"installer.txt").read_bytes()
+          assert sha(raw)=="fbfee71efbcc6c60b33a67fc7d2d3b0ae9348bc227b6b84652ce4824b7732fc8"
+          (a,)=tuple(n for n in ast.parse(raw).body if isinstance(n,ast.Assign) and len(n.targets)==1 and isinstance(n.targets[0],ast.Name) and n.targets[0].id=="PACKAGE")
+          p43=ast.literal_eval(a.value)
+          assert sha(p43.encode())=="16d285105c5d95346efc58d2e042ad60463c28e0756e03e45bf6a1462477bd20"
+          def literal(packet):
+              (a,)=ast.parse(packet).body
+              assert isinstance(a,ast.Assign) and len(a.targets)==1 and isinstance(a.targets[0],ast.Name) and a.targets[0].id=="BASES"
+              return ast.literal_eval(a.value)
+          def reconstruct(base,target,packet):
+              shutil.copytree(base,target)
+              all_bases=literal(packet)
+              desc=all_bases[motor.huella((base/"sabiduria_luna.py").read_text())]
+              for name,d in desc.items():
+                  assert re.fullmatch(r"[a-zA-Z0-9_]+[.]py",name)
+                  f=target/name
+                  if d["base"] is None:
+                      assert not f.exists()
+                      new=motor.normalizar(d["nuevo"])
+                  else:
+                      old=motor.normalizar(f.read_text())
+                      assert motor.huella(old)==d["base"],name
+                      lines=old.splitlines(keepends=True)
+                      previous=len(lines)
+                      for start,end,replacement in sorted(d["ediciones"],key=lambda e:(e[0],e[1]),reverse=True):
+                          assert 0<=start<=end<=previous,(name,start,end,previous)
+                          lines[start:end]=[replacement]
+                          previous=start
+                      new=motor.normalizar("".join(lines))
+                  assert motor.huella(new)==d["final"],name
+                  f.write_text(new,encoding="utf-8")
+              return desc
+          b43=lab/"base43"
+          reconstruct(b42,b43,p43)
+          assert 'NUCLEO_VERSION = "8.0.43"' in (b43/"sabiduria_luna.py").read_text()
+          p44=(lab/"integrated.txt").read_bytes()
+          assert sha(p44)=="087436b4eeebe367d834d162ed68ce99be65a26c392108ccb7b75b04532d441d"
+          c44=lab/"candidate44"
+          desc=reconstruct(b43,c44,p44.decode())
+          assert 'NUCLEO_VERSION = "8.0.44"' in (c44/"sabiduria_luna.py").read_text()
+          def replace_once(s,old,new):
+              assert s.count(old)==1,old
+              return s.replace(old,new,1)
+          f=c44/"luna_presupuesto.py"
+          src=f.read_text()
+          src=replace_once(src,"TOPE_MENSUAL = 3000  # céntimos EUR, con impuestos y cambio incluidos","TOPE_MENSUAL = 0  # autorización vigente: ningún gasto nuevo")
+          src=replace_once(src,"LIMITES = {'servidor': 900, 'apis': 600, 'gpu': 800, 'almacenamiento': 300}","LIMITES = {'servidor': 0, 'apis': 0, 'gpu': 0, 'almacenamiento': 0}")
+          src=replace_once(src,"  # 400, nunca gastable automáticamente","  # ningún colchón disponible")
+          # La autorización anterior no puede habilitar una reserva nueva; el
+          # fichero contable sigue accesible solo en lectura, incluso con saldo histórico.
+          src=replace_once(src,"self.autorizado=autorizado is True","self.autorizado=False  # no aceptar autorización antigua o local positiva")
+          src=replace_once(src,"if not self.autorizado:","if TOPE_MENSUAL == 0 or not self.autorizado:")
+          src=replace_once(src,"        if categoria not in LIMITES:raise PresupuestoError","        if TOPE_MENSUAL == 0:raise PresupuestoError('Presupuesto autorizado 0 €: nuevas reservas prohibidas')\n        if categoria not in LIMITES:raise PresupuestoError")
+          src=replace_once(src,"Presupuesto objetivo: 30,00 €/mes, impuestos incluidos.","Presupuesto autorizado: 0,00 €; no se permiten nuevos gastos.")
+          src=replace_once(src,"Colchón no gastable automáticamente: ","Margen disponible para gastos nuevos: ")
+          f.write_text(src,encoding="utf-8")
+          f=c44/"telegram_luna.py"
+          src=replace_once(f.read_text(),"límite de 30 €/mes","presupuesto autorizado de 0 €")
+          f.write_text(src,encoding="utf-8")
+          f=c44/"test_luna_presupuesto.py"
+          f.write_text('''import sqlite3,tempfile,unittest
+          from concurrent.futures import ThreadPoolExecutor
+          from pathlib import Path
+          from luna_presupuesto import Presupuesto,PresupuestoError,resumen
+          class PresupuestoQA(unittest.TestCase):
+              def setUp(self):
+                  self.tmp=tempfile.TemporaryDirectory()
+                  self.addCleanup(self.tmp.cleanup)
+                  self.p=Path(self.tmp.name)/"presupuesto_luna.sqlite3"
+                  self.b=Presupuesto(self.p,autorizado=True,reloj=lambda:"2026-12")
+              def test_cero_sin_crear_archivo(self):
+                  for autorizado in (False,True):
+                      with self.assertRaises(PresupuestoError):
+                          Presupuesto(self.p,autorizado=autorizado).reservar("apis",1,"intento01")
+                  self.assertFalse(self.p.exists())
+                  self.assertIn("0,00 €",resumen(self.p.parent))
+                  self.assertFalse(self.p.exists())
+              def test_concurrencia_cero(self):
+                  def intentar(i):
+                      try:self.b.reservar("apis",1,"op_conc_"+str(i));return True
+                      except PresupuestoError:return False
+                  with ThreadPoolExecutor(max_workers=8) as x:
+                      self.assertFalse(any(x.map(intentar,range(20))))
+                  self.assertFalse(self.p.exists())
+              def test_historial_intacto(self):
+                  with sqlite3.connect(self.p) as db:
+                      db.execute("CREATE TABLE operaciones (id TEXT PRIMARY KEY, mes TEXT NOT NULL, categoria TEXT NOT NULL, reservado INTEGER NOT NULL, liquidado INTEGER)")
+                      db.execute("INSERT INTO operaciones VALUES (?,?,?,?,?)",("historic01","2026-12","apis",100,80))
+                  before=self.p.read_bytes()
+                  self.assertEqual(self.b.estado()[0]["apis"],80)
+                  with self.assertRaises(PresupuestoError):self.b.reservar("gpu",1,"gpu_job01")
+                  with self.assertRaises(PresupuestoError):self.b.liquidar("historic01",80)
+                  self.assertEqual(self.p.read_bytes(),before)
+              def test_fichero_corrupto(self):
+                  self.p.write_bytes(b"corrupto")
+                  self.assertIn("no verificable",resumen(self.p.parent))
+                  with self.assertRaises(PresupuestoError):self.b.reservar("apis",10,"api_job01")
+                  self.assertEqual(self.p.read_bytes(),b"corrupto")
+              def test_symlink(self):
+                  q=self.p.parent/"original";q.write_bytes(b"datos");self.p.symlink_to(q)
+                  with self.assertRaises(PresupuestoError):self.b.reservar("apis",10,"api_job01")
+                  self.assertEqual(q.read_bytes(),b"datos")
+              def test_telegram_solo_lectura(self):
+                  from unittest.mock import Mock,patch
+                  from test_telegram_luna import _aplicacion_falsa
+                  motor=Mock(modo_motor="nube");app=_aplicacion_falsa(motor)
+                  with patch("telegram_luna.ROOT",self.p.parent):
+                      app.manejar({"chat":{"id":1,"type":"private"},"text":"/presupuesto"})
+                  motor.responder.assert_not_called()
+                  self.assertIn("0,00 €",app.telegram.enviados[-1][1])
+                  self.assertIn("aún no contabilizadas",app.telegram.enviados[-1][1])
+                  self.assertFalse(self.p.exists())
+          ''',encoding="utf-8")
+          # Regenerar solo los tres descriptores revisados; conservar todos los demás.
+          for name in ("luna_presupuesto.py","telegram_luna.py","test_luna_presupuesto.py"):
+              new=motor.normalizar((c44/name).read_text())
+              if not (b43/name).exists():
+                  desc[name]={"base":None,"nuevo":new,"final":motor.huella(new)}
+              else:
+                  old=motor.normalizar((b43/name).read_text())
+                  desc[name]={"base":motor.huella(old),"final":motor.huella(new),"ediciones":[(0,len(old.splitlines(keepends=True)),new)]}
+          packet="BASES = "+repr({motor.huella((b43/"sabiduria_luna.py").read_text()):desc})+"\n"
+          assert len(packet)<500_000
+          print("ZERO_QA_DELTA_SHA256",sha(packet.encode()),flush=True)
+          (lab/"zero-qa.txt").write_text(packet,encoding="utf-8")
+          for name in ("luna_actualizador_motor.py","luna_canal_entrega.py"):
+              assert (b43/name).read_bytes()==(c44/name).read_bytes()
+          def code(root):return {p.name:p.read_bytes() for p in root.glob("*.py")}
+          def data(root):return {n:(root/n).read_bytes() for n in (".env","memoria_telegram.json","memoria_prueba.sqlite3","modelo_prueba.gguf","presupuesto_luna.sqlite3")}
+          def prepare(root):
+              shutil.copytree(b43,root)
+              (root/".env").write_text("LUNA_DATO_QA=sin_secreto\n")
+              (root/"memoria_telegram.json").write_text('{"prueba":"preservar"}')
+              with sqlite3.connect(root/"memoria_prueba.sqlite3") as db:
+                  db.execute("CREATE TABLE historial(texto)")
+                  db.execute("INSERT INTO historial VALUES ('sintetico')")
+              with sqlite3.connect(root/"presupuesto_luna.sqlite3") as db:
+                  db.execute("CREATE TABLE operaciones (id TEXT PRIMARY KEY, mes TEXT NOT NULL, categoria TEXT NOT NULL, reservado INTEGER NOT NULL, liquidado INTEGER)")
+                  db.execute("INSERT INTO operaciones VALUES (?,?,?,?,?)",("historic01","2026-12","apis",100,80))
+              (root/"modelo_prueba.gguf").write_bytes(b"GGUF-SINTETICO-no-es-un-modelo")
+              return data(root)
+          bindir=lab/"bin";bindir.mkdir()
+          sv=bindir/"sv"
+          sv.write_text("#!/bin/sh\ncase \"$1\" in\nstatus) echo \"run: $2: (pid 111) 100s\";;\nup|down) exit 0;;\n*) exit 1;;\nesac\n")
+          sv.chmod(0o700)
+          expected=code(c44)
+          with patch.dict(os.environ,{"PATH":str(bindir)+":"+os.environ["PATH"],"TMPDIR":str(lab)},clear=False),patch.object(motor.time,"sleep",return_value=None):
+              root=lab/"install";before=prepare(root)
+              motor.aplicar(root,packet,"8.0.44")
+              assert all(motor.normalizar(code(root)[n].decode())==motor.normalizar(b.decode()) for n,b in expected.items())
+              assert data(root)==before
+              manifest=json.loads((root/".luna_last_good"/"manifest.json").read_text())
+              assert manifest["version"]=="8.0.44"
+              print("ZERO_QA_INSTALL_OK",len(manifest["files"]),"archivos sellados, datos intactos",flush=True)
+              rb=lab/"rollback";before=prepare(rb);initial=code(rb)
+              original=motor.iniciar;calls=[]
+              def fail_once():
+                  calls.append(1)
+                  if len(calls)==1:raise RuntimeError("QA: arranque inducido")
+                  return original()
+              try:
+                  with patch.object(motor,"iniciar",side_effect=fail_once):
+                      motor.aplicar(rb,packet,"8.0.44")
+              except RuntimeError as e:assert "QA: arranque inducido" in str(e)
+              else:raise AssertionError("Fallo inducido no propagado")
+              assert len(calls)==2 and code(rb)==initial and data(rb)==before
+              print("ZERO_QA_ROLLBACK_OK",flush=True)
+          PY
+          sudo unshare --net -- /bin/bash -c '
+            set -e
+            /usr/sbin/ip link set lo up
+            test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" PATH=/usr/bin:/bin LANG=C.UTF-8 PYTHONDONTWRITEBYTECODE=1 python3 "$2/qa.py" "$2"
+          ' _ "$(id -un)" "$lab"
