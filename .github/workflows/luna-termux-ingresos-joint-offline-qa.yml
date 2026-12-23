@@ -1,0 +1,214 @@
+name: Luna Termux Ingresos - joint offline acceptance QA
+on:
+  push:
+    branches: [codex/luna-termux-ingresos]
+    paths: ['.github/workflows/luna-termux-ingresos-joint-offline-qa.yml']
+permissions:
+  contents: read
+jobs:
+  joint-qa:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Prepare local free test dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v tesseract >/dev/null || ! command -v espeak >/dev/null || ! command -v ffmpeg >/dev/null || ! tesseract --list-langs 2>/dev/null | grep -Fxq eng; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng espeak ffmpeg
+          fi
+          lab="$RUNNER_TEMP/luna-income-joint"
+          mkdir -m 700 "$lab" "$lab/bin" "$lab/source" "$lab/baseline-home" "$lab/tmp" "$lab/luna-qa-income-disposable"
+          ln -s /usr/bin/python3 "$lab/bin/python"
+          # Fixed donors. No secrets, production data, upload, cache, or provider calls.
+          cd termux/ingresos/qa
+          while read -r hash file; do
+            test "$(git hash-object "$file")" = "$hash"
+          done <<'PINS'
+          56708771e220d8257cd9b5fb0a9572f2a9bc2eb5 qa_income_joint_freshness.py
+          ab675d2ba974d08df4636a91066adf4555994dfb qa_income_scan_modules.py
+          41bec3d157f988188d0405d849a89bf4cb6fc5c qa_income_alert_combined.py
+          9c5da1e77cc618640b677e4621bde04bbcf7ac93 qa_income_report_combined.py
+          ac453281b2b96a0ceed1dd8e27df7f2d300bf97f qa_income_record_storage.py
+          6dd3acbe7fed7ed8ec506b35d32815dff0cbbc07 qa_income_bounds.py
+          720e7acd22eeeef7d6b1cf0715e573091f5ce341 qa_income_open_cleanup.py
+          4fb5d789fc41e486f208f9d84d04b74295c66a78 qa_income_worker_shutdown.py
+          3da965d19a84341f78dcfec0eb0aed78ff93d563 qa_income_metadata.py
+          PINS
+          cd "$GITHUB_WORKSPACE"
+          test "$(git hash-object termux/ingresos/qa_instalacion_copia.py)" = 1b63854a2fd6796542cf1ec57b6c47071e6a514e
+          cat >"$lab/compose.py" <<'PY'
+          import ast, base64, hashlib, io, pathlib, re, sys, tarfile
+          root, lab = map(pathlib.Path,sys.argv[1:])
+          def sha(b):
+              return hashlib.sha256(b if isinstance(b,bytes) else b.encode()).hexdigest()
+          def once(s,a,b):
+              if s.count(a)!=1:
+                  raise ValueError("Unexpected/ambiguous anchor: "+a[:80])
+              return s.replace(a,b,1)
+          def between(s,a,b):
+              i=s.index(a); return s[i:s.index(b,i)]
+          archive=base64.b64decode((root/"termux/desarrollo/fuente-8.0.43.tar.gz.b64").read_bytes().strip(),validate=True)
+          assert sha(archive)=="2769f0af1c51bc2c2afb2ed004d0bcf670c3637387f211a33c4c8f4513e4665d"
+          with tarfile.open(fileobj=io.BytesIO(archive),mode="r:gz") as t:
+              entries=t.getmembers()
+              assert len(entries)==112 and len({m.name for m in entries})==112
+              assert all(m.isfile() and re.fullmatch(r"[a-zA-Z0-9_]+[.]py",m.name) for m in entries)
+              assert sum(m.size for m in entries)<10_000_000
+              for m in entries:
+                  (lab/"source"/m.name).write_bytes(t.extractfile(m).read())
+          sys.path.insert(0,str(root/"termux/ingresos/qa"))
+          import qa_income_joint_freshness as joint
+          import qa_income_record_storage as storage
+          import qa_income_open_cleanup as cleanup
+          import qa_income_worker_shutdown as shutdown
+          import qa_income_metadata as metadata
+          delta=root/"termux/LUNA-Actualizacion-8.0.44.txt"
+          raw=delta.read_bytes()
+          assert sha(raw)=="b9c16751246732ae6fd0f1e51978b60dfdd464c77e7cf7f892429163b70f8e44"
+          base=joint.sources(delta)
+          cn,an=joint.NAMES
+          merged=joint.compose(base)
+          assert tuple(sha(merged[n]) for n in (cn,an))==("314e1e01725e6a0faa79381fa6e5d0ed081037e268cfdf1a4ff4befdc447e477","333e74d546c1352d7b91aeb3a5aeecf7a6f2a02e0c87c1b8c4132d59d8fc182c")
+          recorded=storage.compose(base)
+          assert tuple(sha(recorded[n]) for n in (cn,an))==("1a61c7a3098c5a1a4253a5c9f37f753cb2473b2dad76a1f52210b79a08519f1e","5bf02ee672d6a7a8a2ab2a2e3fbb39207587f4044a0107f0ea65b8a1f247c0b2")
+          c,a=merged[cn],merged[an]
+          c=once(c,between(base[cn],"def record(","def report("),between(recorded[cn],"def record(","def report("))
+          c=once(c,cleanup.ORIGINAL,cleanup.candidate(cleanup.ORIGINAL))
+          # Reuse the metadata donor's exact unsafe-character pattern, preserving normal international text.
+          old_clean=between(base[cn],"def clean(","def public_link(")
+          c=once(c,old_clean,"_UNSAFE_METADATA = re.compile("+repr(metadata.UNSAFE.pattern)+")\n\ndef clean(value, size=240):\n    return _UNSAFE_METADATA.sub(' ', str(value or '')).strip()[:size]\n\n")
+          c=once(c,'    ident, title = clean(job.get("id"), 80), clean(job.get("title"))\n',
+              '    raw = job.get("id")\n    if type(raw) not in (int, str):\n        return None\n    identity = str(raw)\n    if not identity or len(identity) > 80 or _UNSAFE_METADATA.search(identity) or identity != identity.strip():\n        return None\n    ident, title = identity, clean(job.get("title"))\n')
+          original_header='    db=core.db_open(path or db_path())\n    try:\n'
+          fixed_header='    db=None\n    try:\n        db=core.db_open(path or db_path())\n'
+          assert fixed_header in recorded[an]
+          a=once(a,original_header,fixed_header)
+          # Only replace command's finalizer, not the worker's.
+          prefix,command=a.split("def command(",1)
+          original_tail='    finally:\n        db.close()\n'
+          fixed_tail=recorded[an][recorded[an].index("    except (sqlite3.Error, OSError):",recorded[an].index("def command(")):]
+          command=once(command,original_tail,fixed_tail)
+          # Preserve Dot's explicit bounds diagnostic without leaking arbitrary exception messages.
+          command=once(command,'            except (ValueError,TypeError,core.argparse.ArgumentTypeError):\n',
+              '            except (ValueError,TypeError,core.argparse.ArgumentTypeError) as exc:\n                if isinstance(exc, ValueError) and str(exc).startswith("Resultado fuera de límites:"):\n                    return "Resultado fuera de límites: importe máximo 1000000 EUR y tiempo máximo 525600 minutos por registro"\n')
+          a=prefix+"def command("+command
+          assert sha(shutdown.compose(base)[an])=="521193dac8a7efd616083374b59b651d9af5f7006ac23f7c41f640fc803620e9"
+          a=shutdown.compose({cn:c,an:a})[an]
+          for n,s in ((cn,c),(an,a)):
+              ast.parse(s); print("QA_JOINT_MODULE",n,sha(s),flush=True)
+          tree=ast.parse(raw.decode()); assert len(tree.body)==1 and isinstance(tree.body[0],ast.Assign)
+          bases=ast.literal_eval(tree.body[0].value)
+          def entry(name):
+              found=[d[name] for d in bases.values() if name in d]
+              assert len(found)==1 and found[0]["base"] is None
+              return found[0]
+          def update(name,s):
+              ast.parse(s)
+              e=entry(name); assert sha(e["nuevo"])==e["final"]
+              e.update(nuevo=s,final=sha(s))
+          update(cn,c); update(an,a)
+          # Intentional fixture adjustment: only an unqualified worldwide region may auto-alert.
+          # Keep the original assertion, and add an explicit check for excluded region/history.
+          name="test_luna_ingresos_integracion.py"
+          test=entry(name)["nuevo"]
+          test=once(test,'candidate_required_location="Europe")','candidate_required_location="Worldwide")')
+          extra=r'''
+              def test_joint_region_history(self):
+                  self.job["candidate_required_location"]="Europe only"
+                  self.worker().once()
+                  self.assertEqual(self.msg,[])
+                  with core.db_open(self.path) as db:
+                      self.assertIn("Translator",core.report(db))
+
+              def test_joint_pause_and_stopped_worker(self):
+                  def paused():
+                      i.command("/ingresos_pausar","",42,20,path=self.path)
+                      i.command("/ingresos_reanudar","",42,21,path=self.path)
+                      return self.loader()
+                  worker=i.IncomeWorker(self.telegram,self.owner,self.path,paused)
+                  worker.once()
+                  self.assertEqual(self.msg,[])
+                  with core.db_open(self.path) as db:
+                      self.assertEqual(db.execute("SELECT COUNT(*) FROM jobs").fetchone()[0],0)
+                  # Independent database for shutdown/restart, not a forced second fetch.
+                  self.path=self.path.with_name("shutdown")
+                  def stopping():
+                      worker2.stop()
+                      return self.loader()
+                  worker2=i.IncomeWorker(self.telegram,self.owner,self.path,stopping)
+                  worker2.once()
+                  self.assertEqual(self.msg,[])
+                  self.worker().once()
+                  self.assertEqual(len(self.msg),1)
+                  self.worker().once()
+                  self.assertEqual(len(self.msg),1)
+                  self.assertEqual(self.calls,2)
+
+              def test_joint_bounds_retry_and_storage(self):
+                  import sqlite3
+                  bad=i.command("/ingresos_resultado","web | 2 | 0 | 525601",42,2,path=self.path)
+                  self.assertIn("fuera de límites",bad)
+                  self.assertIn("registrado",i.command("/ingresos_resultado","web | 2 | 0 | 1",42,2,path=self.path))
+                  self.assertIn("ya se registró",i.command("/ingresos_resultado","web | 2 | 0 | 1",42,2,path=self.path))
+                  with core.db_open(self.path) as db:
+                      db.execute("INSERT INTO meta VALUES('pending','synthetic')")
+                      with self.assertRaises(sqlite3.OperationalError):
+                          core.record(db,"web",1,0,1,"synthetic","42:3")
+                      self.assertTrue(db.in_transaction)
+                      self.assertEqual(db.execute("SELECT v FROM meta WHERE k='pending'").fetchone(),("synthetic",))
+                      db.rollback()
+                      self.assertEqual(db.execute("SELECT COUNT(*) FROM results").fetchone()[0],1)
+                  with patch.object(core,"db_open",side_effect=sqlite3.OperationalError("private synthetic path")):
+                      result=i.command("/ingresos","",42,1,path=self.path)
+                  self.assertNotIn("private synthetic path",result)
+                  self.assertNotIn("LUNA INGRESOS —",result)
+
+              def test_joint_metadata_no_collision(self):
+                  with core.db_open(self.path) as db:
+                      good=dict(self.job,id="a b")
+                      bad=dict(good,id="a\ud800b",title="Translator fake")
+                      cleaned=dict(self.job,id="2",company_name="a\ud800b")
+                      self.assertIn("2 coincidencias",core.scan(db,lambda:[good,bad,cleaned]))
+                      self.assertEqual(db.execute("SELECT title FROM jobs WHERE id='a b'").fetchone(),("Multilingual Translator",))
+                      self.assertEqual(db.execute("SELECT company FROM jobs WHERE id='2'").fetchone(),("a b",))
+          '''
+          # Extra text is indented to the class, not the YAML block.
+          import textwrap
+          extra=textwrap.indent(textwrap.dedent(extra).strip("\n"),"    ")+"\n\n"
+          test=once(test,'if __name__=="__main__": unittest.main()',extra+'if __name__=="__main__": unittest.main()')
+          update(name,test)
+          packet="BASES = "+repr(bases)+"\n"
+          (lab/"candidate-qa.txt").write_text(packet,encoding="utf-8")
+          print("QA_JOINT_DELTA_SHA256",sha(packet),flush=True)
+          print("QA_PINNED_SOURCE_AND_DONORS_PASS",flush=True)
+          PY
+      - name: Compose donors and run offline baseline, full candidate and original updater
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$RUNNER_TEMP/luna-income-joint"
+          sudo unshare --net -- /bin/bash -c '
+            set -euo pipefail
+            /usr/sbin/ip link set lo up
+            test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/baseline-home" TMPDIR="$2/tmp" PATH="$2/bin:/usr/bin:/bin" LANG=C.UTF-8 PYTHONDONTWRITEBYTECODE=1 /bin/bash -c "
+              set -euo pipefail
+              python3 -I \"\$1/compose.py\" \"\$2\" \"\$1\"
+              cd \"\$1/source\"
+              python3 -m unittest discover 2>&1 | tee \"\$1/baseline.log\"
+              grep -E \"^Ran 551 tests\" \"\$1/baseline.log\"
+              grep -Fx OK \"\$1/baseline.log\"
+              cp -a \"\$1/source\" \"\$1/luna-qa-income-disposable/luna\"
+              HOME=\"\$1/luna-qa-income-disposable\" LUNA_QA_ISOLATED=YES_SYNTHETIC_ONLY python3 -I \"\$2/termux/ingresos/qa_instalacion_copia.py\" \"\$1/candidate-qa.txt\"
+              cd \"\$1/luna-qa-income-disposable/luna\"
+              HOME=\"\$1/luna-qa-income-disposable\" python3 -m unittest discover 2>&1 | tee \"\$1/candidate.log\"
+              grep -Fx OK \"\$1/candidate.log\"
+              echo QA_JOINT_FULL_SUITE_AND_INSTALL_PASS
+            " _ "$2" "$3"
+          ' _ "$(id -un)" "$lab" "$GITHUB_WORKSPACE"
