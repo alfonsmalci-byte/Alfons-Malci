@@ -1,0 +1,71 @@
+name: Luna Termux 8.0.43 - Navigator QA
+on:
+  push:
+    branches: [luna-termux-navigator-qa]
+    paths: [.github/workflows/luna-termux-navigator-qa.yml, termux/desarrollo/qa/navigator-843.patch]
+permissions:
+  contents: read
+jobs:
+  qa:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Preparar herramientas libres
+        run: |
+          set -euo pipefail
+          if ! command -v tesseract >/dev/null || ! command -v espeak >/dev/null || ! command -v ffmpeg >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng espeak ffmpeg
+          fi
+      - name: Fuente exacta y parche QA
+        run: |
+          set -euo pipefail
+          lab="$RUNNER_TEMP/luna-navigator"
+          mkdir -m 700 "$lab" "$lab/source" "$lab/home"
+          python3 - "$lab/source" <<'PY'
+          import base64, hashlib, io, pathlib, re, sys, tarfile
+          blob=base64.b64decode(pathlib.Path("termux/desarrollo/fuente-8.0.43.tar.gz.b64").read_bytes().strip(), validate=True)
+          assert hashlib.sha256(blob).hexdigest()=="2769f0af1c51bc2c2afb2ed004d0bcf670c3637387f211a33c4c8f4513e4665d"
+          with tarfile.open(fileobj=io.BytesIO(blob),mode="r:gz") as t:
+              entries=t.getmembers()
+              assert len(entries)==112 and len({m.name for m in entries})==112
+              assert all(m.isfile() and re.fullmatch(r"[a-zA-Z0-9_]+[.]py",m.name) for m in entries)
+              assert sum(m.size for m in entries)<10_000_000
+              for m in entries:
+                  (pathlib.Path(sys.argv[1])/m.name).write_bytes(t.extractfile(m).read())
+          print("SOURCE_SHA_OK")
+          PY
+          patch -d "$lab/source" -p1 --fuzz=0 < termux/desarrollo/qa/navigator-843.patch
+      - name: Suite completa sin salida externa (loopback fixture)
+        run: |
+          set -euo pipefail
+          lab="$RUNNER_TEMP/luna-navigator"
+          sudo unshare --net -- /bin/bash -c '
+            set -e
+            /usr/sbin/ip link set lo up
+            test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
+            cd "$2/source"
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" PATH=/usr/bin:/bin LANG=C.UTF-8 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -v
+          ' _ "$(id -un)" "$lab"
+      - name: Prueba HTTP pública sin claves ni modelos
+        run: |
+          set -euo pipefail
+          lab="$RUNNER_TEMP/luna-navigator"
+          cd "$lab/source"
+          env -i HOME="$lab/home" PATH=/usr/bin:/bin LANG=C.UTF-8 PYTHONDONTWRITEBYTECODE=1 python3 - <<'PY'
+          from luna_web_real import lectura_acotada
+          urls=["https://example.com/","https://www.iana.org/domains/reserved"]
+          filas=lectura_acotada(urls,"example domains")
+          for u in urls:
+              f=filas.get(u,{})
+              p=f.get("pagina")
+              if p:
+                  print("HTTP_PUBLIC_READ",p["url"],p["leida_utc"],len(p["texto"]))
+              else:
+                  print("HTTP_PUBLIC_FAILED",u,f.get("error","sin resultado"))
+          assert any(f.get("pagina",{}).get("texto") for f in filas.values()), "Sin lectura pública confirmada"
+          PY
