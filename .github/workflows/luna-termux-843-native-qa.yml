@@ -1,0 +1,196 @@
+name: Luna Termux 8.0.43 - Android native portability gate
+on:
+  push:
+    branches: [luna-termux-843-native-qa]
+    paths: ['.github/workflows/luna-termux-843-native-qa.yml']
+permissions:
+  contents: read
+jobs:
+  termux-android:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Prepare exact candidate and disposable fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$RUNNER_TEMP/luna-native-qa"
+          mkdir -m 700 "$lab"
+          base64 -d termux/desarrollo/fuente-8.0.42.tar.gz.b64 > "$lab/source.tar.gz"
+          cp termux/desarrollo/qa/LUNA-Actualizacion-8.0.43-android-qa.txt "$lab/package.txt"
+          python3 - "$lab/package.txt" <<'PY'
+          import ast, hashlib, sys
+          from pathlib import Path
+          p = Path(sys.argv[1])
+          raw = p.read_bytes()
+          assert hashlib.sha256(raw).hexdigest() == '18d512c499068c2e9930cd087adabcfa15ceed51e2f78f694b50b9e4c295cd57'
+          old = "    import ctypes,errno\\n    try:rename=ctypes.CDLL(None,use_errno=True).renameat2\\n"
+          new = "    import errno\\n    try:\\n        import ctypes\\n        rename=ctypes.CDLL(None,use_errno=True).renameat2\\n"
+          text = raw.decode('utf-8')
+          assert text.count(old) == text.count('a3bee42bc2943e4ea288c50eb98e50a62d16cc4661e5179208ec7133945907b8') == 1
+          fixed = text.replace(old, new, 1).replace('a3bee42bc2943e4ea288c50eb98e50a62d16cc4661e5179208ec7133945907b8', 'bc49ded26115fe245684f2f03448912eaaa17f472bb874489298b85e26e3808b', 1)
+          def parse(s):
+              a, = ast.parse(s).body
+              return ast.literal_eval(a.value)
+          before, after = parse(text), parse(fixed)
+          original, = before.values()
+          changed, = after.values()
+          assert original.keys() == changed.keys()
+          assert [k for k in original if original[k] != changed[k]] == ['luna_recuperacion_datos.py']
+          record = changed['luna_recuperacion_datos.py']
+          assert hashlib.sha256(record['nuevo'].encode()).hexdigest() == record['final'] == 'bc49ded26115fe245684f2f03448912eaaa17f472bb874489298b85e26e3808b'
+          assert hashlib.sha256(fixed.encode()).hexdigest() == '16d285105c5d95346efc58d2e042ad60463c28e0756e03e45bf6a1462477bd20'
+          p.write_bytes(fixed.encode())
+          print('P1_QA_CTYPES_INTEGRATED_DIGEST 16d285105c5d95346efc58d2e042ad60463c28e0756e03e45bf6a1462477bd20', flush=True)
+          PY
+          cat >"$lab/verify.py" <<'PY'
+          import ast
+          import hashlib
+          import io
+          import os
+          from pathlib import Path
+          import sqlite3
+          import subprocess
+          import sys
+          import tarfile
+          from unittest.mock import patch
+          
+          lab = Path(sys.argv[1]).resolve(strict=True)
+          assert Path.home() == lab / "home"
+          root = lab / "install"
+          root.mkdir(mode=0o700)
+          read = Path.read_bytes
+          archive = read(lab / "source.tar.gz")
+          assert hashlib.sha256(archive).hexdigest() == "b62da4952801c0d47422ecef8ad194cbd394a9415c966b022fcb53d5acf0a124"
+          with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tar:
+              entries = tar.getmembers()
+              assert len(entries) == 109 and len({m.name for m in entries}) == 109
+              assert all(m.isfile() and m.name == Path(m.name).name and m.name.endswith(".py") for m in entries)
+              tar.extractall(root, members=entries, filter="data")
+          raw = read(lab / "package.txt")
+          assert hashlib.sha256(raw).hexdigest() == "16d285105c5d95346efc58d2e042ad60463c28e0756e03e45bf6a1462477bd20"
+          package = raw.decode("utf-8")
+          statements = ast.parse(package).body
+          assert len(statements) == 1 and isinstance(statements[0], ast.Assign)
+          patches, = ast.literal_eval(statements[0].value).values()
+          assert len(patches) == 9
+          sys.path.insert(0, str(root))
+          import luna_actualizador_motor as motor
+          
+          assert Path(motor.__file__).parent == root
+          assert 'NUCLEO_VERSION = "8.0.42"' in (root / "sabiduria_luna.py").read_text()
+          assert "/data/data/com.termux/files/usr/" in sys.executable, sys.executable
+          print("TERMUX_NATIVE_PYTHON", sys.version, "os.link:", hasattr(os, "link"), flush=True)
+          assert not hasattr(os, "link"), "This interpreter does not match the absent-os.link case; no monkey patch used"
+          
+          payloads = {".env": b"QA_SYNTHETIC=true\n", "memoria_telegram.json": b'{"qa":[]}',
+                      "memoria_telegram_offset.json": b"123\n", "memoria_privada.json": b'{"qa":true}',
+                      "modelo-qa.gguf": b"GGUFsynthetic"}
+          for name, data in payloads.items():
+              (root / name).write_bytes(data)
+          db_path = root / "qa_memoria.sqlite"
+          db = sqlite3.connect(db_path)
+          with db:
+              db.execute("create table memoria (dato text)")
+              db.execute("insert into memoria values ('sintetico')")
+          db.close()
+          payloads[db_path.name] = read(db_path)
+          protected = {name: read(root / name) for name in
+                       ("luna_actualizador_motor.py", "luna_canal_entrega.py")}
+          before = {p.name: read(p) for p in root.iterdir() if p.is_file()}
+          
+          def untouched():
+              assert all(read(root / k) == b for k, b in {**payloads, **protected}.items())
+              assert not (root / ".luna_transaccion_actualizacion.json").exists()
+          
+          with patch.object(motor, "servicio", side_effect=AssertionError("Read-only verification must not touch services")):
+              motor.aplicar(root, package, "8.0.43", verificar=True)
+          assert {p.name: read(p) for p in root.iterdir() if p.is_file()} == before
+          untouched()
+          print("LUNA_EXACT_842_TO_843_VERIFY_NO_OS_LINK_PASS", flush=True)
+          
+          states = {"luna-automejora": "run", "luna-telegram": "run"}
+          events = []
+          def sv(op, name):
+              assert name in states and op in {"status", "up", "down"}
+              events.append((op, name))
+              if op != "status":
+                  states[name] = "run" if op == "up" else "down"
+              return subprocess.CompletedProcess(["sv", op, name], 0, states[name] + ": " + name, "")
+          real_which = motor.shutil.which
+          with patch.object(motor, "servicio", side_effect=sv), patch.object(
+              motor.shutil, "which", side_effect=lambda n: "/qa/synthetic-sv" if n == "sv" else real_which(n)
+          ):
+              motor.aplicar(root, package, "8.0.43")
+          assert all(s == "run" for s in states.values())
+          assert {(op, name) for op in ("up", "down") for name in states} <= set(events)
+          assert all(motor.huella((root / k).read_text(encoding="utf-8")) == p["final"] for k, p in patches.items())
+          backup, = (lab / "home").glob("luna-respaldo-auto-*")
+          assert all(read(backup / k) == before[k] for k in patches if k in before)
+          untouched()
+          print("LUNA_EXACT_842_TO_843_INSTALL_NO_OS_LINK_PASS data=preserved supervisor=synthetic", flush=True)
+          PY
+      - name: Boot disposable Android 15 emulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -c /dev/kvm
+          sudo chmod 666 /dev/kvm
+          sdk="${ANDROID_HOME:?}"
+          export PATH="$sdk/cmdline-tools/latest/bin:$sdk/emulator:$sdk/platform-tools:$PATH"
+          sdkmanager --install "platform-tools" "emulator" "system-images;android-35;google_apis;x86_64"
+          echo no | avdmanager create avd --force --name luna-termux-qa --package "system-images;android-35;google_apis;x86_64"
+          emulator -avd luna-termux-qa -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -memory 4096 -partition-size 4096 >"$RUNNER_TEMP/luna-emulator.log" 2>&1 &
+          timeout 240 adb wait-for-device
+          for i in $(seq 1 120); do
+            if [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ]; then break; fi
+            sleep 3
+          done
+          test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
+          test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = 35
+          adb shell input keyevent 82
+          adb shell settings put global window_animation_scale 0
+      - name: Install official Termux in disposable emulator and obtain its Python
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk="$RUNNER_TEMP/termux.apk"
+          # Official release asset, not a third-party APK. Only installed in the disposable emulator.
+          curl --fail --location --retry 2 --max-time 180 \
+            'https://github.com/termux/termux-app/releases/download/v0.119.0-beta.3/termux-app_v0.119.0-beta.3+apt-android-7-github-debug_x86_64.apk' -o "$apk"
+          sha256sum "$apk"
+          adb install "$apk"
+          adb shell am start -n com.termux/.app.TermuxActivity
+          prefix=/data/data/com.termux/files/usr
+          for i in $(seq 1 120); do
+            if adb shell "run-as com.termux test -x $prefix/bin/apt-get" >/dev/null 2>&1; then break; fi
+            sleep 2
+          done
+          adb shell "run-as com.termux test -x $prefix/bin/apt-get"
+          adb shell -T "run-as com.termux $prefix/bin/bash -c 'export PREFIX=$prefix HOME=/data/data/com.termux/files/home PATH=$prefix/bin:/system/bin TMPDIR=$prefix/tmp LANG=C.UTF-8; apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y python'"
+          adb shell -T "run-as com.termux $prefix/bin/python --version"
+      - name: Isolate guest and verify actual Android updater in a synthetic copy
+        shell: bash
+        run: |
+          set -euo pipefail
+          adb root
+          timeout 60 adb wait-for-device
+          test "$(adb shell id -u | tr -d '\r')" = 0
+          # Actual network isolation inside the ephemeral guest, before executing any Luna code.
+          adb shell 'iptables -I OUTPUT 1 ! -o lo -j DROP; ip6tables -I OUTPUT 1 ! -o lo -j DROP'
+          adb shell 'iptables -C OUTPUT ! -o lo -j DROP && ip6tables -C OUTPUT ! -o lo -j DROP'
+          lab=/data/data/com.termux/files/home/luna-native-qa
+          prefix=/data/data/com.termux/files/usr
+          adb shell "run-as com.termux mkdir -m 700 $lab $lab/home $lab/tmp"
+          for file in source.tar.gz package.txt verify.py; do
+            adb shell -T "run-as com.termux /system/bin/sh -c 'cat > $lab/$file'" < "$RUNNER_TEMP/luna-native-qa/$file"
+          done
+          adb shell -T "run-as com.termux $prefix/bin/bash -c 'export PREFIX=$prefix HOME=$lab/home TMPDIR=$lab/tmp PATH=$prefix/bin:/system/bin LANG=C.UTF-8 PYTHONDONTWRITEBYTECODE=1; cd $lab; exec $prefix/bin/python -I verify.py $lab'"
+      - name: Stop disposable emulator
+        if: always()
+        shell: bash
+        run: adb emu kill || true
