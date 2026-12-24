@@ -52,8 +52,12 @@ jobs:
           echo "1bd6bcbb6e5eeb3390761a20a96a4dc8d86625c6866aac626611b8944668a48e  $lab/watcher_fixture.py" | sha256sum -c -
           cp termux/desarrollo/qa/manual_lifecycle_qa.py termux/desarrollo/qa/manual_lifecycle_runit_fixture.py termux/desarrollo/qa/runit_identity_qa.py "$lab/"
           echo "347beff76a92d51391e1f14ff4d170d695b0c16dc89216c04872351cd09b35ce  $lab/manual_lifecycle_qa.py" | sha256sum -c -
-          echo "063eb4cb0f334d80f4caa58ece404eb5d50a150b5430226d033229dc8b244e97  $lab/manual_lifecycle_runit_fixture.py" | sha256sum -c -
+          echo "2dde8c6efd2a78814943c928215dffc6b3fc11420bc928c83790c95317564d7e  $lab/manual_lifecycle_runit_fixture.py" | sha256sum -c -
           echo "e88fee3d591a3c5706b07f9d1b30381cd5b0e83761cc4f3620436b527e201b22  $lab/runit_identity_qa.py" | sha256sum -c -
+          cp termux/desarrollo/qa/runit-consumer-lock-QA.patch termux/desarrollo/qa/runit_lock_tests.py "$lab/"
+          echo "7f4de9fdcaf1e5d8068133b1164e3e96e27eea5e2e059ab319011f027b8b888e  $lab/runit-consumer-lock-QA.patch" | sha256sum -c -
+          echo "5a58d9b49f311120dfcdf4b0879fcaf45269103984930967f8f8be352a1f0fea  $lab/runit_lock_tests.py" | sha256sum -c -
+          (cd "$lab" && patch -p1 < runit-consumer-lock-QA.patch && echo "e84df5eca7c1331f5dd577f3a9f59ba966f73a4348cee8f017605fef56da570e  runit_identity_qa.py" | sha256sum -c -)
           cd "$lab/deb"
           arch="$(dpkg --print-architecture)"
           test "$arch" = amd64 && test "$(uname -m)" = x86_64
@@ -165,6 +169,7 @@ jobs:
               patch -p1 < ../846.patch
               patch -p1 < ../849.patch
               cd ..
+              /usr/bin/python3 runit_lock_tests.py
               /usr/bin/python3 -I manual_lifecycle_runit_fixture.py \"$2\"
             "
           ' _ "$(id -un)" "$lab"
