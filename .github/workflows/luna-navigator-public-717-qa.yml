@@ -48,20 +48,25 @@ jobs:
           print('LUNA_QA_PINNED_43_44_SOURCE_PASS')
           PY
           printf 'LUNA_QA=%s\n' "$qa" >> "$GITHUB_ENV"
-      - name: Diagnose anonymous repo search response without accounts
+      - name: Verify the exact staged raw artifact with the installed channel downloader
         shell: bash
         run: |
           set -euo pipefail
-          cd "$LUNA_QA/44"
+          cd "$LUNA_QA/43"
           mkdir "$LUNA_QA/home"
           env -i HOME="$LUNA_QA/home" PATH="$PATH" LANG=C.UTF-8 PYTHONDONTWRITEBYTECODE=1 python3 - <<'PY'
-          from luna_web_real import repositorios_documentacion_publica
-          from luna_navegacion import NavegacionError
-          try:
-              rows=repositorios_documentacion_publica('termux')
-              print('LUNA_PUBLIC_REPO_ROWS',len(rows))
-              assert rows,'No repositories'
-          except NavegacionError as e:
-              print('LUNA_PUBLIC_REPO_EXACT_FAILURE',str(e),flush=True)
-              raise SystemExit(2)
+          import hashlib,json
+          from luna_canal_entrega import descargar,CATALOGO,ORIGEN,MAX_PAQUETE,seleccionar
+          raw=descargar(CATALOGO,131072)
+          data=json.loads(raw)
+          assert seleccionar(raw,'8.0.43') is None,'Active catalog changed; stop this preflight'
+          entry={'desde':'8.0.43','version':'8.0.44','commit':'fe9800bc1410b2595d3dadd78d008c1befa4f02c','sha256':'ff77671f2f400fa8ba7619234fdaa3783fc611fa93b5ff7d56b7ff3d1900f196'}
+          data['versiones'].append(entry)
+          selected=seleccionar(json.dumps(data).encode(),'8.0.43')
+          assert selected==entry
+          url=ORIGEN+selected['commit']+'/termux/LUNA-Actualizacion-'+selected['version']+'.txt'
+          artifact=descargar(url,MAX_PAQUETE)
+          assert len(artifact)==225968 and hashlib.sha256(artifact).hexdigest()==entry['sha256']
+          print('LUNA_QA_INSTALLED_CHANNEL_RAW_ARTIFACT_PASS',len(artifact))
+          print('ACTIVE_CATALOG_UNCHANGED_DURING_PREFLIGHT')
           PY
