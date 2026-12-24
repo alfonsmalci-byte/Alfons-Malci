@@ -1,0 +1,76 @@
+name: Luna P1 public Navigator QA
+on:
+  push:
+    branches: [luna-termux-navigator-qa]
+    paths: ['.github/workflows/luna-navigator-public-717-qa.yml']
+permissions:
+  contents: read
+jobs:
+  public-proof:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Reconstruct exact installed variant and candidate in a disposable directory
+        shell: bash
+        run: |
+          set -euo pipefail
+          qa="$(mktemp -d)"
+          export qa
+          curl --fail --silent --show-error --max-time 30 'https://raw.githubusercontent.com/alfonsmalci-byte/Alfons-Malci/62f345abfeb1166fadd3c4086d295d0123ad745a/termux/desarrollo/fuente-8.0.42.tar.gz.b64' > "$qa/42.b64"
+          curl --fail --silent --show-error --max-time 30 'https://raw.githubusercontent.com/alfonsmalci-byte/Alfons-Malci/fb65eb92b4b5958866a6586e88602157533fa416/termux/desarrollo/qa/instalar-843-verificacion-local.py' > "$qa/43.py"
+          cp termux/desarrollo/qa/844-integracion-navigator-recursos-717-QA.txt.b64 "$qa/44.b64"
+          cd "$qa"
+          python3 - <<'PY'
+          import ast,base64,gzip,hashlib,tarfile,pathlib,sys,shutil
+          p=pathlib.Path('.').resolve()
+          def sha(b):return hashlib.sha256(b).hexdigest()
+          raw=base64.b64decode((p/'42.b64').read_bytes());assert sha(raw)=='b62da4952801c0d47422ecef8ad194cbd394a9415c966b022fcb53d5acf0a124'
+          (p/'42.tar.gz').write_bytes(raw)
+          with tarfile.open(p/'42.tar.gz') as t:t.extractall(p/'42',filter='data')
+          sys.path.insert(0,str(p/'42'))
+          import luna_actualizador_motor as m
+          w=(p/'43.py').read_bytes();assert sha(w)=='fbfee71efbcc6c60b33a67fc7d2d3b0ae9348bc227b6b84652ce4824b7732fc8'
+          delta=next(ast.literal_eval(n.value) for n in ast.parse(w).body if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id=='PACKAGE' for t in n.targets))
+          assert sha(delta.encode())=='16d285105c5d95346efc58d2e042ad60463c28e0756e03e45bf6a1462477bd20'
+          qa=(p/'44.b64').read_bytes();assert sha(qa)=='72d5389354e4f8a025280c1fa7ccc079c3ab6406984cb10104e487c21634200a'
+          raw=gzip.decompress(base64.b64decode(''.join(l.strip() for l in qa.decode().splitlines() if not l.startswith('#'))))
+          assert sha(raw)=='8b82d505cb7a789b81529a94a9f9358bb8892ad053858f2e3e7dc6e37a7603f5'
+          src=p/'42'
+          for v,d in (('43',delta.encode()),('44',raw)):
+              dst=p/v;shutil.copytree(src,dst)
+              a,=ast.parse(d).body;m.BASES=ast.literal_eval(a.value)
+              for fn,s in m.preparar(dst).items():(dst/fn).write_text(s)
+              src=dst
+          assert len(list((p/'44').glob('*.py')))==137
+          print('LUNA_QA_PINNED_43_44_SOURCE_PASS')
+          PY
+          printf 'LUNA_QA=%s\n' "$qa" >> "$GITHUB_ENV"
+      - name: Exercise real public HTTPS and search through the existing bot entrypoint
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$LUNA_QA/44"
+          mkdir "$LUNA_QA/home"
+          env -i HOME="$LUNA_QA/home" PATH="$PATH" LANG=C.UTF-8 PYTHONDONTWRITEBYTECODE=1 python3 - <<'PY'
+          from unittest.mock import Mock,patch
+          from pathlib import Path
+          from test_telegram_luna import _aplicacion_falsa
+          import telegram_luna, luna, luna_web_real
+          motor=Mock(modo_motor='nube');app=_aplicacion_falsa(motor)
+          msg={'chat':{'id':1,'type':'private'}}
+          with patch('luna.tavily_search',side_effect=AssertionError('keyed provider forbidden')) as tavily,patch('luna.brave_search',side_effect=AssertionError('keyed provider forbidden')) as brave,patch('luna_web_real.api_extra',side_effect=AssertionError('keyed provider forbidden')) as extra:
+              app.manejar(dict(msg,text='/navigator https://www.python.org/about/'))
+              s=app.telegram.enviados[-1][1]
+              assert 'Página descargada:' in s and 'Python' in s and 'JavaScript no ejecutado.' in s,s[:180]
+              print('LUNA_NAVIGATOR_REAL_PUBLIC_HTTPS_PASS',len(s),'chars')
+              app.manejar(dict(msg,text='/navigator Termux documentación oficial'))
+              s=app.telegram.enviados[-1][1]
+              assert 'Búsqueda ejecutada ahora:' in s and 'Termux' in s and 'https://' in s,s[:180]
+              print('LUNA_NAVIGATOR_REAL_PUBLIC_QUERY_PASS',len(s),'chars', 'downloaded_pages=',s.count('Página descargada'))
+              tavily.assert_not_called();brave.assert_not_called();extra.assert_not_called()
+          motor.responder.assert_not_called();motor.responder_imagen.assert_not_called()
+          print('LUNA_NAVIGATOR_NO_ACCOUNT_OR_MODEL_CALL_PASS')
+          PY
