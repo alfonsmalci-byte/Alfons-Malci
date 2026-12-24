@@ -1,0 +1,26 @@
+--- a/luna_voz_local.py
++++ b/luna_voz_local.py
+@@ -15,7 +15,8 @@
+     if not isinstance(texto,str) or not texto.strip() or len(texto)>MAX_TEXTO or '\x00' in texto:
+         raise ValueError(f'Escribe texto entre 1 y {MAX_TEXTO} caracteres.')
+     if idioma not in IDIOMAS:raise ValueError('Idioma de voz no admitido.')
+-    exigir_ram(512,'síntesis de voz')
++    try:exigir_ram(512,'síntesis de voz')
++    except ValueError as exc:raise VozPendiente(str(exc)) from exc
+     ffmpeg=shutil.which('ffmpeg')
+     if not ffmpeg:raise VozPendiente('Falta ffmpeg local; no se consultó la nube.')
+     espeak=shutil.which('espeak-ng') or shutil.which('espeak')
+--- a/test_luna_voz_recuperacion_843.py
++++ b/test_luna_voz_recuperacion_843.py
+@@ -6,6 +6,11 @@
+ import luna_recuperacion_datos as d
+ 
+ class Voz843(unittest.TestCase):
++    def test_ram_low_is_explicit_pending_without_audio_or_command(self):
++        with patch('luna_recursos.memoria_kb',return_value={'MemAvailable':256*1024}),patch.object(v.subprocess,'run') as r:
++            with self.assertRaisesRegex(v.VozPendiente,'Protección de RAM'):
++                v.sintetizar('Hello','en')
++            r.assert_not_called()
+     def test_limit_no_exec(self):
+         with patch.object(v.subprocess,'run') as r:
+             with self.assertRaises(ValueError):v.sintetizar('x'*701)

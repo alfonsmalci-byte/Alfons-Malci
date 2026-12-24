@@ -1,0 +1,847 @@
+name: Luna Termux Ingresos - joint offline acceptance QA
+on:
+  push:
+    branches: [codex/luna-termux-ingresos]
+    paths: ['.github/workflows/luna-termux-ingresos-joint-offline-qa.yml']
+permissions:
+  contents: read
+jobs:
+  joint-qa:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Prepare local free test dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v tesseract >/dev/null || ! command -v espeak >/dev/null || ! command -v ffmpeg >/dev/null || ! tesseract --list-langs 2>/dev/null | grep -Fxq eng; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng espeak ffmpeg
+          fi
+          lab="$RUNNER_TEMP/luna-income-joint"
+          mkdir -m 700 "$lab" "$lab/bin" "$lab/source" "$lab/baseline-home" "$lab/tmp" "$lab/luna-qa-income-disposable"
+          ln -s /usr/bin/python3 "$lab/bin/python"
+          # Fixed donors. No secrets, production data, upload, cache, or provider calls.
+          cd termux/ingresos/qa
+          while read -r hash file; do
+            actual="$(git hash-object "$file")"
+            echo "QA_DONOR_BLOB $file expected=$hash actual=$actual"
+            test "$actual" = "$hash"
+          done <<'PINS'
+          56708771e220d8257cd9b5fb0a9572f2a9bc2eb5 qa_income_joint_freshness.py
+          ab675d2ba974d08df4636a91066adf4555994dfb qa_income_scan_modules.py
+          41bec3d157f988188d040a5d849a89bf4cb6fc5c qa_income_alert_combined.py
+          9c5da1e77cc618640b677e4621bde04bbcf7ac93 qa_income_report_combined.py
+          ac453281b2b96a0ceed1dd8e27df7f2d300bf97f qa_income_record_storage.py
+          6dd3acbe7fed7ed8ec506b35d32815dff0cbbc07 qa_income_bounds.py
+          720e7acd22eeeef7d6b1cf0715e573091f5ce341 qa_income_open_cleanup.py
+          4fb5d789fc41e486f208f9d84d04b74295c66a78 qa_income_worker_shutdown.py
+          3da965d19a84341f78dcfec0eb0aed78ff93d563 qa_income_metadata.py
+          386068ff617d90f9f453a16c10881df8de8ce19b qa_legacy_provider_isolation.py
+          9e4e2b9a7758eb16c80820877a48f5e37199d33c qa_legacy_fail_closed.py
+          eb5563b2b0b2f6f73ac5ff56fcc84560f8355130 qa_income_public_link_integrated.py
+          74b71c7e6ff89f240815caedb88807c2b0b20757 qa_income_timing.py
+          PINS
+          cd "$GITHUB_WORKSPACE"
+          actual="$(git hash-object termux/ingresos/qa_instalacion_copia.py)"
+          echo "QA_INSTALL_HELPER_BLOB actual=$actual"
+          test "$actual" = 1b63854a2fd6796542cf1ec57b6c47071e6a514e
+          cat >"$lab/compose.py" <<'PY'
+          import ast, base64, hashlib, io, pathlib, re, sys, tarfile
+          root, lab = map(pathlib.Path,sys.argv[1:])
+          def sha(b):
+              return hashlib.sha256(b if isinstance(b,bytes) else b.encode()).hexdigest()
+          def once(s,a,b):
+              if s.count(a)!=1:
+                  raise ValueError("Unexpected/ambiguous anchor: "+a[:80])
+              return s.replace(a,b,1)
+          def between(s,a,b):
+              i=s.index(a); return s[i:s.index(b,i)]
+          archive=base64.b64decode((root/"termux/desarrollo/fuente-8.0.43.tar.gz.b64").read_bytes().strip(),validate=True)
+          assert sha(archive)=="2769f0af1c51bc2c2afb2ed004d0bcf670c3637387f211a33c4c8f4513e4665d"
+          with tarfile.open(fileobj=io.BytesIO(archive),mode="r:gz") as t:
+              entries=t.getmembers()
+              assert len(entries)==112 and len({m.name for m in entries})==112
+              assert all(m.isfile() and re.fullmatch(r"[a-zA-Z0-9_]+[.]py",m.name) for m in entries)
+              assert sum(m.size for m in entries)<10_000_000
+              for m in entries:
+                  (lab/"source"/m.name).write_bytes(t.extractfile(m).read())
+          sys.path.insert(0,str(root/"termux/ingresos/qa"))
+          import qa_income_joint_freshness as joint
+          import qa_income_record_storage as storage
+          import qa_income_open_cleanup as cleanup
+          import qa_income_worker_shutdown as shutdown
+          import qa_income_metadata as metadata
+          delta=root/"termux/LUNA-Actualizacion-8.0.44.txt"
+          raw=delta.read_bytes()
+          assert sha(raw)=="b9c16751246732ae6fd0f1e51978b60dfdd464c77e7cf7f892429163b70f8e44"
+          base=joint.sources(delta)
+          cn,an=joint.NAMES
+          merged=joint.compose(base)
+          assert tuple(sha(merged[n]) for n in (cn,an))==("314e1e01725e6a0faa79381fa6e5d0ed081037e268cfdf1a4ff4befdc447e477","333e74d546c1352d7b91aeb3a5aeecf7a6f2a02e0c87c1b8c4132d59d8fc182c")
+          recorded=storage.compose(base)
+          assert tuple(sha(recorded[n]) for n in (cn,an))==("1a61c7a3098c5a1a4253a5c9f37f753cb2473b2dad76a1f52210b79a08519f1e","5bf02ee672d6a7a8a2ab2a2e3fbb39207587f4044a0107f0ea65b8a1f247c0b2")
+          c,a=merged[cn],merged[an]
+          c=once(c,between(base[cn],"def record(","def report("),between(recorded[cn],"def record(","def report("))
+          c=once(c,cleanup.ORIGINAL,cleanup.candidate(cleanup.ORIGINAL))
+          # Reuse the metadata donor's exact unsafe-character pattern, preserving normal international text.
+          old_clean=between(base[cn],"def clean(","def public_link(")
+          c=once(c,old_clean,"_UNSAFE_METADATA = re.compile("+repr(metadata.UNSAFE.pattern)+")\n\ndef clean(value, size=240):\n    return _UNSAFE_METADATA.sub(' ', str(value or '')).strip()[:size]\n\n")
+          c=once(c,'    ident, title = clean(job.get("id"), 80), clean(job.get("title"))\n',
+              '    raw = job.get("id")\n    if type(raw) not in (int, str):\n        return None\n    identity = str(raw)\n    if not identity or len(identity) > 80 or _UNSAFE_METADATA.search(identity) or identity != identity.strip():\n        return None\n    ident, title = identity, clean(job.get("title"))\n')
+          original_header='    db=core.db_open(path or db_path())\n    try:\n'
+          fixed_header='    db=None\n    try:\n        db=core.db_open(path or db_path())\n'
+          assert fixed_header in recorded[an]
+          a=once(a,original_header,fixed_header)
+          # Only replace command's finalizer, not the worker's.
+          prefix,command=a.split("def command(",1)
+          original_tail='    finally:\n        db.close()\n'
+          fixed_tail=recorded[an][recorded[an].index("    except (sqlite3.Error, OSError):",recorded[an].index("def command(")):]
+          command=once(command,original_tail,fixed_tail)
+          # Preserve Dot's explicit bounds diagnostic without leaking arbitrary exception messages.
+          command=once(command,'            except (ValueError,TypeError,core.argparse.ArgumentTypeError):\n',
+              '            except (ValueError,TypeError,core.argparse.ArgumentTypeError) as exc:\n                if isinstance(exc, ValueError) and str(exc).startswith("Resultado fuera de límites:"):\n                    return "Resultado fuera de límites: importe máximo 1000000 EUR y tiempo máximo 525600 minutos por registro"\n')
+          a=prefix+"def command("+command
+          assert sha(shutdown.compose(base)[an])=="521193dac8a7efd616083374b59b651d9af5f7006ac23f7c41f640fc803620e9"
+          a=shutdown.compose({cn:c,an:a})[an]
+          # Validate exact previous joint function before grafting the stricter URL policy.
+          qa_link=(root/"termux/ingresos/qa/qa_income_public_link_integrated.py").read_text()
+          def fn(s,name):
+              return next(n for n in ast.parse(s).body if isinstance(n,ast.FunctionDef) and n.name==name)
+          actual=fn(c,"public_link")
+          expected=fn(qa_link,"previous_joint")
+          expected.name="public_link"
+          assert ast.dump(actual)==ast.dump(expected), "Unexpected previous joint link guard"
+          new=fn(qa_link,"candidate")
+          replacement=ast.get_source_segment(qa_link,new).replace("def candidate(","def public_link(",1)
+          c=once(c,ast.get_source_segment(c,actual),replacement)
+          # Reuse the previously verified economic-learning donor, lost in the later report graft.
+          import qa_income_timing as timing
+          assert timing.EXPECTED==sha(base[cn])
+          assert timing.candidate(base[cn])==once(base[cn],timing.OLD,timing.NEW)
+          c=once(c,timing.OLD,timing.NEW)
+          # Apply the same validated link policy to historical reports, without deleting rows.
+          c=once(c,'| Remotive: {url}")','| Remotive: {url if public_link(url) else chr(91)+ \'enlace no válido; no abrir\' +chr(93)}")')
+          # Reuse the metadata cleaner at display time for older rows; never rewrite history.
+          c=once(c,"{title} — {company}","{clean(title)} — {clean(company)}")
+          c=once(c,"{region or 'sin dato'}","{clean(region) or 'sin dato'}")
+          c=once(c,"{salary or 'sin dato'}","{clean(salary) or 'sin dato'}")
+          c=once(c,"{pub or 'fecha desconocida'}","{clean(pub) or 'fecha desconocida'}")
+          a=once(a,"- {title} | {region} | Remotive: {url}","- {core.clean(title)} | {core.clean(region)} | Remotive: {url}")
+          # Reject conflicting classified records with the same ID in a single source response.
+          # Identical duplicates remain harmless. Prior history is not overwritten by an ambiguous ID.
+          c=once(c,'        rows=list({r[0]:r for r in rows}.values())\n',
+              '        unique, conflicts = {}, set()\n'
+              '        for row in rows:\n'
+              '            ident = row[0]\n'
+              '            if ident in conflicts:\n'
+              '                continue\n'
+              '            if ident in unique and unique[ident] != row:\n'
+              '                conflicts.add(ident)\n'
+              '                unique.pop(ident)\n'
+              '            else:\n'
+              '                unique[ident] = row\n'
+              '        rows = list(unique.values())\n')
+          c=once(c,'def _finish(db,now,token,generation,rows=None,error=None):',
+              'def _finish(db,now,token,generation,rows=None,error=None,conflicts=0):')
+          c=once(c,'        _put(db,"success",str(now)); _put(db,"success_generation",generation); _put(db,"status","Lectura correcta")',
+              '        _put(db,"scan_conflicts",str(conflicts))\n'
+              '        _put(db,"success",str(now)); _put(db,"success_generation",generation); _put(db,"status","Lectura correcta")')
+          c=once(c,'if not _finish(db,now,token,generation,rows=rows):',
+              'if not _finish(db,now,token,generation,rows=rows,conflicts=len(conflicts)):')
+          c=once(c,'    return f"Remotive: {len(rows)} coincidencias preliminares. No equivalen a ofertas disponibles para Alfons."',
+              '    suffix = f" Identificadores ambiguos omitidos: {len(conflicts)}." if conflicts else ""\n'
+              '    return f"Remotive: {len(rows)} coincidencias preliminares. No equivalen a ofertas disponibles para Alfons." + suffix')
+          c=once(c,'    if success is not None:\n        ts =',
+              '    if success is not None:\n'
+              '        conflicts = _epoch(meta.get("scan_conflicts"))\n'
+              '        if conflicts:\n'
+              '            lines.append(f"Identificadores ambiguos omitidos en última lectura correcta: {conflicts}.")\n'
+              '        ts =')
+          # Corrupt persisted pause generations must fail closed before any source request.
+          # Reuse a single predicate for both the reservation and confirmation paths.
+          c=once(c,'def set_paused(db,value):',
+              'def valid_pause_generation(value):\n'
+              '    return isinstance(value,str) and (value == "" or re.fullmatch(r"[0-9a-f]{32}",value) is not None)\n\n'
+              'def set_paused(db,value):')
+          c=once(c,'            elif meta.get("paused","0") not in ("0","1"): reason="pausa dañada"\n',
+              '            elif meta.get("paused","0") not in ("0","1"): reason="pausa dañada"\n'
+              '            elif not valid_pause_generation(meta.get("pause_generation","")): reason="generación de pausa dañada"\n')
+          c=once(c,'    if generation and not re.fullmatch(r"[0-9a-f]{32}",generation):\n',
+              '    if not valid_pause_generation(generation):\n')
+          for n,s in ((cn,c),(an,a)):
+              ast.parse(s); print("QA_JOINT_MODULE",n,sha(s),flush=True)
+          tree=ast.parse(raw.decode()); assert len(tree.body)==1 and isinstance(tree.body[0],ast.Assign)
+          bases=ast.literal_eval(tree.body[0].value)
+          def entry(name):
+              found=[d[name] for d in bases.values() if name in d]
+              assert len(found)==1 and found[0]["base"] is None
+              return found[0]
+          def update(name,s):
+              ast.parse(s)
+              e=entry(name); assert sha(e["nuevo"])==e["final"]
+              e.update(nuevo=s,final=sha(s))
+          update(cn,c); update(an,a)
+          # Intentional fixture adjustment: only an unqualified worldwide region may auto-alert.
+          # Keep the original assertion, and add an explicit check for excluded region/history.
+          name="test_luna_ingresos_integracion.py"
+          test=entry(name)["nuevo"]
+          test=once(test,'candidate_required_location="Europe")','candidate_required_location="Worldwide")')
+          extra=r'''
+              def test_joint_region_history(self):
+                  self.job["candidate_required_location"]="Europe only"
+                  self.worker().once()
+                  self.assertEqual(self.msg,[])
+                  with core.db_open(self.path) as db:
+                      self.assertIn("Translator",core.report(db))
+
+              def test_joint_pause_and_stopped_worker(self):
+                  def paused():
+                      i.command("/ingresos_pausar","",42,20,path=self.path)
+                      i.command("/ingresos_reanudar","",42,21,path=self.path)
+                      return self.loader()
+                  worker=i.IncomeWorker(self.telegram,self.owner,self.path,paused)
+                  worker.once()
+                  self.assertEqual(self.msg,[])
+                  with core.db_open(self.path) as db:
+                      self.assertEqual(db.execute("SELECT COUNT(*) FROM jobs").fetchone()[0],0)
+                  # Independent database for shutdown/restart, not a forced second fetch.
+                  self.path=self.path.with_name("shutdown")
+                  def stopping():
+                      worker2.stop()
+                      return self.loader()
+                  worker2=i.IncomeWorker(self.telegram,self.owner,self.path,stopping)
+                  worker2.once()
+                  self.assertEqual(self.msg,[])
+                  self.worker().once()
+                  self.assertEqual(len(self.msg),1)
+                  self.worker().once()
+                  self.assertEqual(len(self.msg),1)
+                  self.assertEqual(self.calls,2)
+
+              def test_joint_bounds_retry_and_storage(self):
+                  import sqlite3
+                  bad=i.command("/ingresos_resultado","web | 2 | 0 | 525601",42,2,path=self.path)
+                  self.assertIn("fuera de límites",bad)
+                  self.assertIn("registrado",i.command("/ingresos_resultado","web | 2 | 0 | 1",42,2,path=self.path))
+                  self.assertIn("ya se registró",i.command("/ingresos_resultado","web | 2 | 0 | 1",42,2,path=self.path))
+                  with core.db_open(self.path) as db:
+                      db.execute("INSERT INTO meta VALUES('pending','synthetic')")
+                      with self.assertRaises(sqlite3.OperationalError):
+                          core.record(db,"web",1,0,1,"synthetic","42:3")
+                      self.assertTrue(db.in_transaction)
+                      self.assertEqual(db.execute("SELECT v FROM meta WHERE k='pending'").fetchone(),("synthetic",))
+                      db.rollback()
+                      self.assertEqual(db.execute("SELECT COUNT(*) FROM results").fetchone()[0],1)
+                  with patch.object(core,"db_open",side_effect=sqlite3.OperationalError("private synthetic path")):
+                      result=i.command("/ingresos","",42,1,path=self.path)
+                  self.assertNotIn("private synthetic path",result)
+                  self.assertNotIn("LUNA INGRESOS —",result)
+
+              def test_joint_url_batch_worker_and_preserved_history(self):
+                  # Real classifier, planner, SQLite and worker; no actual network or Telegram.
+                  with core.db_open(self.path) as db:
+                      core.record(db,"web",100,0,10,"synthetic","42:99")
+                  root=self.job["url"]
+                  def mixed():
+                      self.calls+=1
+                      invalid=[root+"\n",root+"\ud800",root.replace("remotive.com","@remotive.com"),
+                               root+"/../other",root+"/%2f",root+"/%zz",123]
+                      return [dict(self.job,id=10+n,url=url) for n,url in enumerate(invalid)]+[
+                          self.job,dict(self.job,id=2,url=root+"-%C3%A9"),self.job]
+                  worker=i.IncomeWorker(self.telegram,self.owner,self.path,mixed)
+                  worker.once();worker.once()
+                  self.assertEqual(self.calls,1)
+                  self.assertEqual(len(self.msg),1)
+                  self.assertEqual(self.msg[0][0],42)
+                  self.assertIn(root+"-%C3%A9",self.msg[0][1])
+                  self.assertNotIn("@remotive.com",self.msg[0][1])
+                  with core.db_open(self.path) as db:
+                      self.assertEqual(db.execute("SELECT id,url FROM jobs ORDER BY id").fetchall(),
+                                       [("1",root),("2",root+"-%C3%A9")])
+                      self.assertEqual(db.execute("SELECT id FROM notified ORDER BY id").fetchall(),
+                                       [("1",),("2",)])
+                      self.assertEqual(db.execute("SELECT received FROM results").fetchall(),[(100,)])
+                      self.assertEqual(db.execute("SELECT id FROM receipts").fetchall(),[("42:99",)])
+                      self.assertEqual(db.execute("SELECT v FROM meta WHERE k='status'").fetchone(),("Lectura correcta",))
+
+              def test_joint_learning_requires_complete_time(self):
+                  with core.db_open(self.path) as db:
+                      for n,(track,received,cost,minutes) in enumerate((
+                          ("web",10000,0,0),("web",10000,0,0),("web",1000,0,60),
+                          ("traduccion",2000,500,60),("traduccion",2000,500,60),("traduccion",2000,500,60),
+                      ),1):
+                          core.record(db,track,received,cost,minutes,"synthetic",f"42:{n}")
+                      before=list(db.iterdump())
+                      out=core.report(db)
+                      self.assertIn("margen antes de impuestos 210.00 EUR",out)
+                      self.assertIn("1/3 registros con minutos positivos",out)
+                      self.assertNotIn("210.00 EUR/h",out)
+                      self.assertIn("Prioridad aprendida de registros: traduccion (15.00 EUR/h; 3 registros)",out)
+                      self.assertEqual(list(db.iterdump()),before)
+                  out=i.command("/ingresos","",42,20,path=self.path)
+                  self.assertIn("Prioridad aprendida de registros: traduccion",out)
+
+              def test_joint_learning_never_prioritizes_loss(self):
+                  with core.db_open(self.path) as db:
+                      for n in range(3):
+                          core.record(db,"web",1000,2000,60,"synthetic",f"42:{n}")
+                          core.record(db,"atencion",1000,1000,60,"synthetic",f"43:{n}")
+                      out=core.report(db)
+                      self.assertIn("margen antes de impuestos -30.00 EUR",out)
+                      self.assertIn("ninguna actividad comparable presenta margen positivo",out)
+                      self.assertNotIn("Prioridad aprendida",out)
+
+              def test_joint_report_checks_historical_urls(self):
+                  with core.db_open(self.path) as db:
+                      valid=dict(self.job,id="1")
+                      self.assertIn("1 coincidencias",core.scan(db,lambda:[valid]))
+                      good_url=valid["url"]
+                      self.assertIn(good_url,core.report(db))
+                      for bad in (good_url+"\nhttps://example.invalid",good_url.replace("remotive.com","@remotive.com"),good_url+"/../other",None):
+                          with db:
+                              db.execute("UPDATE jobs SET url=? WHERE id='1'",(bad,))
+                          before=list(db.iterdump())
+                          result=core.report(db)
+                          self.assertIn("enlace no válido; no abrir",result)
+                          self.assertNotIn(good_url,result)
+                          self.assertNotIn("example.invalid",result)
+                          self.assertIn("Multilingual Translator",result)
+                          self.assertEqual(list(db.iterdump()),before)
+                          self.assertEqual(db.execute("SELECT url FROM jobs WHERE id='1'").fetchone(),(bad,))
+                      self.assertIn("enlace no válido; no abrir",i.command("/ingresos","",42,20,path=self.path))
+
+              def test_joint_historical_metadata_display(self):
+                  with core.db_open(self.path) as db:
+                      valid=dict(self.job,id="1",candidate_required_location="Worldwide")
+                      self.assertIn("1 coincidencias",core.scan(db,lambda:[valid]))
+                      historical=("Multilingual Translator\nINJECTED\u202e", "Société\tX", "Worldwide", "10\nEUR", "2026\u206623")
+                      with db:
+                          db.execute("UPDATE jobs SET title=?,company=?,region=?,salary=?,publication=? WHERE id='1'",historical)
+                      before=list(db.iterdump())
+                      out=core.report(db)
+                      self.assertIn("Multilingual Translator INJECTED",out)
+                      self.assertIn("Société X",out)
+                      self.assertIn("10 EUR",out)
+                      self.assertIn(valid["url"],out)
+                      for unsafe in ("\nINJECTED","\u202e","\u2066","\tX"):
+                          self.assertNotIn(unsafe,out)
+                      self.assertEqual(list(db.iterdump()),before)
+                      alert=i.new_alert(db)
+                      self.assertIn("Multilingual Translator INJECTED",alert)
+                      self.assertNotIn("\nINJECTED",alert)
+                      self.assertNotIn("\u202e",alert)
+                      self.assertIn(valid["url"],alert)
+                      self.assertEqual(i.new_alert(db),"")
+                      self.assertEqual(db.execute("SELECT title,company,region,salary,publication FROM jobs WHERE id='1'").fetchone(),historical)
+
+              def test_joint_conflicting_ids_preserve_history(self):
+                  now=100000
+                  old=dict(self.job,id="1",title="Translator previous",candidate_required_location="Worldwide")
+                  a=dict(old,title="Translator version A")
+                  b=dict(old,title="Translator version B",url="https://remotive.com/remote-jobs/writing/test-99")
+                  good=dict(old,id="2",title="Translator independent",url="https://remotive.com/remote-jobs/writing/test-2")
+                  with core.db_open(self.path) as db:
+                      self.assertIn("1 coincidencias",core.scan(db,lambda:[old],now=now))
+                      before=db.execute("SELECT * FROM jobs WHERE id='1'").fetchone()
+                      later=now+core.INTERVAL
+                      result=core.scan(db,lambda:[a,b,a,good,good],now=later)
+                      self.assertIn("1 coincidencias",result)
+                      self.assertIn("Identificadores ambiguos omitidos: 1",result)
+                      self.assertEqual(db.execute("SELECT * FROM jobs WHERE id='1'").fetchone(),before)
+                      self.assertEqual(db.execute("SELECT id FROM jobs WHERE observed=?",(later,)).fetchall(),[("2",)])
+                      out=core.report(db)
+                      self.assertIn("Identificadores ambiguos omitidos en última lectura correcta: 1",out)
+                      self.assertNotIn("Translator version",out)
+                      self.assertIn("Translator independent",out)
+                      msg=i.new_alert(db)
+                      self.assertIn("Translator independent",msg)
+                      self.assertNotIn("Translator version",msg)
+                      self.assertNotIn("Translator previous",msg)
+                      self.assertEqual(db.execute("SELECT id FROM notified").fetchall(),[("2",)])
+                      result=core.scan(db,lambda:[a,a],now=later+core.INTERVAL)
+                      self.assertIn("1 coincidencias",result)
+                      self.assertNotIn("Identificadores ambiguos",core.report(db))
+                      self.assertEqual(db.execute("SELECT title FROM jobs WHERE id='1'").fetchone(),("Translator version A",))
+                      self.assertIn("Translator version A",i.new_alert(db))
+
+              def test_joint_conflicting_ids_order_independent(self):
+                  a=dict(self.job,id="1",title="Translator version A")
+                  b=dict(a,title="Translator version B")
+                  other=dict(a,id="2",title="Translator independent")
+                  with core.db_open(self.path) as db:
+                      for j,rows in enumerate(([a,b,a,other],[b,a,other,b])):
+                          now=100000+j*core.INTERVAL
+                          self.assertIn("Identificadores ambiguos omitidos: 1",core.scan(db,lambda:rows,now=now))
+                          self.assertIsNone(db.execute("SELECT id FROM jobs WHERE id='1'").fetchone())
+                          self.assertEqual(db.execute("SELECT id FROM jobs WHERE observed=?",(now,)).fetchall(),[("2",)])
+
+              def test_joint_corrupt_generation_blocks_source_before_reservation(self):
+                  now=100000
+                  with core.db_open(self.path) as db:
+                      self.assertIn("1 coincidencias",core.scan(db,lambda:[self.job],now=now))
+                      core.record(db,"web",100,0,10,"synthetic","42:99")
+                      history=db.execute("SELECT * FROM jobs").fetchall()
+                      results=db.execute("SELECT * FROM results").fetchall()
+                      receipts=db.execute("SELECT * FROM receipts").fetchall()
+                      later=now+core.INTERVAL
+                      for bad in ("invalid","a"*31,"A"*32,"a"*32+"\n"):
+                          with db:
+                              core._put(db,"pause_generation",bad)
+                          before=core._get(db,"attempt")
+                          self.assertIn("generación de pausa dañada",core.scan(db,lambda:self.fail("unexpected source call"),now=later))
+                          self.assertEqual(core._get(db,"attempt"),before)
+                          self.assertEqual(core._get(db,"pause_generation"),bad)
+                          self.assertEqual(i.new_alert(db),"")
+                          self.assertEqual(db.execute("SELECT * FROM jobs").fetchall(),history)
+                          self.assertEqual(db.execute("SELECT * FROM results").fetchall(),results)
+                          self.assertEqual(db.execute("SELECT * FROM receipts").fetchall(),receipts)
+                      # Explicit authorized pause/resume repairs generation, not stored results.
+                      core.set_paused(db,True)
+                      core.set_paused(db,False)
+                      self.assertIn("1 coincidencias",core.scan(db,lambda:[self.job],now=later))
+                      self.assertEqual(core.confirmed_scan(dict(db.execute("SELECT k,v FROM meta"))),later)
+                      self.assertEqual(db.execute("SELECT * FROM results").fetchall(),results)
+                      self.assertEqual(db.execute("SELECT * FROM receipts").fetchall(),receipts)
+
+              def test_joint_metadata_no_collision(self):
+                  with core.db_open(self.path) as db:
+                      good=dict(self.job,id="a b")
+                      bad=dict(good,id="a\ud800b",title="Translator fake")
+                      cleaned=dict(self.job,id="2",company_name="a\ud800b")
+                      self.assertIn("2 coincidencias",core.scan(db,lambda:[good,bad,cleaned]))
+                      self.assertEqual(db.execute("SELECT title FROM jobs WHERE id='a b'").fetchone(),("Multilingual Translator",))
+                      self.assertEqual(db.execute("SELECT company FROM jobs WHERE id='2'").fetchone(),("a b",))
+          '''
+          # Extra text is indented to the class, not the YAML block.
+          import textwrap
+          extra=textwrap.indent(textwrap.dedent(extra).strip("\n"),"    ")+"\n\n"
+          test=once(test,'if __name__=="__main__": unittest.main()',extra+'if __name__=="__main__": unittest.main()')
+          update(name,test)
+          # Compose the existing Groq donor (e0343a0), not another implementation.
+          # Compare direct application to the exact three-way merge; fail on any conflict.
+          import difflib, subprocess
+          def norm(s):
+              return s.rstrip("\n")+"\n"
+          def reconstruct(name, change):
+              original=norm((lab/"source"/name).read_text())
+              assert sha(original)==change["base"]
+              lines=original.splitlines(keepends=True)
+              for start,end,replacement in reversed(change["ediciones"]):
+                  lines[start:end]=[replacement]
+              incoming="".join(lines)
+              assert sha(incoming)==change["final"],name
+              return original,incoming
+          def edit_entry(name,original,new):
+              ast.parse(new)
+              left,right=original.splitlines(keepends=True),new.splitlines(keepends=True)
+              edits=[(i,j,"".join(right[k:l])) for tag,i,j,k,l in difflib.SequenceMatcher(None,left,right,autojunk=False).get_opcodes() if tag!="equal"]
+              assert edits
+              result=left[:]
+              for i,j,value in reversed(edits):
+                  result[i:j]=[value]
+              assert "".join(result)==new
+              return dict(base=sha(original),final=sha(new),ediciones=edits)
+          retired = ("llama-3.1-8b-instant", "llama-3.3-70b-versatile", "qwen/qwen3.6-27b",
+                     "groq/compound", "groq/compound-mini")
+          def groq_candidate(original):
+              candidate = once(original, 'def _openrouter_gratis(modelo: str) -> bool:',
+                               'GROQ_RETIRADOS_GRATIS = frozenset(' + repr(retired) + ')\n\n\ndef _openrouter_gratis(modelo: str) -> bool:')
+              candidate = once(candidate,
+                  '        (\"openai/gpt-oss-120b\", \"openai/gpt-oss-20b\", \"llama-3.1-8b-instant\"),',
+                  '        (\"openai/gpt-oss-120b\", \"openai/gpt-oss-20b\"),')
+              candidate = once(candidate, '        if override:\n            if proveedor.nombre==\"openrouter\"',
+                  '        if override:\n            if proveedor.nombre == \"groq\" and override.lower() in GROQ_RETIRADOS_GRATIS:\n'
+                  '                raise LunaError(\"El modelo de Groq configurado fue retirado de la modalidad gratuita. Revisa GROQ_MODEL.\")\n'
+                  '            if proveedor.nombre==\"openrouter\"')
+              candidate = once(candidate, '        modelos = list(dict.fromkeys(modelos))',
+                  '        if proveedor.nombre == \"groq\":\n'
+                  '            modelos = [m for m in modelos if m.lower() not in GROQ_RETIRADOS_GRATIS]\n'
+                  '        modelos = list(dict.fromkeys(modelos))')
+              candidate = once(candidate,
+                  '                if nombre=="openrouter":vistos=[m for m in vistos if _openrouter_gratis(m)]',
+                  '                if nombre=="openrouter":vistos=[m for m in vistos if _openrouter_gratis(m)]\n'
+                  '                if nombre == "groq": vistos = [m for m in vistos if m.lower() not in GROQ_RETIRADOS_GRATIS]')
+              candidate = once(candidate,
+                  '                return True, f"autenticación OK; {len(datos[\'data\'])} modelo(s) visibles"',
+                  '                if nombre == "groq":\n'
+                  '                    override = self.entorno.get("GROQ_MODEL", "").strip()\n'
+                  '                    if override.lower() in GROQ_RETIRADOS_GRATIS:\n'
+                  '                        return True, "catálogo accesible; GROQ_MODEL retirado; generación no comprobada"\n'
+                  '                    if not vistos:\n'
+                  '                        return True, "catálogo accesible; sin modelos compatibles visibles; generación no comprobada"\n'
+                  '                    return True, f"catálogo accesible; {len(vistos)} modelo(s) candidatos; generación no comprobada"\n'
+                  '                return True, f"autenticación OK; {len(datos[\'data\'])} modelo(s) visibles"')
+              candidate = once(candidate,
+                  '                actual=self.entorno.get(f"{nombre.upper()}_MODEL", "").strip()\n                if not salud[0]',
+                  '                actual=self.entorno.get(f"{nombre.upper()}_MODEL", "").strip()\n'
+                  '                if nombre == "groq" and actual.lower() in GROQ_RETIRADOS_GRATIS:\n'
+                  '                    lineas.append("groq: GROQ_MODEL retirado; generación no comprobada");continue\n'
+                  '                if not salud[0]')
+              return candidate
+          key, changes = next(iter(bases.items()))
+          assert len(bases)==1 and set(changes)=={"telegram_luna.py","sabiduria_luna.py",cn,an,"test_luna_ingresos.py","test_luna_ingresos_integracion.py"}
+          original,income=reconstruct("telegram_luna.py",changes["telegram_luna.py"])
+          groq=groq_candidate(original)
+          for n,value in (("groq",groq),("original",original),("income",income)):
+              (lab/(n+".py")).write_text(value)
+          merged_bot=subprocess.run(["/usr/bin/diff3","-m",str(lab/"groq.py"),str(lab/"original.py"),str(lab/"income.py")],text=True,capture_output=True,check=True).stdout
+          assert merged_bot==groq_candidate(income)
+          assert "GROQ_RETIRADOS_GRATIS" in merged_bot and "ingresos.IncomeWorker" in merged_bot
+          # Integrate the previously isolated chat/cache/direct/fallback/STT guards.
+          # Public Free-plan model candidates as of 2026-12-23; NOT evidence of the
+          # actual account tier or remaining quota. Laboratory only, no distribution.
+          # https://console.groq.com/docs/rate-limits
+          policy = ('GROQ_CHAT_CANDIDATOS_FREE = frozenset(("openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b"))\n'
+                    'GROQ_STT_CANDIDATOS_FREE = frozenset(("whisper-large-v3", "whisper-large-v3-turbo"))')
+          merged_bot=once(merged_bot,'GROQ_RETIRADOS_GRATIS = frozenset('+repr(retired)+')',policy)
+          merged_bot=once(merged_bot,
+              '        cache = self._modelos_cache.get(proveedor.nombre)',
+              '        if proveedor.nombre == "groq":\n'
+              '            override = self.entorno.get("GROQ_MODEL", "").strip()\n'
+              '            if override and override not in GROQ_CHAT_CANDIDATOS_FREE:\n'
+              '                raise LunaError("Modelo Groq no acreditado para chat gratuito. Revisa GROQ_MODEL.")\n'
+              '            if override:\n'
+              '                return [override]\n'
+              '        cache = self._modelos_cache.get(proveedor.nombre)')
+          merged_bot=once(merged_bot,'            return cache[1]',
+              '            if proveedor.nombre == "groq":\n'
+              '                return [m for m in cache[1] if m in GROQ_CHAT_CANDIDATOS_FREE]\n'
+              '            return cache[1]')
+          merged_bot=once(merged_bot,
+              '            if proveedor.nombre == "groq" and override.lower() in GROQ_RETIRADOS_GRATIS:\n'
+              '                raise LunaError("El modelo de Groq configurado fue retirado de la modalidad gratuita. Revisa GROQ_MODEL.")\n','')
+          merged_bot=once(merged_bot,
+              'modelos = [m for m in modelos if m.lower() not in GROQ_RETIRADOS_GRATIS]',
+              'modelos = [m for m in modelos if m in GROQ_CHAT_CANDIDATOS_FREE]')
+          merged_bot=once(merged_bot,
+              '        url = proveedor.base_url.rstrip("/") + "/chat/completions"',
+              '        if proveedor.nombre == "groq" and modelo not in GROQ_CHAT_CANDIDATOS_FREE:\n'
+              '            raise LunaError("Modelo Groq no acreditado para chat gratuito.")\n'
+              '        url = proveedor.base_url.rstrip("/") + "/chat/completions"')
+          merged_bot=once(merged_bot,
+              '            modelos = self._listar_modelos(proveedor)',
+              '            try:\n'
+              '                modelos = self._listar_modelos(proveedor)\n'
+              '            except LunaError:\n'
+              '                if nombre != "groq":\n'
+              '                    raise\n'
+              '                errores.append("groq: seleccion de modelo no acreditada o no disponible")\n'
+              '                continue\n'
+              '            if not modelos and nombre == "groq":\n'
+              '                errores.append("groq: sin modelos de chat acreditados")\n'
+              '                continue')
+          merged_bot=once(merged_bot,
+              '        respuesta = self.solicitante_multipart(\n            "https://api.groq.com/openai/v1/audio/transcriptions",',
+              '        if modelo not in GROQ_STT_CANDIDATOS_FREE:\n'
+              '            raise LunaError("Modelo Groq no acreditado para transcripcion gratuita.")\n'
+              '        respuesta = self.solicitante_multipart(\n            "https://api.groq.com/openai/v1/audio/transcriptions",')
+          merged_bot=once(merged_bot,
+              'if nombre == "groq": vistos = [m for m in vistos if m.lower() not in GROQ_RETIRADOS_GRATIS]',
+              'if nombre == "groq": vistos = list(dict.fromkeys(m for m in vistos if m in GROQ_CHAT_CANDIDATOS_FREE))')
+          merged_bot=once(merged_bot,
+              '                    if override.lower() in GROQ_RETIRADOS_GRATIS:\n'
+              '                        return True, "catálogo accesible; GROQ_MODEL retirado; generación no comprobada"',
+              '                    if override and override not in GROQ_CHAT_CANDIDATOS_FREE:\n'
+              '                        return True, "catálogo accesible; GROQ_MODEL no acreditado; generación no comprobada"\n'
+              '                    if override and override not in vistos:\n'
+              '                        return True, "catálogo accesible; GROQ_MODEL no visible; generación no comprobada"')
+          merged_bot=once(merged_bot,
+              '                if nombre == "groq" and actual.lower() in GROQ_RETIRADOS_GRATIS:\n'
+              '                    lineas.append("groq: GROQ_MODEL retirado; generación no comprobada");continue',
+              '                if nombre == "groq" and actual and actual not in GROQ_CHAT_CANDIDATOS_FREE:\n'
+              '                    lineas.append("groq: GROQ_MODEL no acreditado; generación no comprobada");continue')
+          assert "GROQ_RETIRADOS_GRATIS" not in merged_bot
+          assert "ingresos.IncomeWorker" in merged_bot
+          ast.parse(merged_bot)
+          print("QA_GROQ_INTEGRATED_CANDIDATE_COMPOSED",sha(merged_bot),flush=True)
+          changes["telegram_luna.py"]=edit_entry("telegram_luna.py",original,merged_bot)
+          test_source=norm((lab/"source"/"test_telegram_luna.py").read_text())
+          tests = [node for node in ast.walk(ast.parse(test_source)) if isinstance(node, ast.FunctionDef)
+                   and node.name == "test_salud_detecta_api_activa_y_caida_sin_generar"]
+          assert len(tests) == 1
+          old_case = ast.get_source_segment(test_source, tests[0])
+          changed_case = once(old_case, "autenticación OK; 1 modelo(s) visibles",
+                              "catálogo accesible; 1 modelo(s) candidatos; generación no comprobada")
+          # Preserve the old health test's purpose with a legitimate catalog fixture.
+          changed_case=once(changed_case,'"id": "modelo-chat"','"id": "openai/gpt-oss-20b"')
+          changed_test=once(test_source,old_case,changed_case)
+          # Exercise the installed real MotorIA rather than extracted AST methods.
+          extra_tests=r'''
+
+          class GroqPolicyJointAcceptance(unittest.TestCase):
+              def motor(self, **overrides):
+                  from telegram_luna import MotorIA
+                  self.calls=[]
+                  self.audio_calls=[]
+                  self.catalog=["synthetic/paid-chat","openai/gpt-oss-20b","whisper-large-v3","openai/gpt-oss-20b"]
+                  def transport(url, **kw):
+                      self.calls.append((url,kw))
+                      if url.endswith("/models"):
+                          return {"data":[{"id":m} for m in self.catalog]}
+                      return {"choices":[{"message":{"content":"synthetic reply"}}]}
+                  def audio(url, **kw):
+                      self.audio_calls.append((url,kw))
+                      return {"text":"synthetic transcription"}
+                  env={"GROQ_API_KEY":"synthetic","LUNA_PROVIDERS":"groq","OPENROUTER_API_KEY":"synthetic"}
+                  env.update(overrides)
+                  return MotorIA(env,solicitante=transport,solicitante_multipart=audio,rendimiento=_RendimientoFalso())
+
+              def test_chat_override_and_cache(self):
+                  import time
+                  from telegram_luna import PROVEEDORES,LunaError
+                  m=self.motor(GROQ_MODEL="synthetic/paid-chat")
+                  p=PROVEEDORES["groq"]
+                  m._modelos_cache["groq"]=(time.time(),["openai/gpt-oss-20b"])
+                  with self.assertRaises(LunaError):
+                      m._listar_modelos(p)
+                  self.assertEqual(self.calls,[])
+                  for good in ("openai/gpt-oss-120b","openai/gpt-oss-20b","qwen/qwen3.8-27b"):
+                      m.entorno["GROQ_MODEL"]=good
+                      self.assertEqual(m._listar_modelos(p),[good])
+                  m.entorno["GROQ_MODEL"]=""
+                  m._modelos_cache["groq"]=(time.time(),["synthetic/paid-chat","openai/gpt-oss-20b"])
+                  self.assertEqual(m._listar_modelos(p),["openai/gpt-oss-20b"])
+                  m._modelos_cache["groq"]=(time.time(),["synthetic/paid-chat"])
+                  self.assertEqual(m._listar_modelos(p),[])
+                  self.assertEqual(self.calls,[])
+                  m._modelos_cache.clear()
+                  self.assertTrue(set(m._listar_modelos(p)) <= {"openai/gpt-oss-20b","openai/gpt-oss-120b","qwen/qwen3.8-27b"})
+                  self.assertEqual(len(self.calls),1)
+
+              def test_direct_cost_guard_and_openrouter(self):
+                  from telegram_luna import PROVEEDORES,LunaError
+                  m=self.motor()
+                  p=PROVEEDORES["groq"]
+                  msgs=[{"role":"user","content":"synthetic"}]
+                  for bad in ("synthetic/paid-chat","whisper-large-v3","llama-3.1-8b-instant","OPENAI/GPT-OSS-20B"):
+                      with self.assertRaises(LunaError):
+                          m._completar(p,bad,msgs)
+                  self.assertEqual(self.calls,[])
+                  for good in ("openai/gpt-oss-120b","openai/gpt-oss-20b","qwen/qwen3.8-27b"):
+                      self.assertEqual(m._completar(p,good,msgs),"synthetic reply")
+                  self.assertEqual(len(self.calls),3)
+                  with self.assertRaises(LunaError):
+                      m._completar(PROVEEDORES["openrouter"],"openrouter/auto",msgs)
+                  self.assertEqual(len(self.calls),3)
+                  self.assertEqual(m._completar(PROVEEDORES["openrouter"],"openrouter/free",msgs),"synthetic reply")
+                  self.assertEqual(self.calls[-1][1]["cuerpo"]["provider"]["max_price"],{"prompt":0,"completion":0})
+
+              def test_invalid_groq_preserves_permitted_fallback(self):
+                  from telegram_luna import LunaError
+                  m=self.motor(GROQ_MODEL="synthetic/paid-chat",OPENROUTER_MODEL="openrouter/free",LUNA_PROVIDERS="groq,openrouter")
+                  msgs=[{"role":"user","content":"synthetic"}]
+                  with patch.object(m.decisiones,"ordenar",return_value=["groq","openrouter"]):
+                      self.assertEqual(m._responder_con(msgs),("synthetic reply","openrouter","openrouter/free"))
+                      self.assertEqual(len(self.calls),1)
+                      self.assertNotIn("api.groq.com",self.calls[0][0])
+                      self.calls.clear()
+                      with self.assertRaises(LunaError):
+                          m._responder_con(msgs,{"groq"})
+                      self.assertEqual(self.calls,[])
+
+              def test_stt_separate_from_chat(self):
+                  from telegram_luna import LunaError
+                  m=self.motor()
+                  for bad in ("synthetic/paid-stt","openai/gpt-oss-20b","WHISPER-LARGE-V3","","canopylabs/orpheus-v1-english"):
+                      m.entorno["GROQ_TRANSCRIPTION_MODEL"]=bad
+                      with self.assertRaises(LunaError):
+                          m.transcribir_audio(b"synthetic")
+                  self.assertEqual(self.audio_calls,[])
+                  for good in ("whisper-large-v3"," whisper-large-v3-turbo "):
+                      m.entorno["GROQ_TRANSCRIPTION_MODEL"]=good
+                      self.assertEqual(m.transcribir_audio(b"synthetic"),"synthetic transcription")
+                      self.assertEqual(self.audio_calls[-1][1]["campos"]["model"],good.strip())
+                  with patch.object(type(m),"modo_motor","local"):
+                      with self.assertRaises(LunaError):
+                          m.transcribir_audio(b"synthetic")
+                  self.assertEqual(len(self.audio_calls),2)
+
+              def test_health_never_confuses_catalog_with_generation(self):
+                  m=self.motor()
+                  result=m.comprobar_salud()["groq"]
+                  self.assertTrue(result[0])
+                  self.assertIn("1 modelo(s) candidatos",result[1])
+                  self.assertIn("generación no comprobada",result[1])
+                  self.assertTrue(all(k.get("cuerpo") is None for _,k in self.calls))
+                  m.entorno["GROQ_MODEL"]="synthetic/paid-chat"
+                  self.assertIn("no acreditado",m.comprobar_salud()["groq"][1])
+                  m.entorno["GROQ_MODEL"]="qwen/qwen3.8-27b"
+                  self.assertIn("no visible",m.comprobar_salud()["groq"][1])
+                  m.entorno["GROQ_MODEL"]=""
+                  self.catalog=["synthetic/paid-chat","whisper-large-v3"]
+                  result=m.comprobar_salud()["groq"]
+                  self.assertTrue(result[0])
+                  self.assertIn("sin modelos compatibles",result[1])
+                  self.assertTrue(all(k.get("cuerpo") is None for _,k in self.calls))
+                  self.assertEqual(self.audio_calls,[])
+          '''
+          # The original updater hashes canonical source ending in exactly one newline.
+          legacy_tests=r'''
+          class LegacyInstalledAcceptance(unittest.TestCase):
+              def test_legacy_import_and_probe_are_inert(self):
+                  import runpy
+                  from pathlib import Path
+                  root=Path(__file__).resolve().parent
+                  a=runpy.run_path(str(root/"luna_auto_updater.py"))
+                  self.assertEqual(a["probar_y_limpiar_keys"](),dict.fromkeys(("GROQ","GEMINI","OPENROUTER","CEREBRAS"),False))
+                  with self.assertRaises(RuntimeError):
+                      a["cargar_env"]()
+                  with self.assertRaises(RuntimeError) as err:
+                      a["agregar_nueva_key"]("SYNTHETIC","dummy")
+                  self.assertNotIn("dummy",str(err.exception))
+              def test_legacy_master_refuses_sync_and_generation(self):
+                  import runpy
+                  from pathlib import Path
+                  b=runpy.run_path(str(Path(__file__).resolve().parent/"luna_master_system.py"))
+                  self.assertIs(b["sincronizar_nube"](),False)
+                  self.assertEqual(b["respuesta_inteligente"]("dummy")[1],"NINGUNO")
+              def test_legacy_cli_fails_explicitly(self):
+                  import contextlib,io,runpy
+                  from pathlib import Path
+                  with contextlib.redirect_stdout(io.StringIO()) as out:
+                      with self.assertRaises(SystemExit) as err:
+                          runpy.run_path(str(Path(__file__).resolve().parent/"luna_auto_updater.py"),run_name="__main__")
+                  self.assertEqual(err.exception.code,78)
+                  self.assertIn("deshabilitada",out.getvalue())
+          '''
+          changed_test=norm(changed_test+"\n"+textwrap.dedent(extra_tests)+"\n"+textwrap.dedent(legacy_tests))
+          assert changed_test.endswith("\n") and not changed_test.endswith("\n\n")
+          ast.parse(changed_test)
+          changes["test_telegram_luna.py"]=edit_entry("test_telegram_luna.py",test_source,changed_test)
+          # The stricter policy deliberately rejects fake model identifiers used
+          # as stand-ins in old behavior tests. Retain every existing test and
+          # every assertion; change only the eligible synthetic model fixtures.
+          # The new integrated tests explicitly assert rejection of unknown IDs.
+          fixtures = (
+              ("test_luna_continuacion_818.py",'def motor(self,api,proveedor="groq",modelo="prueba",**extra):',
+               'def motor(self,api,proveedor="groq",modelo="openai/gpt-oss-20b",**extra):',1),
+              ("test_luna_decisiones_817.py",'"GROQ_MODEL":"g"','"GROQ_MODEL":"openai/gpt-oss-20b"',4),
+              ("test_luna_experiencia_815.py",'"GROQ_MODEL":"prueba"','"GROQ_MODEL":"openai/gpt-oss-20b"',1),
+              ("test_luna_respuesta_806.py",'"GROQ_MODEL":"prueba"','"GROQ_MODEL":"openai/gpt-oss-20b"',4),
+          )
+          for name,old,new,expected in fixtures:
+              baseline=norm((lab/"source"/name).read_text())
+              assert name not in changes and baseline.count(old)==expected,name
+              adjusted=baseline.replace(old,new)
+              assert adjusted.replace(new,old)==baseline,name
+              changes[name]=edit_entry(name,baseline,adjusted)
+              print("QA_MODEL_FIXTURE_ONLY",name,expected,sha(adjusted),flush=True)
+          # Laboratory composition only: preserve legacy names and signatures but
+          # make the unapproved side effects inert. Never modify the channel motor.
+          import qa_legacy_fail_closed as legacy
+          for name,stub in zip(legacy.LEGACY,(legacy.AUTO,legacy.MASTER)):
+              baseline=norm((lab/"source"/name).read_text())
+              candidate=norm(stub)
+              assert name not in changes
+              assert legacy.signatures(baseline)==legacy.signatures(candidate)
+              assert not any(isinstance(n,(ast.Import,ast.ImportFrom)) for n in ast.walk(ast.parse(candidate)))
+              changes[name]=edit_entry(name,baseline,candidate)
+              print("QA_LEGACY_COMPOSE",name,sha(candidate),flush=True)
+          print("QA_GROQ_JOINT_COMPOSE_PASS",sha(merged_bot),sha(changed_test),flush=True)
+          packet="BASES = "+repr(bases)+"\n"
+          (lab/"candidate-qa.txt").write_text(packet,encoding="utf-8")
+          print("QA_JOINT_DELTA_SHA256",sha(packet),flush=True)
+          print("QA_PINNED_SOURCE_AND_DONORS_PASS",flush=True)
+          PY
+      - name: Compose donors and run offline baseline, full candidate and original updater
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$RUNNER_TEMP/luna-income-joint"
+          sudo unshare --net -- /bin/bash -c '
+            set -euo pipefail
+            /usr/sbin/ip link set lo up
+            test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/baseline-home" TMPDIR="$2/tmp" PATH="$2/bin:/usr/bin:/bin" LANG=C.UTF-8 PYTHONDONTWRITEBYTECODE=1 /bin/bash -c "
+              set -euo pipefail
+              python3 -I \"\$1/compose.py\" \"\$2\" \"\$1\"
+              cp -a \"\$1/source\" \"\$1/luna-qa-income-disposable/luna\"
+              echo QA_PRISTINE_INSTALL_COPY_CREATED_BEFORE_BASELINE
+              cd \"\$1/source\"
+              python3 -m unittest discover 2>&1 | tee \"\$1/baseline.log\"
+              grep -E \"^Ran 551 tests\" \"\$1/baseline.log\"
+              grep -Fx OK \"\$1/baseline.log\"
+              HOME=\"\$1/luna-qa-income-disposable\" LUNA_QA_ISOLATED=YES_SYNTHETIC_ONLY python3 -I \"\$2/termux/ingresos/qa_instalacion_copia.py\" \"\$1/candidate-qa.txt\"
+              cd \"\$1/luna-qa-income-disposable/luna\"
+              HOME=\"\$1/luna-qa-income-disposable\" python3 -m unittest discover 2>&1 | tee \"\$1/candidate.log\"
+              grep -Fx OK \"\$1/candidate.log\"
+              HOME=\"\$1/luna-qa-income-disposable\" python3 -m unittest -v test_telegram_luna.GroqPolicyJointAcceptance
+              HOME=\"\$1/luna-qa-income-disposable\" python3 -m unittest -v test_telegram_luna.LegacyInstalledAcceptance
+              echo QA_LEGACY_INTEGRATED_FULL_SUITE_AND_INSTALL_PASS
+              echo QA_GROQ_INTEGRATED_FULL_SUITE_AND_INSTALL_PASS
+            " _ "$2" "$3"
+          ' _ "$(id -un)" "$lab" "$GITHUB_WORKSPACE"
+      - name: Audit legacy provider bypasses with synthetic transport only
+        shell: bash
+        run: |
+          set -euo pipefail
+          script="$GITHUB_WORKSPACE/termux/ingresos/qa/qa_legacy_provider_isolation.py"
+          test "$(git hash-object "$script")" = 386068ff617d90f9f453a16c10881df8de8ce19b
+          sudo unshare --net -- /bin/bash -c '
+            set -euo pipefail
+            /usr/sbin/ip link set lo up
+            test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/baseline-home" TMPDIR="$2/tmp" PATH=/usr/bin:/bin LANG=C.UTF-8 PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 -I "$3"
+          ' _ "$(id -un)" "$RUNNER_TEMP/luna-income-joint" "$script"
+
+      - name: Inventory pinned legacy entrypoints without executing Luna
+        shell: bash
+        run: |
+          set -euo pipefail
+          script="$GITHUB_WORKSPACE/termux/ingresos/qa/qa_legacy_entrypoints.py"
+          test "$(git hash-object "$script")" = f056b59433192e16e8e7e0692e12767a4aeacaa4
+          test "$(git hash-object "$(dirname "$script")/qa_legacy_provider_isolation.py")" = 386068ff617d90f9f453a16c10881df8de8ce19b
+          sudo unshare --net -- /bin/bash -c '
+            set -euo pipefail
+            /usr/sbin/ip link set lo up
+            test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/baseline-home" TMPDIR="$2/tmp" PATH=/usr/bin:/bin LANG=C.UTF-8 PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 -s "$3"
+          ' _ "$(id -un)" "$RUNNER_TEMP/luna-income-joint" "$script"
+
+      - name: Verify inert legacy compatibility interfaces (QA only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          script="$GITHUB_WORKSPACE/termux/ingresos/qa/qa_legacy_fail_closed.py"
+          test "$(git hash-object "$script")" = 9e4e2b9a7758eb16c80820877a48f5e37199d33c
+          test "$(git hash-object "$(dirname "$script")/qa_legacy_provider_isolation.py")" = 386068ff617d90f9f453a16c10881df8de8ce19b
+          sudo unshare --net -- /bin/bash -c '
+            set -euo pipefail
+            /usr/sbin/ip link set lo up
+            test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/baseline-home" TMPDIR="$2/tmp" PATH=/usr/bin:/bin LANG=C.UTF-8 PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 -s "$3"
+          ' _ "$(id -un)" "$RUNNER_TEMP/luna-income-joint" "$script"
+
+      - name: Check legacy refusal semantics on installed candidate (QA only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          script="$GITHUB_WORKSPACE/termux/ingresos/qa/qa_legacy_failure_semantics.py"
+          test "$(git hash-object "$script")" = 6466e6dd4e93dffb76b64ecf5ac35678a29dde1c
+          test "$(git hash-object "$(dirname "$script")/qa_legacy_fail_closed.py")" = 9e4e2b9a7758eb16c80820877a48f5e37199d33c
+          test "$(git hash-object "$(dirname "$script")/qa_legacy_provider_isolation.py")" = 386068ff617d90f9f453a16c10881df8de8ce19b
+          sudo unshare --net -- /bin/bash -c '
+            set -euo pipefail
+            /usr/sbin/ip link set lo up
+            test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/baseline-home" TMPDIR="$2/tmp" PATH=/usr/bin:/bin LANG=C.UTF-8 PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 -s "$3" "$2/luna-qa-income-disposable/luna"
+          ' _ "$(id -un)" "$RUNNER_TEMP/luna-income-joint" "$script"
+
+
+      - name: Check unsafe offer links on installed candidate (QA only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          script="$GITHUB_WORKSPACE/termux/ingresos/qa/qa_income_public_link_integrated.py"
+          test "$(git hash-object "$script")" = eb5563b2b0b2f6f73ac5ff56fcc84560f8355130
+          sudo unshare --net -- /bin/bash -c '
+            set -euo pipefail
+            /usr/sbin/ip link set lo up
+            test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/baseline-home" TMPDIR="$2/tmp" PATH=/usr/bin:/bin LANG=C.UTF-8 PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 -s "$3" "$2/luna-qa-income-disposable/luna/luna_ingresos.py"
+          ' _ "$(id -un)" "$RUNNER_TEMP/luna-income-joint" "$script"

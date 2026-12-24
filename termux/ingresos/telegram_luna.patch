@@ -1,0 +1,55 @@
+--- a/telegram_luna.py
++++ b/telegram_luna.py
+@@ -84,6 +84,7 @@
+ from luna_aprendizaje import ensenar_natural, separar, presentar, preparar_ultima, confirmar
+ from luna_verificador import revisar_evidencia, accion_no_registrada, verificar_calculo
+ from nube_luna import comprobar_nube, formatear_estado_nube
++import luna_ingresos_integracion as ingresos
+ 
+ 
+ ROOT = Path(__file__).resolve().parent
+@@ -1684,6 +1685,9 @@
+ /recursos — RAM, swap y carga del móvil.\n/rendimiento — muestra el orden aprendido de proveedores
+ /lenguajes — revisa el motor de programación políglota
+ /reiniciar — borra esta conversación local
++/ingresos — oportunidades y aprendizaje económico; /ingresos_buscar — solicitar búsqueda.
++/ingresos_pausar y /ingresos_reanudar — control automático.
++/ingresos_resultado actividad | ingresos EUR | costes EUR | minutos — registrar resultado real.
+ /ayuda — muestra estos comandos
+ 
+ También puedes enviarme fotos, voz, documentos y código de muchos lenguajes."""
+@@ -1993,6 +1997,17 @@
+             if texto_comando and not tiene_adjunto
+             else ""
+         )
++        if comando in ingresos.COMMANDS:
++            try:
++                arg=texto_comando.split(maxsplit=1)[1] if len(texto_comando.split(maxsplit=1))==2 else ""
++                if len(arg)>MAX_USER_CHARS:
++                    self.telegram.enviar(chat_id,"Argumento demasiado largo.")
++                    return
++                salida=ingresos.command(comando,arg,chat_id,mensaje.get("message_id"),getattr(self,"income_worker",None))
++                self.telegram.enviar(chat_id,salida)
++            except (OSError,ValueError,sqlite3.Error):
++                self.telegram.enviar(chat_id,"No pude acceder a Luna Ingresos. Los datos no se han borrado.")
++            return
+         pie_foto = mensaje.get("caption")
+         pie_foto = pie_foto.strip() if isinstance(pie_foto,str) else ""
+         if comando == "/guardar_foto" or pie_foto.split(maxsplit=1)[:1] == ["/guardar_foto"]:
+@@ -2737,6 +2752,8 @@
+     vigilante = Vigilante(telegram, motor, aplicacion.propietario, intervalo)
+     aplicacion.conectar_vigilante(vigilante)
+     vigilante.iniciar()
++    aplicacion.income_worker = ingresos.IncomeWorker(telegram, aplicacion.propietario)
++    aplicacion.income_worker.start()
+     print("✅ Luna Telegram iniciada")
+     print("📩 Esperando mensajes... Pulsa CTRL+C para cerrar.")
+ 
+@@ -2798,6 +2815,7 @@
+                 time.sleep(espera)
+                 espera = min(espera * 2, 30)
+     finally:
++        aplicacion.income_worker.stop()
+         vigilante.detener()
+         bloqueo.close()
+ 
