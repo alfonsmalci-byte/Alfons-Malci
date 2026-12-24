@@ -1,0 +1,251 @@
+name: Luna c10 exact capsule - bounded continuous conversation QA
+on:
+  push:
+    branches: [luna-redmi-frase-calculo-qa]
+    paths: ['.github/workflows/luna-c10-continuous-conversation-qa.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  continuous-chat:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 7f2cffc7aaa6f5dc2da1369fc2d13765d2624dda
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: luna-c10-unsigned-model-free-owner-signing-fragments
+          run-id: 51519095713
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/luna-c10-fragments
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Locate and check the Android SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [[ ! -d "$sdk_root" ]]; then
+            echo "::error::Android SDK directory not found: $sdk_root"
+            exit 1
+          fi
+          sdk_bin=
+          for candidate in "$sdk_root/cmdline-tools/latest/bin" "$sdk_root"/cmdline-tools/*/bin; do
+            if [[ -x "$candidate/sdkmanager" && -x "$candidate/avdmanager" ]]; then
+              sdk_bin="$candidate"
+              break
+            fi
+          done
+          if [[ -z "$sdk_bin" ]]; then
+            echo "::error::No executable sdkmanager and avdmanager pair under $sdk_root/cmdline-tools"
+            ls -la "$sdk_root/cmdline-tools" || true
+            exit 1
+          fi
+          printf 'Android SDK: %s\nAndroid CLI: %s\n' "$sdk_root" "$sdk_bin"
+          printf 'ANDROID_HOME=%s\nANDROID_SDK_ROOT=%s\nLUNA_SDK_BIN=%s\n' "$sdk_root" "$sdk_root" "$sdk_bin" >> "$GITHUB_ENV"
+          printf '%s\n' "$sdk_bin" "$sdk_root/platform-tools" "$sdk_root/emulator" >> "$GITHUB_PATH"
+          "$sdk_bin/sdkmanager" --sdk_root="$sdk_root" --version
+      - name: Reassemble exactly the prepared unsigned c10 and sign only with a disposable QA key
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$LUNA_SDK_BIN/sdkmanager" --sdk_root="$ANDROID_HOME" 'build-tools;35.0.0'
+          f="$RUNNER_TEMP/luna-c10-fragments"
+          cd "$f"
+          printf '%s  %s\n' db8b75e0398a5b7a34ac531193eb471e316f5436cad1a9b5e133ee1172d1f271 luna-prefix.bin ea85ba8acdcc9f4638e365fbc32897e7200cc197aa9354f0be13414238155347 luna-suffix.bin d8246aeb28d94efb545a5eac74453b7df3c8d243b06ec5926e1b85a03b9d91e3 manifest.json | sha256sum -c
+          curl -q --proto '=https' --proto-redir '=https' -fLSs --retry 1 --connect-timeout 20 --max-time 300 --max-filesize 491400032 'https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/9217f5db79a29953eb74d5343926648285ec7e67/qwen2.5-0.5b-instruct-q4_k_m.gguf' -o model.gguf
+          printf '%s  %s\n' 74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db model.gguf | sha256sum -c
+          test "$(stat -c %s model.gguf)" = 491400032
+          cat luna-prefix.bin model.gguf luna-suffix.bin > unsigned.apk
+          printf '%s  %s\n' d5b93f7335d920bf48539195d40b55264758170210a7449ffb484936869bce30 unsigned.apk | sha256sum -c
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          "$bt/zipalign" -c -P 16 64 unsigned.apk
+          export QA_ONLY_PASS=$(openssl rand -hex 24)
+          keytool -genkeypair -keystore lab.p12 -storetype PKCS12 -storepass:env QA_ONLY_PASS -keyalg RSA -keysize 2048 -validity 2 -alias qa -dname 'CN=Luna continuous QA only'
+          "$bt/apksigner" sign --alignment-preserved true --min-sdk-version 35 --v1-signing-enabled false --v2-signing-enabled true --v3-signing-enabled true --v4-signing-enabled false --ks lab.p12 --ks-key-alias qa --ks-pass env:QA_ONLY_PASS --out exact-c10-qa.apk unsigned.apk
+          "$bt/apksigner" verify --min-sdk-version 35 --max-sdk-version 35 exact-c10-qa.apk
+          "$bt/zipalign" -c -P 16 64 exact-c10-qa.apk
+          "$bt/aapt" dump badging exact-c10-qa.apk | grep -F "package: name='org.luna.autonoma' versionCode='10' versionName='1.3.4'"
+          echo LUNA_CONTINUOUS_EXACT_C10_CAPSULE_UNSIGNED_SHA_VERIFIED
+      - name: Boot a clean Android 15 emulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          IMAGE='system-images;android-35;google_apis;x86_64'
+          "$LUNA_SDK_BIN/sdkmanager" --sdk_root="$ANDROID_HOME" "$IMAGE" 'platform-tools' emulator
+          export ANDROID_USER_HOME="$RUNNER_TEMP/luna-android-user"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          printf 'no\n' | "$LUNA_SDK_BIN/avdmanager" create avd --name luna-qa --package "$IMAGE" --path "$ANDROID_AVD_HOME/luna-qa.avd" --force
+          test -f "$ANDROID_AVD_HOME/luna-qa.ini"
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx luna-qa
+          # Download tooling before isolation; no physical, veth, or bridge interface
+          # is added to the namespace where emulator and its adb server run.
+          sudo ip netns add luna-qa
+          sudo ip -n luna-qa link set lo up
+          sudo ip -n luna-qa -brief link show
+          test "$(sudo ip -n luna-qa -o link show | wc -l)" = 1
+          if sudo ip -n luna-qa route get 192.0.2.1; then exit 1; fi
+          if sudo ip -n luna-qa -6 route get 2001:db8::1; then exit 1; fi
+          echo 'luna_host_netns_no_egress=PASS'
+          mkdir -p "$RUNNER_TEMP/luna-netns-bin"
+          cat >"$RUNNER_TEMP/luna-netns-bin/adb" <<'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          exec sudo nsenter --net=/run/netns/luna-qa --setgid "$(id -g)" --setuid "$(id -u)" -- \
+            /usr/bin/env HOME="$HOME" "$ANDROID_HOME/platform-tools/adb" "$@"
+          SH
+          chmod +x "$RUNNER_TEMP/luna-netns-bin/adb"
+          echo "$RUNNER_TEMP/luna-netns-bin" >> "$GITHUB_PATH"
+          export PATH="$RUNNER_TEMP/luna-netns-bin:$PATH"
+          nohup sudo nsenter --net=/run/netns/luna-qa --setgid "$(id -g)" --setuid "$(id -u)" -- \
+            /usr/bin/env HOME="$HOME" ANDROID_USER_HOME="$ANDROID_USER_HOME" ANDROID_EMULATOR_HOME="$ANDROID_EMULATOR_HOME" ANDROID_AVD_HOME="$ANDROID_AVD_HOME" \
+            "$ANDROID_HOME/emulator/emulator" -avd luna-qa -partition-size 4096 -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -memory 4096 > "$RUNNER_TEMP/emulator.log" 2>&1 < /dev/null &
+          timeout 240 adb wait-for-device || { tail -80 "$RUNNER_TEMP/emulator.log"; exit 1; }
+          for i in $(seq 1 90); do
+            if [[ $(adb shell getprop sys.boot_completed | tr -d '\r') == 1 ]]; then
+              adb shell getprop ro.build.version.sdk
+              adb shell getprop ro.product.cpu.abilist
+              exit 0
+            fi
+            sleep 3
+          done
+          tail -80 "$RUNNER_TEMP/emulator.log"
+          exit 1
+      - name: Verify isolation and install the ARM64 candidate in the disposable guest
+        shell: bash
+        run: |
+          set -euo pipefail
+          # adb must never consume the loop's remaining interface rows via its stdin.
+          shell() { timeout 12 adb shell -n "$@" </dev/null; }
+          test "$(shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+          test "$(shell getprop ro.build.version.sdk | tr -d '\r')" = 35
+          guest_abi=$(shell getprop ro.product.cpu.abi | tr -d '\r')
+          test "$guest_abi" = x86_64
+          echo 'LUNA_HOST_GUEST=x86_64; the ARM64 app requires guest translation'
+          guest_links() { shell su 0 ip -o link show "$@" | tr -d '\r'; }
+          only_loopback_up() {
+            local links
+            links=$(guest_links up) || return 1
+            printf 'Up guest interfaces:\n%s\n' "$links"
+            [[ "$links" =~ ^[0-9]+:[[:space:]]lo:[[:space:]] && "$links" != *$'\n'* ]]
+          }
+          isolate_guest() {
+            local links iface line
+            shell cmd connectivity airplane-mode enable || return 1
+            shell svc wifi disable || return 1
+            shell svc data disable || return 1
+            links=$(guest_links up) || return 1
+            printf 'Guest interfaces before shutdown:\n%s\n' "$links"
+            [[ -n "$links" ]] || return 1
+            while IFS= read -r line; do
+              if [[ "$line" =~ ^[0-9]+:[[:space:]]([a-zA-Z0-9._-]+)(@[^[:space:]]+)?:[[:space:]] ]]; then
+                iface=${BASH_REMATCH[1]}
+              else
+                printf 'Unrecognized interface row: %s\n' "$line" >&2; return 1
+              fi
+              [[ "$iface" == lo ]] && continue
+              printf 'Bringing down %s\n' "$iface"
+              shell su 0 ip link set dev "$iface" down || return 1
+            done <<<"$links"
+            only_loopback_up
+          }
+          offline=0
+          for attempt in 1 2 3; do
+            printf 'Guest isolation attempt %s/3\n' "$attempt"
+            if isolate_guest && { sleep 2; only_loopback_up; }; then offline=1; break; fi
+            sleep 2
+          done
+          test "$offline" = 1
+          echo 'luna_guest_only_loopback_up=PASS'
+          shell getprop ro.product.cpu.abilist | tr -d '\r' | grep -Eq '(^|,)arm64-v8a(,|$)'
+          if shell pm list packages org.luna.autonoma | grep -Fq 'package:org.luna.autonoma'; then exit 1; fi
+          echo 'LUNA_FRESH_ISOLATED_ANDROID_GUEST_READY'
+      - name: Check four casual Spanish turns in one open composer
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd android-cognitive-qa
+          cat > c10_continuous_qa.py <<'PY'
+          import re, time, unicodedata, sys
+          from core_rehearsal import (APP, adb, edit, installed_activity, label, nodes, offline,
+                                     read_history, require_no_model_copy, restart, send, MODEL)
+          from explicit_comparison_rehearsal import guest
+          from clean_draft_qa import pid
+          from draft_upgrade_qa import version
+          def norm(s):
+              s = "".join(c for c in unicodedata.normalize("NFD", s.casefold()) if not unicodedata.combining(c))
+              return " ".join(re.sub(r"[^a-z0-9 ]"," ",s).split())
+          def check_active(original):
+              if pid()!=original:
+                  raise AssertionError("Process changed during continuous composer exchange")
+              if not re.search(r"(?m)topResumedActivity.*org\.luna\.autonoma/",adb("shell","dumpsys","activity","activities")):
+                  raise AssertionError("Luna not top resumed")
+          guest()
+          offline()
+          if f"package:{APP}" in adb("shell","pm","list","packages",APP):
+              raise AssertionError("Requires fresh isolated emulator, no real device")
+          adb("install","--no-incremental",sys.argv[1],timeout=180)
+          if version()!="10": raise AssertionError("Wrong candidate version")
+          activity=installed_activity()
+          restart(activity)
+          prior=read_history()
+          if prior: raise AssertionError("Synthetic initial chat not empty")
+          original=pid()
+          if len(original)!=1: raise AssertionError("Missing Luna process")
+          prompts=("Hola","Quiero hablar un rato contigo, como te va?","Bien, hoy cocine pasta. Y tu?","Que te acabo de contar?")
+          replies=[]
+          for index,prompt in enumerate(prompts):
+              check_active(original)
+              began=send(prompt)
+              while time.monotonic()-began<150:
+                  current=read_history()
+                  if current!=prior and label(edit()).strip() in ("","Escribe a Luna"):
+                      if len(current)!=len(prior)+1 or current[:-1]!=prior or current[-1][2]!=prompt or not current[-1][3].strip():
+                          raise AssertionError("Unexpected change to persisted synthetic history")
+                      answer=current[-1][3]
+                      route=MODEL in {label(n).strip() for n in nodes()}
+                      if index and not route:
+                          raise AssertionError("Expected actual bundled local inference route")
+                      check_active(original)
+                      replies.append(norm(answer))
+                      # Synthetic inputs/replies only; never owner data.
+                      print(f"LUNA_CONTINUOUS_OBSERVED index={index} local_route={route} reply={answer!r}",flush=True)
+                      prior=current
+                      break
+                  time.sleep(0.35)
+              else:
+                  raise AssertionError("No saved response in bounded continuous composer turn "+str(index))
+          if any(not a or a==norm(p) for a,p in zip(replies,prompts)):
+              raise AssertionError("Echo of synthetic user input")
+          if any(re.search(r"\b(?:hola soy luna|soy luna tu asistente|me llamo luna)\b",a) for a in replies[1:]):
+              raise AssertionError("Repeated self-introduction")
+          if len(set(replies[1:]))!=len(replies[1:]) or (re.search(r"\bcomo estas\b",replies[1]) and re.search(r"\bcomo estas\b",replies[2])):
+              raise AssertionError("Repeated answer after greeting")
+          if not ("pasta" in replies[-1] and re.search(r"\bcocin\w*\b",replies[-1])):
+              raise AssertionError("Unverified immediate factual recall")
+          check_active(original)
+          require_no_model_copy()
+          offline()
+          print("LUNA_CONTINUOUS_FOUR_TURNS_GROUNDED_RECALL_PASS",flush=True)
+          PY
+          python3 -m py_compile c10_continuous_qa.py
+          timeout 720 python3 -u c10_continuous_qa.py "$RUNNER_TEMP/luna-c10-fragments/exact-c10-qa.apk"
+      - name: Stop isolated emulator
+        if: always()
+        shell: bash
+        run: |
+          if sudo ip netns list | grep -q '^luna-qa\b'; then
+            "$RUNNER_TEMP/luna-netns-bin/adb" emu kill || true
+            "$RUNNER_TEMP/luna-netns-bin/adb" kill-server || true
+            sudo ip netns delete luna-qa
+          fi
