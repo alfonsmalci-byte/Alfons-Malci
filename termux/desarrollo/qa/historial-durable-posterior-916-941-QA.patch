@@ -1,0 +1,854 @@
+--- a/telegram_luna.py
++++ b/telegram_luna.py
+@@ -86,6 +86,7 @@
+ from luna_fotos_chat import ContextoFotos, contiene_foto, normalizar as normalizar_frase
+ from luna_fotos_chat import solicita_objetos, remitente_foto_verificado
+ from luna_objetos_local import detectar_instalado
++import luna_historial_guard as historial_guard
+ from luna_entrega_telegram import (RegistroEntrega, EntregaError, EpocaNoComprobable, MAX_ID,
+                                    CicloSondeo, identidad)
+ from luna_aprendizaje import ensenar_natural, separar, presentar, preparar_ultima, confirmar
+@@ -1350,51 +1351,60 @@
+ 
+ class MemoriaChat:
+     def __init__(self, ruta: Path = CHAT_MEMORY_FILE):
+-        self.ruta = ruta
++        self.ruta = Path(ruta)
+         self.datos: dict[str, list[dict[str, str]]] = {}
++        self._existio = False
+         self._cargar()
+ 
+-    def _cargar(self) -> None:
+-        if not self.ruta.exists() or self.ruta.stat().st_size > 1_000_000:
+-            return
++    def _cargar(self) -> bool:
+         try:
+-            datos = json.loads(self.ruta.read_text(encoding="utf-8"))
+-        except (OSError, UnicodeError, json.JSONDecodeError):
+-            return
+-        if isinstance(datos, dict):
+-            self.datos = {
+-                str(chat): [m for m in mensajes if isinstance(m, dict)]
+-                for chat, mensajes in datos.items()
+-                if isinstance(mensajes, list)
+-            }
++            raw=historial_guard.read(self.ruta)
++            if raw is None and (self._existio or os.path.lexists(self.ruta.with_name(historial_guard.RESERVE_NAME))):
++                raise historial_guard.HistorialError("historial antes presente ahora ausente")
++            self._existio=self._existio or raw is not None
++            self.datos = historial_guard.parse(raw)
++            self.legible=True
++            return True
++        except (OSError,historial_guard.HistorialError):
++            # Do not expose a stale or partially parsed history, and never
++            # let this empty in-memory view replace the original bytes.
++            self.datos = {}
++            self.legible=False
++            return False
+ 
+     def obtener(self, chat_id: int) -> list[dict[str, str]]:
+-        return list(self.datos.get(str(chat_id), []))
+-
+-    def agregar(self, chat_id: int, usuario: str, asistente: str) -> None:
+-        clave = str(chat_id)
+-        mensajes = self.datos.setdefault(clave, [])
+-        mensajes.extend(
+-            [
+-                {"role": "user", "content": usuario},
+-                {"role": "assistant", "content": asistente},
+-            ]
+-        )
+-        mensajes[:] = mensajes[-MAX_HISTORY_MESSAGES:]
+-        while sum(len(str(m.get("content", ""))) for m in mensajes) > MAX_HISTORY_CHARS:
++        self._cargar()
++        # The model still receives only the bounded recent context, but
++        # old saved turns are not deleted merely to build that context.
++        mensajes=list(self.datos.get(str(chat_id), []))[-MAX_HISTORY_MESSAGES:]
++        while sum(len(m["content"]) for m in mensajes) > MAX_HISTORY_CHARS:
+             mensajes.pop(0)
+-        self._guardar()
++        return mensajes
+ 
+-    def borrar(self, chat_id: int) -> None:
+-        self.datos.pop(str(chat_id), None)
+-        self._guardar()
+-
+-    def _guardar(self) -> None:
+-        temporal = self.ruta.with_name(".memoria_telegram.tmp")
+-        temporal.write_text(json.dumps(self.datos, ensure_ascii=False, indent=2), encoding="utf-8")
+-        os.chmod(temporal, 0o600)
+-        os.replace(temporal, self.ruta)
+-        os.chmod(self.ruta, 0o600)
++    def agregar(self, chat_id: int, usuario: str, asistente: str) -> bool:
++        def mutar(datos):
++            mensajes = datos.setdefault(str(chat_id), [])
++            mensajes.extend([{"role":"user","content":usuario},{"role":"assistant","content":asistente}])
++            # At the storage limit update() fails without altering the
++            # old file. A segmented archive is a separate migration.
++        try:
++            self.datos=historial_guard.update(self.ruta,mutar,require_existing=self._existio)
++            self._existio=True
++            self.legible=True
++            return True
++        except (OSError,UnicodeError,historial_guard.HistorialError):
++            return False
++
++    def borrar(self, chat_id: int) -> bool:
++        # Only for explicit authorized callers. The runtime does not call
++        # this method as part of automatic maintenance.
++        try:
++            self.datos=historial_guard.update(self.ruta,lambda datos:datos.pop(str(chat_id),None),require_existing=self._existio)
++            self._existio=True
++            self.legible=True
++            return True
++        except (OSError,UnicodeError,historial_guard.HistorialError):
++            return False
+ 
+ 
+ class Propietario:
+@@ -2064,12 +2074,32 @@
+             f"🌐 Código: {len(LENGUAJES_SOPORTADOS)} formatos reconocidos; validación depende de herramientas instaladas\n"
+             f"🔒 Memoria privada: {memoria_estado}; claves en .env"
+         )
++        if isinstance(self.memoria_chat,MemoriaChat):
++            if not self.memoria_chat._cargar():
++                base+="\nHistorial de conversación: no comprobable; no se sustituye."
++            elif getattr(self,"_historial_alertado",False):
++                base+="\nHistorial de conversación: lectura válida, último guardado no confirmado."
++            else:
++                base+="\nHistorial de conversación: lectura válida; contexto reciente limitado."
+         if self.vigilante:
+             base += "\n\n" + self.vigilante.resumen()
+         registro=getattr(self,"registro_entrega",None)
+         if isinstance(registro,RegistroEntrega):base+="\n"+registro.resumen()
+         return base
+ 
++    def _guardar_conversacion(self,chat_id,usuario,respuesta):
++        saved=self.memoria_chat.agregar(chat_id,usuario,respuesta)
++        if saved is False:
++            if not getattr(self,"_historial_alertado",False):
++                self._historial_alertado=True
++                try:
++                    self.telegram.enviar(chat_id,"No pude confirmar el guardado de esta conversación. No sustituiré un historial que no pueda comprobar.")
++                except LunaError:
++                    # Optional status notice must not prevent the answer.
++                    pass
++        elif saved is True:
++            self._historial_alertado=False
++
+     def _preparar_entrada(self, mensaje: dict) -> EntradaUsuario:
+         texto = mensaje.get("text")
+         caption = mensaje.get("caption")
+@@ -2368,7 +2398,11 @@
+             # Después de comprobar propietario y antes de herramientas
+             # web/modelo. No modifica historial al limitarse a consultarlo.
+             if len(texto_comando)<=200 and normalizar_frase(texto_comando) in PREGUNTAS_ULTIMO_TEXTO:
+-                ultimo=recuerdo_literal_ultimo(texto_comando,self.memoria_chat.obtener(chat_id))
++                anteriores=self.memoria_chat.obtener(chat_id)
++                if isinstance(self.memoria_chat,MemoriaChat) and not self.memoria_chat.legible:
++                    self.telegram.enviar(chat_id,"No pude comprobar el historial guardado. No lo modificaré ni inventaré un recuerdo.")
++                    return
++                ultimo=recuerdo_literal_ultimo(texto_comando,anteriores)
+                 if ultimo is not None:
+                     self.telegram.enviar(chat_id,ultimo)
+                     return
+@@ -2905,7 +2939,7 @@
+                 return
+             if interpretar_divisas(consulta_previa) is not None:
+                 respuesta_divisas = responder_divisas(consulta_previa)
+-                self.memoria_chat.agregar(chat_id, entrada.texto_memoria, respuesta_divisas)
++                self._guardar_conversacion(chat_id, entrada.texto_memoria, respuesta_divisas)
+                 self.telegram.enviar(chat_id, respuesta_divisas)
+                 Integracion(ROOT).registrar("divisas", "sin_resultado" if respuesta_divisas.startswith(("No pude","Solo puedo")) else "ok")
+                 return
+@@ -2914,7 +2948,7 @@
+                     consulta_previa,
+                     getattr(self.motor, "entorno", dict(os.environ)),
+                 )
+-                self.memoria_chat.agregar(
++                self._guardar_conversacion(
+                     chat_id,
+                     entrada.texto_memoria,
+                     respuesta_vuelo,
+@@ -2944,7 +2978,7 @@
+                     consulta,
+                     resultados_web,
+                 )
+-                self.memoria_chat.agregar(
++                self._guardar_conversacion(
+                     chat_id,
+                     entrada.texto_memoria,
+                     respuesta_sin_datos,
+@@ -2962,7 +2996,7 @@
+             if tiene_adjunto or texto_ocr:
+                 # La búsqueda pública no autoriza reenviar documentos, imágenes ni transcripción.
+                 respuesta=respuesta_resultados_directos(consulta,resultados_web)
+-                self.memoria_chat.agregar(chat_id,entrada.texto_memoria,respuesta)
++                self._guardar_conversacion(chat_id,entrada.texto_memoria,respuesta)
+                 self.telegram.enviar(chat_id,respuesta+"\n\nNo envié el adjunto al modelo para esta búsqueda.")
+                 return
+             pregunta = consulta
+@@ -3031,7 +3065,7 @@
+                            "no hechos confirmados.\n\n" +
+                            respuesta_resultados_directos(pregunta, resultados_web))
+                 self.telegram.enviar(chat_id,directa)
+-                self.memoria_chat.agregar(chat_id,entrada.texto_memoria,directa)
++                self._guardar_conversacion(chat_id,entrada.texto_memoria,directa)
+                 meta.registrar(Revision("web","","limitada",0,0,("motor_no_completo",),False))
+                 return
+             self.telegram.enviar(
+@@ -3073,7 +3107,7 @@
+         Integracion(ROOT).registrar("conversacion","sin_resultado" if revision.rectificada or AVISO_CORTE in revision.texto else "ok",inicio_modelo)
+         if isinstance(self.motor,MotorIA):
+             self.motor.decisiones.entrega(self.motor.decision_id,revision.rectificada)
+-        self.memoria_chat.agregar(chat_id, entrada.texto_memoria, respuesta)
++        self._guardar_conversacion(chat_id, entrada.texto_memoria, respuesta)
+         print(f"✅ Respuesta enviada con {proveedor}/{modelo}")
+ 
+ 
+--- a/automejora_luna.py
++++ b/automejora_luna.py
+@@ -71,6 +71,7 @@
+     ".telegram_owner",
+     "memoria_privada.json",
+     "memoria_telegram.json",
++    "memoria_telegram_reserva.json",
+     "memoria_telegram_offset.json",
+     "estado_entrega_telegram.json",
+     "rendimiento_proveedores.json",
+@@ -514,6 +515,11 @@
+ 
+     def _restaurar_memoria(self, nombre: str) -> tuple[bool, str]:
+         if nombre not in JSON_PRIVATE_FILES:return False,"archivo no autorizado"
++        if nombre=="memoria_telegram.json":
++            import luna_historial_guard as historial_guard
++            try:return historial_guard.repair(self.root/nombre,self.backups)
++            except (OSError,historial_guard.HistorialError):
++                return False,"historial ocupado o no comprobable; no se sustituyó"
+         if (self.root/nombre).is_symlink():return False,"enlace no permitido"
+         try:
+             json.loads((self.root/nombre).read_text(encoding="utf-8"))
+@@ -665,11 +671,17 @@
+ 
+         for nombre in JSON_PRIVATE_FILES:
+             ruta = self.root / nombre
+-            if not ruta.is_file() or ruta.stat().st_size > 2 * 1024 * 1024:
++            import luna_historial_guard as historial_guard
++            if nombre=="memoria_telegram.json":
++                if not os.path.lexists(ruta) and not os.path.lexists(self.root/historial_guard.RESERVE_NAME):
++                    continue
++            elif not ruta.is_file() or ruta.stat().st_size > 2 * 1024 * 1024:
+                 continue
+             try:
+-                json.loads(ruta.read_text(encoding="utf-8"))
+-            except (OSError, UnicodeError, json.JSONDecodeError) as error:
++                if nombre=="memoria_telegram.json":
++                    historial_guard.inspect(ruta)
++                else:json.loads(ruta.read_text(encoding="utf-8"))
++            except (OSError, UnicodeError, json.JSONDecodeError,historial_guard.HistorialError) as error:
+                 hallazgos.append(
+                     Hallazgo(
+                         "json_corrupto",
+--- a/poliglota_luna.py
++++ b/poliglota_luna.py
+@@ -51,6 +51,7 @@
+     ".telegram_owner",
+     "memoria_privada.json",
+     "memoria_telegram.json",
++    "memoria_telegram_reserva.json",
+     "memoria_telegram_offset.json",
+     "estado_entrega_telegram.json",
+     "rendimiento_proveedores.json",
+--- a/luna_recuperacion_datos.py
++++ b/luna_recuperacion_datos.py
+@@ -6,7 +6,7 @@
+ from luna_reparacion_segura import BASES,ruta_segura
+ MAX_DB=8*1024*1024
+ MAX_JSON=2*1024*1024
+-JSONS=('memoria_privada.json','memoria_telegram.json','memoria_telegram_offset.json','estado_entrega_telegram.json','rendimiento_proveedores.json','estado_busquedas.json','recuerdos_luna.json')
++JSONS=('memoria_privada.json','memoria_telegram.json','memoria_telegram_reserva.json','memoria_telegram_offset.json','estado_entrega_telegram.json','rendimiento_proveedores.json','estado_busquedas.json','recuerdos_luna.json')
+ # Ingresos resides in the owner's Termux home, not inside the code tree.
+ # The separate snapshot name never enters the existing auto-repair BASES list.
+ INCOME='ingresos-mercado.sqlite3'
+@@ -130,9 +130,16 @@
+ def _lock(dest):
+     return os.open(dest/'.luna_copia.lock',os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW|os.O_NONBLOCK,0o600)
+ 
++def _json_validado(raw,n):
++    if n=="memoria_telegram_reserva.json":
++        import luna_historial_guard as guard
++        try:guard.validate_reserve(raw)
++        except guard.HistorialError as exc:raise ValueError("reserva de historial no comprobable") from exc
++    else:json.loads(raw)
++
+ def _identity(p,n):
+     raw=_limitado(p,MAX_JSON if n in JSONS else MAX_DB)
+-    if n in JSONS:json.loads(raw)
++    if n in JSONS:_json_validado(raw,n)
+     else:
+         _db_ok(p)
+         if n==INCOME:_income_schema(p)
+@@ -168,7 +175,7 @@
+     fd,name=tempfile.mkstemp(prefix='.part-',dir=dest);os.close(fd);p=Path(name)
+     try:
+         if n in JSONS:
+-            raw=_limitado(src,MAX_JSON);json.loads(raw)
++            raw=_limitado(src,MAX_JSON);_json_validado(raw,n)
+             with p.open('wb') as f:f.write(raw);f.flush();os.fsync(f.fileno())
+         else:
+             if src.is_symlink() or not src.is_file() or src.stat().st_size>MAX_DB:raise ValueError('base fuera de límite')
+@@ -271,7 +278,7 @@
+                         raise ValueError('huella de Ingresos cambiada')
+                     q=Path(t)/nombre;q.write_bytes(raw);q.chmod(0o600)
+                     if hashlib.sha256(raw).digest()!=hashlib.sha256(q.read_bytes()).digest():raise ValueError('huella')
+-                    if nombre in JSONS:json.loads(q.read_bytes())
++                    if nombre in JSONS:_json_validado(q.read_bytes(),nombre)
+                     else:
+                         _db_ok(q)
+                         if nombre==INCOME:_income_schema(q)
+--- /dev/null
++++ b/luna_historial_guard.py
+@@ -0,0 +1,243 @@
++"""Private conversation history I/O. Shared writer/repair lock, bounded
++strict JSON, durable atomic publication; never replace unknown data."""
++from contextlib import contextmanager
++from pathlib import Path
++import base64,fcntl,hashlib,json,os,re,stat,tempfile
++
++LIMIT=1_000_000
++RESERVE_LIMIT=2_000_000
++RESERVE_NAME="memoria_telegram_reserva.json"
++class HistorialError(RuntimeError):pass
++
++def _pairs(pairs):
++    d={}
++    for k,v in pairs:
++        if k in d:raise HistorialError("clave repetida")
++        d[k]=v
++    return d
++
++def _nonfinite(value):
++    raise HistorialError("valor JSON no finito")
++
++def read(path,*,limit=LIMIT,private=False):
++    path=Path(path)
++    try:fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
++    except FileNotFoundError:return None
++    try:
++        s=os.fstat(fd)
++        if not stat.S_ISREG(s.st_mode) or s.st_uid!=os.getuid() or s.st_nlink!=1 or s.st_size>limit or (private and s.st_mode&0o077):
++            raise HistorialError("historial no comprobable")
++        with os.fdopen(os.dup(fd),"rb") as f:raw=f.read(limit+1)
++        p=path.lstat()
++        if len(raw)!=s.st_size or (p.st_dev,p.st_ino)!=(s.st_dev,s.st_ino):
++            raise HistorialError("historial cambió")
++        return raw
++    finally:os.close(fd)
++
++def parse(raw):
++    if raw is None:return {}
++    try:
++        d=json.loads(raw.decode("utf-8"),object_pairs_hook=_pairs,parse_constant=_nonfinite)
++    except (ValueError,TypeError,UnicodeError,RecursionError) as exc:
++        raise HistorialError("historial no legible") from exc
++    if not isinstance(d,dict):
++        raise HistorialError("formato de historial no comprobable")
++    for chat,rows in d.items():
++        if not isinstance(chat,str) or not chat or not isinstance(rows,list):
++            raise HistorialError("chat no comprobable")
++        for row in rows:
++            if (not isinstance(row,dict) or row.get("role") not in ("user","assistant")
++                    or not isinstance(row.get("content"),str)):
++                raise HistorialError("mensaje no comprobable")
++    return d
++
++@contextmanager
++def lock(path):
++    """Same inode for bot and repair worker; never unlink it."""
++    path=Path(path).with_name(".luna_historial.lock")
++    fd=os.open(path,os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW|os.O_NONBLOCK,0o600)
++    try:
++        s=os.fstat(fd);p=path.lstat()
++        if (not stat.S_ISREG(s.st_mode) or s.st_uid!=os.getuid()
++                or s.st_nlink!=1 or s.st_mode&0o077 or s.st_size!=0
++                or (s.st_dev,s.st_ino)!=(p.st_dev,p.st_ino)):
++            raise HistorialError("bloqueo de historial no comprobable")
++        try:fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
++        except BlockingIOError as exc:raise HistorialError("historial ocupado") from exc
++        yield
++    finally:os.close(fd)
++
++def _sync_dir(path):
++    fd=os.open(path,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
++    try:os.fsync(fd)
++    finally:os.close(fd)
++
++def publish(path,raw,expected,*,limit=LIMIT,private=False):
++    path=Path(path)
++    if len(raw)>limit or read(path,limit=limit,private=private)!=expected:raise HistorialError("historial cambió o excede límite")
++    fd,tmp=tempfile.mkstemp(prefix=".luna-historial-",dir=path.parent)
++    try:
++        with os.fdopen(fd,"wb") as f:
++            f.write(raw);f.flush();os.fchmod(f.fileno(),0o600);os.fsync(f.fileno())
++        if read(path,limit=limit,private=private)!=expected:raise HistorialError("historial cambió antes de publicar")
++        os.replace(tmp,path);_sync_dir(path.parent)
++    finally:
++        if os.path.lexists(tmp):os.unlink(tmp)
++
++def _digest(raw):
++    return None if raw is None else hashlib.sha256(raw).hexdigest()
++
++def _reserve(path):
++    return Path(path).with_name(RESERVE_NAME)
++
++def validate_reserve(raw):
++    if not isinstance(raw,bytes) or len(raw)>RESERVE_LIMIT:raise HistorialError("reserva fuera de límite")
++    try:
++        r=json.loads(raw.decode("utf-8"),object_pairs_hook=_pairs,parse_constant=_nonfinite)
++        if (not isinstance(r,dict) or set(r)!={"schema","base","current","data"}
++                or type(r["schema"]) is not int or r["schema"]!=1
++                or (r["base"] is not None and (not isinstance(r["base"],str) or not re.fullmatch(r"[a-f0-9]{64}",r["base"])))
++                or not isinstance(r["current"],str) or not re.fullmatch(r"[a-f0-9]{64}",r["current"])
++                or not isinstance(r["data"],str)):
++            raise HistorialError("reserva de historial no comprobable")
++        data=base64.b64decode(r["data"],validate=True)
++        if len(data)>LIMIT or _digest(data)!=r["current"]:
++            raise HistorialError("huella de reserva no comprobable")
++        parse(data)
++        return (r["base"],r["current"],data)
++    except (ValueError,TypeError,UnicodeError,RecursionError) as exc:
++        raise HistorialError("reserva de historial no legible") from exc
++
++def _load_reserve(path):
++    raw=read(_reserve(path),limit=RESERVE_LIMIT,private=True)
++    return (None,None) if raw is None else (raw,validate_reserve(raw))
++
++def _sync_pending(path,old,record):
++    if record is None:return old
++    base,current,data=record
++    digest=_digest(old)
++    if digest==current:return old
++    if digest!=base:
++        # A previous build may have modified/pruned its rolling file.
++        # Neither of the two sources is discarded or blindly merged.
++        raise HistorialError("historial y reserva divergen; ambos conservados")
++    publish(path,data,old)
++    return data
++
++def _encode(d):
++    raw=json.dumps(d,ensure_ascii=False,indent=2).encode()
++    if len(raw)>LIMIT:raise HistorialError("límite de historial alcanzado")
++    parse(raw)
++    return raw
++
++def _publish_pair(path,old,raw,reserve_raw):
++    saved=json.dumps({"schema":1,"base":_digest(old),"current":_digest(raw),
++                      "data":base64.b64encode(raw).decode("ascii")},
++                     separators=(",",":")).encode()
++    # Full backup before publication, recoverable exact endpoints.
++    publish(_reserve(path),saved,reserve_raw,limit=RESERVE_LIMIT,private=True)
++    publish(path,raw,old)
++    return saved
++
++def _pairs_complete(rows):
++    return len(rows)%2==0 and all(row["role"]==("user" if i%2==0 else "assistant") for i,row in enumerate(rows))
++
++def _merge_rolling(active,archived):
++    """Only proven literal, unique suffix-prefix overlap of >=2 full
++    turns. Preserve conflicting sources if there is any ambiguity.
++    No timestamps, semantic matching or reconstruction."""
++    a,b=parse(active),parse(archived)
++    if set(a)!=set(b):raise HistorialError("chats divergentes; ambas copias conservadas")
++    merged={}
++    for chat,older in b.items():
++        newer=a[chat]
++        if newer==older:
++            merged[chat]=older
++            continue
++        if (len(newer)>16 or sum(len(row["content"]) for row in newer)>24000
++                or not _pairs_complete(older) or not _pairs_complete(newer)):
++            raise HistorialError("historial no corresponde a vista anterior; ambas copias conservadas")
++        matches=[n for n in range(2,min(len(older),len(newer))+1,2)
++                 if older[-n:]==newer[:n]]
++        if len(matches)!=1 or matches[0]<4:
++            raise HistorialError("solapamiento no único; ambas copias conservadas")
++        merged[chat]=older+newer[matches[0]:]
++    return _encode(merged)
++
++def _sync_or_merge(path,old,reserve_raw,record):
++    if record is None or _digest(old) in (record[0],record[1]):
++        return _sync_pending(path,old,record),reserve_raw
++    if old is None:
++        raise HistorialError("historial ausente; reserva conservada")
++    # Old build can prune the rolling file on rollback. Merge only exact,
++    # uniquely anchored complete turns; all other mismatches fail closed.
++    merged=_merge_rolling(old,record[2])
++    saved=_publish_pair(path,old,merged,reserve_raw)
++    return merged,saved
++
++def update(path,mutate,*,require_existing=False):
++    with lock(path):
++        old=read(path)
++        if old is None and require_existing:raise HistorialError("historial antes presente ahora ausente")
++        reserve_raw,record=_load_reserve(path)
++        old,reserve_raw=_sync_or_merge(path,old,reserve_raw,record)
++        if old is None and require_existing:raise HistorialError("historial antes presente ahora ausente")
++        d=parse(old);mutate(d)
++        raw=_encode(d)
++        _publish_pair(path,old,raw,reserve_raw)
++        return d
++
++def inspect(path):
++    """Read-only diagnostic; caller decides whether to repair."""
++    old=read(path)
++    parse(old)
++    _,record=_load_reserve(path)
++    if record is not None and _digest(old)!=record[1]:
++        raise HistorialError("reserva pendiente o historial divergente")
++
++def _quarantine(backups,old):
++    if old is None:return
++    if not backups.is_dir() or backups.is_symlink() or backups.stat().st_uid!=os.getuid():
++        raise HistorialError("cuarentena no comprobable")
++    fd,name=tempfile.mkstemp(prefix="corrupto-historial-",dir=backups)
++    with os.fdopen(fd,"wb") as f:
++        f.write(old);f.flush();os.fchmod(f.fileno(),0o600);os.fsync(f.fileno())
++    _sync_dir(backups)
++    if read(name)!=old:raise HistorialError("copia de cuarentena no comprobable")
++
++def repair(path,backups):
++    """Restore only corrupt bounded bytes + valid owned backup; save the
++    exact corrupt bytes privately first. Never overwrite a valid history."""
++    path=Path(path);backups=Path(backups)
++    with lock(path):
++        old=read(path)
++        reserve_raw,record=_load_reserve(path)
++        valid=False
++        if old is not None:
++            try:parse(old);valid=True
++            except HistorialError:pass
++        if valid:
++            if record is not None and _digest(old)!=record[1]:
++                try:_sync_or_merge(path,old,reserve_raw,record)
++                except HistorialError:return False,"historial divergente; ambas copias conservadas"
++                return True,"reserva sincronizada o solapamiento literal único unido; historial conservado"
++            return True,"archivo ya válido; no se sustituyó"
++        if record is not None:
++            # Corrupt/missing primary may be restored from the independently
++            # verified complete reserve, retaining the exact damaged bytes.
++            _quarantine(backups,old)
++            publish(path,record[2],old)
++            return True,"historial restaurado desde reserva verificada; bytes corruptos conservados"
++        if not backups.is_dir() or backups.is_symlink() or backups.stat().st_uid!=os.getuid():
++            return False,"no hay copia comprobable; historial conservado"
++        for candidate in sorted(backups.glob("memoria-*/"+path.name),reverse=True):
++            if candidate.parent.is_symlink():continue
++            try:
++                raw=read(candidate)
++                if raw is None:continue
++                parse(raw)
++            except (OSError,HistorialError):continue
++            _quarantine(backups,old)
++            publish(path,raw,old)
++            return True,"historial restaurado desde copia válida; bytes corruptos conservados"
++        return False,"no hay copia válida; historial conservado"
+--- /dev/null
++++ b/test_luna_historial_guard_qa.py
+@@ -0,0 +1,297 @@
++"""Private history corruption and recovery, synthetic data only."""
++import json,os,subprocess,sys,tempfile,unittest
++from pathlib import Path
++from unittest.mock import Mock,patch
++import luna_historial_guard as guard
++import telegram_luna as tl
++from automejora_luna import SistemaAutomejora
++
++class Tests(unittest.TestCase):
++    def setUp(self):
++        self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup)
++        self.root=Path(self.temp.name)
++        self.path=self.root/"memoria_telegram.json"
++    def put(self,raw):
++        self.path.write_bytes(raw);self.path.chmod(0o600)
++    def msgs(self,chat=42):
++        return tl.MemoriaChat(self.path).obtener(chat)
++    def backup(self,raw):
++        d=self.root/"backups"/"memoria-20261224-confirmada";d.mkdir(parents=True,mode=0o700)
++        p=d/self.path.name;p.write_bytes(raw);p.chmod(0o600)
++        return d.parent
++    def test_corrupt_bytes_never_replaced_on_add_or_clear(self):
++        raw=b'{"broken":'
++        self.put(raw);m=tl.MemoriaChat(self.path)
++        self.assertEqual(m.obtener(42),[])
++        self.assertFalse(m.agregar(42,"nuevo","respuesta"))
++        self.assertFalse(m.borrar(42))
++        self.assertEqual(self.path.read_bytes(),raw)
++    def test_valid_json_wrong_schema_or_duplicates_preserved(self):
++        for raw in (b'[]',b'{"42":null}',b'{"42":[{"role":"user","content":12}]}',
++                    b'{"42":[],"42":[]}',b'{"42":[{"role":"user","content":"a","content":"b"}]}',
++                    b'{"42":[{"role":"user","content":"a","other":NaN}]}',
++                    '{"42":[]}'.encode("utf-16")):
++            with self.subTest(raw=raw):
++                self.put(raw)
++                self.assertFalse(tl.MemoriaChat(self.path).agregar(42,"nuevo","respuesta"))
++                self.assertEqual(self.path.read_bytes(),raw)
++    def test_old_instance_never_overwrites_newer_history(self):
++        a,b=tl.MemoriaChat(self.path),tl.MemoriaChat(self.path)
++        self.assertTrue(a.agregar(42,"first","a"))
++        self.assertTrue(b.agregar(42,"second","b"))
++        self.assertTrue(a.agregar(43,"other","secret"))
++        self.assertEqual([x["content"] for x in b.obtener(42)],["first","a","second","b"])
++        self.assertEqual([x["content"] for x in a.obtener(43)],["other","secret"])
++        self.assertEqual(self.path.stat().st_mode&0o777,0o600)
++    def test_context_limit_does_not_delete_saved_older_turns(self):
++        m=tl.MemoriaChat(self.path)
++        for i in range(20):
++            self.assertTrue(m.agregar(42,f"message {i}",f"reply {i}"))
++        raw=json.loads(self.path.read_bytes())
++        self.assertEqual(len(raw["42"]),40)
++        self.assertEqual(raw["42"][0]["content"],"message 0")
++        self.assertEqual(len(m.obtener(42)),tl.MAX_HISTORY_MESSAGES)
++        self.assertEqual(m.obtener(42)[-1]["content"],"reply 19")
++    def test_storage_limit_retains_exact_previous_history(self):
++        raw=json.dumps({"42":[{"role":"user","content":"a"*(guard.LIMIT-150)}]}).encode()
++        self.put(raw);m=tl.MemoriaChat(self.path)
++        self.assertFalse(m.agregar(42,"x"*500,"reply"))
++        self.assertEqual(self.path.read_bytes(),raw)
++    def test_disappeared_file_not_silently_recreated(self):
++        m=tl.MemoriaChat(self.path)
++        self.assertTrue(m.agregar(42,"old","reply"))
++        moved=self.root/"previous";self.path.rename(moved)
++        self.assertEqual(m.obtener(42),[])
++        self.assertFalse(m.agregar(42,"new","reply"))
++        self.assertFalse(self.path.exists())
++        self.assertIn(b"old",moved.read_bytes())
++    def test_oversized_symlink_hardlink_and_fifo_fail_closed(self):
++        raw=b"x"*(guard.LIMIT+1);self.put(raw)
++        self.assertFalse(tl.MemoriaChat(self.path).agregar(42,"new","reply"))
++        self.assertEqual(self.path.read_bytes(),raw)
++        self.path.unlink()
++        dest=self.root/"outside";dest.write_bytes(b'{}')
++        self.path.symlink_to(dest)
++        self.assertFalse(tl.MemoriaChat(self.path).agregar(42,"new","reply"))
++        self.assertTrue(self.path.is_symlink());self.assertEqual(dest.read_bytes(),b'{}')
++        self.path.unlink();os.link(dest,self.path)
++        self.assertFalse(tl.MemoriaChat(self.path).agregar(42,"new","reply"))
++        self.assertEqual(dest.read_bytes(),b'{}')
++        self.path.unlink();os.mkfifo(self.path,0o600)
++        self.assertFalse(tl.MemoriaChat(self.path).agregar(42,"new","reply"))
++    def test_failed_fsync_before_replace_preserves_exact_bytes(self):
++        self.put(b'{"42":[]}')
++        m=tl.MemoriaChat(self.path)
++        with patch.object(guard.os,"fsync",side_effect=OSError("synthetic disk failure")):
++            self.assertFalse(m.agregar(42,"new","reply"))
++        self.assertEqual(self.path.read_bytes(),b'{"42":[]}')
++        self.assertTrue(m.agregar(42,"new","reply"))
++    def test_actual_death_after_reserve_before_primary_recovers(self):
++        m=tl.MemoriaChat(self.path);self.assertTrue(m.agregar(42,"earlier","answer"))
++        old=self.path.read_bytes()
++        script="""
++import os,sys
++from pathlib import Path
++import luna_historial_guard as g
++path=Path(sys.argv[1]);original=g.publish
++def cut(dest,raw,expected,**kwargs):
++    if Path(dest)==path:os._exit(79)
++    return original(dest,raw,expected,**kwargs)
++g.publish=cut
++g.update(path,lambda d:d["42"].extend([{"role":"user","content":"pending"},{"role":"assistant","content":"reply"}]))
++"""
++        r=subprocess.run([sys.executable,"-c",script,str(self.path)],cwd=Path(guard.__file__).parent,capture_output=True,timeout=10)
++        self.assertEqual(r.returncode,79,r.stderr.decode())
++        self.assertEqual(self.path.read_bytes(),old)
++        reserve=self.root/guard.RESERVE_NAME
++        self.assertEqual(reserve.stat().st_mode&0o777,0o600)
++        self.assertTrue(tl.MemoriaChat(self.path).agregar(42,"later","ok"))
++        self.assertEqual([x["content"] for x in self.msgs()],
++          ["earlier","answer","pending","reply","later","ok"])
++        guard.inspect(self.path)
++    def test_unique_old_rolling_overlap_merges_without_duplicates(self):
++        m=tl.MemoriaChat(self.path)
++        for i in range(10):self.assertTrue(m.agregar(42,f"message {i}",f"reply {i}"))
++        d=json.loads(self.path.read_bytes())
++        d["42"]=d["42"][-14:]+[{"role":"user","content":"old build new turn"},{"role":"assistant","content":"old reply"}]
++        self.put(json.dumps(d).encode())
++        self.assertTrue(tl.MemoriaChat(self.path).agregar(42,"new build","reply"))
++        active=json.loads(self.path.read_bytes())["42"]
++        self.assertEqual(len(active),24)
++        self.assertEqual(active[0]["content"],"message 0")
++        self.assertEqual([x["content"] for x in active[-4:]],["old build new turn","old reply","new build","reply"])
++        guard.inspect(self.path)
++    def test_ambiguous_repeated_overlap_keeps_both_histories(self):
++        m=tl.MemoriaChat(self.path)
++        for i in range(10):self.assertTrue(m.agregar(42,"same prompt","same reply"))
++        reserve=self.root/guard.RESERVE_NAME;before=reserve.read_bytes()
++        d=json.loads(self.path.read_bytes())
++        d["42"]=d["42"][-14:]+[{"role":"user","content":"old build new turn"},{"role":"assistant","content":"old reply"}]
++        self.put(json.dumps(d).encode());active=self.path.read_bytes()
++        self.assertFalse(tl.MemoriaChat(self.path).agregar(42,"new build","reply"))
++        self.assertFalse(guard.repair(self.path,self.root)[0])
++        self.assertEqual(self.path.read_bytes(),active)
++        self.assertEqual(reserve.read_bytes(),before)
++    def test_shorter_overlap_alternative_blocks_larger_match(self):
++        m=tl.MemoriaChat(self.path)
++        for label in ("earlier","A","B","A"):self.assertTrue(m.agregar(42,label,label+" reply"))
++        reserve=self.root/guard.RESERVE_NAME;before=reserve.read_bytes()
++        d=json.loads(self.path.read_bytes())
++        d["42"]=d["42"][-6:]+[{"role":"user","content":"new"},{"role":"assistant","content":"answer"}]
++        self.put(json.dumps(d).encode());active=self.path.read_bytes()
++        self.assertFalse(tl.MemoriaChat(self.path).agregar(42,"later","reply"))
++        self.assertEqual(self.path.read_bytes(),active);self.assertEqual(reserve.read_bytes(),before)
++    def test_no_overlap_or_other_chat_refuses_without_overwrite(self):
++        m=tl.MemoriaChat(self.path)
++        for i in range(10):self.assertTrue(m.agregar(42,f"message {i}",f"reply {i}"))
++        reserve=self.root/guard.RESERVE_NAME;before=reserve.read_bytes()
++        for d in ({"42":[{"role":"user","content":"unknown"},{"role":"assistant","content":"a"}]},
++                  {"42":[],"43":[{"role":"user","content":"other"},{"role":"assistant","content":"b"}]}):
++            self.put(json.dumps(d).encode());active=self.path.read_bytes()
++            self.assertFalse(tl.MemoriaChat(self.path).agregar(42,"new build","reply"))
++            self.assertEqual(self.path.read_bytes(),active)
++            self.assertEqual(reserve.read_bytes(),before)
++    def test_corrupt_primary_prefers_valid_reserve_to_older_backup(self):
++        m=tl.MemoriaChat(self.path)
++        self.assertTrue(m.agregar(42,"latest","reply"));expected=self.path.read_bytes()
++        oldbackup=self.backup(b'{"42":[{"role":"user","content":"stale"}]}')
++        reserve=self.root/guard.RESERVE_NAME;reserved=reserve.read_bytes()
++        self.put(b'{"broken":')
++        self.assertTrue(guard.repair(self.path,oldbackup)[0])
++        self.assertEqual(self.path.read_bytes(),expected)
++        self.assertEqual(reserve.read_bytes(),reserved)
++        self.assertEqual(list(oldbackup.glob("corrupto-historial-*"))[0].read_bytes(),b'{"broken":')
++    def test_corrupt_reserve_refuses_new_writes_without_touching_primary(self):
++        m=tl.MemoriaChat(self.path);self.assertTrue(m.agregar(42,"earlier","reply"))
++        before=self.path.read_bytes();reserve=self.root/guard.RESERVE_NAME
++        reserve.write_bytes(b'{"broken":')
++        self.assertFalse(m.agregar(42,"later","reply"))
++        self.assertEqual(self.path.read_bytes(),before)
++        self.assertEqual(reserve.read_bytes(),b'{"broken":')
++    def test_missing_primary_detected_and_restored_from_reserve(self):
++        m=tl.MemoriaChat(self.path);self.assertTrue(m.agregar(42,"saved","reply"))
++        saved=self.path.read_bytes();self.path.unlink()
++        with self.assertRaises(guard.HistorialError):guard.inspect(self.path)
++        self.assertTrue(guard.repair(self.path,self.root/"no-backup-needed")[0])
++        self.assertEqual(self.path.read_bytes(),saved)
++    def test_backup_actual_copies_valid_reserve_rejects_bad_inner_hash(self):
++        from luna_recuperacion_datos import guardar_diario,ensayar
++        m=tl.MemoriaChat(self.path);self.assertTrue(m.agregar(42,"saved","reply"))
++        reserve=self.root/guard.RESERVE_NAME
++        a=SistemaAutomejora(self.root);state=a.snapshot_memoria()
++        dest=next(a.backups.glob("memoria-*"))
++        self.assertEqual((dest/reserve.name).read_bytes(),reserve.read_bytes())
++        self.assertTrue((dest/(".recibo-"+reserve.name+".json")).is_file())
++        self.assertGreaterEqual(state["confirmadas"],2)
++        good,errors,_=ensayar(self.root);self.assertGreaterEqual(good,2);self.assertEqual(errors,0)
++        broken=json.loads(reserve.read_bytes());broken["current"]="0"*64
++        reserve.write_text(json.dumps(broken))
++        other=a.backups/"memoria-segunda";other.mkdir()
++        state=guardar_diario(self.root,other)
++        self.assertFalse((other/reserve.name).exists())
++        self.assertGreaterEqual(state["pendientes"],1)
++        self.assertTrue((dest/reserve.name).is_file())
++    def test_reserve_is_private_snapshot_not_auto_restored_alone(self):
++        from automejora_luna import JSON_PRIVATE_FILES,PRIVATE_FILES
++        from poliglota_luna import ARCHIVOS_PRIVADOS
++        from luna_recuperacion_datos import JSONS
++        self.assertIn(guard.RESERVE_NAME,JSONS)
++        self.assertIn(guard.RESERVE_NAME,PRIVATE_FILES)
++        self.assertIn(guard.RESERVE_NAME,ARCHIVOS_PRIVADOS)
++        self.assertNotIn(guard.RESERVE_NAME,JSON_PRIVATE_FILES)
++    def test_actual_child_death_before_replace_releases_lock(self):
++        self.put(b'{"42":[]}')
++        script="""
++import os,sys
++from pathlib import Path
++import luna_historial_guard as g
++g.os.replace=lambda *a:os._exit(79)
++g.update(Path(sys.argv[1]),lambda d:d["42"].append({"role":"user","content":"unpublished"}))
++"""
++        r=subprocess.run([sys.executable,"-c",script,str(self.path)],cwd=Path(guard.__file__).parent,capture_output=True,timeout=10)
++        self.assertEqual(r.returncode,79,r.stderr.decode())
++        self.assertEqual(self.path.read_bytes(),b'{"42":[]}')
++        self.assertTrue(tl.MemoriaChat(self.path).agregar(42,"retry","reply"))
++        self.assertNotIn(b"unpublished",self.path.read_bytes())
++    @unittest.skipUnless(hasattr(os,"fork"),"POSIX process fixture")
++    def test_cross_process_lock_writer_and_repair_share(self):
++        self.put(b'{"42":[]}')
++        backups=self.backup(b'{"42":[{"role":"user","content":"earlier"}]}')
++        rd,wr=os.pipe()
++        with guard.lock(self.path):
++            child=os.fork()
++            if child==0:
++                try:
++                    os.close(rd)
++                    # Inherited lock remains held by parent. A new open
++                    # must not mutate through the independent descriptor.
++                    ok=tl.MemoriaChat(self.path).agregar(42,"racing","reply")
++                    try:guard.repair(self.path,backups);repaired=True
++                    except guard.HistorialError:repaired=False
++                    os.write(wr,b"PASS" if not ok and not repaired else b"FAIL")
++                finally:os._exit(0)
++            os.close(wr);got=os.read(rd,4);os.close(rd);os.waitpid(child,0)
++            self.assertEqual(got,b"PASS")
++            self.assertEqual(self.path.read_bytes(),b'{"42":[]}')
++        self.assertTrue(tl.MemoriaChat(self.path).agregar(42,"after","reply"))
++    def test_repair_keeps_corrupt_bytes_and_stale_bot_refreshes(self):
++        backup=b'{"42":[{"role":"user","content":"earlier"},{"role":"assistant","content":"reply"}]}'
++        backups=self.backup(backup);broken=b'{"42":[bad'
++        self.put(broken);m=tl.MemoriaChat(self.path)
++        self.assertFalse(m.agregar(42,"new","x"))
++        ok,_=guard.repair(self.path,backups);self.assertTrue(ok)
++        q=list(backups.glob("corrupto-historial-*"));self.assertEqual(len(q),1)
++        self.assertEqual(q[0].read_bytes(),broken);self.assertEqual(q[0].stat().st_mode&0o777,0o600)
++        self.assertTrue(m.agregar(42,"new","x"))
++        self.assertEqual([x["content"] for x in m.obtener(42)],["earlier","reply","new","x"])
++        self.assertEqual((backups/"memoria-20261224-confirmada"/self.path.name).read_bytes(),backup)
++    def test_repair_refuses_invalid_backup_and_preserves_valid_active(self):
++        backups=self.backup(b'{"42":null}');self.put(b'{"broken":')
++        before=self.path.read_bytes()
++        self.assertFalse(guard.repair(self.path,backups)[0])
++        self.assertEqual(before,self.path.read_bytes())
++        self.put(b'{"42":[]}')
++        self.assertTrue(guard.repair(self.path,backups)[0])
++        self.assertEqual(self.path.read_bytes(),b'{"42":[]}')
++    def test_automejora_actual_restore_respects_lock_and_shape(self):
++        a=SistemaAutomejora(self.root)
++        a.backups.mkdir(parents=True,exist_ok=True)
++        d=a.backups/"memoria-20261224-confirmada";d.mkdir()
++        (d/self.path.name).write_bytes(b'{"42":[]}')
++        self.put(b'{"42":null}')
++        with guard.lock(self.path):
++            self.assertFalse(a._restaurar_memoria(self.path.name)[0])
++            self.assertEqual(self.path.read_bytes(),b'{"42":null}')
++        self.assertTrue(a._restaurar_memoria(self.path.name)[0])
++        self.assertEqual(self.path.read_bytes(),b'{"42":[]}')
++        self.assertEqual(len(list(a.backups.glob("corrupto-historial-*"))),1)
++    def test_actual_recall_corrupted_not_reported_as_empty(self):
++        self.put(b'{"broken":')
++        owner=self.root/"owner";owner.write_text("42")
++        bot=Mock();motor=Mock()
++        with patch.object(tl,"ROOT",self.root):
++            app=tl.Aplicacion(bot,motor)
++        app.propietario=tl.Propietario(owner)
++        msg={"chat":{"id":42,"type":"private"},"text":"¿Qué te acabo de contar?"}
++        app.manejar(msg)
++        self.assertIn("No pude comprobar",bot.enviar.call_args.args[1])
++        self.assertEqual(self.path.read_bytes(),b'{"broken":')
++        self.assertFalse(motor.mock_calls)
++    def test_actual_divisa_handler_warns_once_and_preserves_answer(self):
++        self.put(b'{"broken":')
++        owner=self.root/"owner";owner.write_text("42")
++        bot=Mock();motor=Mock()
++        with patch.object(tl,"ROOT",self.root):
++            app=tl.Aplicacion(bot,motor)
++        app.propietario=tl.Propietario(owner)
++        msg={"chat":{"id":42,"type":"private"},"text":"Me puedes decir cómo está el cambio dela valuta desde lek a euro"}
++        with patch.object(tl,"responder_divisas",return_value="Dato sintético verificado") as resolver:
++            with patch.object(tl,"ROOT",self.root):
++                app.manejar(msg);app.manejar(msg)
++        self.assertEqual(resolver.call_count,2)
++        replies=[c.args[1] for c in bot.enviar.call_args_list]
++        self.assertEqual(replies.count("Dato sintético verificado"),2)
++        self.assertEqual(sum("No pude confirmar el guardado" in x for x in replies),1)
++        self.assertEqual(self.path.read_bytes(),b'{"broken":')
++        self.assertFalse(motor.mock_calls)
++if __name__=="__main__":unittest.main()
