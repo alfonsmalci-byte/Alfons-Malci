@@ -106,7 +106,15 @@ assert FotosPrivadas(archive).cantidad()==2
 print("QA_PRIVATE_ARCHIVE_ROLLBACK_EXPLICIT_SAVE_LIST")
 '''
     env={"HOME":str(home),"TMPDIR":str(home),"PATH":os.environ["PATH"],"PYTHONDONTWRITEBYTECODE":"1"}
-    subprocess.run([sys.executable,"-c",script],cwd=root,env=env,check=True,timeout=60)
+    if mode=="install":
+        first,second=script.split("del a\n",1)
+        # Second check uses a fresh Python process, so no RAM reference from
+        # the first photo can survive. No user or real Telegram state loaded.
+        prefix=first.split("a=make()",1)[0]
+        subprocess.run([sys.executable,"-c",first+'\nprint("QA_PRIVATE_ARCHIVE_FIRST_PROCESS_NO_STORAGE")'],cwd=root,env=env,check=True,timeout=60)
+        subprocess.run([sys.executable,"-c",prefix+second],cwd=root,env=env,check=True,timeout=60)
+    else:
+        subprocess.run([sys.executable,"-c",script],cwd=root,env=env,check=True,timeout=60)
 def case(old,new,mode):
     with tempfile.TemporaryDirectory(prefix="luna-archive-gate-") as base:
         home=Path(base)/"home";home.mkdir(mode=0o700);root=home/"luna";shutil.copytree(old,root)
