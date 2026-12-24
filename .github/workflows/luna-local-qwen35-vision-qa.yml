@@ -38,10 +38,10 @@ jobs:
           python3 - "$lab/metadata.json" > "$lab/pins" <<'PY'
           import json,re,sys
           d=json.load(open(sys.argv[1]));rev=d["sha"]
-          assert re.fullmatch(r"[a-f0-9]{40}",rev) and rev.startswith("1c0b529")
+          assert re.fullmatch(r"[a-f0-9]{40}",rev) and rev=="1c0b5292de5ccd62235595d1557c0d70d46c3d9d"
           files={f["rfilename"]:f for f in d["siblings"]}
           for name,expected,bound in (("Qwen3.5-0.8B-Q4_0.gguf","57d1997790d1744fba5b40a7317df71ea5e2acee28c47e78f0cce39c0703f8cf",600000000),
-                                    ("mmproj-Qwen3.5-0.8B-Q8_0.gguf",None,140000000)):
+                                    ("mmproj-Qwen3.5-0.8B-Q8_0.gguf","6c956be1be0cedf25f0c0452c0ec3d084608a5207ffca064f28ced88ace4d84d",140000000)):
               f=files[name];lfs=f["lfs"];h=lfs["sha256"];size=lfs["size"]
               assert type(size) is int and 0<size<=bound and re.fullmatch(r"[a-f0-9]{64}",h)
               assert not expected or expected==h
@@ -94,7 +94,7 @@ jobs:
                   for name,expected in images.items():
                       cmd=["/usr/bin/time","-f","LUNA_VLM_PEAK_KIB %M",str(exe),"-m",str(lab/"models"/f"{size}.gguf"),
                            "--mmproj",str(lab/"models"/f"{size}-projector.gguf"),"--image",str(lab/"images"/name),
-                           "-p",prompt,"-n","72","-c","2048","-t","2","-ngl","0","--no-mmproj-offload","--temp","0","--chat-template-kwargs",'{"enable_thinking":false}']
+                           "-p",prompt,"-n","72","-c","2048","-t","2","-ngl","0","--no-mmproj-offload","--temp","0"]
                       start=time.monotonic()
                       try:p=subprocess.run(cmd,capture_output=True,text=True,stdin=subprocess.DEVNULL,timeout=140)
                       except subprocess.TimeoutExpired:
@@ -102,12 +102,13 @@ jobs:
                       reply=p.stdout.strip()
                       peak=re.findall(r"LUNA_VLM_PEAK_KIB (\d+)",p.stderr)
                       print(f"LUNA_VLM_OBSERVED size={size} lang={lang} image={name} rc={p.returncode} seconds={time.monotonic()-start:.1f} peak_kib={peak[-1] if peak else 'unknown'} reply={reply!r}",flush=True)
-                      if p.returncode!=0:
+                      if p.returncode!=0 or not reply:
                           print("LUNA_VLM_DIAG",p.stderr[-1200:],flush=True);continue
                       result=norm(reply)
                       answers.append(result)
                       print(f"LUNA_VLM_LEXICAL size={size} lang={lang} image={name} matching_expected={int(bool(re.search(expected,result)))}",flush=True)
                   print(f"LUNA_VLM_BATCH size={size} lang={lang} count={len(answers)} distinct={len(set(answers))} scope=host_public_photos_only",flush=True)
+                  if len(answers)!=len(images): raise SystemExit("INCOMPLETE_REAL_INFERENCES")
           PY
           sudo unshare --net -- /bin/bash -c '
             set -e
