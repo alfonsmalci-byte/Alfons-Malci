@@ -25,13 +25,14 @@ class Test(unittest.TestCase):
     def test_actual_environment_fixture_process(self):
         # Linux process identity and environ, not runit. In CI separate
         # runit fixture should also exercise the real inherited values.
-        p=subprocess.Popen([str(self.python),"-c","import time;time.sleep(30)"],cwd=self.service,env=self.env)
+        supervisor=Path("/bin/sleep").resolve()
+        p=subprocess.Popen([str(supervisor),"30"],cwd=self.service,env=self.env)
         self.addCleanup(lambda:(p.terminate(),p.wait()) if p.poll() is None else None)
         import time;time.sleep(.12)
-        self.assertTrue(verify_runsv_environment(self.service,self.python,self.home,self.prefix))
-        with self.assertRaises(RuntimeError):verify_runsv_environment(self.service,self.python,self.home,self.prefix/"wrong")
+        self.assertTrue(verify_runsv_environment(self.service,supervisor,self.home,self.prefix))
+        with self.assertRaises(RuntimeError):verify_runsv_environment(self.service,supervisor,self.home,self.prefix/"wrong")
         run=self.service/"run";run.write_bytes(self.data);run.chmod(0o700)
-        self.assertTrue(validate_dir(self.service,"luna-telegram",self.root,self.prefix,self.python,runsv=self.python))
+        self.assertTrue(validate_dir(self.service,"luna-telegram",self.root,self.prefix,self.python,runsv=supervisor))
         (self.root/"telegram_luna.py").write_text("print('synthetic official run template')")
         r=subprocess.run([str(run)],env=self.env,capture_output=True,text=True,timeout=5)
         self.assertEqual((r.returncode,r.stdout.strip()),(0,"synthetic official run template"))

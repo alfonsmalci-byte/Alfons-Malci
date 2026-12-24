@@ -98,7 +98,10 @@ def verify_runsv_environment(service,runsv,home,prefix):
         if not p.name.isdecimal():continue
         try:
             if p.stat().st_uid!=os.getuid():continue
-            if (p/"exe").resolve(strict=True)!=runsv or (p/"cwd").resolve(strict=True)!=service:continue
+            # comm is cheap and non-secret. Do not attempt privileged
+            # exe/cwd/environ reads for unrelated same-UID processes.
+            if (p/"comm").read_text().rstrip("\n")!=runsv.name[:15]:continue
+            if (p/"cwd").resolve(strict=True)!=service or (p/"exe").resolve(strict=True)!=runsv:continue
             candidates.append(p)
         except (FileNotFoundError,ProcessLookupError):continue
         except PermissionError:
