@@ -1,0 +1,150 @@
+# QA aislada posterior a la fase 752, no sustituye el pin de 8.0.44 ni activa el canal
+# Base exacta a7f789b9591f03485ff924d231b77e1f5d1f80d7, delta 409d16450818b0206f5912884bcf122ffcba9da51f6a53ded1b5ab9343467ccd
+# SHA-256 patch c4de1c75ba9863d757ecc09be2abf3232dbadaf48a0c8d758e8db9d0156399c3
+# Fuente antes 7918aee60a08ef5bca5c0c729c73cbdb35b09096a5f970e251b97b3d20a2e502; después bacc01fee88f3b891772f9a7318af308ec54479fd049f83727db9933d6bf21f8
+# 763 pruebas locales, entrada Telegram sintética, sin cuentas ni red externa
+--- a/luna_cognicion.py
++++ b/luna_cognicion.py
+@@ -16,15 +16,37 @@
+ from luna_ciclos import Ciclos
+ from luna_semantica import buscar_semantica
+ 
++# Prefijos de cálculo inequívocos, incluidos errores de escritura frecuentes.
++# Nunca busca una expresión dentro de prosa, una URL o una solicitud de vuelo.
++_PREFIJO_CALCULO = re.compile(
++    r"(?:(?:(?:me puedes decir|puedes decirme|dime)[ \t]+)?"
++    r"(?:cu[aá]nto|quanto|cuando|quando)[ \t]+(?:es|hace|hase)"
++    r"|calcula|quanto[ \t]+fa|sa[ \t]+(?:b[eë]n|b[eë]jn[eë]|[eë]sht[eë])|c[âa]t[ \t]+face)"
++    r"(?:[ \t]*:[ \t]*|[ \t]+)",re.I)
++_FECHA_CALCULO = re.compile(r"(?:[0-9]{1,2}|[0-9]{4})[-/][0-9]{1,2}(?:[-/][0-9]{1,4})?")
++_AMBIGUO_CALCULO = ("No pude calcular: número ambiguo. Escribe los miles sin separador (1200) o, para "
++                     "un decimal de tres cifras, usa una fracción (1234/1000).")
++
++def _separador_ambiguo(texto):
++    for valor in re.findall(r"[0-9.,]+",texto):
++        if valor.count(".")+valor.count(",")>1:
++            return True
++        if re.fullmatch(r"[1-9][0-9]{0,2}[.,][0-9]{3}",valor):
++            return True
++    return False
++
+ def calculo_natural(texto, ciclos=None):
+     """Solo interpreta patrones inequívocos; lo demás conserva la ruta tradicional."""
+     t=texto.strip().strip("¿?¡!").strip()
+-    if not t or len(t)>240:return None
++    if not t or len(t)>240 or "\n" in t or "\r" in t:return None
++    prefijo=_PREFIJO_CALCULO.match(t)
++    cuerpo=t[prefijo.end():].strip() if prefijo else t
+     # Una fecha sin verbo aritmético no es una orden de cálculo.
+-    if re.fullmatch(r"\d{1,2}[-/]\d{1,2}(?:[-/]\d{2,4})?",t):return None
+-    numero=r"[+-]?\d{1,12}(?:[.,]\d{1,12})?"
+-    m=re.fullmatch(rf"(?:(?:cu[aá]nto es|calcula)\s+)?({numero})\s*(?:%|por ciento)\s+de\s+({numero})",t,re.I)
++    if not prefijo and _FECHA_CALCULO.fullmatch(t):return None
++    numero=r"[+-]?[0-9]{1,12}(?:[.,][0-9]{1,12})?"
++    m=re.fullmatch(rf"({numero})[ \t]*(?:%|por ciento)[ \t]+de[ \t]+({numero})",cuerpo,re.I)
+     if m:
++        if _separador_ambiguo(cuerpo):return _AMBIGUO_CALCULO
+         a,b=(x.replace(",",".") for x in m.groups())
+         expr=f"({a})*({b})/100"
+         previo=ciclos.recuperar(expr) if ciclos else None
+@@ -33,18 +55,22 @@
+         return f"Resultado local: {salida}\nComprobación: {a} × {b} ÷ 100."
+     m=re.fullmatch(r"(?:resuelve|resolver|soluciona)(?:\s+la ecuaci[oó]n)?\s+([0-9xX.,()+*/=\s-]+)",t,re.I)
+     if m and "=" in m[1] and "x" in m[1].lower():return razonar_local("ecuacion "+m[1])
+-    m=re.fullmatch(r"(?:(?:cu[aá]nto es|calcula|dime cu[aá]nto es)\s+)?([0-9.,()+*/\s×÷-]+)",t,re.I)
+-    if m and re.search(r"[+*/×÷-]",m[1]):
+-        expr=m[1].replace("×","*").replace("÷","/")
++    m=re.fullmatch(r"([0-9.,()+*/ \t×÷−-]+)",cuerpo)
++    if m and re.search(r"[+*/×÷−-]",m[1]):
++        if _separador_ambiguo(m[1]):return _AMBIGUO_CALCULO
++        expr=m[1].replace("×","*").replace("÷","/").replace("−","-")
+         previo=ciclos.recuperar(expr) if ciclos else None
+         if previo is not None:return previo.replace("Resultado local: ","Cálculo local: ",1)
+         salida=razonar_local(expr)
+         if ciclos and salida.startswith("Cálculo local: "):ciclos.proponer(expr,salida.replace("Cálculo local: ","Resultado local: ",1))
+         return salida
+-    m=re.fullmatch(r"(?:verifica|comprueba)(?:\s+si)?\s+([0-9.,()+*/=\s×÷-]+)",t,re.I)
+-    if m and "=" in m[1]:return verificar_calculo(m[1].replace("×","*").replace("÷","/"))
++    m=re.fullmatch(r"(?:verifica|comprueba)(?:[ \t]+si)?[ \t]+([0-9.,()+*/= \t×÷−-]+)",t,re.I)
++    if m and "=" in m[1]:
++        if _separador_ambiguo(m[1]):return _AMBIGUO_CALCULO
++        return verificar_calculo(m[1].replace("×","*").replace("÷","/").replace("−","-"))
+     return None
+ 
++
+ def memoria_natural(texto,recuerdos):
+     m=re.fullmatch(r"(?:qu[eé] recuerdas (?:de|sobre)|qu[eé] te ense[nñ][eé] (?:de|sobre)|busca en tu memoria)\s+(.+)",texto.strip().strip("¿?"),re.I)
+     if not m:return None
+--- /dev/null
++++ b/test_luna_calculo_coloquial_qa.py
+@@ -0,0 +1,70 @@
++"""Ejercita la entrada de Telegram, no un modelo remoto ni datos privados."""
++import tempfile
++import unittest
++from pathlib import Path
++from unittest.mock import Mock,patch
++from luna_cognicion import calculo_natural
++from test_telegram_luna import _aplicacion_falsa
++
++class CalculoColoquial(unittest.TestCase):
++    def setUp(self):
++        temp=tempfile.TemporaryDirectory()
++        self.addCleanup(temp.cleanup)
++        self.root=Path(temp.name)
++        self.motor=Mock(modo_motor="nube")
++        self.motor.responder.return_value=("Respuesta de prueba","modelo","fake")
++        self.app=_aplicacion_falsa(self.motor)
++    def enviar(self,text):
++        with patch("telegram_luna.ROOT",self.root):
++            self.app.manejar({"chat":{"id":1,"type":"private"},"text":text})
++        return self.app.telegram.enviados[-1][1]
++    def test_frases_coloquiales_reconocidas_por_telegram(self):
++        for text,answer in [("Quando hase:17+35×2","87"),
++                            ("Me puedes decir quando hase 10×4÷2?","20"),
++                            ("¿Dime cuánto hace 19−7?","12"),
++                            ("Quanto fa 17+35×2?","87"),
++                            ("Sa bën 10×4÷2?","20"),
++                            ("Cât face 2+3?","5")]:
++            with self.subTest(text=text):
++                self.assertEqual(self.enviar(text).split(": ")[-1],answer)
++        self.motor.responder.assert_not_called()
++        self.motor.responder_imagen.assert_not_called()
++    def test_ambiguo_no_adivina(self):
++        for text in ("Quanto fa 1.200+2?","75*3.000","calcula 1,200 + 1","15% de 2.000","verifica 1.200+2=1202"):
++            with self.subTest(text=text):
++                self.assertIn("ambigu",self.enviar(text).lower())
++        self.motor.responder.assert_not_called()
++    def test_decimales_inequivocos(self):
++        self.assertIn("4.85",self.enviar("¿Cuánto hace 2,35+2,50?"))
++        self.assertIn("0.25",self.enviar("Quanto fa 0,125×2?"))
++        self.motor.responder.assert_not_called()
++    def test_no_interceptar_fechas_ni_prosa(self):
++        for q in ["2026-12-24","2026/12/24","16/12","16-12-2026",
++                  "Necesito vuelo 17+35", "cuánto cuesta 10+2 euros", "nota 17+35×2",
++                  "dime cuándo hace frío", "calcula 1+2 y busca otra cosa",
++                  "cuanto hace un vuelo 10×4", "https://example.invalid/10+4"]:
++            with self.subTest(q=q):
++                self.assertIsNone(calculo_natural(q))
++    def test_division_por_cero_no_cloud(self):
++        self.assertIn("No pude",self.enviar("Quanto fa 10÷0?"))
++        self.motor.responder.assert_not_called()
++    def test_explicita_fecha_con_verbo(self):
++        self.assertIn("15",self.enviar("calcula 30/2"))
++        self.motor.responder.assert_not_called()
++    def test_porcentaje_coloquial(self):
++        self.assertIn("Resultado local: 30",self.enviar("Me puedes decir quanto hase 15% de 200?"))
++        self.motor.responder.assert_not_called()
++    def test_cache_no_inventa_valor_ambiguo(self):
++        cache=Mock()
++        cache.recuperar.return_value="Resultado local: 6"
++        self.assertIn("ambigu",calculo_natural("1.200+2",cache).lower())
++        cache.recuperar.assert_not_called();cache.proponer.assert_not_called()
++    def test_conversacion_normal_sigue_su_ruta(self):
++        self.assertEqual(self.enviar("Hola, ¿qué tal?"),"Respuesta de prueba")
++        self.motor.responder.assert_called_once()
++    def test_no_interpreta_texto_multilinea_como_orden(self):
++        self.assertIsNone(calculo_natural("nota privada\n17+35"))
++        self.assertIsNone(calculo_natural("calcula\n17+35"))
++    def test_aclaracion_no_cuenta_como_calculo_correcto(self):
++        from luna_integracion import estado_ruta
++        self.assertNotEqual(estado_ruta(self.enviar("1.200+2")),"ok")
