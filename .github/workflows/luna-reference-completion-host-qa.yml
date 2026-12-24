@@ -1,0 +1,120 @@
+name: Luna Android - native wrapper versus pinned upstream completion (host only)
+on:
+  push:
+    branches: [luna-redmi-frase-calculo-qa]
+    paths: ['.github/workflows/luna-reference-completion-host-qa.yml']
+permissions:
+  contents: read
+jobs:
+  compare-host:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Fetch pinned public models and build disposable host copy
+        shell: bash
+        run: |
+          set -euo pipefail
+          git checkout --detach 7f2cffc7aaa6f5dc2da1369fc2d13765d2624dda
+          app="$PWD/android-autonoma"
+          bash "$app/release/prepare-cognitive-engine.sh"
+          lab="$RUNNER_TEMP/luna-reference-completion"
+          mkdir -p "$lab/cpp"
+          cp "$app/app/src/main/cpp/"{CMakeLists.txt,luna_gguf.hpp,luna_gguf.cpp,luna_gguf_smoke.cpp} "$lab/cpp/"
+          python3 - "$lab/cpp" <<'PY'
+          import pathlib,sys
+          root=pathlib.Path(sys.argv[1])
+          cpp=root/"luna_gguf.cpp"
+          s=cpp.read_text()
+          anchor='std::string wrap_qwen(const std::string &input) {\n'
+          assert s.count(anchor)==1
+          # A synthetic-only host seam, not a production protocol: an actual
+          # ChatML formatted fixture from our known prompts is passed verbatim.
+          s=s.replace(anchor,anchor+'''#ifndef __ANDROID__
+              const std::string tag = "QA_SYNTHETIC_ROLES_ONLY\\n";
+              if (input.compare(0, tag.size(), tag)==0) return input.substr(tag.size());
+          #endif
+          ''')
+          cpp.write_text(s)
+          smoke=root/"luna_gguf_smoke.cpp"
+          s=smoke.read_text()
+          anchor='int main(int argc, char **argv) {'
+          assert s.count(anchor)==1
+          smoke.write_text('#include <iterator>\n'+s.split(anchor)[0]+r'''
+          int main(int argc,char **argv) {
+              if (argc != 2 || !no_network()) return 2;
+              if (socket(AF_INET, SOCK_STREAM, 0) != -1 || errno != EPERM) return 7;
+              const std::string prompt{std::istreambuf_iterator<char>(std::cin), std::istreambuf_iterator<char>()};
+              std::atomic_bool cancelled{false};
+              auto reply=luna_generate(argv[1],prompt,2,cancelled);
+              if (reply.empty()) return 5;
+              std::cout << reply;
+              struct rusage usage{};
+              if (getrusage(RUSAGE_SELF,&usage)) return 6;
+              std::cerr << "LUNA_HOST_PEAK_KIB " << usage.ru_maxrss << "\n";
+              return 0;
+          }
+          ''')
+          PY
+          cmake -S "$lab/cpp" -B "$lab/build" -DCMAKE_BUILD_TYPE=Release -DLUNA_LLAMA_SRC="$app/.luna-cognitive/llama"
+          cmake --build "$lab/build" --target luna_gguf_smoke --parallel 3
+          # Independent upstream completion binary with the same pinned source,
+          # static CPU-only build options as far as applicable.
+          cmake -S "$app/.luna-cognitive/llama" -B "$lab/reference" -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_SHARED_LIBS=OFF -DLLAMA_BUILD_COMMON=ON -DLLAMA_BUILD_TOOLS=ON \
+            -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_SERVER=OFF \
+            -DLLAMA_OPENSSL=OFF -DLLAMA_CURL=OFF -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF \
+            -DGGML_LLAMAFILE=OFF -DGGML_CPU_REPACK=OFF -DGGML_BACKEND_DL=OFF -DGGML_RPC=OFF
+          cmake --build "$lab/reference" --target llama-completion --parallel 3
+          test -x "$lab/reference/bin/llama-completion"
+      - name: Compare exact ChatML input in independent upstream completion and native wrapper
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$RUNNER_TEMP/luna-reference-completion"
+          # The comparison uses a disconnected Linux network namespace, no
+          # emulated responses, private prompts, credentials or user device.
+          cat >"$lab/compare.py" <<'PY'
+          import pathlib,sys,subprocess,re,unicodedata,time
+          from resource import getrusage,RUSAGE_CHILDREN
+          lab,app=map(pathlib.Path,sys.argv[1:])
+          model=app/".luna-cognitive/assets/luna-cognitive/qwen2.5-0.5b-instruct-q4_k_m.gguf"
+          native=lab/"build/luna_gguf_smoke"
+          reference=lab/"reference/bin/llama-completion"
+          assert subprocess.check_output(["ip","route"],text=True).strip()==""
+          help=subprocess.run([str(reference),"--help"],text=True,capture_output=True,check=True)
+          opts=help.stdout+help.stderr
+          required=["--no-conversation","--no-display-prompt","--temp","--repeat-penalty","--repeat-last-n","--ctx-size","--n-predict","--threads","--threads-batch","--batch-size","--ubatch-size"]
+          for x in required: assert x in opts, f"Reference option missing: {x}"
+          flags=["--no-conversation","--no-display-prompt","--temp","0","--repeat-penalty","1.08","--repeat-last-n","48","--ctx-size","1024","--n-predict","160","--threads","2","--threads-batch","2","--batch-size","128","--ubatch-size","128"]
+          for opt in ["--no-kv-offload","--no-warmup","--no-context-shift"]:
+              if opt in opts: flags.append(opt)
+          if "--n-gpu-layers" in opts: flags+=["--n-gpu-layers","0"]
+          def frame(role,content):
+              return "<|im_start|>"+role+"\n"+content+"<|im_end|>\n"
+          system="Eres Luna, asistente local. Conversa en español con naturalidad. Responde al último mensaje, usa el diálogo anterior como contexto, no vuelvas a presentarte y no inventes acciones."
+          simple=[("user","¿Para qué sirve un termómetro? Responde en una frase corta.")]
+          cases={
+            "simple":simple,
+            "recall_user":[("user","Hola"),("assistant","Hola. Te escucho."),("user","Hoy yo cociné pasta."),("assistant","Gracias por contármelo."),("user","¿Qué te acabo de contar?")],
+            "recall_sister":[("user","Hola"),("assistant","Hola. Te escucho."),("user","Hoy mi hermana cocinó pasta."),("assistant","Gracias por contármelo."),("user","¿Qué te acabo de contar?")],
+            "recall_object":[("user","Esta mañana planté albahaca."),("assistant","Entendido."),("user","¿Qué te acabo de contar?")],
+          }
+          def norm(s):
+              return re.sub(r"\W+"," ",''.join(c for c in unicodedata.normalize("NFKD",s.casefold()) if not unicodedata.combining(c))).strip()
+          for case,turns in cases.items():
+              raw=frame("system",system)+''.join(frame(r,c) for r,c in turns)+"<|im_start|>assistant\n"
+              p=subprocess.run([str(native),str(model)],input="QA_SYNTHETIC_ROLES_ONLY\n"+raw,text=True,capture_output=True,check=True,timeout=100)
+              q=subprocess.run([str(reference),"-m",str(model),"-p",raw]+flags,input="",text=True,capture_output=True,check=True,timeout=100)
+              print(f"LUNA_REFERENCE_OBSERVED case={case} native={p.stdout.strip()!r} upstream={q.stdout.strip()!r} same_normalized={int(norm(p.stdout)==norm(q.stdout))}",flush=True)
+              # Capture bounded inference diagnostics from reference (not prompt text).
+              for line in q.stderr.splitlines():
+                  if "prompt eval time" in line or "eval time" in line or "n_ctx" in line:
+                      print(f"LUNA_REFERENCE_DIAGNOSTIC {case} {line[:220]}",flush=True)
+          print("LUNA_REFERENCE_COMPARISON_FINISHED offline_network_namespace=1 scope=host_only",flush=True)
+          PY
+          sudo unshare -n -- python3 "$lab/compare.py" "$lab" "$PWD/android-autonoma"
