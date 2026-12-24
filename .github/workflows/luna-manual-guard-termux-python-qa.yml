@@ -1,4 +1,4 @@
-name: Luna Termux - official Termux Python guard compatibility QA
+name: Luna Termux - official Termux staged Python payload guard QA
 on:
   push:
     branches: [luna-termux-navigator-qa]
@@ -41,14 +41,14 @@ jobs:
           src=termux/desarrollo/qa
           echo "3a08e70301618e981e37fc69e8de5cf2554ce2e45b32b650d0bf5cae4b07088d  $src/termux_python_runtime_pins_qa_r2.json" | sha256sum -c -
           echo "903700c38194d2b9d8b3b7781f06214878631dd385d7b0de0a3292ecd6df1b94  $src/fetch_termux_python_runtime_qa.py" | sha256sum -c -
-          echo "f8402f0ddde518ea273c7000d2e3434b50a3aa8a797901eaad995827eff9ecf4  $src/manual_guard_termux_python_qa.py" | sha256sum -c -
+          echo "b82aedcbb19ce68721c0ff5e363916b931aeb2f6b6dbf34fadc04b34f978ac20  $src/manual_guard_termux_python_payload_qa.py" | sha256sum -c -
           lab="$RUNNER_TEMP/luna-termux-official"
           /usr/bin/python3 -I "$src/fetch_termux_python_runtime_qa.py" "$lab" "$src/termux_python_runtime_pins_qa_r2.json"
           "$bt/apksigner" verify --print-certs "$lab/termux.apk"
           "$bt/aapt" dump badging "$lab/termux.apk" | grep -E "package:|targetSdkVersion:"
           "$bt/aapt" dump badging "$lab/termux.apk" | grep -F "package: name='com.termux'"
           mkdir -m 700 "$lab/qa-src" "$lab/serve"
-          cp "$src/manual_guard_termux_python_qa.py" "$src/provision_parent_guard_qa.py" "$src/runit_identity_strict_qa.py" "$src/run_script_env_gate_qa.py" "$src/runit_identity_qa.py" "$lab/qa-src/"
+          cp "$src/manual_guard_termux_python_payload_qa.py" "$src/provision_parent_guard_qa.py" "$src/runit_identity_strict_qa.py" "$src/run_script_env_gate_qa.py" "$src/runit_identity_qa.py" "$lab/qa-src/"
           cp "$src/runit-consumer-lock-QA.patch" "$lab/"
           echo "826cce64d25cd2db5bf2d25c9ea6d89d7674d95ea46743090cc5877648bc7ed8  $lab/qa-src/provision_parent_guard_qa.py" | sha256sum -c -
           echo "65e952606fe555630ad6e9d114c786d2f72ba7f891bf36de1cbd43246d1b807b  $lab/qa-src/runit_identity_strict_qa.py" | sha256sum -c -
@@ -73,7 +73,16 @@ jobs:
           )
           (cd "$lab/qa-src" && patch -p1 < ../880-receipt.patch && patch -p1 < ../903-receipt.patch)
           echo "44e055eb8423ee3215d9558b7a46cc1782dd112d7a93e0a8fa542b47c4c43692  $lab/qa-src/luna_entrega_telegram.py" | sha256sum -c -
-          tar -czf "$lab/serve/luna-qa.tar.gz" -C "$lab" debs qa-src
+          # The old official bootstrap's APT failed in Android 15 fdsan.
+          # Do not suppress fdsan or force dpkg. Stage authenticated package
+          # payloads under a new lab HOME, no package scripts or bootstrap changes.
+          mkdir -m 700 "$lab/payload"
+          for deb in "$lab"/debs/*.deb; do dpkg-deb -x "$deb" "$lab/payload"; done
+          mv "$lab/payload/data/data/com.termux/files/usr" "$lab/runtime"
+          test -f "$lab/runtime/bin/python3.14"
+          test -f "$lab/runtime/bin/runsv"
+          readelf -h "$lab/runtime/bin/python3.14" | grep -E 'Machine:.*X86-64'
+          tar -czf "$lab/serve/luna-qa.tar.gz" -C "$lab" runtime qa-src
           bundle_sha="$(sha256sum "$lab/serve/luna-qa.tar.gz" | cut -d' ' -f1)"
           printf 'EXPECTED=%s\n' "$bundle_sha" > "$lab/serve/qa-run.sh"
           cat >>"$lab/serve/qa-run.sh" <<'SH'
@@ -88,16 +97,24 @@ jobs:
           curl -q -fsS --max-time 60 http://127.0.0.1:8765/luna-qa.tar.gz -o bundle.tar.gz
           printf '%s  %s\n' "$EXPECTED" bundle.tar.gz | sha256sum -c -
           tar -xzf bundle.tar.gz
-          logqa TERMUX_LAB_OFFLINE_PACKAGES_START
-          if ! apt-get -y --no-download --no-install-recommends -o Dpkg::Options::=--force-confold install "$PWD"/debs/*.deb > pkg.log 2>&1; then
-              tail -35 pkg.log | while IFS= read -r line; do logqa "$line"; done
+          logqa TERMUX_LAB_SIGNED_PAYLOAD_STAGED
+          export LUNA_QA_APP_PREFIX="$PREFIX"
+          export PREFIX="$PWD/runtime"
+          test -x "$PREFIX/bin/python3.14"
+          test -x "$PREFIX/bin/runsv"
+          test ! -e "$PREFIX/bin/sh"
+          ln -s "$LUNA_QA_APP_PREFIX/bin/sh" "$PREFIX/bin/sh"
+          export LD_LIBRARY_PATH="$PREFIX/lib:$LUNA_QA_APP_PREFIX/lib"
+          export PATH="$PREFIX/bin:$LUNA_QA_APP_PREFIX/bin:$PATH"
+          # Exact binary and libraries, still actual app UID, normal
+          # bootstrap unchanged. Verify isolated invocation discovers stdlib.
+          if ! "$PREFIX/bin/python" -I -c 'import sys,ctypes,fcntl,sqlite3; assert sys.version_info[:3]==(3,14,11); print(sys.prefix)' > runtime.log 2>&1; then
+              cat runtime.log | while IFS= read -r line; do logqa "$line"; done
               exit 1
           fi
-          python --version
-          test "$(python -c 'import sys; print(sys.version.split()[0])')" = 3.14.11
-          logqa TERMUX_LAB_OFFLINE_PACKAGES_PASS
+          logqa TERMUX_LAB_SIGNED_PAYLOAD_PYTHON_PASS
           rc=0
-          python -B "$PWD/qa-src/manual_guard_termux_python_qa.py" > qa.log 2>&1 || rc=$?
+          python -B "$PWD/qa-src/manual_guard_termux_python_payload_qa.py" > qa.log 2>&1 || rc=$?
           while IFS= read -r line; do logqa "$line"; done < qa.log
           test "$rc" = 0
           trap - EXIT
@@ -191,7 +208,7 @@ jobs:
               grep -Fq TERMUX_PYTHON_RECEIPT_EPOCH_PASS <<<"$log"
               grep -Fq TERMUX_PYTHON_PDEATHSIG_PASS <<<"$log"
               grep -Fq TERMUX_PYTHON_RUNSV_IDENTITY_FLOCK_PASS <<<"$log"
-              echo "Official Termux v0.118.3 Python 3.14.11 x86_64 on Android 15 only, not owner's Python 3.14.6 or Redmi."
+              echo "Official Termux v0.118.3 app UID; verified staged Python 3.14.11 and runit payload x86_64 on Android 15 only; no package installation, not owner Python 3.14.6 or Redmi."
               exit 0
             fi
             if grep -Fq TERMUX_PYTHON_GUARD_QA_FAIL <<<"$log"; then printf '%s\n' "$log"; exit 1; fi
