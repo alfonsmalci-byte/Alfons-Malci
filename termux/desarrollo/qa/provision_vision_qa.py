@@ -26,7 +26,7 @@ CARD=Pin(HF+"raw/"+REV+"/README.md",8754,"fd81ba48b2097be6d0db909fb958e1fcabc58b
 LICENSE=Pin(NOTICE+"LICENSE",1073,"2f07c72751aed99790b8a4869cf2311df85a860b22ded05fa22803587a48922c")
 THIRDPARTY=Pin(NOTICE+"ThirdPartyNotices.txt",334795,"d8696258afcf9df7827a5e01d6b6d55ee9b461b4e82020f5f48242deb9cc2270")
 RUNTIME=Pin("",36307784,"cdb41e8b7d0e3cb5e000c705e9904979c3b11de6e4614d2e4398e04ae8dcb1bb")
-WORKER=Pin("",10384,"f6e37717d156ba8cc67b582da2f0c8b21d0bb5b72802bfd52fedd80c8eda8266")
+WORKER=Pin("",13280,"e37c1e0e08dba0a1b0507ce0c49e87fd4f77368b595b64b9d515d0e2e2336e29")
 PINNED={"model.onnx":MODEL,"objeto_worker":WORKER,"libonnxruntime.so":RUNTIME,
         "MODEL-CARD.md":CARD,"ONNXRUNTIME-LICENSE.txt":LICENSE,"ONNXRUNTIME-THIRDPARTY.txt":THIRDPARTY}
 ALLOWED={"huggingface.co","us.aws.cdn.hf.co","eu.aws.cdn.hf.co","cas-bridge.xethub.hf.co",
