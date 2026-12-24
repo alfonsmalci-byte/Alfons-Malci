@@ -59,7 +59,7 @@ def parse_package(motor,root,package):
     return old_desc
 
 class Lifecycle:
-    """Supervisor interface: observe(name)->dict state/pid/run_hash/marker,
+    """Supervisor interface: observe(name)->dict state/pid/start_id/run_hash/marker,
     call(op,name)->CompletedProcess (real sv), ready(name,old_pid)->bool.
     The interface must independently validate process identities, run hashes
     and unmanaged duplicates; no raw output or credential passed here.
@@ -120,10 +120,14 @@ class Lifecycle:
         if set(j)!={"schema","package","token","services","ready"} or j["schema"]!=1 or j["package"]!=digest(self.package.encode()) or not re.fullmatch(r"[0-9a-f]{32}",j["token"]):raise RuntimeError("registro no coincide")
         if set(j["services"])!=set(NAMES) or not isinstance(j["ready"],dict):raise RuntimeError("registro inválido")
         for n,s in j["services"].items():
-            if set(s)!={"state","pid","marker","run_hash"} or s["state"] not in {"running","down","absent"} or type(s["marker"]) is not bool:raise RuntimeError("estado inválido")
+            if set(s)!={"state","pid","start_id","marker","run_hash"} or s["state"] not in {"running","down","absent"} or type(s["marker"]) is not bool:raise RuntimeError("estado inválido")
             if n in MAINS and (s["state"]!="running" or s["marker"]):raise RuntimeError("estado inicial principal inválido")
-            if s["state"]=="running" and (type(s["pid"]) is not int or s["pid"]<1 or s["marker"]):raise RuntimeError("estado inicial no autorizado")
+            if s["state"]=="running" and (type(s["pid"]) is not int or s["pid"]<1 or s["marker"] or not isinstance(s["start_id"],str) or not re.fullmatch(r"[a-f0-9-]{36}:[0-9]+",s["start_id"])):raise RuntimeError("estado inicial no autorizado")
+        for n,ready in j["ready"].items():
+            if n not in NAMES or not isinstance(ready,dict) or set(ready)!={"pid","start_id","phase"} or type(ready["pid"]) is not int or not isinstance(ready["start_id"],str) or not re.fullmatch(r"[a-f0-9-]{36}:[0-9]+",ready["start_id"]) or ready["phase"] not in {"old","new"}:raise RuntimeError("prueba de arranque inválida")
         for n in NAMES:self._check(n)
+    def _ready_record(self,got,phase):
+        return {"pid":got["pid"],"start_id":got["start_id"],"phase":phase}
     def _hold(self,n):
         got=self._check(n)
         if self.j["services"][n]["state"]!="running":return
@@ -169,11 +173,11 @@ class Lifecycle:
                 # Original service was untouched or hold already cleared;
                 # no restart of a voluntarily stopped service.
                 if got["state"]!="running":raise RuntimeError("parada ajena "+n)
-                if phase=="new" and self.j["ready"].get(n)!={"pid":got["pid"],"phase":phase}:raise RuntimeError("recarga nueva no acreditada "+n)
+                if phase=="new" and self.j["ready"].get(n)!=self._ready_record(got,phase):raise RuntimeError("recarga nueva no acreditada "+n)
                 continue
             before=got["pid"]
             prior=self.j["ready"].get(n)
-            if got["state"]=="running" and prior=={"pid":before,"phase":phase}:continue
+            if got["state"]=="running" and prior==self._ready_record(got,phase):continue
             # If resumed after arbitrary interruption, code already on disk
             # is not evidence that surviving process loaded it: reload.
             if got["state"]=="running":
@@ -181,8 +185,8 @@ class Lifecycle:
             self._call("up",n)
             active=self._wait(n,"running")
             if not self.supervisor.ready(n,self.j["services"][n]["pid"],phase):raise RuntimeError("servicio no acreditó arranque "+n)
-            if self._check(n)["pid"]!=active["pid"]:raise RuntimeError("PID cambió en verificación "+n)
-            self.j["ready"][n]={"pid":active["pid"],"phase":phase};self._save()
+            if self._check(n)["start_id"]!=active["start_id"]:raise RuntimeError("PID cambió en verificación "+n)
+            self.j["ready"][n]=self._ready_record(active,phase);self._save()
             self.checkpoint("ready:"+n)
     @contextlib.contextmanager
     def hooks(self):
@@ -203,9 +207,9 @@ class Lifecycle:
             got=self._check(n)
             if self.j["services"][n]["state"]!="running":continue
             if got["state"]!="running":raise RuntimeError("servicio no recuperado "+n)
-            if phase=="new" and self.j["ready"].get(n)!={"pid":got["pid"],"phase":phase}:raise RuntimeError("recarga nueva no acreditada "+n)
+            if phase=="new" and self.j["ready"].get(n)!=self._ready_record(got,phase):raise RuntimeError("recarga nueva no acreditada "+n)
             if got["marker"]:
-                if self.j["ready"].get(n)!={"pid":got["pid"],"phase":phase}:raise RuntimeError("recarga no acreditada "+n)
+                if self.j["ready"].get(n)!=self._ready_record(got,phase):raise RuntimeError("recarga no acreditada "+n)
                 self._marker(n).unlink();sync_dir(self._marker(n).parent)
                 self.checkpoint("released:"+n)
         if read_private(self.path)!=json.dumps(self.j,sort_keys=True,separators=(",",":")).encode():raise RuntimeError("registro cambió")
