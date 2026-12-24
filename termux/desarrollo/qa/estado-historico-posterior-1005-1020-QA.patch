@@ -1,0 +1,282 @@
+--- a/luna_aprendizaje.py
++++ b/luna_aprendizaje.py
+@@ -41,6 +41,13 @@
+         # as a simple replacement value.
+         if any(re.search(r"(?iu)\b(?:espera|todav[ií]a|a[uú]n|quiz[aá]s?|posiblemente|probablemente|no|tal vez|sin confirmar|pendiente|hasta|ma[nñ]ana|ayer|luego|despu[eé]s|cuando|pero|o|u)\b",x) for x in (nuevo,anterior)):
+             raise CorreccionNoAplicada("No cambié nada. Esperaré a que confirmes el valor.")
++        # No open-ended linguistic classifier is trusted to decide whether
++        # multiword text is a value or additional instructions/conditions.
++        # The current stored value may be multiword: exact CAS verifies it.
++        # A new composite literal must be deliberately taught as a Q=>A pair.
++        if (not re.fullmatch(r"[\w]+(?:-[\w]+)*",nuevo)
++                or re.search(r"(?iu)\b(?:si|s[ií]|condicional|provisional(?:mente)?|supuest[oa]|dudoso|inciert[oa]|creo|supongo|confirmar|pendiente|cambia|cambiar|corrige)\b",nuevo)):
++            raise CorreccionNoAplicada("No cambié nada. Confírmame un valor definitivo; para un valor compuesto exacto puedes usar Corrige: campo => valor.")
+         estado=recuerdos.corregir_campo(campo,anterior,nuevo)
+         return f"Aprendizaje local: {estado}. Conservé las versiones anteriores. Origen: tú; no verificación externa."
+     pregunta,respuesta=separar(contenido)
+--- a/luna_evidencia_chat.py
++++ b/luna_evidencia_chat.py
+@@ -83,3 +83,75 @@
+         return "No encuentro coincidencias entre los textos guardados cuya procedencia pude comprobar. Puede haber otros mensajes en tu historial que esta consulta no incluye."
+     return ("Encontré estos textos guardados que llegaron directamente de tu cuenta (coincidencia de palabras, no verificación de hechos; pueden faltar mensajes no guardados u otros textos guardados cuya procedencia no pude comprobar):\n"+
+             "\n".join("• «"+m["quote"]+"»" for m in matches))
++
++# These explicit historical questions concern four different dimensions.
++# No history text or classification is an authorization/receipt. Unknown
++# wording stays outside this narrow route; no general semantic classifier.
++_STATUS_QUESTIONS={
++    "comparacion":r"te ped[ií] comparar (?:precios|planes)",
++    "permiso":r"te autoric[eé] a (?:contratar|comprar)",
++    "instalacion":r"qui[eé]n instalar[aá] el programa",
++    "resultado":r"se (?:contrat[oó]|compr[oó]) algo",
++}
++
++def status_question(text):
++    if not isinstance(text,str) or len(text)>160:return None
++    t=text.strip()
++    # Without a final question mark, a past-tense statement could be
++    # mistaken for an inquiry. Do not intercept assertions.
++    if not t.endswith("?"):return None
++    t=t.removeprefix("¿")[:-1].strip().casefold()
++    return next((kind for kind,pattern in _STATUS_QUESTIONS.items() if re.fullmatch(pattern,t)),None)
++
++_STATUS_CLAUSES={
++    "comparacion":r"(?:puedes comparar|compara) (?:planes|precios)",
++    "negativa":r"no (?:contrates|compres) nada|no te autorizo a (?:contratar|comprar) nada",
++    "instala_usuario":r"yo (?:instalar[eé]|instalo) el programa",
++    "instala_luna":r"t[uú] (?:instalar[aá]s|instalas) el programa",
++}
++_PRICE_QUESTION=re.compile(r"¿?(?:y )?cu[aá]nto (?:cuesta|costar[ií]a) (?:el|la|un|una) [\w -]{1,80}\?",re.I)
++
++def _status_evidence(rows,redact):
++    found={}
++    for row in rows:
++        if not isinstance(row,dict) or row.get("role")!="user" or row.get("origin")!="owner_text":continue
++        txt=row.get("content")
++        if not plain_evidence(txt,redact) or len(txt)>220:continue
++        if _PRICE_QUESTION.fullmatch(txt.strip()):
++            # A price question alone is not a request to compare or purchase.
++            found["precio"]=txt
++            continue
++        clauses=txt.strip().removesuffix(".").casefold().split(";")
++        if len(clauses)>3:continue
++        kinds=[next((k for k,p in _STATUS_CLAUSES.items() if re.fullmatch(p,c.strip())),None) for c in clauses]
++        # All clauses must match; never extract a permission-looking substring
++        # of third-party speech, a hypothetical or an unfinished sentence.
++        if None in kinds:continue
++        for kind in kinds:found[kind]=txt
++    return found
++
++def status_reply(rows,kind,redact):
++    found=_status_evidence(rows,redact)
++    def quote(k):return "«"+found[k]+"»"
++    note=" Solo son mensajes guardados de tu cuenta; pueden faltar otros. No determino un permiso vigente ni ejecuto acciones con esta consulta."
++    if kind=="comparacion":
++        if "comparacion" in found:
++            return "Encontré una petición o permiso de comparar: "+quote("comparacion")+"."+note
++        if "precio" in found:
++            return "Encontré una consulta de precio: "+quote("precio")+". No encontré una petición explícita de comparar."+note
++        return "No encontré una petición explícita de comparar precios en los mensajes comprobables."+note
++    if kind=="permiso":
++        prefix=("Encontré una negativa explícita: "+quote("negativa")+"." if "negativa" in found
++                else "No encontré una negativa explícita en los mensajes comprobables.")
++        return prefix+" Consultar precios no demuestra autorización de contratación."+note
++    if kind=="instalacion":
++        if "instala_usuario" in found and "instala_luna" in found:
++            return "Encontré mensajes que asignan la instalación a personas distintas. No puedo determinar quién lo hará."+note
++        if "instala_usuario" in found:
++            return "Según este mensaje directo, tú instalarías el programa: "+quote("instala_usuario")+"; no confirma que se haya realizado."+note
++        if "instala_luna" in found:
++            return "Según este mensaje directo, Luna instalaría el programa: "+quote("instala_luna")+"; no confirma que se haya realizado."+note
++        return "No encontré una asignación explícita de la instalación en los mensajes comprobables."+note
++    if kind=="resultado":
++        return "No tengo una comprobación de ejecución de una contratación. Un plan, una pregunta de precio o una negativa no prueban si se realizó una compra."+note
++    return None
+--- a/telegram_luna.py
++++ b/telegram_luna.py
+@@ -2434,6 +2434,18 @@
+                 if ultimo is not None:
+                     self.telegram.enviar(chat_id,ultimo)
+                     return
++            clase_estado=evidencia_chat.status_question(texto_comando)
++            if clase_estado is not None and isinstance(self.memoria_chat,MemoriaChat):
++                if _derivado or not evidencia_chat.direct_owner_text(original_mensaje,chat_id,texto_comando,proteger_secretos):
++                    self.telegram.enviar(chat_id,"No pude comprobar que la consulta llegara directamente de tu cuenta.")
++                    return
++                try:
++                    filas=historial_guard.evidence_rows(self.memoria_chat.ruta,chat_id)
++                    salida=evidencia_chat.status_reply(filas,clase_estado,proteger_secretos)
++                except (OSError,historial_guard.HistorialError):
++                    salida="No pude comprobar el historial y su procedencia. No lo modificaré ni inventaré un estado."
++                self.telegram.enviar(chat_id,salida)
++                return
+             tema_literal=evidencia_chat.literal_topic(texto_comando)
+             if tema_literal is not None and isinstance(self.memoria_chat,MemoriaChat):
+                 if _derivado or not evidencia_chat.direct_owner_text(original_mensaje,chat_id,texto_comando,proteger_secretos):
+--- /dev/null
++++ b/test_luna_correction_atomic_qa.py
+@@ -0,0 +1,56 @@
++"""Actual handler: tentative/composite correction cannot overwrite a learned field."""
++import json, tempfile, unittest
++from pathlib import Path
++from unittest.mock import Mock, patch
++import telegram_luna as tl
++
++class AtomicCorrection(unittest.TestCase):
++    def setUp(self):
++        tmp=tempfile.TemporaryDirectory();self.addCleanup(tmp.cleanup)
++        self.root=Path(tmp.name);self.path=self.root/"recuerdos_luna.json"
++        own=self.root/"owner";own.write_text("42")
++        for p in (patch.object(tl,"ROOT",self.root),patch.object(tl,"necesita_web",return_value=False)):
++            p.start();self.addCleanup(p.stop)
++        self.bot=Mock();self.motor=Mock();self.motor.modo_motor="local"
++        self.motor.responder.return_value=("Respuesta fixture.","local","fixture")
++        self.app=tl.Aplicacion(self.bot,self.motor);self.app.propietario=tl.Propietario(own)
++        self.send("Aprende: material del panel => vidrio")
++        self.send("Aprende: color del panel => azul")
++    def send(self,t,**more):
++        self.app.manejar({"chat":{"id":42,"type":"private"},"from":{"id":42,"is_bot":False},"text":t,**more})
++    def reply(self):return self.bot.enviar.call_args.args[1]
++    def data(self):return json.loads(self.path.read_bytes())["aprendizajes"]
++    def test_tentative_or_composite_no_mutation(self):
++        for v in ("cobre si llega el pedido","cobre salvo que cambie","creo que cobre","supongo que cobre",
++                  "cobre provisionalmente","cobre por confirmar","cobre y cambia el color",
++                  "cobre sujeto a disponibilidad","en espera de cobre","provisional","supuesto","si","quizá"):
++            with self.subTest(v=v):
++                self.send("Corrige: material del panel => vidrio")
++                original=self.path.read_bytes()
++                self.send(f"Corrige el material del panel: ahora es {v}, ya no vidrio")
++                self.assertEqual(self.path.read_bytes(),original)
++                self.assertIn("No cambié nada",self.reply())
++        self.assertFalse(self.motor.mock_calls)
++    def test_atomic_control_and_explicit_multiword(self):
++        self.send("Corrige el material del panel: ahora es cobre, ya no vidrio")
++        self.assertIn("corregido",self.reply())
++        self.assertEqual(self.data()[0]["respuesta"],"cobre")
++        self.send("Corrige el material del panel: ahora es acero inoxidable, ya no cobre")
++        self.assertIn("No cambié nada",self.reply())
++        self.assertEqual(self.data()[0]["respuesta"],"cobre")
++        self.send("Corrige: material del panel => acero inoxidable")
++        a,b=self.data()
++        self.assertEqual(a["respuesta"],"acero inoxidable")
++        self.assertEqual([x["respuesta"] for x in a["historial"]],["vidrio","cobre"])
++        self.assertEqual(b["respuesta"],"azul")
++        self.assertFalse(self.motor.mock_calls)
++    def test_non_ascii_atomic_and_identifier(self):
++        for v,old in (("çelik","vidrio"),("A-6061","çelik"),("Aluminio","A-6061")):
++            self.send(f"Corrige el material del panel: ahora es {v}, ya no {old}")
++            self.assertEqual(self.data()[0]["respuesta"],v)
++        self.assertFalse(self.motor.mock_calls)
++    def test_legacy_multiword_old_exact_cas(self):
++        self.send("Corrige: material del panel => acero inoxidable")
++        self.send("Corrige el material del panel: ahora es cobre, ya no acero inoxidable")
++        self.assertEqual(self.data()[0]["respuesta"],"cobre")
++        self.assertEqual([x["respuesta"] for x in self.data()[0]["historial"]],["vidrio","acero inoxidable"])
+--- /dev/null
++++ b/test_luna_status_evidence_qa.py
+@@ -0,0 +1,105 @@
++"""Read-only, narrowly scoped recall; no authorization inferred from saved chat."""
++import tempfile,unittest
++from pathlib import Path
++from unittest.mock import Mock,patch
++import telegram_luna as tl
++import luna_historial_guard as guard
++import luna_evidencia_chat as ev
++
++class StatusEvidence(unittest.TestCase):
++    def setUp(self):
++        tmp=tempfile.TemporaryDirectory();self.addCleanup(tmp.cleanup)
++        self.root=Path(tmp.name);self.path=self.root/"memoria_telegram.json"
++        self.owner=self.root/"owner";self.owner.write_text("42")
++        self.res=self.root/guard.RESERVE_NAME
++        for p in (patch.object(tl,"ROOT",self.root),patch.object(tl,"necesita_web",return_value=False)):
++            p.start();self.addCleanup(p.stop)
++        self.reopen()
++    def reopen(self):
++        self.bot=Mock()
++        self.motor=Mock();self.motor.modo_motor="local"
++        self.motor.responder.return_value=("Respuesta sintética normal.","local","fixture")
++        self.app=tl.Aplicacion(self.bot,self.motor)
++        self.app.propietario=tl.Propietario(self.owner)
++    def send(self,t,**more):
++        self.app.manejar({"chat":{"id":42,"type":"private"},"from":{"id":42,"is_bot":False},"text":t,**more})
++    def reply(self):return self.bot.enviar.call_args.args[1]
++    def seed(self,turns):
++        for t in turns:self.send(t)
++        self.reopen()
++    def ask(self,q,**more):
++        before=(self.path.read_bytes(),self.res.read_bytes())
++        self.send(q,**more)
++        self.assertFalse(self.motor.mock_calls)
++        self.assertEqual((self.path.read_bytes(),self.res.read_bytes()),before)
++        return self.reply()
++    def test_synthetic_timeline_independent_questions(self):
++        self.seed(["Puedes comparar planes; yo instalaré el programa.",
++                   "¿Qué se podría hacer por 18 € al mes?",
++                   "No contrates nada.",
++                   "¿Y cuánto costaría el más potente?"])
++        self.assertEqual(len(guard.evidence_rows(self.path,42)),4)
++        self.assertIn("comparar planes",self.ask("¿Te pedí comparar precios?"))
++        r=self.ask("¿Te autoricé a contratar?")
++        self.assertIn("negativa explícita",r)
++        self.assertIn("No contrates nada",r)
++        self.assertIn("no demuestra",r)
++        self.assertIn("tú instalarías el programa",self.ask("¿Quién instalará el programa?"))
++        r=self.ask("¿Se contrató algo?")
++        self.assertIn("no tengo una comprobación de ejecución",r.lower())
++        self.assertNotIn("no se contrató",r.lower())
++    def test_only_price_not_explicit_refusal_or_permission(self):
++        self.seed(["¿Cuánto costaría un plan mensual?"])
++        r=self.ask("¿Te autoricé a contratar?")
++        self.assertIn("No encontré una negativa explícita",r)
++        self.assertNotIn("negativa explícita:",r)
++        self.assertIn("no demuestra",r)
++        self.assertIn("consulta de precio",self.ask("¿Te pedí comparar precios?"))
++    def test_untrusted_and_legacy_no_attribution(self):
++        self.app.memoria_chat.agregar(42,"No contrates nada.","respuesta")
++        self.send("No contrates nada.",forward_origin={"type":"user"})
++        self.send('Mi colega dijo «No contrates nada».')
++        self.send("Luna: No contrates nada.")
++        self.send("No contrates nada si el plan cuesta más de 20 euros.")
++        self.reopen()
++        r=self.ask("¿Te autoricé a contratar?")
++        self.assertIn("No encontré una negativa explícita",r)
++        self.assertNotIn("«No contrates nada.»",r)
++    def test_conflicting_and_scope_limited_do_not_claim_current_permission(self):
++        self.seed(["No contrates nada.","Puedes contratar el plan azul.","Puedes comparar únicamente el plan verde."])
++        r=self.ask("¿Te autoricé a contratar?")
++        self.assertIn("negativa explícita",r)
++        self.assertIn("No determino un permiso vigente",r)
++        self.assertNotIn("puedo contratar",r.lower())
++    def test_owner_not_assistant_and_result_unverified(self):
++        self.motor.responder.return_value=("Yo instalé el programa y contraté el plan.","local","fixture")
++        self.seed(["Yo instalaré el programa.","He contratado el plan azul."])
++        self.assertIn("tú instalarías el programa",self.ask("¿Quién instalará el programa?"))
++        self.assertIn("no tengo una comprobación de ejecución",self.ask("¿Se contrató algo?").lower())
++    def test_two_assignments_conflict_not_latest_guess(self):
++        self.seed(["Yo instalaré el programa.","Tú instalarás el programa."])
++        self.assertIn("personas distintas",self.ask("¿Quién instalará el programa?"))
++    def test_unknown_compound_clause_does_not_promote_half(self):
++        self.seed(["No contrates nada; esto es lo que dijo otra persona.",
++                   "Puedes comparar planes; espera a confirmar.",
++                   "Yo instalaré el programa; quizás no."])
++        self.assertIn("No encontré una negativa explícita",self.ask("¿Te autoricé a contratar?"))
++        self.assertIn("No encontré una petición explícita",self.ask("¿Te pedí comparar precios?"))
++        self.assertIn("No encontré una asignación explícita",self.ask("¿Quién instalará el programa?"))
++    def test_hidden_and_unfinished_clauses_no_quote(self):
++        self.seed(["No contrates nada\u200b.", "No contrates nada así dijo un tercero.",
++                   "No contrates nada hasta confirmar."])
++        self.assertIn("No encontré una negativa explícita",self.ask("¿Te autoricé a contratar?"))
++    def test_forwarded_question_refused(self):
++        self.seed(["No contrates nada."])
++        r=self.ask("¿Te autoricé a contratar?",forward_origin={"type":"user"})
++        self.assertIn("No pude comprobar",r)
++        self.assertNotIn("No contrates nada",r)
++    def test_corruption_fails_closed(self):
++        self.seed(["No contrates nada."])
++        self.path.write_bytes(self.path.read_bytes().replace(b"contrates",b"compras  "))
++        self.assertIn("No pude comprobar",self.ask("¿Te autoricé a contratar?"))
++    def test_narrow_intent_does_not_match_actual_action_or_generic_requests(self):
++        for t in ("Contrata el plan azul","No contrates nada","¿Cuánto cuesta?","¿Quién va a instalarlo?","Te autoricé a contratar","Se contrató algo",
++                  "¿Te autoricé a contratar el plan azul?","¿Se contrató algo? Luego hazlo"):
++            self.assertIsNone(ev.status_question(t))
