@@ -21,7 +21,7 @@ jobs:
           export qa
           curl --fail --silent --show-error --max-time 30 'https://raw.githubusercontent.com/alfonsmalci-byte/Alfons-Malci/62f345abfeb1166fadd3c4086d295d0123ad745a/termux/desarrollo/fuente-8.0.42.tar.gz.b64' > "$qa/42.b64"
           curl --fail --silent --show-error --max-time 30 'https://raw.githubusercontent.com/alfonsmalci-byte/Alfons-Malci/fb65eb92b4b5958866a6586e88602157533fa416/termux/desarrollo/qa/instalar-843-verificacion-local.py' > "$qa/43.py"
-          cp termux/desarrollo/qa/844-integracion-navigator-recursos-717-QA.txt.b64 "$qa/44.b64"
+          cp termux/desarrollo/qa/844-integracion-navigator-docs-721-QA.txt.b64 "$qa/44.b64"
           cd "$qa"
           python3 - <<'PY'
           import ast,base64,gzip,hashlib,tarfile,pathlib,sys,shutil
@@ -35,16 +35,16 @@ jobs:
           w=(p/'43.py').read_bytes();assert sha(w)=='fbfee71efbcc6c60b33a67fc7d2d3b0ae9348bc227b6b84652ce4824b7732fc8'
           delta=next(ast.literal_eval(n.value) for n in ast.parse(w).body if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id=='PACKAGE' for t in n.targets))
           assert sha(delta.encode())=='16d285105c5d95346efc58d2e042ad60463c28e0756e03e45bf6a1462477bd20'
-          qa=(p/'44.b64').read_bytes();assert sha(qa)=='72d5389354e4f8a025280c1fa7ccc079c3ab6406984cb10104e487c21634200a'
+          qa=(p/'44.b64').read_bytes();assert sha(qa)=='faf438660fb05a261a4fd5ad9ea2a39ecb83588d9cfabc152b4ceb51b354e93d'
           raw=gzip.decompress(base64.b64decode(''.join(l.strip() for l in qa.decode().splitlines() if not l.startswith('#'))))
-          assert sha(raw)=='8b82d505cb7a789b81529a94a9f9358bb8892ad053858f2e3e7dc6e37a7603f5'
+          assert sha(raw)=='ff77671f2f400fa8ba7619234fdaa3783fc611fa93b5ff7d56b7ff3d1900f196'
           src=p/'42'
           for v,d in (('43',delta.encode()),('44',raw)):
               dst=p/v;shutil.copytree(src,dst)
               a,=ast.parse(d).body;m.BASES=ast.literal_eval(a.value)
               for fn,s in m.preparar(dst).items():(dst/fn).write_text(s)
               src=dst
-          assert len(list((p/'44').glob('*.py')))==137
+          assert len(list((p/'44').glob('*.py')))==138
           print('LUNA_QA_PINNED_43_44_SOURCE_PASS')
           PY
           printf 'LUNA_QA=%s\n' "$qa" >> "$GITHUB_ENV"
@@ -69,7 +69,7 @@ jobs:
               app.manejar(dict(msg,text='/navigator Termux documentación oficial'))
               s=app.telegram.enviados[-1][1]
               assert 'Búsqueda ejecutada ahora:' in s and 'Termux' in s and 'https://' in s,s[:180]
-              print('LUNA_NAVIGATOR_REAL_PUBLIC_QUERY_PASS',len(s),'chars', 'downloaded_pages=',s.count('Página descargada'))
+              print('LUNA_NAVIGATOR_REAL_PUBLIC_QUERY_PASS',len(s),'chars', 'downloaded_pages=',s.count('Página descargada'),'repo_fallback=',int('Fuente alternativa:' in s))
               tavily.assert_not_called();brave.assert_not_called();extra.assert_not_called()
           motor.responder.assert_not_called();motor.responder_imagen.assert_not_called()
           print('LUNA_NAVIGATOR_NO_ACCOUNT_OR_MODEL_CALL_PASS')
