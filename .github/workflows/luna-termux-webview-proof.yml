@@ -28,7 +28,9 @@ jobs:
             sudo apt-get install -y --no-install-recommends libpulse0
           fi
           qemu="$sdk/emulator/qemu/linux-x86_64/qemu-system-x86_64"
-          deps=$(ldd "$qemu")
+          # QEMU is normally started by the SDK launcher, which sets bundled library paths.
+          # Reproduce that lookup for ldd only; do not globally override the launcher environment.
+          deps=$(LD_LIBRARY_PATH="$sdk/emulator/lib64:$sdk/emulator/lib64/qt/lib:$sdk/emulator/lib64/qt${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" ldd "$qemu")
           printf '%s\n' "$deps"
           if grep -F 'not found' <<< "$deps"; then exit 1; fi
           emulator -version
