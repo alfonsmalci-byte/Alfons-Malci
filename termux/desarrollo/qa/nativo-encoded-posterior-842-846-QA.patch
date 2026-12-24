@@ -1,0 +1,102 @@
+--- a/luna_objetos_local.py
++++ b/luna_objetos_local.py
+@@ -40,6 +40,7 @@
+     worker_sha: str
+     runtime_sha: str
+     runtime_name: str="libonnxruntime.so"
++    encoded: bool=False
+ @dataclass(frozen=True)
+ class Result:
+     state: str
+@@ -157,14 +158,22 @@
+     if not _lock.acquire(blocking=False):return Result("busy")
+     try:
+         if _available()<MIN_AVAILABLE_KIB or not _validated(assets):return Result("unavailable")
+-        try:w,h,rgb=_read_image(data)
+-        except ImportError:return Result("unavailable")
+-        except Exception:return Result("invalid")
+-        if _available()<MIN_AVAILABLE_KIB or not 0<w<=640 or not 0<h<=640 or len(rgb)!=w*h*3:
+-            return Result("unavailable")
++        if assets.encoded:
++            # Android's pinned native worker validates format, animation,
++            # pixel count and scaled RGB in the same monitored subprocess.
++            # No Pillow import or decoded image in the Telegram process.
++            dims=["--encoded"];payload=data
++        else:
++            try:w,h,payload=_read_image(data)
++            except ImportError:return Result("unavailable")
++            except Exception:return Result("invalid")
++            if not 0<w<=640 or not 0<h<=640 or len(payload)!=w*h*3:
++                return Result("unavailable")
++            dims=[str(w),str(h)]
++        if _available()<MIN_AVAILABLE_KIB:return Result("unavailable")
+         root=assets.directory
+         try:
+-            p=subprocess.Popen([str(root/"objeto_worker"),str(root/"model.onnx"),str(w),str(h)],
++            p=subprocess.Popen([str(root/"objeto_worker"),str(root/"model.onnx"),*dims],
+                 stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
+                 env={"PATH":"/system/bin:/usr/bin:/bin","HOME":str(root),"LD_LIBRARY_PATH":str(root)},
+                 cwd=root,start_new_session=True)
+@@ -172,7 +181,7 @@
+         done=threading.Event();unsafe=threading.Event()
+         mon=threading.Thread(target=_monitor,args=(p,done,unsafe),daemon=True);mon.start()
+         try:
+-            out,_=p.communicate(rgb,timeout=TIMEOUT_SECONDS)
++            out,_=p.communicate(payload,timeout=TIMEOUT_SECONDS)
+         except (OSError,subprocess.TimeoutExpired):
+             _stop(p)
+             try:p.communicate(timeout=3)
+@@ -189,7 +198,7 @@
+ # Exact Android ARM64 binaries verified by isolated build, not a phone result.
+ # The installer must explicitly provision the verified model and these assets.
+ # Absence is normal and never initiates a download or package-manager call.
+-ARM_WORKER_SHA="f6e37717d156ba8cc67b582da2f0c8b21d0bb5b72802bfd52fedd80c8eda8266"
++ARM_WORKER_SHA="e37c1e0e08dba0a1b0507ce0c49e87fd4f77368b595b64b9d515d0e2e2336e29"
+ ARM_RUNTIME_SHA="cdb41e8b7d0e3cb5e000c705e9904979c3b11de6e4614d2e4398e04ae8dcb1bb"
+ 
+ def detectar_instalado(data:bytes,root:Path):
+@@ -205,4 +214,4 @@
+         d=Path(root).resolve(strict=True)/".luna_vision_local"
+         if d.is_symlink():return Result("unavailable")
+     except OSError:return Result("unavailable")
+-    return detectar(data,Assets(d,ARM_WORKER_SHA,ARM_RUNTIME_SHA))
++    return detectar(data,Assets(d,ARM_WORKER_SHA,ARM_RUNTIME_SHA,encoded=True))
+--- a/test_luna_objetos_naturales_qa.py
++++ b/test_luna_objetos_naturales_qa.py
+@@ -71,3 +71,36 @@
+         with patch.dict(os.environ,{"PREFIX":"/data/data/com.termux/files/usr"}),patch.object(objetos.os,"uname",return_value=Mock(machine="aarch64")),patch.object(objetos,"detectar") as d:
+             r=objetos.detectar_instalado(b"synthetic",self.root)
+         self.assertEqual(r.state,"unavailable");d.assert_not_called()
++    def test_native_encoded_worker_skips_pillow_and_preserves_monitor(self):
++        a=objetos.Assets(self.root,"a"*64,"b"*64,encoded=True)
++        worker=Mock(returncode=0)
++        worker.poll.return_value=0
++        worker.communicate.return_value=(b'{"possible_objects":[{"class_id":47,"score":0.97}]}',None)
++        with patch.object(objetos,"_available",return_value=1024*1024), \
++             patch.object(objetos,"_validated",return_value=True), \
++             patch.object(objetos,"_read_image",side_effect=AssertionError("Pillow route")) as decode, \
++             patch.object(objetos.subprocess,"Popen",return_value=worker) as proc:
++            r=objetos.detectar(b"encoded-qa",a)
++        self.assertEqual(r.labels,("taza",));decode.assert_not_called()
++        self.assertEqual(proc.call_args.args[0],[str(self.root/"objeto_worker"),str(self.root/"model.onnx"),"--encoded"])
++        self.assertEqual(worker.communicate.call_args.args,(b"encoded-qa",))
++        self.assertEqual(worker.communicate.call_args.kwargs,{"timeout":objetos.TIMEOUT_SECONDS})
++    def test_native_encoded_rejects_bad_exit_without_label(self):
++        a=objetos.Assets(self.root,"a"*64,"b"*64,encoded=True)
++        worker=Mock(returncode=1);worker.poll.return_value=1
++        worker.communicate.return_value=(b'{"possible_objects":[{"class_id":47,"score":0.97}]}',None)
++        with patch.object(objetos,"_available",return_value=1024*1024), \
++             patch.object(objetos,"_validated",return_value=True),patch.object(objetos.subprocess,"Popen",return_value=worker):
++            r=objetos.detectar(b"invalid-qa",a)
++        self.assertEqual(r.state,"unavailable");self.assertFalse(r.labels)
++    def test_native_worker_only_with_exact_pin_and_arm_path(self):
++        (self.root/".luna_vision_local").mkdir()
++        with patch.dict(os.environ,{"PREFIX":"/data/data/com.termux/files/usr"}),patch.object(objetos.os,"uname",return_value=Mock(machine="aarch64")),patch.object(objetos,"detectar") as d:
++            objetos.detectar_instalado(b"synthetic",self.root)
++        self.assertTrue(d.call_args.args[1].encoded)
++        self.assertEqual(d.call_args.args[1].worker_sha,"e37c1e0e08dba0a1b0507ce0c49e87fd4f77368b595b64b9d515d0e2e2336e29")
++    def test_huge_encoded_payload_not_spawned(self):
++        a=objetos.Assets(self.root,"a"*64,"b"*64,encoded=True)
++        with patch.object(objetos.subprocess,"Popen") as proc:
++            r=objetos.detectar(b"x"*(objetos.MAX_IMAGE_BYTES+1),a)
++        self.assertEqual(r.state,"invalid");proc.assert_not_called()
