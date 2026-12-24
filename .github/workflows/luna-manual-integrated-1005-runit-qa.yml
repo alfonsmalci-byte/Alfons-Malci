@@ -249,6 +249,15 @@ jobs:
           prep("exact42","exact43",package)
           prep("exact43","quietQA",Path("788.txt").read_text())
           PY
+          cat >"$lab/compare_benchmark.py" <<'PY'
+          import json
+          a=json.loads(open("benchmark_before.log").read().splitlines()[-1])
+          b=json.loads(open("benchmark_after.log").read().splitlines()[-1])
+          assert a["structured_control"] and b["structured_control"]
+          assert not a["ordinary_named_correction_and_reopen"] and b["ordinary_named_correction_and_reopen"]
+          assert all(x["unchanged"] and (not x["requires_explicit_refusal"] or x["refusal"]) for x in b["negative_cases"])
+          print("LUNA_NAMED_CORRECTION_COMPARATIVE_PASS")
+          PY
           # Everything below, including reconstruction and watcher children,
           # runs network-isolated and with a disposable HOME.
           sudo unshare --net -- /bin/bash -c '
@@ -287,7 +296,7 @@ jobs:
               /usr/bin/python3 -I actual_43_recuerdos_qa.py
               /usr/bin/python3 -I benchmark_correction_qa.py base985 | tee benchmark_before.log
               /usr/bin/python3 -I benchmark_correction_qa.py quietQA | tee benchmark_after.log
-              /usr/bin/python3 -c 'import json; a=json.loads(open(\"benchmark_before.log\").read().splitlines()[-1]); b=json.loads(open(\"benchmark_after.log\").read().splitlines()[-1]); assert a[\"structured_control\"] and b[\"structured_control\"] and not a[\"ordinary_named_correction_and_reopen\"] and b[\"ordinary_named_correction_and_reopen\"]; assert all(x[\"unchanged\"] and (not x[\"requires_explicit_refusal\"] or x[\"refusal\"]) for x in b[\"negative_cases\"]); print(\"LUNA_NAMED_CORRECTION_COMPARATIVE_PASS\")'
+              /usr/bin/python3 -I compare_benchmark.py
               /usr/bin/python3 runit_lock_tests.py
               /usr/bin/python3 run_script_gate_tests.py
               /usr/bin/python3 boot_guard_install_tests.py
