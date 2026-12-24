@@ -72,5 +72,12 @@ class Tests(unittest.TestCase):
             link=Path(t)/"link";link.symlink_to(self.root,target_is_directory=True)
             with self.assertRaises(ValueError):p.provision(link,worker,fetch=lambda *a:self.fail("download"))
         self.check_root()
+    def test_fifo_existing_asset_refused_without_waiting(self):
+        import subprocess,sys
+        fifo=self.root/"fifo"
+        os.mkfifo(fifo,0o600)
+        script="from pathlib import Path;import sys;import provision_vision_qa as p;assert not p.verified(Path(sys.argv[1]),p.WORKER,0o600)"
+        result=subprocess.run([sys.executable,"-c",script,str(fifo)],capture_output=True,timeout=3)
+        self.assertEqual(result.returncode,0,result.stderr[-200:])
 if __name__=="__main__":
     unittest.main()
