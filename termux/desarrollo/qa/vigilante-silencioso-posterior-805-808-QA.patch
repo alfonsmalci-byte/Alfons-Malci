@@ -1,0 +1,62 @@
+--- a/gestor_keys_luna.py
++++ b/gestor_keys_luna.py
+@@ -508,13 +508,20 @@
+ ) -> list[str]:
+     avisos = []
+     if not anteriores:
+-        activas = sum(resultado.utilizable for resultado in actuales.values())
+-        configuradas = sum(resultado.configurada for resultado in actuales.values())
+-        return [f"🔐 Vigilancia de claves iniciada: {activas}/{configuradas} autenticadas."]
++        # Arranque normal y catálogo de autenticaciones no requieren aviso.
++        # Una credencial configurada con fallo comprobado sí es accionable.
++        return [f"⚠️ La clave de {nombre} requiere revisión: {actual.estado}."
++                for nombre,actual in actuales.items()
++                if actual.configurada and actual.estado in {"rechazada","sin_saldo"}]
+     for nombre, actual in actuales.items():
+         anterior = str(anteriores.get(nombre, {}).get("estado", ""))
+         if actual.estado == "coste_no_verificado":
+             continue  # no es un fallo de autenticación y no genera una falsa alarma.
++        if anterior == "coste_no_verificado":
++            # Un coste no verificado no acredita una caída previa.
++            if actual.configurada and actual.estado in {"rechazada","sin_saldo"}:
++                avisos.append(f"⚠️ La clave de {nombre} requiere revisión: {actual.estado}.")
++            continue
+         antes_ok = anterior in ESTADOS_AUTENTICADOS
+         ahora_ok = actual.utilizable
+         if antes_ok and not ahora_ok:
+--- a/test_gestor_keys_luna.py
++++ b/test_gestor_keys_luna.py
+@@ -204,6 +204,33 @@
+         )
+         self.assertIn("volvió a autenticar", avisos[0])
+ 
++    def test_initial_healthy_watcher_is_quiet_but_keeps_failure_alert(self):
++        activa = gestor.Resultado("groq","activa","HTTP 200",True)
++        rechazada = gestor.Resultado("gemini","rechazada","HTTP 401",True)
++        no_verificada = gestor.Resultado("brave","coste_no_verificado","sin consulta",True)
++        self.assertEqual(gestor.cambios_estado({},{"groq":activa,"brave":no_verificada}),[])
++        avisos=gestor.cambios_estado({},{"groq":activa,"gemini":rechazada,"brave":no_verificada})
++        self.assertEqual(len(avisos),1)
++        self.assertIn("gemini",avisos[0]);self.assertIn("rechazada",avisos[0])
++        self.assertNotIn("iniciada",avisos[0])
++
++    def test_cost_not_verified_is_not_a_previous_authentication_failure(self):
++        activa=gestor.Resultado("brave","activa","HTTP 200",True)
++        self.assertEqual(gestor.cambios_estado({"brave":{"estado":"coste_no_verificado"}},{"brave":activa}),[])
++        rechazada=gestor.Resultado("brave","rechazada","HTTP 401",True)
++        avisos=gestor.cambios_estado({"brave":{"estado":"coste_no_verificado"}},{"brave":rechazada})
++        self.assertEqual(len(avisos),1)
++        self.assertIn("rechazada",avisos[0])
++
++    def test_actual_vigilar_initial_health_does_not_send_routine_message(self):
++        actuales={n:gestor.Resultado(n,"no_configurada","falta",False) for n in gestor.ORDEN}
++        actuales.update({"groq":gestor.Resultado("groq","activa","HTTP 200",True),
++                         "brave":gestor.Resultado("brave","coste_no_verificado","sin consulta",True)})
++        with patch.object(gestor,"leer_env",return_value={}),patch.object(gestor,"validar_todas",return_value=actuales),patch.object(gestor,"_cargar_estado",return_value={}),patch.object(gestor,"_guardar_estado") as guardar,patch.object(gestor,"enviar_telegram") as enviar,redirect_stdout(io.StringIO()):
++            self.assertEqual(gestor.vigilar(notificar=True),actuales)
++        guardar.assert_called_once_with(actuales)
++        enviar.assert_not_called()
++
+ 
+ if __name__ == "__main__":
+     unittest.main()
