@@ -1,0 +1,190 @@
+--- a/telegram_luna.py
++++ b/telegram_luna.py
+@@ -203,7 +203,6 @@
+ # Las pruebas de enrutamiento con solicitante inyectado no prueban esta frontera.
+ _HOSTS_MODELO = frozenset(("api.groq.com", "generativelanguage.googleapis.com",
+     "api.cerebras.ai", "openrouter.ai", "api.deepseek.com", "api.openai.com"))
+-_PRECIO_CERO_OPENROUTER = {"prompt": 0, "completion": 0, "request": 0, "image": 0}
+ _RUTAS_LECTURA = frozenset(("/openai/v1/models", "/v1beta/openai/models",
+     "/v1/models", "/api/v1/models", "/api/v1/key", "/models"))
+ 
+@@ -221,29 +220,15 @@
+         raise CosteNoVerificado("Destino de modelo no verificado; no se realizó la solicitud.")
+     if not multipart and metodo == "GET" and cuerpo is None and destino.path in _RUTAS_LECTURA:
+         return None  # catálogo y autenticación, no generación ni prueba del plan.
+-    if (multipart or host != "openrouter.ai" or metodo != "POST"
+-            or destino.path != "/api/v1/chat/completions" or not isinstance(cuerpo, dict)):
+-        raise CosteNoVerificado("Tarifa de cuenta no comprobada; no se generó texto ni se envió el audio.")
+-    modelo = cuerpo.get("model")
+-    admitidos = {"model", "messages", "max_tokens", "max_completion_tokens", "stream", "provider", "response_format"}
+-    if (not isinstance(modelo, str) or not re.fullmatch(r"[a-zA-Z0-9._/-]{1,160}(?::free)?", modelo)
+-            or not _openrouter_gratis(modelo) or set(cuerpo)-admitidos
+-            or cuerpo.get("stream", False) is not False):
+-        raise CosteNoVerificado("Ruta gratuita explícita no comprobada; no se realizó la solicitud.")
+-    proveedor = cuerpo.get("provider", {})
+-    if not isinstance(proveedor, dict) or set(proveedor)-{"max_price","require_parameters","data_collection","allow_fallbacks"}:
+-        raise CosteNoVerificado("Configuración de ruta gratuita no comprobada.")
+-    precios = proveedor.get("max_price", {})
+-    if (not isinstance(precios, dict) or set(precios)-set(_PRECIO_CERO_OPENROUTER)
+-            or any(type(n) not in (int,float) or n != 0 for n in precios.values())
+-            or proveedor.get("data_collection", "deny") != "deny"
+-            or ("require_parameters" in proveedor and type(proveedor["require_parameters"]) is not bool)
+-            or ("allow_fallbacks" in proveedor and proveedor["allow_fallbacks"] is not False)):
+-        raise CosteNoVerificado("La ruta no cumple el presupuesto cero autorizado.")
+-    # Los cuatro límites documentados, incluso petición e imagen. El modelo
+-    # debe ser explícitamente gratuito; no se añade plugin ni fallback de pago.
+-    return {**cuerpo, "provider": {**proveedor, "max_price": dict(_PRECIO_CERO_OPENROUTER),
+-            "allow_fallbacks": False, "data_collection": "deny"}}
++    # OpenRouter puede aplicar complementos de cuenta que ni siquiera
++    # aparecen en el cuerpo de la petición (incluido Prevent overrides).
++    # Un ID :free, max_price cero o is_free_tier no acredita que todos
++    # los servicios auxiliares sean gratuitos en esta cuenta.
++    # No existe una comprobación vigente de esa configuración; no se
++    # admite generación externa hasta disponer de una evidencia adecuada.
++    if host == "openrouter.ai":
++        raise CosteNoVerificado("Complementos y coste de cuenta OpenRouter no comprobados; no se envió la consulta.")
++    raise CosteNoVerificado("Tarifa de cuenta no comprobada; no se generó texto ni se envió el audio.")
+ 
+ 
+ def pedir_json(
+@@ -2921,6 +2906,17 @@
+             except OSError:
+                 pass
+             print(f"❌ {type(error).__name__}", file=sys.stderr)
++            if resultados_web:
++                # Resultados públicos ya obtenidos y filtrados. No perderlos si
++                # el motor no puede sintetizarlos; distinguirlo de una respuesta
++                # neuronal y no intentar otro modelo por este fallo.
++                directa = ("Sin síntesis neuronal; muestro los fragmentos recuperados, "
++                           "no hechos confirmados.\n\n" +
++                           respuesta_resultados_directos(pregunta, resultados_web))
++                self.telegram.enviar(chat_id,directa)
++                self.memoria_chat.agregar(chat_id,entrada.texto_memoria,directa)
++                meta.registrar(Revision("web","","limitada",0,0,("motor_no_completo",),False))
++                return
+             self.telegram.enviar(
+                 chat_id,
+                 f"❌ No pude completar la respuesta: {proteger_secretos(str(error))}",
+--- a/test_luna_coste_transporte_844_qa.py
++++ b/test_luna_coste_transporte_844_qa.py
+@@ -48,23 +48,26 @@
+         with patch.object(tl.cerebro,"modo",return_value="nube"),self.assertRaises(tl.LunaError):
+             m.transcribir_audio(b"synthetic audio")
+         self.assertEqual(self.calls,[])
+-    def test_openrouter_request_zero_in_all_price_dimensions(self):
++    def test_openrouter_free_model_unknown_defaults_no_post(self):
+         m=self.motor(["openrouter"],OPENROUTER_MODEL="openrouter/free")
+-        text=m._completar(tl.PROVEEDORES["openrouter"],"openrouter/free",MESSAGE)
+-        self.assertTrue(text)
+-        _,url,body=self.calls[0]
+-        self.assertEqual(url,"https://openrouter.ai/api/v1/chat/completions")
+-        self.assertEqual(body["model"],"openrouter/free")
+-        self.assertEqual(body["provider"]["max_price"],{"prompt":0,"completion":0,"request":0,"image":0})
+-        self.assertFalse(body["provider"]["allow_fallbacks"])
+-        self.assertEqual(body["provider"]["data_collection"],"deny")
++        with self.assertRaises(tl.CosteNoVerificado):
++            m._completar(tl.PROVEEDORES["openrouter"],"openrouter/free",MESSAGE)
++        self.assertEqual(self.calls,[])
+     def test_relacion_neuronal_receives_same_cost_gate(self):
+         m=self.motor(["openrouter"])
+-        with patch.object(tl.cerebro,"modo",return_value="nube"):
+-            self.assertIn("relacionados",m.relacion_neuronal(MESSAGE))
+-        body=self.calls[0][2]
+-        self.assertTrue(body["provider"]["require_parameters"])
+-        self.assertEqual(body["provider"]["max_price"],{"prompt":0,"completion":0,"request":0,"image":0})
++        with patch.object(tl.cerebro,"modo",return_value="nube"),self.assertRaises(tl.CosteNoVerificado):
++            m.relacion_neuronal(MESSAGE)
++        self.assertEqual(self.calls,[])
++    def test_account_default_plugins_zero_post_even_with_zero_prices(self):
++        for model in ("openrouter/free","vendor/example:free"):
++            for extra in ({}, {"plugins":[{"id":"web","enabled":False}]}):
++                with self.subTest(model=model,extra=extra),self.assertRaises(tl.CosteNoVerificado):
++                    tl.pedir_json("https://openrouter.ai/api/v1/chat/completions",
++                        metodo="POST",cuerpo={"model":model,"messages":MESSAGE,
++                        "provider":{"max_price":{"prompt":0,"completion":0,"request":0,"image":0},
++                                    "data_collection":"deny","allow_fallbacks":False},**extra},
++                        cabeceras={"Authorization":"Bearer "+SYNTH})
++        self.assertEqual(self.calls,[])
+     def test_paid_or_hidden_auxiliary_routes_denied_before_http(self):
+         base="https://openrouter.ai/api/v1/chat/completions"
+         template={"model":"openrouter/free","messages":MESSAGE,"stream":False}
+@@ -72,29 +75,63 @@
+             with self.subTest(change=change),self.assertRaises(tl.LunaError):
+                 tl.pedir_json(base,metodo="POST",cuerpo={**template,**change})
+         self.assertEqual(self.calls,[])
+-    def test_openrouter_explicit_free_vision_and_readonly_catalog(self):
++    def test_openrouter_explicit_free_vision_denied_readonly_catalog_preserved(self):
+         tl.pedir_json("https://openrouter.ai/api/v1/models")
+         self.assertEqual(self.calls[0][0],"GET")
+         args={"model":"vendor/example:free","messages":[{"role":"user","content":[{"type":"text","text":"synthetic"},{"type":"image_url","image_url":{"url":"data:image/png;base64,eA=="}}]}],"stream":False}
+-        tl.pedir_json("https://openrouter.ai/api/v1/chat/completions",metodo="POST",cuerpo=args)
+-        self.assertEqual(self.calls[-1][2]["provider"]["max_price"]["image"],0)
++        with self.assertRaises(tl.CosteNoVerificado):
++            tl.pedir_json("https://openrouter.ai/api/v1/chat/completions",metodo="POST",cuerpo=args)
++        self.assertEqual(len(self.calls),1)
+         self.assertNotIn("provider",args)
+-    def test_failure_does_not_send_new_request_to_unknown_cost_provider(self):
++    def test_free_tier_key_status_is_not_plugin_evidence(self):
++        account=tl.pedir_json("https://openrouter.ai/api/v1/key")
++        self.assertTrue(account["data"]["is_free_tier"])
++        with self.assertRaises(tl.CosteNoVerificado):
++            tl.pedir_json("https://openrouter.ai/api/v1/chat/completions",metodo="POST",
++                         cuerpo={"model":"openrouter/free","messages":MESSAGE})
++        self.assertEqual([(a,b) for a,b,_ in self.calls],[("GET","https://openrouter.ai/api/v1/key")])
++    def test_no_fallback_to_unknown_cost_provider(self):
+         m=self.motor(["openrouter","groq"],OPENROUTER_MODEL="openrouter/free",GROQ_MODEL="openai/gpt-oss-20b")
+-        original=self.http
+-        def fail(req,timeout):
+-            if req.full_url=="https://openrouter.ai/api/v1/chat/completions":
+-                self.calls.append((req.get_method(),req.full_url,None))
+-                raise tl.HttpJsonError(429,"synthetic rate")
+-            return original(req,timeout)
+-        with patch.object(tl,"_abrir_api",side_effect=fail),self.assertRaises(tl.LunaError):
++        with self.assertRaises(tl.LunaError):
+             m._responder_con(MESSAGE)
+-        self.assertEqual([(a,b) for a,b,_ in self.calls],[("POST","https://openrouter.ai/api/v1/chat/completions")])
+-    def test_retired_override_does_not_hide_verified_free_route(self):
++        self.assertEqual(self.calls,[])
++    def test_retired_override_does_not_send_to_unknown_cost_route(self):
+         m=self.motor(["groq","openrouter"],GROQ_MODEL="llama-3.3-70b-versatile",OPENROUTER_MODEL="openrouter/free")
+-        _,provider,model=m._responder_con(MESSAGE)
+-        self.assertEqual((provider,model),("openrouter","openrouter/free"))
+-        self.assertEqual([(a,b) for a,b,_ in self.calls],[("POST","https://openrouter.ai/api/v1/chat/completions")])
++        with self.assertRaises(tl.LunaError):
++            m._responder_con(MESSAGE)
++        self.assertEqual(self.calls,[])
+     def test_telegram_post_unaffected(self):
+         tl.pedir_json("https://api.telegram.org/bot123:synthetic/sendMessage",metodo="POST",cuerpo={"chat_id":1,"text":"synthetic"})
+         self.assertEqual(len(self.calls),1)
++
++    def test_public_evidence_remains_visible_without_model(self):
++        import tempfile
++        from pathlib import Path
++        from test_telegram_luna import _aplicacion_falsa
++        app=_aplicacion_falsa(self.motor(["openrouter"],OPENROUTER_MODEL="openrouter/free"))
++        row={"title":"Ficha de prueba", "url":"https://example.com/ficha",
++             "snippet":"El producto cuesta 80 euros.", "source":"bing",
++             "tipo_evidencia":"página descargada",
++             "evidencia":{"exacta":True,"relevancia":1.0,"faltan":[]}}
++        with tempfile.TemporaryDirectory() as t,patch.object(tl,"ROOT",Path(t)),\
++             patch.object(tl.cerebro,"modo",return_value="nube"),\
++             patch.object(tl,"buscar_contexto",return_value=("precio del producto",[row],[])):
++            app.manejar({"chat":{"id":1,"type":"private"},"text":"Busca el precio del producto"})
++        result=app.telegram.enviados[-1][1]
++        self.assertIn("Sin síntesis neuronal",result)
++        self.assertIn("80 euros",result)
++        self.assertIn(row["url"],result)
++        self.assertEqual(self.calls,[])
++        self.assertEqual(app.memoria_chat.guardado[2],result)
++
++    def test_ordinary_chat_does_not_invent_response_when_models_are_blocked(self):
++        import tempfile
++        from pathlib import Path
++        from test_telegram_luna import _aplicacion_falsa
++        app=_aplicacion_falsa(self.motor(["openrouter"],OPENROUTER_MODEL="openrouter/free"))
++        with tempfile.TemporaryDirectory() as t,patch.object(tl,"ROOT",Path(t)),\
++             patch.object(tl.cerebro,"modo",return_value="nube"):
++            app.manejar({"chat":{"id":1,"type":"private"},"text":"Cuéntame algo interesante."})
++        self.assertIn("no pude completar",app.telegram.enviados[-1][1].lower())
++        self.assertIsNone(app.memoria_chat.guardado)
++        self.assertEqual(self.calls,[])
