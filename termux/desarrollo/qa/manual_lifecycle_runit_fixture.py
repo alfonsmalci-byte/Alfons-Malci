@@ -6,6 +6,7 @@ import ast,hashlib,importlib.util,difflib,sys,os,time,subprocess,re,shutil,conte
 from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 from manual_lifecycle_qa import Lifecycle,WATCHER,MAINS,NAMES,JOURNAL,ORIGINAL
+from runit_identity_qa import process_identity,RunitAdapter,Transient
 
 lab=Path(sys.argv[1]).resolve(strict=True)
 assert lab.name=="luna-runit-key-lifecycle" and Path.home()==lab/"home"
@@ -38,16 +39,24 @@ def delta():
 package=delta()
 assert hashlib.sha256(package.encode()).hexdigest()=="60dd9f34f0e99669ec5776c57526d5d51ab01358fa948362308b3b1f5f62b1b1"
 class Supervisor:
-    class Transient(RuntimeError):pass
+    Transient=Transient
     def __init__(self,c,fail_new=False):
         self.c=c;self.paths=c.paths;self.fail_new=fail_new;self.failed_once=False;self.started_ns={}
+        self.boot=Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+        # Actual adapter verifies watcher script, interpreter, runsv parent
+        # and unmanaged duplicates; main sleepers remain fixture-only.
+        self.identity=RunitAdapter(c.root,c.base/"services",c.base,c.sv if hasattr(c,"sv") else scope["sv"],scope["runsv"],sys.executable,c.state)
     def raw_status(self,n):return self.c.raw_status(n)
     def call(self,op,n):
         assert op in {"down","up"}
         if op=="up":self.started_ns[n]=time.time_ns()
+        if n==WATCHER:
+            self.c.calls.append((op,n))
+            return self.identity.call(op,n)
         return self.c.command(op,n)
     def observe(self,n):
-        if n not in self.paths:return {"state":"absent","pid":None,"marker":False,"run_hash":None}
+        if n==WATCHER:return self.identity.observe(n)
+        if n not in self.paths:return {"state":"absent","pid":None,"start_id":None,"marker":False,"run_hash":None}
         p=self.paths[n];r=self.raw_status(n)
         if r.returncode:raise self.Transient("runit status")
         line=r.stdout.strip().split(";",1)[0].strip()
@@ -71,15 +80,16 @@ class Supervisor:
                     identified=argv==["/bin/sleep","600"] and bool(pp and int(pp[1])==self.c.supervisors[n].pid)
                 if not identified:raise self.Transient("not verified process")
             except (OSError,ValueError):raise self.Transient("process unavailable") from None
-            return {"state":"running","pid":pid,"marker":marker,"run_hash":run_hash}
+            return {"state":"running","pid":pid,"start_id":process_identity(pid,self.boot),"marker":marker,"run_hash":run_hash}
         if re.fullmatch(r"down: "+re.escape(str(p))+r": [0-9]+s(?:, normally up)?",line):
-            return {"state":"down","pid":None,"marker":marker,"run_hash":run_hash}
+            return {"state":"down","pid":None,"start_id":None,"marker":marker,"run_hash":run_hash}
         raise self.Transient("paused or transient")
     def ready(self,n,old_pid,phase):
         if n==WATCHER:
             wanted=NEW if phase=="new" else OLD
             state="coste_no_verificado" if phase=="new" else "activa"
             if self.fail_new and phase=="new" and not self.failed_once:self.failed_once=True;return False
+            if not self.identity.ready(n,old_pid,phase):return False
             def check():
                 try:s=self.observe(n)
                 except self.Transient:return False
@@ -191,12 +201,66 @@ def crash(c,m,stage,want):
     assert os.waitstatus_to_exitcode(status)==79,(stage,status)
     assert (c.root/JOURNAL).is_file()
     if stage.startswith("down:"):assert (c.root/ORIGINAL).is_file()
+    if stage=="down:"+WATCHER:
+        # Simulate supervisor interruption/restart while the durable hold
+        # exists. runsv should honor down without a second watcher.
+        marker=c.paths[WATCHER]/"down";before=marker.read_bytes()
+        sup=c.supervisors[WATCHER]
+        assert c.command("exit",WATCHER).returncode==0
+        sup.wait(timeout=10)
+        event_count=len(c.records())
+        c.supervisors[WATCHER]=subprocess.Popen([str(scope["runsv"]),str(c.paths[WATCHER])],
+            stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,start_new_session=True)
+        wait(lambda:c.raw_status(WATCHER).returncode==0,"supervisor restarted")
+        wait(lambda:c.observe()["state"]=="down","persistent hold on supervisor restart")
+        time.sleep(.25)
+        assert marker.read_bytes()==before
+        assert not any(e["event"]=="start" for e in c.records()[event_count:])
+        print("MANUAL_QA_SUPERVISOR_RESTART_HOLD_PRESERVED",flush=True)
     # New Lifecycle object / motor module, no in-memory state shared.
     l=life(c,load_motor(c.root))
     assert l.recover()==want
     code(c,want)
     assert all(not os.path.lexists(p/"down") for p in c.paths.values())
     print("MANUAL_QA_INTERRUPTED_RECOVERED",stage,want,flush=True)
+
+def unmanaged(c,m):
+    env=os.environ.copy()
+    env.update(HOME=str(c.home),PYTHONPATH=str(scope["hook"]),LUNA_QA_EVENTS=str(c.events),PYTHONDONTWRITEBYTECODE="1")
+    worker=subprocess.Popen([sys.executable,"-u",str(c.script),"servicio"],env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,start_new_session=True)
+    try:
+        wait(lambda:any(e["event"]=="start" and e["pid"]==worker.pid for e in c.records()),"unmanaged fixture starts")
+        l=life(c,m)
+        try:l.apply()
+        except RuntimeError as e:assert "no gestionado" in str(e)
+        else:raise AssertionError("unmanaged watcher accepted")
+        code(c,"old");assert worker.poll() is None
+        print("MANUAL_QA_UNMANAGED_WATCHER_REFUSES_WITHOUT_KILL",flush=True)
+    finally:
+        worker.terminate();worker.wait(timeout=10)
+
+def wrong_watcher(c,m):
+    try:life(c,m).apply()
+    except RuntimeError:pass
+    else:raise AssertionError("wrong PID accepted")
+    code(c,"old");assert not c.calls
+    print("MANUAL_QA_WRONG_WATCHER_PROCESS_REFUSED",flush=True)
+
+def foreign_hold(c,m):
+    pid=os.fork()
+    if pid==0:
+        life(c,m,checkpoint=lambda s:os._exit(79) if s=="hold:"+WATCHER else None).apply()
+        os._exit(4)
+    _,status=os.waitpid(pid,0);assert os.waitstatus_to_exitcode(status)==79
+    marker=c.paths[WATCHER]/"down";marker.write_bytes(b"synthetic new owner stop intent")
+    try:life(c,load_motor(c.root)).recover()
+    except RuntimeError as e:assert "pausa ajena" in str(e)
+    else:raise AssertionError("foreign stop intent ignored")
+    assert marker.read_bytes()==b"synthetic new owner stop intent"
+    assert (c.root/JOURNAL).exists() and (c.root/ORIGINAL).exists()
+    assert sha(c.script)==OLD
+    data(c)
+    print("MANUAL_QA_NEW_FOREIGN_HOLD_REFUSED_PRESERVED",flush=True)
 
 run_case("manual-success",success)
 run_case("manual-stopped",stopped,initially_down=True)
@@ -207,4 +271,7 @@ run_case("manual-crash-hold",lambda c,m:crash(c,m,"hold:"+WATCHER,"old"))
 run_case("manual-crash-down",lambda c,m:crash(c,m,"down:"+WATCHER,"old"))
 run_case("manual-crash-ready",lambda c,m:crash(c,m,"ready:"+WATCHER,"old"))
 run_case("manual-crash-release",lambda c,m:crash(c,m,"released:"+MAINS[0],"new"))
-print("MANUAL_QA_NINE_RUNIT_CASES_LAB_ONLY_NO_PHONE",flush=True)
+run_case("manual-unmanaged",unmanaged,worker=False)
+run_case("manual-wrong-watcher",wrong_watcher,bad=True)
+run_case("manual-foreign-hold",foreign_hold)
+print("MANUAL_QA_TWELVE_RUNIT_CASES_LAB_ONLY_NO_PHONE",flush=True)
