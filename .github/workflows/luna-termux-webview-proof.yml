@@ -232,22 +232,7 @@ jobs:
             if grep -q LUNA_WEBVIEW_FAIL <<< "$log"; then printf '%s\n' "$log"; exit 1; fi
             if grep -q LUNA_WEBVIEW_JS_OK <<< "$log"; then
               links=$(adb shell -n su 0 ip -o link show up </dev/null | tr -d '\r')
-              [[ "$links" =~ ^[0-9]+:[[:space:]]lo:[[:space:]] && "$links" != *
-            sleep 2
-          done
-          adb logcat -d -s LUNA_WEBVIEW_QA:I AndroidRuntime:E
-          exit 1
-      - name: Stop isolated emulator
-        if: always()
-        shell: bash
-        run: |
-          if [ -f "$RUNNER_TEMP/emulator.log" ]; then tail -80 "$RUNNER_TEMP/emulator.log"; fi
-          if sudo ip netns list | grep -q '^luna-qa\b'; then
-            "$RUNNER_TEMP/luna-netns-bin/adb" emu kill || true
-            "$RUNNER_TEMP/luna-netns-bin/adb" kill-server || true
-            sudo ip netns delete luna-qa
-          fi
-\n'* ]]
+              [[ "$links" =~ ^[0-9]+:[[:space:]]lo:[[:space:]] && "$links" != *$'\n'* ]]
               test "$(sudo ip -n luna-qa -o link show | wc -l)" = 1
               printf '%s\n' "$log"
               echo 'LUNA_WEBVIEW_ISOLATED_HOST_GUEST_PASS'
@@ -261,6 +246,7 @@ jobs:
         if: always()
         shell: bash
         run: |
+          if [ -f "$RUNNER_TEMP/emulator.log" ]; then tail -80 "$RUNNER_TEMP/emulator.log"; fi
           if sudo ip netns list | grep -q '^luna-qa\b'; then
             "$RUNNER_TEMP/luna-netns-bin/adb" emu kill || true
             "$RUNNER_TEMP/luna-netns-bin/adb" kill-server || true
