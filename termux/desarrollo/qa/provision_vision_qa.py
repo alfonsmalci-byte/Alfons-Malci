@@ -7,7 +7,7 @@ An existing asset directory, including unknown or partial contents, is never
 replaced. This helper is not a release or evidence of Termux compatibility.
 """
 from __future__ import annotations
-import base64,ctypes,errno,hashlib,os,shutil,stat,tempfile,time,urllib.request,urllib.parse,zipfile
+import base64,ctypes,errno,hashlib,os,shutil,signal,stat,subprocess,sys,tempfile,time,urllib.request,urllib.parse,zipfile
 from pathlib import Path
 from dataclasses import dataclass
 
@@ -33,6 +33,10 @@ ALLOWED={"huggingface.co","us.aws.cdn.hf.co","eu.aws.cdn.hf.co","cas-bridge.xeth
          "repo.maven.apache.org","raw.githubusercontent.com"}
 MIN_DISK=160*1024*1024
 TARGET=".luna_vision_local"
+DOWNLOAD_PINS={"model.onnx":MODEL,"ort.aar":AAR,"MODEL-CARD.md":CARD,
+               "ONNXRUNTIME-LICENSE.txt":LICENSE,"ONNXRUNTIME-THIRDPARTY.txt":THIRDPARTY}
+DOWNLOAD_LIMIT=180
+KILL_GRACE=2
 
 def trusted(url):
     p=urllib.parse.urlsplit(url)
@@ -48,9 +52,14 @@ def transfer(stream,dest,pin,mode=0o600,deadline=None):
     h=hashlib.sha256();n=0
     fd=os.open(dest,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,mode)
     with os.fdopen(fd,"wb") as out:
+        # read(n) may wait for n bytes despite a socket idle timeout;
+        # use read1 for HTTP, check deadline before AND after each read.
+        read=stream.read if deadline is None else getattr(stream,"read1",None)
+        if not callable(read):raise ValueError("deadline requires read1")
         while True:
             if deadline is not None and time.monotonic()>deadline:raise TimeoutError("public download timed out")
-            chunk=stream.read(min(65536,pin.size+1-n))
+            chunk=read(min(65536,pin.size+1-n))
+            if deadline is not None and time.monotonic()>deadline:raise TimeoutError("public download timed out")
             if not chunk: break
             n+=len(chunk)
             if n>pin.size:raise ValueError("asset size exceeded")
@@ -59,7 +68,7 @@ def transfer(stream,dest,pin,mode=0o600,deadline=None):
         os.fchmod(out.fileno(),mode)
         out.flush();os.fsync(out.fileno())
 
-def download(pin,dest):
+def _download_child(pin,dest):
     if not trusted(pin.url):raise ValueError("unexpected public download URL")
     opener=urllib.request.build_opener(Redirect())
     started=time.monotonic()
@@ -68,7 +77,53 @@ def download(pin,dest):
         if r.headers.get("Content-Encoding","identity").lower()!="identity":raise ValueError("unexpected response encoding")
         length=r.headers.get("Content-Length")
         if length is not None and (not length.isdecimal() or int(length)!=pin.size):raise ValueError("unexpected public content size")
-        transfer(r,dest,pin,deadline=started+180)
+        transfer(r,dest,pin,deadline=started+DOWNLOAD_LIMIT)
+
+def guarded_process(argv,*,cwd,env,seconds=DOWNLOAD_LIMIT):
+    # The parent wall clock covers connection establishment, DNS, HTTP
+    # headers, redirects, reads and fsync. Timeout kills only our own child
+    # session; never a system process. If kernel I/O is uninterruptible there
+    # is still no publication; the cleanup grace is bounded.
+    start=time.monotonic()
+    child=subprocess.Popen(argv,cwd=cwd,env=env,stdin=subprocess.DEVNULL,
+                           stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
+                           start_new_session=True)
+    try:
+        remaining=max(0,seconds-(time.monotonic()-start))
+        try:rc=child.wait(timeout=remaining)
+        except subprocess.TimeoutExpired as e:raise TimeoutError("public download exceeded supervised deadline") from e
+        if rc!=0:raise ValueError("public download did not verify")
+    finally:
+        if child.poll() is None:
+            try:os.killpg(child.pid,signal.SIGKILL)
+            except ProcessLookupError:pass
+            try:child.wait(timeout=KILL_GRACE)
+            except subprocess.TimeoutExpired:raise TimeoutError("download killed; isolated staging not publishable") from None
+
+def _stage_path(dest):
+    dest=Path(dest)
+    parent=dest.parent
+    if not parent.is_absolute() or parent.resolve(strict=True)!=parent or not parent.name.startswith(".luna-vision-stage-"):
+        raise ValueError("unexpected private staging directory")
+    s=parent.lstat()
+    if not stat.S_ISDIR(s.st_mode) or s.st_uid!=os.getuid() or stat.S_IMODE(s.st_mode)!=0o700:
+        raise ValueError("unexpected staging owner or mode")
+    if os.path.lexists(dest) or dest.name not in DOWNLOAD_PINS:raise ValueError("unexpected staging file")
+    return dest
+
+def download(pin,dest):
+    dest=_stage_path(dest)
+    if DOWNLOAD_PINS[dest.name]!=pin:raise ValueError("unexpected pinned download")
+    # Only network/CA and locale configuration, no API credentials or
+    # user history are inherited. HTTPS proxy config is used by urllib
+    # when needed; no URL/user info is printed.
+    allowed={"PATH","LANG","LC_ALL","SSL_CERT_FILE","SSL_CERT_DIR","HTTP_PROXY","HTTPS_PROXY","NO_PROXY",
+             "http_proxy","https_proxy","no_proxy"}
+    env={k:os.environ[k] for k in allowed if k in os.environ}
+    env.update(HOME=str(dest.parent),TMPDIR=str(dest.parent),PYTHONDONTWRITEBYTECODE="1")
+    guarded_process([sys.executable,"-I",str(Path(__file__).resolve()),"--internal-download",str(dest)],
+                    cwd=dest.parent,env=env)
+    if not verified(dest,pin,0o600):raise ValueError("download failed final integrity")
 
 def verified(path,pin,mode):
     try:
@@ -149,3 +204,12 @@ def provision(root,worker,*,fetch=download):
         return "prepared_verified"
     finally:
         if stage.exists():shutil.rmtree(stage)
+
+if __name__=="__main__":
+    # No public installer entry. The guarded parent invokes this fixed
+    # internal child for a known pin, only in its private staging directory.
+    if len(sys.argv)!=3 or sys.argv[1]!="--internal-download":raise SystemExit(2)
+    try:
+        target=_stage_path(Path(sys.argv[2]))
+        _download_child(DOWNLOAD_PINS[target.name],target)
+    except Exception:raise SystemExit(1) from None
