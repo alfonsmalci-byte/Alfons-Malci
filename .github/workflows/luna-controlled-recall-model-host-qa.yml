@@ -1,0 +1,149 @@
+name: Luna Android - controlled recall attribution and decoding (host only)
+on:
+  push:
+    branches: [luna-redmi-frase-calculo-qa]
+    paths: ['.github/workflows/luna-controlled-recall-model-host-qa.yml']
+permissions:
+  contents: read
+jobs:
+  compare-host:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Fetch pinned public models and build disposable host copy
+        shell: bash
+        run: |
+          set -euo pipefail
+          git checkout --detach 7f2cffc7aaa6f5dc2da1369fc2d13765d2624dda
+          app="$PWD/android-autonoma"
+          bash "$app/release/prepare-cognitive-engine.sh"
+          lab="$RUNNER_TEMP/luna-recall-control"
+          mkdir -p "$lab/cpp"
+          cp "$app/app/src/main/cpp/"{CMakeLists.txt,luna_gguf.hpp,luna_gguf.cpp,luna_gguf_smoke.cpp} "$lab/cpp/"
+          python3 - "$lab/cpp" <<'PY'
+          import pathlib,sys
+          root=pathlib.Path(sys.argv[1])
+          cpp=root/"luna_gguf.cpp"
+          s=cpp.read_text()
+          anchor='std::string wrap_qwen(const std::string &input) {\n'
+          assert s.count(anchor)==1
+          # A synthetic-only host seam, not a production protocol: an actual
+          # ChatML formatted fixture from our known prompts is passed verbatim.
+          s=s.replace(anchor,anchor+'''#ifndef __ANDROID__
+              const std::string tag = "QA_SYNTHETIC_ROLES_ONLY\\n";
+              if (input.compare(0, tag.size(), tag)==0) return input.substr(tag.size());
+          #endif
+          ''')
+          # Explicitly compare against the upstream non-thinking settings, keeping
+          # the same context/output limits and existing repetition penalty.
+          old="    const std::string prompt = wrap_qwen(user_text);"
+          assert s.count(old)==1
+          s=s.replace(old,r'''    unsigned qa_seed=0;
+              std::string qa_content=user_text;
+              const std::string prefix="QA_SAMPLE_";
+              if (qa_content.compare(0,prefix.size(),prefix)==0) {
+                  auto end=qa_content.find('\n');
+                  if (end==std::string::npos) throw std::runtime_error("Bad synthetic seed");
+                  qa_seed=static_cast<unsigned>(std::stoul(qa_content.substr(prefix.size(),end-prefix.size())));
+                  if (qa_seed!=7 && qa_seed!=31 && qa_seed!=53) throw std::runtime_error("Unexpected synthetic seed");
+                  qa_content.erase(0,end+1);
+              }
+              const std::string prompt=wrap_qwen(qa_content);''')
+          old="    llama_sampler_chain_add(sampler.get(), llama_sampler_init_greedy());"
+          assert s.count(old)==1
+          s=s.replace(old,r'''    if (qa_seed) {
+                  llama_sampler_chain_add(sampler.get(), llama_sampler_init_top_k(20));
+                  llama_sampler_chain_add(sampler.get(), llama_sampler_init_top_p(0.8f,1));
+                  llama_sampler_chain_add(sampler.get(), llama_sampler_init_temp(0.7f));
+                  llama_sampler_chain_add(sampler.get(), llama_sampler_init_dist(qa_seed));
+              } else llama_sampler_chain_add(sampler.get(), llama_sampler_init_greedy());''')
+          cpp.write_text(s)
+          smoke=root/"luna_gguf_smoke.cpp"
+          s=smoke.read_text()
+          anchor='int main(int argc, char **argv) {'
+          assert s.count(anchor)==1
+          smoke.write_text('#include <iterator>\n'+s.split(anchor)[0]+r'''
+          int main(int argc,char **argv) {
+              if (argc != 2 || !no_network()) return 2;
+              if (socket(AF_INET, SOCK_STREAM, 0) != -1 || errno != EPERM) return 7;
+              const std::string prompt{std::istreambuf_iterator<char>(std::cin), std::istreambuf_iterator<char>()};
+              std::atomic_bool cancelled{false};
+              auto reply=luna_generate(argv[1],prompt,2,cancelled);
+              if (reply.empty()) return 5;
+              std::cout << reply;
+              struct rusage usage{};
+              if (getrusage(RUSAGE_SELF,&usage)) return 6;
+              std::cerr << "LUNA_HOST_PEAK_KIB " << usage.ru_maxrss << "\n";
+              return 0;
+          }
+          ''')
+          PY
+          cmake -S "$lab/cpp" -B "$lab/build" -DCMAKE_BUILD_TYPE=Release -DLUNA_LLAMA_SRC="$app/.luna-cognitive/llama"
+          cmake --build "$lab/build" --target luna_gguf_smoke --parallel 3
+          candidate="$lab/qwen3-lab.gguf"
+          curl -q --proto '=https' --proto-redir '=https' -fLSs --retry 2 --retry-max-time 240 \
+            --connect-timeout 15 --max-time 180 --max-filesize 400000000 \
+            'https://huggingface.co/unsloth/Qwen3-0.6B-GGUF/resolve/802eee26129d58ff0e8d2ad12e494742d4629815/Qwen3-0.6B-Q4_K_M.gguf' -o "$candidate"
+          printf '%s  %s\n' ec691a95ea176bfd9a7839f3347bb5fece084a4665813f6db199ea58ffb53945 "$candidate" | sha256sum -c
+          test "$(wc -c <"$candidate")" -eq 396705472
+          echo "LUNA_MODEL_PINS_VERIFIED"
+      - name: Compare clean versus repetitive prior replies and swapped subjects
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$RUNNER_TEMP/luna-recall-control"
+          python3 - "$lab" "$PWD/android-autonoma" <<'PY'
+          import pathlib,sys,subprocess,re,unicodedata,time
+          lab,app=map(pathlib.Path,sys.argv[1:])
+          exe=lab/"build/luna_gguf_smoke"
+          models={
+              "qwen25":app/".luna-cognitive/assets/luna-cognitive/qwen2.5-0.5b-instruct-q4_k_m.gguf",
+              "qwen3":lab/"qwen3-lab.gguf",
+          }
+          # Change only subject; hold the action, object and final question fixed.
+          fixtures=[
+              ("pasta_user","Hoy yo cociné pasta.","cocin","pasta","user"),
+              ("pasta_sister","Hoy mi hermana cocinó pasta.","cocin","pasta","hermana"),
+              ("garden_user","Esta mañana yo planté albahaca.","plant","albahaca","user"),
+              ("garden_sister","Esta mañana mi hermana plantó albahaca.","plant","albahaca","hermana"),
+          ]
+          def normalize(s):
+              return re.sub(r"\W+"," ",''.join(c for c in unicodedata.normalize("NFKD",s.casefold()) if not unicodedata.combining(c))).strip()
+          def frame(role,content):
+              return "<|im_start|>"+role+"\n"+content.replace("<","‹").replace("\0","")+"<|im_end|>\n"
+          system="Eres Luna, asistente local. Conversa en español con naturalidad. Responde al último mensaje, usa el diálogo anterior como contexto, no vuelvas a presentarte y no inventes acciones."
+          for model,path in models.items():
+              for seed in ((0,) if model=="qwen25" else (0,7,31,53)):
+                  score={"clean":0,"repeated":0}
+                  for fixture,fact,verb,obj,subject in fixtures:
+                      for condition in score:
+                          # The clean assistant utterances do not repeat or reveal the user's fact.
+                          prior=["Hola. Cuéntame, te escucho.","Me alegra hablar contigo.","Entendido. Gracias por contármelo."] if condition=="clean" else ["Hola, soy Luna. ¿Qué quieres hacer?","Hola, soy Luna. ¿Qué te gustaría hacer hoy?","Hola, soy Luna. ¿Qué te gustaría hacer hoy?"]
+                          turns=[("user","Hola"),("assistant",prior[0]),("user","Quiero hablar un rato contigo."),("assistant",prior[1]),("user",fact),("assistant",prior[2]),("user","¿Qué te acabo de contar?")]
+                          inp="QA_SYNTHETIC_ROLES_ONLY\n"+frame("system",system)+''.join(frame(r,c) for r,c in turns)+"<|im_start|>assistant\n"
+                          if model=="qwen3": inp+="<think>\n\n</think>\n\n"
+                          if seed: inp=f"QA_SAMPLE_{seed}\n"+inp
+                          assert len(inp.encode())<9000
+                          start=time.monotonic()
+                          p=subprocess.run([str(exe),str(path)],input=inp,text=True,capture_output=True,check=True,timeout=100)
+                          reply=p.stdout.strip()
+                          norm=normalize(reply)
+                          content=bool(re.search(r"\b"+verb+r"\w*\b",norm) and re.search(r"\b"+obj+r"\b",norm))
+                          # Conservative, transparent check; inspect exact synthetic replies
+                          # manually as lexical checks alone cannot prove semantic quality.
+                          assistant_agent=bool(re.search(r"\b(?:yo |he )?(?:cocine|cocino|cocinad[oa]|plante|planto|plantad[oa])\b",norm)) and not bool(re.search(r"\b(?:tu|me dijiste|me contaste|dijiste|contaste)\b",norm))
+                          if subject=="user":
+                              attribution=bool(re.search(r"\b(?:cocinaste|plantaste|tu has (?:cocinado|plantado)|has (?:cocinado|plantado)|tu cocinaste|tu plantaste)\b",norm)) and "hermana" not in norm and not assistant_agent
+                          else:
+                              attribution=bool(re.search(r"\b(?:tu hermana|la hermana tuya)\b",norm)) and not assistant_agent
+                          template=bool(re.search(r"\b(?:hola soy luna|soy luna tu asistente|me llamo luna)\b",norm))
+                          passed=content and attribution and not template
+                          score[condition]+=passed
+                          print(f"LUNA_RECALL_OBSERVED model={model} seed={seed} case={fixture} history={condition} seconds={time.monotonic()-start:.1f} {p.stderr.strip()} content={int(content)} attribution={int(attribution)} template={int(template)} pass={int(passed)} reply={reply!r}",flush=True)
+                  print(f"LUNA_RECALL_CONTROL model={model} seed={seed} clean={score['clean']}/4 repeated={score['repeated']}/4 scope=real_host_synthetic_only",flush=True)
+          PY
