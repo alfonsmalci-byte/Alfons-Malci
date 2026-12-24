@@ -1,0 +1,135 @@
+--- a/telegram_luna.py
++++ b/telegram_luna.py
+@@ -1462,7 +1462,11 @@
+             raise LunaError("Telegram no confirmó el envío de voz.")
+ 
+     def get_me(self) -> dict:
+-        return self.llamar("getMe").get("result", {})
++        info = self.llamar("getMe").get("result")
++        if (not isinstance(info,dict) or type(info.get("id")) is not int
++                or info["id"] <= 0 or info.get("is_bot") is not True):
++            raise LunaError("Telegram no confirmó una identidad válida del bot.")
++        return info
+ 
+     def sincronizar_menu_breve(self) -> None:
+         # Solo el menú predeterminado del bot; no borra handlers, scopes
+@@ -1481,15 +1485,11 @@
+         self.llamar("deleteWebhook", {"drop_pending_updates": False})
+         self.sincronizar_menu_breve()
+ 
+-    def preparar_long_polling_con_reintento(self, dormir=time.sleep) -> None:
+-        # El llamador ya posee el lock del único consumidor. Si Internet
+-        # falta al arrancar, no lanzar otro vigilante ni trabajador ni
+-        # reiniciar continuamente todo el servicio.
++    def _inicio_con_reintento(self, accion, dormir=time.sleep):
+         espera=2
+         while True:
+             try:
+-                self.preparar_long_polling()
+-                return
++                return accion()
+             except HttpJsonError as error:
+                 if error.status in (401,403,409):
+                     raise LunaError("Telegram no autorizó el arranque; autenticación o consumidor en conflicto.") from None
+@@ -1499,6 +1499,14 @@
+             dormir(espera)
+             espera=min(espera*2,30)
+ 
++    def get_me_con_reintento(self, dormir=time.sleep) -> dict:
++        # getMe es solo lectura y no consume actualizaciones de Telegram.
++        return self._inicio_con_reintento(self.get_me,dormir)
++
++    def preparar_long_polling_con_reintento(self, dormir=time.sleep) -> None:
++        # El llamador ya posee el lock del único consumidor.
++        self._inicio_con_reintento(self.preparar_long_polling,dormir)
++
+     def actualizaciones(self, offset: int | None) -> list[dict]:
+         cuerpo: dict = {"timeout": 45, "allowed_updates": ["message"]}
+         if offset is not None:
+@@ -3038,7 +3046,10 @@
+     entorno = cargar_env()
+     token = entorno.get("TELEGRAM_TOKEN", "").strip()
+     telegram = TelegramBot(token)
+-    info = telegram.get_me()
++    # Los diagnósticos explícitos conservan una sola consulta. El servicio
++    # tolera caída transitoria de getMe antes de crear cualquier trabajador.
++    info = (telegram.get_me() if check_only or check_real
++            else telegram.get_me_con_reintento())
+     usuario = info.get("username", "bot")
+     motor = MotorIA(entorno)
+ 
+--- a/test_telegram_luna.py
++++ b/test_telegram_luna.py
+@@ -494,7 +494,7 @@
+ 
+         def falso(url, **kwargs):
+             llamadas.append((url, kwargs))
+-            return {"ok": True, "result": {"username": "LunaBot"}}
++            return {"ok": True, "result": {"id": 123, "is_bot": True, "username": "LunaBot"}}
+ 
+         bot = TelegramBot("123:secreto", solicitante=falso)
+         self.assertEqual(bot.get_me()["username"], "LunaBot")
+--- a/test_luna_telegram_reconexion_qa.py
++++ b/test_luna_telegram_reconexion_qa.py
+@@ -52,3 +52,61 @@
+         self.bot(fake).preparar_long_polling_con_reintento(dormir=sleeps.append)
+         self.assertEqual(sleeps,[2,4,8,16,30,30,30])
+         self.assertEqual(calls.count("getMyCommands"),1)
++
++    def test_getme_retries_real_bot_method_before_create_workers(self):
++        calls=[]; sleeps=[]
++        def fake(url,**kw):
++            name=url.split("/")[-1]; calls.append(name)
++            if len(calls)==1: raise tl.LunaError("network temporary")
++            if len(calls)==2: return {"ok":True,"result":None}
++            return {"ok":True,"result":{"id":123,"is_bot":True,"username":"synthetic"}}
++        bot=self.bot(fake)
++        original=bot.get_me_con_reintento
++        with patch.object(bot,"get_me_con_reintento",side_effect=lambda:original(sleeps.append)), \
++             patch.object(tl,"cargar_env",return_value={"TELEGRAM_TOKEN":"123:synthetic"}), \
++             patch.object(tl,"TelegramBot",return_value=bot), \
++             patch.object(tl,"MotorIA",side_effect=RuntimeError("stop after getMe")) as motor, \
++             patch.object(tl,"adquirir_bloqueo") as lock, \
++             patch.object(tl,"Aplicacion") as app:
++            with self.assertRaisesRegex(RuntimeError,"stop after getMe"):
++                tl.ejecutar()
++            motor.assert_called_once();lock.assert_not_called();app.assert_not_called()
++        self.assertEqual(calls,["getMe"]*3);self.assertEqual(sleeps,[2,4])
++
++    def test_getme_rejects_malformed_identity(self):
++        for result in (None,False,[],{},{"id":True,"is_bot":True},{"id":0,"is_bot":True},
++                       {"id":123,"is_bot":False},{"id":"123","is_bot":True}):
++            with self.subTest(result=result),self.assertRaises(tl.LunaError):
++                self.bot(lambda *_a,**_k:{"ok":True,"result":result}).get_me()
++
++    def test_getme_authentication_or_conflict_stops_startup(self):
++        for status in (401,403,409):
++            calls=[];sleep=Mock()
++            def fake(url,**kw):
++                calls.append(url.split("/")[-1]);raise tl.HttpJsonError(status,"synthetic")
++            with self.subTest(status=status),self.assertRaises(tl.LunaError):
++                self.bot(fake).get_me_con_reintento(dormir=sleep)
++            self.assertEqual(calls,["getMe"]);sleep.assert_not_called()
++
++    def test_getme_backoff_capped(self):
++        calls=[]; sleeps=[]
++        def fake(url,**kw):
++            calls.append(url.split("/")[-1])
++            if len(calls)<=7:raise tl.HttpJsonError(503,"synthetic")
++            return {"ok":True,"result":{"id":123,"is_bot":True}}
++        self.assertEqual(self.bot(fake).get_me_con_reintento(sleeps.append)["id"],123)
++        self.assertEqual(calls,["getMe"]*8);self.assertEqual(sleeps,[2,4,8,16,30,30,30])
++
++    def test_getme_explicit_diagnostics_do_not_repeat(self):
++        for co,cr in ((True,False),(False,True),(True,True)):
++            calls=[]
++            def fake(url,**kw):
++                calls.append(url.split("/")[-1]);raise tl.LunaError("network temporary")
++            with patch.object(tl,"cargar_env",return_value={"TELEGRAM_TOKEN":"123:synthetic"}), \
++                 patch.object(tl,"TelegramBot",return_value=self.bot(fake)), \
++                 patch.object(tl,"MotorIA") as motor, \
++                 patch.object(tl,"adquirir_bloqueo") as lock:
++                with self.assertRaises(tl.LunaError):
++                    tl.ejecutar(check_only=co,check_real=cr)
++                motor.assert_not_called();lock.assert_not_called()
++            self.assertEqual(calls,["getMe"])
