@@ -2,7 +2,7 @@
 Telegram/automejora replaced by two sleep processes; no network or private
 data. Reuses pinned prior fixture setup, independently checks processes."""
 from pathlib import Path
-import ast,hashlib,importlib.util,difflib,sys,os,time,subprocess,re,shutil,contextlib
+import ast,hashlib,importlib.util,difflib,sys,os,time,subprocess,re,shutil,contextlib,tempfile
 from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 from manual_lifecycle_qa import Lifecycle,WATCHER,MAINS,NAMES,JOURNAL,ORIGINAL
@@ -88,7 +88,6 @@ class Supervisor:
         if n==WATCHER:
             wanted=NEW if phase=="new" else OLD
             state="coste_no_verificado" if phase=="new" else "activa"
-            if self.fail_new and phase=="new" and not self.failed_once:self.failed_once=True;return False
             if not self.identity.ready(n,old_pid,phase):return False
             def check():
                 try:s=self.observe(n)
@@ -97,7 +96,13 @@ class Supervisor:
                        any(e["event"]=="start" and e["pid"]==s["pid"] and e["sha"]==wanted for e in self.c.records()) and
                        self.c.state.exists() and self.c.state.stat().st_mtime_ns>=self.started_ns[n] and
                        self.c.read_state().get("brave",{}).get("estado")==state)
-            return bool(wait(check,"real watcher readiness "+phase,timeout=10))
+            confirmed=bool(wait(check,"real watcher readiness "+phase,timeout=10))
+            if confirmed and self.fail_new and phase=="new" and not self.failed_once:
+                # Induce refusal only AFTER actual new process start and
+                # state write. Otherwise the child may be stopped before
+                # sitecustomize emits start and the assertion races.
+                self.failed_once=True;return False
+            return confirmed
         a=self.observe(n);time.sleep(.12);b=self.observe(n)
         return a["state"]=="running" and a["pid"]==b["pid"] and a["pid"]!=old_pid
 
@@ -107,10 +112,12 @@ def load_motor(root):
 
 @contextlib.contextmanager
 def context(c):
-    previous=os.environ.copy()
+    previous=os.environ.copy();old_tmp=tempfile.tempdir
     os.environ.update(HOME=str(c.home),TMPDIR=str(c.home))
+    tempfile.tempdir=str(c.home)
     try:yield
     finally:
+        tempfile.tempdir=old_tmp
         os.environ.clear();os.environ.update(previous)
 
 def prepare(name,**kwargs):
@@ -187,7 +194,8 @@ def rollback(c,m):
     else:raise AssertionError("readiness failure did not roll back")
     code(c,"old")
     assert sup.failed_once
-    assert [r["sha"] for r in c.records()[before:] if r["event"]=="start"]==[NEW,OLD]
+    events=[r["sha"] for r in c.records()[before:] if r["event"]=="start"]
+    assert events==[NEW,OLD],events
     assert all(not os.path.lexists(p/"down") for p in c.paths.values())
     print("MANUAL_QA_READINESS_FAILURE_ROLLBACK",flush=True)
 
