@@ -1,0 +1,41 @@
+--- a/android-autonoma/app/src/main/java/org/luna/autonoma/LocalTools.java
++++ b/android-autonoma/app/src/main/java/org/luna/autonoma/LocalTools.java
+@@ -108,6 +108,8 @@
+     static String routeWithHistory(String input,List<String[]> recent) {
+         String direct=route(input);
+         if(direct!=null||input==null)return direct;
++        String recalled=recentMessage(input,recent);
++        if(recalled!=null)return recalled;
+         String work=workWalls(input);
+         if(work!=null)return work;
+         if(input.length()>160)return null;
+@@ -185,6 +187,29 @@
+             + " = " + exact + " de superficie bruta, sin incluir el techo ni descontar huecos.";
+     }
+ 
++    // Exact current-chat recall, not inferred personal memory. Quote the
++    // latest stored message slot, never the assistant's previous answer.
++    private static final Pattern RECENT_MESSAGE=Pattern.compile(
++        "(?iu)^\\h*¿?\\h*(?:qu[eé] (?:te acabo de (?:contar|decir)|acabo de decirte|fue lo [uú]ltimo que te dije)"
++        + "|cu[aá]l fue mi [uú]ltimo mensaje|recuerdas lo que te acabo de decir)\\h*[?!.]?\\h*$");
++    private static final Pattern LIKELY_SECRET=Pattern.compile(
++        "(?iu)(?:\\b(?:contrase[nñ]a|password|token|api[ _-]?key|clave privada)\\b|\\bsk-[a-z0-9_-]+|-----BEGIN [A-Z ]*PRIVATE KEY-----)");
++    private static String recentMessage(String input,List<String[]> recent){
++        if(input.length()>120||!RECENT_MESSAGE.matcher(input).matches())return null;
++        String prior=lastUserText(recent);
++        if(prior==null||prior.isBlank())return "No encuentro un mensaje anterior guardado en este chat.";
++        // Old history lacks attachment provenance; never infer that
++        // the author performed an action from text, or reveal likely credentials.
++        if(prior.codePointCount(0,prior.length())>320
++                ||prior.codePoints().anyMatch(c->Character.isISOControl(c)
++                    ||Character.getType(c)==Character.FORMAT
++                    ||Character.getType(c)==Character.LINE_SEPARATOR
++                    ||Character.getType(c)==Character.PARAGRAPH_SEPARATOR)
++                ||LIKELY_SECRET.matcher(prior).find())
++            return "No voy a duplicar el texto del mensaje anterior aquí. Puedes revisarlo en el historial.";
++        return "Último mensaje guardado en este chat:\n"+prior;
++    }
++
+     private static String lastUserText(List<String[]> recent) {
+         if(recent==null||recent.isEmpty())return null;
+         String[] last=recent.get(recent.size()-1);
