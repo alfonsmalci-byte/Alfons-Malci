@@ -1,0 +1,86 @@
+--- a/manual_integrated_941_qa.py
++++ b/manual_integrated_941_qa.py
+@@ -9,7 +9,7 @@
+ from manual_installer_ui_861_qa import run as ui
+ from boot_guard_install_qa import BootProtection
+ from provision_parent_guard_qa import PINNED,TARGET as ASSET_DIR,verify_directory,provision as provision_assets
+-EXPECTED="137eea4e81ed8d0a1529b33769d5ac5a82625ee12e1084176a37d7ee7b4df97b"
++EXPECTED="84f59889e99ef9fcd5efeb6912232f7be579dc41a451b31797ebcd749c168bd3"
+ TARGET="8.0.44"
+ 
+ def code_map(root):
+--- a/manual_lifecycle_runit_941_fixture.py
++++ b/manual_lifecycle_runit_941_fixture.py
+@@ -91,7 +91,7 @@
+             return Reply(json.dumps({"ok":True,"result":rows}).encode())
+         if m=="sendMessage":
+             text=body.get("text","")
+-            kind="version_new" if "Núcleo Sabiduría instalado: 8.0.44" in text else "version_old" if "Núcleo Sabiduría instalado: 8.0.43" in text else "math_87" if text=="Cálculo local: 87" else "math_20" if text=="Cálculo local: 20" else "explicit_memory_saved" if text.startswith("Recuerdo guardado localmente.") else "explicit_memory_read" if "Recuerdos coincidentes" in text and "planta de prueba es verde" in text else "learned_memory" if text.startswith("Aprendizaje local: guardado") else "corrected_memory" if text.startswith("Aprendizaje local: corregido") else "learned_read" if "Recuerdo enseñado por ti" in text and "verde" in text else "quote_topic" if "coincidencia de palabras" in text and "valuta desde lek a euro" in text else "divisa_fixture" if "Datos de referencia actualizados:" in text else "history_owner" if "synthetic history owner" in text and "other private fixture" not in text else "history_unreadable" if text.startswith("No pude comprobar el historial guardado.") else "notice"
++            kind="version_new" if "Núcleo Sabiduría instalado: 8.0.44" in text else "version_old" if "Núcleo Sabiduría instalado: 8.0.43" in text else "math_87" if text=="Cálculo local: 87" else "math_20" if text=="Cálculo local: 20" else "explicit_memory_saved" if text.startswith("Recuerdo guardado localmente.") else "explicit_memory_read" if "Recuerdos coincidentes" in text and "planta de prueba es verde" in text else "learned_memory" if text.startswith("Aprendizaje local: guardado") else "corrected_memory" if text.startswith("Aprendizaje local: corregido") else "named_field_read" if "Recuerdo enseñado por ti" in text and "cobre" in text and "campo exacto" in text else "named_field_refusal" if text.startswith("No cambié nada") else "learned_read" if "Recuerdo enseñado por ti" in text and "verde" in text else "quote_topic" if "coincidencia de palabras" in text and "valuta desde lek a euro" in text else "divisa_fixture" if "Datos de referencia actualizados:" in text else "history_owner" if "synthetic history owner" in text and "other private fixture" not in text else "history_unreadable" if text.startswith("No pude comprobar el historial guardado.") else "notice"
+             event(kind)
+             return Reply(json.dumps({"ok":True,"result":{"message_id":1,"chat":{"id":body["chat_id"]}}}).encode())
+ ''')
+@@ -124,7 +124,7 @@
+         else:changes[p.name]={"base":None,"final":h(b),"nuevo":b}
+     return "BASES = "+repr({h((old/"sabiduria_luna.py").read_text()):changes})+"\n"
+ package=delta()
+-assert hashlib.sha256(package.encode()).hexdigest()=="137eea4e81ed8d0a1529b33769d5ac5a82625ee12e1084176a37d7ee7b4df97b"
++assert hashlib.sha256(package.encode()).hexdigest()=="84f59889e99ef9fcd5efeb6912232f7be579dc41a451b31797ebcd749c168bd3"
+ class Supervisor:
+     Transient=Transient
+     def __init__(self,c,fail_new=False):
+--- a/manual_integrated_941_runit_fixture.py
++++ b/manual_integrated_941_runit_fixture.py
+@@ -14,13 +14,13 @@
+ from boot_hold_guard_qa import guarded
+ import base64
+ source=(lab/"manual_lifecycle_runit_941_fixture.py").read_text()
+-assert hashlib.sha256(source.encode()).hexdigest()=="c502a3fac7c9bd5dcaf8599585ac52a17bb5d4e90c0211a71e847ae5222309ce"
++assert hashlib.sha256(source.encode()).hexdigest()=="d61187440c570371b339033f3f51a2c3c36a1296de3437c2551b7525a8fe83ad"
+ scope={"__name__":"integrated_fixture_defs","__file__":str(lab/"manual_lifecycle_runit_941_fixture.py")}
+ exec(compile(source[:source.index('run_case("manual-success",success)')],scope["__file__"],"exec"),scope)
+ old=scope["old"];new=scope["new"];package=scope["package"]
+ prepare=scope["prepare"];context=scope["context"];load_motor=scope["load_motor"]
+ Supervisor=scope["Supervisor"];data=scope["data"];code=scope["code"]
+-maps=json.loads((lab/"manual_985_code_maps.json").read_text())
++maps=json.loads((lab/"manual_1005_code_maps.json").read_text())
+ assert maps=={"old":code_map(old),"new":code_map(new)}
+ BOOT=(lab/"old_boot_qa.sh").read_bytes()
+ WORKER=base64.b64decode((lab/"worker.b64").read_bytes(),validate=False)
+@@ -137,14 +137,14 @@
+     print("INTEGRATED_ACTUAL_SYNTHETIC_TELEGRAM_REPLY",expected,target,flush=True)
+ def memory_recall(c):
+     path=c.root/"memoria_telegram.json";before=path.read_bytes()
+-    def ask(i,event,text="¿Qué te acabo de contar?"):
++    def ask(i,event,text="¿Qué te acabo de contar?",count=1):
+         row={"update_id":i,"message":{"message_id":i,"date":1790000001+8*86400+i,"chat":{"id":123,"type":"private"},"from":{"id":123,"is_bot":False},"text":text}}
+         temp=c.base/"requests.tmp";temp.write_text(json.dumps([row]));os.replace(temp,c.base/"requests.json")
+         def done():
+             try:d=json.loads((c.root/"estado_entrega_telegram.json").read_text())
+             except (OSError,ValueError):return False
+             return (d["cursor"]==i+1 and d["cola_vacia"] and d["incidencias"]==0 and
+-                    sum(e["event"]==event for e in c.records())==1)
++                    sum(e["event"]==event for e in c.records())==count)
+         scope["wait"](done,"history reply "+event,timeout=15)
+         assert not any(e["event"]=="socket_denied" for e in c.records())
+     ask(13,"history_owner")
+@@ -169,9 +169,18 @@
+     assert d["aprendizajes"][0]["respuesta"]=="verde" and d["aprendizajes"][0]["historial"][0]["respuesta"]=="azul"
+     assert memories.stat().st_mode&0o777==0o600 and path.read_bytes()==before
+     print("INTEGRATED_ACTUAL_EXPLICIT_MEMORY_CORRECTION_WITHOUT_MODEL",flush=True)
++    ask(21,"learned_memory","Aprende: material del panel de laboratorio => vidrio",count=2)
++    ask(22,"corrected_memory","Corrige el material del panel de laboratorio: ahora es cobre, ya no vidrio",count=2)
++    ask(23,"named_field_read","¿De qué material quedó el panel de laboratorio?")
++    original=memories.read_bytes()
++    ask(24,"named_field_refusal","Corrige ese material: ahora es hierro, ya no vidrio")
++    assert memories.read_bytes()==original and path.read_bytes()==before
++    d=json.loads(original);assert d["aprendizajes"][1]["respuesta"]=="cobre"
++    assert d["aprendizajes"][1]["historial"][0]["respuesta"]=="vidrio"
++    print("INTEGRATED_ACTUAL_NATURAL_NAMED_CORRECTION_CAS_AND_REFUSAL",flush=True)
+     saved=c.root/"synthetic-history-original";path.rename(saved)
+     path.write_bytes(b'{"broken":');path.chmod(0o600)
+-    ask(21,"history_unreadable")
++    ask(25,"history_unreadable")
+     assert path.read_bytes()==b'{"broken":' and saved.read_bytes()==before
+     print("INTEGRATED_ACTUAL_PRIVATE_HISTORY_RECALL_AND_CORRUPTION_REFUSAL",flush=True)
+ def success(c):
