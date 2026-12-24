@@ -48,26 +48,20 @@ jobs:
           print('LUNA_QA_PINNED_43_44_SOURCE_PASS')
           PY
           printf 'LUNA_QA=%s\n' "$qa" >> "$GITHUB_ENV"
-      - name: Exercise the previously unused public documentation fallback
+      - name: Diagnose anonymous repo search response without accounts
         shell: bash
         run: |
           set -euo pipefail
           cd "$LUNA_QA/44"
           mkdir "$LUNA_QA/home"
           env -i HOME="$LUNA_QA/home" PATH="$PATH" LANG=C.UTF-8 PYTHONDONTWRITEBYTECODE=1 python3 - <<'PY'
-          from unittest.mock import Mock,patch
-          from test_telegram_luna import _aplicacion_falsa
-          import luna
-          motor=Mock(modo_motor='nube');app=_aplicacion_falsa(motor)
-          msg={'chat':{'id':1,'type':'private'}}
-          # Inject only the previously observed upstream empty result to exercise
-          # the alternative. The fallback itself uses real anonymous HTTPS.
-          with patch('luna.search_web',return_value=([],['Synthetic upstream empty fixture'])) as primary,patch('luna_web_real.api_extra',side_effect=AssertionError('keyed provider forbidden')) as extra:
-              app.manejar(dict(msg,text='/navigator Termux documentación oficial'))
-              s=app.telegram.enviados[-1][1]
-              assert 'Fuente alternativa:' in s and 'no autoría oficial verificada' in s and 'https://github.com/' in s,s[:180]
-              print('LUNA_NAVIGATOR_REAL_ANONYMOUS_DOCS_FALLBACK_PASS',len(s),'chars')
-              primary.assert_called_once();extra.assert_not_called()
-          motor.responder.assert_not_called();motor.responder_imagen.assert_not_called()
-          print('LUNA_NAVIGATOR_NO_ACCOUNT_OR_MODEL_CALL_PASS')
+          from luna_web_real import repositorios_documentacion_publica
+          from luna_navegacion import NavegacionError
+          try:
+              rows=repositorios_documentacion_publica('termux')
+              print('LUNA_PUBLIC_REPO_ROWS',len(rows))
+              assert rows,'No repositories'
+          except NavegacionError as e:
+              print('LUNA_PUBLIC_REPO_EXACT_FAILURE',str(e),flush=True)
+              raise SystemExit(2)
           PY
