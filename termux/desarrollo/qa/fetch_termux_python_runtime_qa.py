@@ -57,7 +57,7 @@ def main():
         futures.append(pool.submit(pkg,pins["aarch64_python"],root/"arm64-python.deb"))
         futures.append(pool.submit(download,APK_URL,root/"termux.apk",35189933,APK_SHA,35189933))
         for f in futures:f.result()
-    print("TERMUX_PUBLIC_APK_AND_19_X86_PACKAGE_BYTES_VERIFIED",flush=True)
+    print(f"TERMUX_PUBLIC_APK_AND_{len(pins['x86_64'])}_X86_PACKAGE_BYTES_VERIFIED",flush=True)
     arm=root/"aarch64-check";subprocess.run(["dpkg-deb","-x",str(root/"arm64-python.deb"),str(arm)],check=True)
     elf=arm/"data/data/com.termux/files/usr/bin/python3.14"
     header=subprocess.check_output(["readelf","-h",str(elf)],text=True)
