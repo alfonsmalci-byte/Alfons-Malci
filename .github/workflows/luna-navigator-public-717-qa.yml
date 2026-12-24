@@ -1,4 +1,4 @@
-name: Luna P1 public Navigator and raw phase 739 QA
+name: Luna P1 public Navigator and raw phase 752 QA
 on:
   push:
     branches: [luna-termux-navigator-qa]
@@ -35,14 +35,14 @@ jobs:
           w=(p/'43.py').read_bytes();assert sha(w)=='fbfee71efbcc6c60b33a67fc7d2d3b0ae9348bc227b6b84652ce4824b7732fc8'
           delta=next(ast.literal_eval(n.value) for n in ast.parse(w).body if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id=='PACKAGE' for t in n.targets))
           assert sha(delta.encode())=='16d285105c5d95346efc58d2e042ad60463c28e0756e03e45bf6a1462477bd20'
-          raw=(p/'44.txt').read_bytes();assert sha(raw)=='6f9d09149287481c47c167b6cdf6204f6f75321d6d86ca5c7a3556ae99a26705'
+          raw=(p/'44.txt').read_bytes();assert sha(raw)=='409d16450818b0206f5912884bcf122ffcba9da51f6a53ded1b5ab9343467ccd'
           src=p/'42'
           for v,d in (('43',delta.encode()),('44',raw)):
               dst=p/v;shutil.copytree(src,dst)
               a,=ast.parse(d).body;m.BASES=ast.literal_eval(a.value)
               for fn,s in m.preparar(dst).items():(dst/fn).write_text(s)
               src=dst
-          assert len(list((p/'44').glob('*.py')))==140
+          assert len(list((p/'44').glob('*.py')))==141
           print('LUNA_QA_PINNED_43_44_SOURCE_PASS')
           PY
           printf 'LUNA_QA=%s\n' "$qa" >> "$GITHUB_ENV"
@@ -58,13 +58,13 @@ jobs:
           raw=descargar(CATALOGO,131072)
           data=json.loads(raw)
           assert seleccionar(raw,'8.0.43') is None,'Active catalog changed; stop this preflight'
-          entry={'desde':'8.0.43','version':'8.0.44','commit':'3267631a9e88ba7d740354fc008b9770532a8460','sha256':'6f9d09149287481c47c167b6cdf6204f6f75321d6d86ca5c7a3556ae99a26705'}
+          entry={'desde':'8.0.43','version':'8.0.44','commit':'a7f789b9591f03485ff924d231b77e1f5d1f80d7','sha256':'409d16450818b0206f5912884bcf122ffcba9da51f6a53ded1b5ab9343467ccd'}
           data['versiones'].append(entry)
           selected=seleccionar(json.dumps(data).encode(),'8.0.43')
           assert selected==entry
           url=ORIGEN+selected['commit']+'/termux/LUNA-Actualizacion-'+selected['version']+'.txt'
           artifact=descargar(url,MAX_PAQUETE)
-          assert len(artifact)==249616 and hashlib.sha256(artifact).hexdigest()==entry['sha256']
+          assert len(artifact)==259831 and hashlib.sha256(artifact).hexdigest()==entry['sha256']
           print('LUNA_QA_INSTALLED_CHANNEL_RAW_ARTIFACT_PASS',len(artifact))
           print('ACTIVE_CATALOG_UNCHANGED_DURING_PREFLIGHT')
           PY
