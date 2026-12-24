@@ -159,7 +159,10 @@ class Case:
         path=self.paths["luna-keys"];r=self.raw_status("luna-keys")
         line=self.primary(r);logger="; run: log:" in r.stdout
         marker=(path/"down").exists()
-        if r.returncode or "paused" in line or "want " in line:
+        # Do not grep the full status string: the fixture/service path itself
+        # can contain words such as "paused". Exact status grammar below
+        # rejects paused, transient want-up/down and other suffixes.
+        if r.returncode:
             raise RuntimeError("ambiguous watcher")
         if re.fullmatch(r"down: "+re.escape(str(path))+r": [0-9]+s(?:, normally up)?",line):
             return dict(state="down",pid=None,logger=logger,marker=marker)
@@ -288,7 +291,8 @@ def unverified(c):
     print("LUNA_QA_RUNIT_WATCHER_UNVERIFIED_PROCESS_REJECTED",flush=True)
 def paused(c):
     c.command("pause","luna-keys")
-    wait(lambda:"paused" in c.status("luna-keys").split(";",1)[0],"paused")
+    prefix="run: "+str(c.paths["luna-keys"])+": "
+    wait(lambda:"paused" in c.status("luna-keys").split(";",1)[0].removeprefix(prefix),"paused")
     original=list(c.calls)
     try:c.reload_candidate()
     except RuntimeError:pass
