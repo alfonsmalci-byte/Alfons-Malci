@@ -24,28 +24,7 @@ jobs:
           curl -fLsS --retry 3 --retry-delay 2 --retry-max-time 30 --max-time 60 "$base/62f345abfeb1166fadd3c4086d295d0123ad745a/termux/desarrollo/fuente-8.0.42.tar.gz.b64" > "$lab/42.b64"
           base64 -d "$lab/42.b64" > "$lab/42.tgz"
           echo "b62da4952801c0d47422ecef8ad194cbd394a9415c966b022fcb53d5acf0a124  $lab/42.tgz" | sha256sum -c -
-          # One keyless public fixed-rate request, no private text or raw rate
-          # redistribution. The module is identical in .42, installed .43
-          # and candidate .44; external outage does not fake a result.
-          mkdir -m 700 "$lab/divisa-public"
-          tar -xOf "$lab/42.tgz" luna_divisas.py > "$lab/divisa-public/luna_divisas.py"
-          echo "edf40230cb4681e19889a2f8d330ce670707a6bd4057c047ed35a9d8e5512a0d  $lab/divisa-public/luna_divisas.py" | sha256sum -c -
-          if ! timeout 25 env -i HOME="$lab/home" PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 -I -c '
-          import sys,time,datetime
-          sys.path.insert(0,sys.argv[1])
-          import luna_divisas as d
-          try:
-              actual=d.descargar()
-              now=time.time();stamp,rates=d.validar(actual,now)
-              assert "ALL" in rates and rates["ALL"]>0
-              result=d.responder("cuántos euros son 5000 lek",obtener=lambda:actual,ahora=now)
-              assert result.startswith("5000 ALL") and "ExchangeRate-API" in result and "UTC" in result
-              print("PUBLIC_DIVISA_ACTUAL_PARSER_VERIFIED", datetime.datetime.fromtimestamp(stamp,datetime.timezone.utc).isoformat())
-          except Exception as e:
-              print("PUBLIC_DIVISA_SMOKE_UNAVAILABLE",type(e).__name__)
-          ' "$lab/divisa-public"; then
-            echo "PUBLIC_DIVISA_SMOKE_TIMEOUT_OR_PROCESS_ERROR"
-          fi
+          # Fixed public divisa smoke already succeeded in run 51627928161; do not repeat within the hour.
           curl -fLsS --retry 3 --retry-delay 2 --retry-max-time 30 --max-time 60 "$base/fb65eb92b4b5958866a6586e88602157533fa416/termux/desarrollo/qa/instalar-843-verificacion-local.py" > "$lab/43.py"
           echo "fbfee71efbcc6c60b33a67fc7d2d3b0ae9348bc227b6b84652ce4824b7732fc8  $lab/43.py" | sha256sum -c -
           curl -fLsS --retry 3 --retry-delay 2 --retry-max-time 30 --max-time 60 "$base/5e21cfc0d67f7964219e815176d3faf8535b3b28/termux/LUNA-Actualizacion-8.0.44.txt" > "$lab/788.txt"
@@ -144,9 +123,9 @@ jobs:
           cp termux/desarrollo/qa/manual_880_code_maps.json "$lab/"
           echo "9a9e8da7aeabfae545b005c014a331b01f428d2eb50666ca4ee2f030d753aee5  $lab/manual_880_code_maps.json" | sha256sum -c -
           cp termux/desarrollo/qa/manual_lifecycle_runit_880_fixture.py "$lab/"
-          echo "e43e391275b10bc5fc3208bdc50051c33c5bb28462c57f51b90190dc26f6eeee  $lab/manual_lifecycle_runit_880_fixture.py" | sha256sum -c -
+          echo "cd4104dfd787573f2cd7537bf2f145a70ef17e0eb1545216e9ab0735b659b064  $lab/manual_lifecycle_runit_880_fixture.py" | sha256sum -c -
           cp termux/desarrollo/qa/manual_integrated_880_runit_fixture.py "$lab/"
-          echo "3ba488abac2970cbf6d590f13df51cadf1d1ebcd4722010d9123d56057d66261  $lab/manual_integrated_880_runit_fixture.py" | sha256sum -c -
+          echo "4817d2aa8ff93c63c0989689e3c400bb6c59d9555f849cc8174517a0b33d6876  $lab/manual_integrated_880_runit_fixture.py" | sha256sum -c -
           cp termux/desarrollo/qa/run_script_env_gate_qa.py "$lab/"
           echo "de9813fd6881e89b07d90e362c7bc6c9c54b228782b44eefd6d4cee2253fc5d9  $lab/run_script_env_gate_qa.py" | sha256sum -c -
           cd "$lab/deb"

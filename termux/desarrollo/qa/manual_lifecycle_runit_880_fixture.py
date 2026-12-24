@@ -80,10 +80,13 @@ h=h.replace(anchor,'''
             return Reply(json.dumps({"ok":True,"result":rows}).encode())
         if m=="sendMessage":
             text=body.get("text","")
-            kind="version_new" if "Núcleo Sabiduría instalado: 8.0.44" in text else "version_old" if "Núcleo Sabiduría instalado: 8.0.43" in text else "math_87" if "87" in text and "Resultado" in text else "notice"
+            kind="version_new" if "Núcleo Sabiduría instalado: 8.0.44" in text else "version_old" if "Núcleo Sabiduría instalado: 8.0.43" in text else "math_87" if text=="Cálculo local: 87" else "notice"
             event(kind)
             return Reply(json.dumps({"ok":True,"result":{"message_id":1,"chat":{"id":body["chat_id"]}}}).encode())
 ''')
+anchor='    if u.hostname=="api.groq.com" and u.path=="/openai/v1/models":'
+assert h.count(anchor)==1
+h=h.replace(anchor,anchor+'\n        event("catalog_check",sha=hashlib.sha256(Path(sys.argv[0]).read_bytes()).hexdigest())')
 hookfile.write_text(h)
 Case=scope["Case"];OLD=scope["OLD"];NEW=scope["NEW"]
 sha=scope["sha"];wait=scope["wait"]

@@ -14,7 +14,7 @@ from boot_guard_install_qa import BootProtection
 from boot_hold_guard_qa import guarded
 import base64
 source=(lab/"manual_lifecycle_runit_880_fixture.py").read_text()
-assert hashlib.sha256(source.encode()).hexdigest()=="e43e391275b10bc5fc3208bdc50051c33c5bb28462c57f51b90190dc26f6eeee"
+assert hashlib.sha256(source.encode()).hexdigest()=="cd4104dfd787573f2cd7537bf2f145a70ef17e0eb1545216e9ab0735b659b064"
 scope={"__name__":"integrated_fixture_defs","__file__":str(lab/"manual_lifecycle_runit_880_fixture.py")}
 exec(compile(source[:source.index('run_case("manual-success",success)')],scope["__file__"],"exec"),scope)
 old=scope["old"];new=scope["new"];package=scope["package"]
@@ -97,10 +97,24 @@ def send_synthetic(c,new_expected):
             except (OSError,ValueError):return False
             if receipt["active"] is not None or receipt["incidencias"]!=0 or sum(e["event"]=="math_87" for e in events)!=1:return False
         return True
-    scope["wait"](check,"actual Telegram version"+(" and math" if new_expected else ""),timeout=15)
+    try:scope["wait"](check,"actual Telegram version"+(" and math" if new_expected else ""),timeout=15)
+    except AssertionError:
+        # Only synthetic result counts and numeric cursor; never message text.
+        from collections import Counter
+        try:receipt=json.loads((c.root/"estado_entrega_telegram.json").read_text())
+        except (OSError,ValueError):receipt={}
+        print("FIXTURE_REPLY_DIAGNOSTIC",dict(Counter(e["event"] for e in c.records())),receipt.get("cursor"),receipt.get("incidencias"),bool(receipt.get("active")),flush=True)
+        raise
     time.sleep(.5)
     assert check()
     new_hash=maps["new"]["telegram_luna.py"]
+    if new_expected:
+        # Initial provider health cycle really runs after 8s; no generic
+        # startup/catalog notification to the owner, but useful replies.
+        scope["wait"](lambda:any(e["event"]=="catalog_check" and e.get("sha")==new_hash for e in c.records()),"actual quiet health cycle",timeout=15)
+        telegram_pid=Supervisor(c).observe("luna-telegram")["pid"]
+        assert not any(e["event"]=="notice" and e["pid"]==telegram_pid for e in c.records())
+        print("INTEGRATED_ACTUAL_STARTUP_CATALOG_QUIET",flush=True)
     assert not any(e["event"]=="poll" and e.get("sha")==new_hash and e.get("pending") for e in c.records())
     print("INTEGRATED_ACTUAL_SYNTHETIC_TELEGRAM_REPLY",expected,target,flush=True)
 def success(c):
