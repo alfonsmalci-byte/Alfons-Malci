@@ -1,0 +1,255 @@
+--- a/android-autonoma/app/src/main/java/org/luna/autonoma/LocalStore.java
++++ b/android-autonoma/app/src/main/java/org/luna/autonoma/LocalStore.java
+@@ -16,6 +16,8 @@
+ import java.nio.ByteBuffer;
+ import java.nio.charset.StandardCharsets;
+ import java.security.GeneralSecurityException;
++import java.security.MessageDigest;
++import java.security.NoSuchAlgorithmException;
+ import java.security.SecureRandom;
+ import java.util.ArrayList;
+ import java.util.Arrays;
+@@ -32,6 +34,12 @@
+ public final class LocalStore extends SQLiteOpenHelper {
+     private static final String TABLE = "turns";
+     private static final String DATABASE = "luna-local.db";
++    // Deliberately keep DB user_version=1 and the original turns schema.
++    // Older versions ignore this optional metadata; exported v1 chats do not carry it.
++    private static final String SOURCE_SQL = "CREATE TABLE turn_source (uid TEXT PRIMARY KEY NOT NULL, "
++        + "prompt_sha256 TEXT NOT NULL CHECK(length(prompt_sha256)=64), "
++        + "origin TEXT NOT NULL CHECK(origin='direct_submission')) WITHOUT ROWID";
++
+     private static final int CONTEXT_TURNS = 2;
+     static final int VISIBLE_HISTORY_TURNS = 40;
+     private static final String[] COLS = {"uid", "prompt", "reply"};
+@@ -137,11 +145,84 @@
+     }
+ 
+     void add(UUID id, String prompt, String reply) {
++        add(id, prompt, reply, false);
++    }
++
++    /** Source tags describe a submitted draft without an attachment, not authorship. */
++    void add(UUID id, String prompt, String reply, boolean directSubmission) {
+         if (!validText(prompt) || !validText(reply)) {
+             throw new IllegalArgumentException("El turno está vacío o supera el límite local");
+         }
+-        getWritableDatabase().insertOrThrow(TABLE, null,
+-            values(new Turn(id.toString(), prompt, reply)));
++        boolean tag=directSubmission&&LiteralEvidence.eligible(prompt)&&LiteralEvidence.topic(prompt)==null;
++        SQLiteDatabase db=getWritableDatabase();
++        db.beginTransaction();
++        try {
++            int source=sourceState(db);
++            if (source==1 && containsSource(db,id.toString()))
++                throw new IllegalStateException("Ya existe procedencia para ese turno");
++            if (tag) {
++                if (source<0) throw new IllegalStateException("Procedencia local no comprobable");
++                if (source==0) db.execSQL(SOURCE_SQL);
++                if (sourceState(db)!=1) throw new IllegalStateException("Procedencia local no comprobable");
++            }
++            db.insertOrThrow(TABLE,null,values(new Turn(id.toString(),prompt,reply)));
++            if (tag) {
++                ContentValues entry=new ContentValues();
++                entry.put("uid",id.toString()); entry.put("prompt_sha256",digest(prompt));
++                entry.put("origin","direct_submission");
++                db.insertOrThrow("turn_source",null,entry);
++            }
++            db.setTransactionSuccessful();
++        } finally { db.endTransaction(); }
++    }
++
++    // 0=absent (legacy), 1=known schema, -1=unknown object/schema.
++    private static int sourceState(SQLiteDatabase db) {
++        try (Cursor c=db.rawQuery("SELECT type,sql FROM sqlite_master WHERE name='turn_source' COLLATE NOCASE",null)) {
++            if (!c.moveToFirst()) return 0;
++            if (!"table".equals(c.getString(0)) || !SOURCE_SQL.equals(c.getString(1)) || c.moveToNext()) return -1;
++        }
++        try (Cursor c=db.rawQuery("SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name='turn_source'",null)) {
++            if(c.moveToFirst())return -1;
++        }
++        return 1;
++    }
++
++    private static boolean containsSource(SQLiteDatabase db,String uid) {
++        try(Cursor c=db.rawQuery("SELECT uid FROM turn_source WHERE uid=?",new String[]{uid})){
++            return c.moveToFirst();
++        }
++    }
++
++    private static String digest(String text) {
++        byte[] raw=text.getBytes(StandardCharsets.UTF_8);
++        if(!text.equals(new String(raw,StandardCharsets.UTF_8)))
++            throw new IllegalArgumentException("Texto no comprobable");
++        try {
++            byte[] hash=MessageDigest.getInstance("SHA-256").digest(raw);
++            StringBuilder result=new StringBuilder(64);
++            for(byte b:hash)result.append(Character.forDigit((b>>>4)&15,16)).append(Character.forDigit(b&15,16));
++            return result.toString();
++        } catch(NoSuchAlgorithmException impossible){throw new IllegalStateException(impossible);}
++        finally{Arrays.fill(raw,(byte)0);}
++    }
++
++    /** Bounded local evidence only. No reply or private history is passed to the model here. */
++    List<String> recentDirectSubmissions() {
++        SQLiteDatabase db=getReadableDatabase();
++        List<String> result=new ArrayList<>();
++        int state=sourceState(db);
++        if(state==0)return result;
++        if(state<0)throw new IllegalStateException("Procedencia local no comprobable");
++        try(Cursor c=db.rawQuery("SELECT turns.prompt,turn_source.prompt_sha256 FROM turns "
++                +"INNER JOIN turn_source ON turns.uid=turn_source.uid AND turn_source.origin='direct_submission' "
++                +"ORDER BY turns.id DESC LIMIT 200",null)){
++            while(c.moveToNext()){
++                String prompt=c.getString(0), hash=c.getString(1);
++                if(LiteralEvidence.eligible(prompt)&&digest(prompt).equals(hash))result.add(prompt);
++            }
++        }
++        return result;
+     }
+ 
+     boolean containsTurn(String id) {
+@@ -293,6 +374,7 @@
+                     archiveId = floor - recovered.size();
+                 }
+             }
++            int source=sourceState(db);
+             for (Turn turn : recovered) {
+                 try (Cursor current = db.query(TABLE, COLS, "uid=?", new String[]{turn.uid},
+                         null, null, null, "1")) {
+@@ -303,6 +385,10 @@
+                         continue;
+                     }
+                 }
++                // Imported v1 rows have unknown provenance. Never resurrect an
++                // orphan metadata tag if the same UID is reused by an archive.
++                if (source==1 && containsSource(db,turn.uid))
++                    throw new IOException("La copia coincide con una procedencia huérfana; historial conservado");
+                 ContentValues entry = values(turn);
+                 if (archiveId < 0) entry.put("id", archiveId++);
+                 db.insertOrThrow(TABLE, null, entry);
+--- a/android-autonoma/app/src/main/java/org/luna/autonoma/MainActivity.java
++++ b/android-autonoma/app/src/main/java/org/luna/autonoma/MainActivity.java
+@@ -372,12 +372,23 @@
+             }:null;
+             android.content.SharedPreferences profile=getSharedPreferences("luna_profile_v1",MODE_PRIVATE);
+             String known=profile.getString("display_name",null);
+-            // Stored history has no attachment provenance. Learn only from the current typed draft.
++            // Identity is learned only from the current submitted draft without a marked attachment.
+             String introduced=LunaContext.introducedNameFromDraft(text,containsAttachment);
+             boolean updateName=introduced!=null&&!introduced.equals(known);
+             String simple=LunaContext.profileReply(text,updateName?introduced:known,introduced);
++            String topic=LiteralEvidence.topic(text);
++            String literal=null;
++            if(topic!=null){
++                if(containsAttachment || !LiteralEvidence.eligible(text))
++                    literal="No consulté la memoria: necesito una pregunta directa sin adjuntos ni citas.";
++                else {
++                    try {literal=LiteralEvidence.reply(topic,store.recentDirectSubmissions());}
++                    catch(IllegalStateException issue){literal="No pude comprobar la procedencia local. Conservé el historial.";}
++                }
++            }
+             LunaBrain.Result answer;
+-            try{answer=simple!=null?new LunaBrain.Result(simple,LunaBrain.Route.IDENTITY):
++            try{answer=literal!=null?new LunaBrain.Result(literal,LunaBrain.Route.TOOL):
++                    simple!=null?new LunaBrain.Result(simple,LunaBrain.Route.IDENTITY):
+                     LunaBrain.answer(text,recent,local,external);}
+             catch(IOException issue){
+                 if(stop!=null)stop.check();
+@@ -389,7 +400,7 @@
+             if(stop!=null)stop.claimSave();
+             if(updateName&&!profile.edit().putString("display_name",introduced).commit())
+                 throw new LocalProblem("No se pudo guardar tu nombre en este móvil.");
+-            store.add(draft.id,text,answer.text);
++            store.add(draft.id,text,answer.text,!draft.attachment && topic==null && LiteralEvidence.eligible(text));
+             runOnUiThread(()->{
+                 if(!isDestroyed()&&prompt.getText().toString().equals(rawText)&&draftHasAttachment==containsAttachment){
+                     prompt.setText("");draftHasAttachment=false;
+@@ -1095,7 +1106,7 @@
+         password.setFilters(new InputFilter[]{new InputFilter.LengthFilter(256)});
+         AlertDialog dialog=new AlertDialog.Builder(this).setTitle(restoring?"Contraseña de la copia":"Cifrar copia de chats")
+             .setMessage((restoring?"Los chats se combinan sin borrar los que ya tienes.":"La copia solo incluye los chats.")
+-                +" No incluye encargos, datos privados confirmados, claves, modelos ni ajustes. Usa una contraseña de al menos 10 caracteres. Luna no la guardará.")
++                +" La copia de chats v1 no incluye las marcas locales de procedencia: los turnos importados nuevos quedan sin esa marca. No incluye encargos, datos privados confirmados, claves, modelos ni ajustes. Usa una contraseña de al menos 10 caracteres. Luna no la guardará.")
+             .setView(password).setNegativeButton("Cancelar",null).setPositiveButton("Continuar",null).create();
+         archivePasswordDialog=dialog;
+         if(restoring)restorePasswordDialog=dialog;
+--- /dev/null
++++ b/android-autonoma/app/src/main/java/org/luna/autonoma/LiteralEvidence.java
+@@ -0,0 +1,76 @@
++package org.luna.autonoma;
++
++import java.text.Normalizer;
++import java.nio.charset.StandardCharsets;
++import java.util.ArrayList;
++import java.util.Comparator;
++import java.util.HashSet;
++import java.util.List;
++import java.util.Locale;
++import java.util.Set;
++import java.util.regex.Matcher;
++import java.util.regex.Pattern;
++
++/** Literal local retrieval, not authorship verification, general memory or reasoning. */
++final class LiteralEvidence {
++    private static final Pattern TOPIC=Pattern.compile("(?iu)^[¿]?\\s*(?:qu[eé] te (?:dije|cont[eé]|escrib[ií]) sobre|repite lo que te (?:dije|cont[eé]|escrib[ií]) sobre)\\s+(.+?)\\s*[?]?$");
++    private static final Pattern ROLE=Pattern.compile("(?iu)(?:^|\\s)(?:bot|luna|asistente|telegram|assistant|usuario|user|chatgpt)\\s*:");
++    private static final Pattern SECRET=Pattern.compile("(?iu)\\b(?:contrase[nñ]a|password|pin|c[oó]digo de recuperaci[oó]n|clave privada|private key|token)\\b|\\bsk-[a-z0-9_-]{16,}|\\bAIza[a-z0-9_-]{25,}|\\bgh[pousr]_[a-z0-9_]{20,}|\\b[0-9]{6,12}:[a-z0-9_-]{20,}");
++    private static final Pattern WORD=Pattern.compile("[\\p{L}\\p{N}]+");
++    private static final Set<String> STOP=Set.of("que","cual","quien","como","donde","cuando","sobre","dije","conte","escribi","para","por","una","uno","unos","unas","los","las","del","tus","mis","con","hay","son","recuerdo","puedes","dime");
++    private LiteralEvidence(){}
++    static String topic(String text){
++        if(text==null||text.length()>240)return null;
++        Matcher m=TOPIC.matcher(text.strip());
++        return m.matches()?m.group(1).strip():null;
++    }
++    static boolean eligible(String text){
++        if(text==null||text.isBlank()||text.length()>1600)return false;
++        StringBuilder visible=new StringBuilder(text.length());
++        for(int i=0;i<text.length();){
++            int c=text.codePointAt(i);i+=Character.charCount(c);
++            int kind=Character.getType(c);
++            if(kind==Character.CONTROL||kind==Character.LINE_SEPARATOR||kind==Character.PARAGRAPH_SEPARATOR||kind==Character.SURROGATE
++                ||c==0x061c||c==0x200e||c==0x200f||(c>=0x202a&&c<=0x202e)||(c>=0x2066&&c<=0x2069))return false;
++            if(kind!=Character.FORMAT)visible.appendCodePoint(c);
++        }
++        String v=visible.toString().strip();
++        return !v.isBlank() && !v.matches("(?s).*[\\\"“”«»`].*") && !v.matches("(?s)^[\\[/<>].*")
++            && !ROLE.matcher(v).find() && !SECRET.matcher(v).find() && !SECRET.matcher(text).find() && !v.matches("(?i).*https?://.*");
++    }
++    private static Set<String> terms(String text) {
++        String n=Normalizer.normalize(text,Normalizer.Form.NFKD).toLowerCase(Locale.ROOT).replaceAll("\\p{M}+","");
++        Set<String> values=new HashSet<>();
++        Matcher m=WORD.matcher(n);
++        while(m.find()){
++            String t=m.group();if(t.length()>=3&&!STOP.contains(t))values.add(t);
++        }
++        return values;
++    }
++    private record Match(int index,int score,String text){}
++    static String reply(String topic,List<String> newestFirst){
++        if(!eligible(topic))return "No pude consultar ese tema de forma segura.";
++        Set<String> query=terms(topic);
++        List<Match> matches=new ArrayList<>();
++        for(int i=0;i<newestFirst.size()&&i<200;i++){
++            String text=newestFirst.get(i);
++            if(!eligible(text)||topic(text)!=null)continue;
++            Set<String> t=terms(text);t.retainAll(query);
++            if(!t.isEmpty())matches.add(new Match(i,t.size(),text));
++        }
++        if(matches.isEmpty())return "No encontré coincidencias entre los textos guardados cuya procedencia pude comprobar. Puede haber otros mensajes en tu historial que esta consulta no incluye.";
++        matches.sort(Comparator.comparingInt(Match::score).reversed().thenComparingInt(Match::index));
++        List<Match> chosen=new ArrayList<>(matches.subList(0,Math.min(matches.size(),4)));
++        chosen.sort(Comparator.comparingInt(Match::index).reversed());
++        StringBuilder answer=new StringBuilder("Encontré estos textos guardados enviados desde este móvil sin un adjunto marcado (coincidencia de palabras, no verificación de hechos ni autoría; la consulta no incluye todo el historial):");
++        // Preserve the LocalStore reply and UI limits; do not truncate a quote.
++        int bytes=answer.toString().getBytes(StandardCharsets.UTF_8).length;
++        for(Match m:chosen){
++            String quote="\n• «"+m.text()+"»";
++            int size=quote.getBytes(StandardCharsets.UTF_8).length;
++            if(bytes+size>12000)continue;
++            answer.append(quote);bytes+=size;
++        }
++        return answer.toString();
++    }
++}
