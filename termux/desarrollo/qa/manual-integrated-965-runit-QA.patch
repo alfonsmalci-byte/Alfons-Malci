@@ -1,0 +1,92 @@
+--- a/manual_integrated_941_qa.py
++++ b/manual_integrated_941_qa.py
+@@ -9,7 +9,7 @@
+ from manual_installer_ui_861_qa import run as ui
+ from boot_guard_install_qa import BootProtection
+ from provision_parent_guard_qa import PINNED,TARGET as ASSET_DIR,verify_directory,provision as provision_assets
+-EXPECTED="4c791d7c4bc5f1c4ebe3fdcf71d5cd544e1bf388757dd1ce22f4b51d6c3cf3c2"
++EXPECTED="f3c660953594dc54531fd57acf778692c280d88012fd645b678e2883b80df1f5"
+ TARGET="8.0.44"
+ 
+ def code_map(root):
+--- a/manual_lifecycle_runit_941_fixture.py
++++ b/manual_lifecycle_runit_941_fixture.py
+@@ -91,13 +91,18 @@
+             return Reply(json.dumps({"ok":True,"result":rows}).encode())
+         if m=="sendMessage":
+             text=body.get("text","")
+-            kind="version_new" if "Núcleo Sabiduría instalado: 8.0.44" in text else "version_old" if "Núcleo Sabiduría instalado: 8.0.43" in text else "math_87" if text=="Cálculo local: 87" else "math_20" if text=="Cálculo local: 20" else "history_owner" if "synthetic history owner" in text and "other private fixture" not in text else "history_unreadable" if text.startswith("No pude comprobar el historial guardado.") else "notice"
++            kind="version_new" if "Núcleo Sabiduría instalado: 8.0.44" in text else "version_old" if "Núcleo Sabiduría instalado: 8.0.43" in text else "math_87" if text=="Cálculo local: 87" else "math_20" if text=="Cálculo local: 20" else "quote_topic" if "coincidencia de palabras" in text and "valuta desde lek a euro" in text else "divisa_fixture" if "Datos de referencia actualizados:" in text else "history_owner" if "synthetic history owner" in text and "other private fixture" not in text else "history_unreadable" if text.startswith("No pude comprobar el historial guardado.") else "notice"
+             event(kind)
+             return Reply(json.dumps({"ok":True,"result":{"message_id":1,"chat":{"id":body["chat_id"]}}}).encode())
+ ''')
+ anchor='    if u.hostname=="api.groq.com" and u.path=="/openai/v1/models":'
+ assert h.count(anchor)==1
+ h=h.replace(anchor,anchor+'\n        event("catalog_check",sha=hashlib.sha256(Path(sys.argv[0]).read_bytes()).hexdigest())')
++h=h.replace('    if u.hostname=="api.telegram.org":',
++    '''    if u.hostname=="open.er-api.com" and u.path=="/v6/latest/EUR":
++        event("divisa_read_fixture")
++        return Reply(json.dumps({"result":"success","base_code":"EUR","time_last_update_unix":int(time.time()),"rates":{"EUR":1,"ALL":90}}).encode())
++    if u.hostname=="api.telegram.org":''',1)
+ hookfile.write_text(h)
+ Case=scope["Case"];OLD=scope["OLD"];NEW=scope["NEW"]
+ sha=scope["sha"];wait=scope["wait"]
+@@ -119,7 +124,7 @@
+         else:changes[p.name]={"base":None,"final":h(b),"nuevo":b}
+     return "BASES = "+repr({h((old/"sabiduria_luna.py").read_text()):changes})+"\n"
+ package=delta()
+-assert hashlib.sha256(package.encode()).hexdigest()=="4c791d7c4bc5f1c4ebe3fdcf71d5cd544e1bf388757dd1ce22f4b51d6c3cf3c2"
++assert hashlib.sha256(package.encode()).hexdigest()=="f3c660953594dc54531fd57acf778692c280d88012fd645b678e2883b80df1f5"
+ class Supervisor:
+     Transient=Transient
+     def __init__(self,c,fail_new=False):
+--- a/manual_integrated_941_runit_fixture.py
++++ b/manual_integrated_941_runit_fixture.py
+@@ -14,13 +14,13 @@
+ from boot_hold_guard_qa import guarded
+ import base64
+ source=(lab/"manual_lifecycle_runit_941_fixture.py").read_text()
+-assert hashlib.sha256(source.encode()).hexdigest()=="bde9fd73d5a3d9e575925e89ed2fe6127d0d4b8929c9e5b97d43d258dd4a277a"
++assert hashlib.sha256(source.encode()).hexdigest()=="0b0411960181f78b3145797e85fd652c4b9593ed1784b99a36b9a1c079e18b71"
+ scope={"__name__":"integrated_fixture_defs","__file__":str(lab/"manual_lifecycle_runit_941_fixture.py")}
+ exec(compile(source[:source.index('run_case("manual-success",success)')],scope["__file__"],"exec"),scope)
+ old=scope["old"];new=scope["new"];package=scope["package"]
+ prepare=scope["prepare"];context=scope["context"];load_motor=scope["load_motor"]
+ Supervisor=scope["Supervisor"];data=scope["data"];code=scope["code"]
+-maps=json.loads((lab/"manual_941_code_maps.json").read_text())
++maps=json.loads((lab/"manual_965_code_maps.json").read_text())
+ assert maps=={"old":code_map(old),"new":code_map(new)}
+ BOOT=(lab/"old_boot_qa.sh").read_bytes()
+ WORKER=base64.b64decode((lab/"worker.b64").read_bytes(),validate=False)
+@@ -137,8 +137,8 @@
+     print("INTEGRATED_ACTUAL_SYNTHETIC_TELEGRAM_REPLY",expected,target,flush=True)
+ def memory_recall(c):
+     path=c.root/"memoria_telegram.json";before=path.read_bytes()
+-    def ask(i,event):
+-        row={"update_id":i,"message":{"message_id":i,"date":1790000001+8*86400+i,"chat":{"id":123,"type":"private"},"text":"¿Qué te acabo de contar?"}}
++    def ask(i,event,text="¿Qué te acabo de contar?"):
++        row={"update_id":i,"message":{"message_id":i,"date":1790000001+8*86400+i,"chat":{"id":123,"type":"private"},"from":{"id":123,"is_bot":False},"text":text}}
+         temp=c.base/"requests.tmp";temp.write_text(json.dumps([row]));os.replace(temp,c.base/"requests.json")
+         def done():
+             try:d=json.loads((c.root/"estado_entrega_telegram.json").read_text())
+@@ -149,9 +149,19 @@
+         assert not any(e["event"]=="socket_denied" for e in c.records())
+     ask(13,"history_owner")
+     assert path.read_bytes()==before
++    ask(14,"divisa_fixture","Me puedes decir cómo está el cambio dela valuta desde lek a euro")
++    assert sum(e["event"]=="divisa_read_fixture" for e in c.records())==1
++    reserve=json.loads((c.root/"memoria_telegram_reserva.json").read_bytes())
++    primary=json.loads(path.read_bytes())
++    assert reserve["schema"]==2 and reserve["origins"]=={"123":[2]}
++    assert all(set(r)=={"role","content"} for rows in primary.values() for r in rows)
++    before=path.read_bytes()
++    ask(15,"quote_topic","¿Qué te dije sobre valuta?")
++    assert path.read_bytes()==before
++    print("INTEGRATED_ACTUAL_INGRESS_AND_PRIVATE_TOPIC_RECALL_PASS",flush=True)
+     saved=c.root/"synthetic-history-original";path.rename(saved)
+     path.write_bytes(b'{"broken":');path.chmod(0o600)
+-    ask(14,"history_unreadable")
++    ask(16,"history_unreadable")
+     assert path.read_bytes()==b'{"broken":' and saved.read_bytes()==before
+     print("INTEGRATED_ACTUAL_PRIVATE_HISTORY_RECALL_AND_CORRUPTION_REFUSAL",flush=True)
+ def success(c):
