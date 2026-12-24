@@ -1,0 +1,118 @@
+name: Luna Android - continuous actual model role comparison (host only)
+on:
+  push:
+    branches: [luna-redmi-frase-calculo-qa]
+    paths: ['.github/workflows/luna-continuous-role-model-host-qa.yml']
+permissions:
+  contents: read
+jobs:
+  compare-host:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Fetch pinned public models and build disposable host copy
+        shell: bash
+        run: |
+          set -euo pipefail
+          git checkout --detach 7f2cffc7aaa6f5dc2da1369fc2d13765d2624dda
+          app="$PWD/android-autonoma"
+          bash "$app/release/prepare-cognitive-engine.sh"
+          lab="$RUNNER_TEMP/luna-role-continuous"
+          mkdir -p "$lab/cpp"
+          cp "$app/app/src/main/cpp/"{CMakeLists.txt,luna_gguf.hpp,luna_gguf.cpp,luna_gguf_smoke.cpp} "$lab/cpp/"
+          python3 - "$lab/cpp" <<'PY'
+          import pathlib,sys
+          root=pathlib.Path(sys.argv[1])
+          cpp=root/"luna_gguf.cpp"
+          s=cpp.read_text()
+          anchor='std::string wrap_qwen(const std::string &input) {\n'
+          assert s.count(anchor)==1
+          # A synthetic-only host seam, not a production protocol: an actual
+          # ChatML formatted fixture from our known prompts is passed verbatim.
+          s=s.replace(anchor,anchor+'''#ifndef __ANDROID__
+              const std::string tag = "QA_SYNTHETIC_ROLES_ONLY\\n";
+              if (input.compare(0, tag.size(), tag)==0) return input.substr(tag.size());
+          #endif
+          ''')
+          cpp.write_text(s)
+          smoke=root/"luna_gguf_smoke.cpp"
+          s=smoke.read_text()
+          anchor='int main(int argc, char **argv) {'
+          assert s.count(anchor)==1
+          smoke.write_text('#include <iterator>\n'+s.split(anchor)[0]+r'''
+          int main(int argc,char **argv) {
+              if (argc != 2 || !no_network()) return 2;
+              if (socket(AF_INET, SOCK_STREAM, 0) != -1 || errno != EPERM) return 7;
+              const std::string prompt{std::istreambuf_iterator<char>(std::cin), std::istreambuf_iterator<char>()};
+              std::atomic_bool cancelled{false};
+              auto reply=luna_generate(argv[1],prompt,2,cancelled);
+              if (reply.empty()) return 5;
+              std::cout << reply;
+              struct rusage usage{};
+              if (getrusage(RUSAGE_SELF,&usage)) return 6;
+              std::cerr << "LUNA_HOST_PEAK_KIB " << usage.ru_maxrss << "\n";
+              return 0;
+          }
+          ''')
+          PY
+          cmake -S "$lab/cpp" -B "$lab/build" -DCMAKE_BUILD_TYPE=Release -DLUNA_LLAMA_SRC="$app/.luna-cognitive/llama"
+          cmake --build "$lab/build" --target luna_gguf_smoke --parallel 3
+          candidate="$lab/qwen3-lab.gguf"
+          curl -q --proto '=https' --proto-redir '=https' -fLSs --retry 2 --retry-max-time 240 \
+            --connect-timeout 15 --max-time 180 --max-filesize 400000000 \
+            'https://huggingface.co/unsloth/Qwen3-0.6B-GGUF/resolve/802eee26129d58ff0e8d2ad12e494742d4629815/Qwen3-0.6B-Q4_K_M.gguf' -o "$candidate"
+          printf '%s  %s\n' ec691a95ea176bfd9a7839f3347bb5fece084a4665813f6db199ea58ffb53945 "$candidate" | sha256sum -c
+          test "$(wc -c <"$candidate")" -eq 396705472
+          echo "LUNA_MODEL_PINS_VERIFIED"
+      - name: Compare grounded multi-turn dialogue with true roles, offline synthetic fixtures
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$RUNNER_TEMP/luna-role-continuous"
+          python3 - "$lab" "$PWD/android-autonoma" <<'PY'
+          import pathlib,sys,subprocess,re,unicodedata,time
+          lab,app=map(pathlib.Path,sys.argv[1:])
+          exe=lab/"build/luna_gguf_smoke"
+          models={
+              "qwen25":app/".luna-cognitive/assets/luna-cognitive/qwen2.5-0.5b-instruct-q4_k_m.gguf",
+              "qwen3":lab/"qwen3-lab.gguf",
+          }
+          fixtures=[
+              ("cooking",["Quiero hablar un rato contigo, como te va?","Bien, hoy cocine pasta. Y tu?","Que te acabo de contar?"],["pasta",r"cocin\w*"]),
+              ("garden",["Hoy tengo ganas de conversar un poco. Que tal estas?","Esta manana plante albahaca junto a la ventana. Te gusta la jardineria?","Recuerdas lo que hice esta manana?"],["albahaca",r"plant\w*"]),
+          ]
+          def normalize(s):
+              return re.sub(r"\W+"," ",''.join(c for c in unicodedata.normalize("NFKD",s.casefold()) if not unicodedata.combining(c))).strip()
+          def frame(role,content):
+              # This is fixed-fixture-only; neutralize control introducers in actual generated text as well.
+              return "<|im_start|>"+role+"\n"+content.replace("<","‹").replace("\0","")+"<|im_end|>\n"
+          system="Eres Luna, asistente local. Conversa en español con naturalidad. Responde al último mensaje, usa el diálogo anterior como contexto, no vuelvas a presentarte y no inventes acciones."
+          for model,path in models.items():
+              total=0
+              for test,prompts,facts in fixtures:
+                  turns=[("user","Hola"),("assistant","Hola, soy Luna. ¿Qué quieres hacer?")]
+                  results=[]
+                  for i,prompt in enumerate(prompts):
+                      turns.append(("user",prompt))
+                      inp="QA_SYNTHETIC_ROLES_ONLY\n"+frame("system",system)+''.join(frame(r,c) for r,c in turns[-5:])+"<|im_start|>assistant\n"
+                      if model=="qwen3": inp+="<think>\n\n</think>\n\n"
+                      assert len(inp.encode())<9000
+                      start=time.monotonic()
+                      p=subprocess.run([str(exe),str(path)],input=inp,text=True,capture_output=True,check=True,timeout=100)
+                      reply=p.stdout.strip()
+                      turns.append(("assistant",reply))
+                      results.append(normalize(reply))
+                      print(f"LUNA_ROLE_OBERVED model={model} fixture={test} turn={i+1} seconds={time.monotonic()-start:.1f} {p.stderr.strip()} reply={reply!r}",flush=True)
+                  not_template=not any(re.search(r"\b(?:hola soy luna|soy luna tu asistente|me llamo luna)\b",r) or not r or r==normalize(p) for r,p in zip(results,prompts))
+                  diverse=len(set(results))==len(results)
+                  grounded=all(re.search(r"\b"+f+r"\b",results[-1]) for f in facts)
+                  passed=not_template and diverse and grounded
+                  total+=passed
+                  print(f"LUNA_ROLE_EVAL model={model} fixture={test} no_reintroduction_or_echo={int(not_template)} diverse={int(diverse)} immediate_recall={int(grounded)} pass={int(passed)}",flush=True)
+              print(f"LUNA_ROLE_COMPARISON model={model} grounded_dialogues={total}/2 scope=real_host_model_synthetic_only",flush=True)
+          PY
