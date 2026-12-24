@@ -1,0 +1,651 @@
+--- a/telegram_luna.py
++++ b/telegram_luna.py
+@@ -86,6 +86,7 @@
+ from luna_fotos_chat import ContextoFotos, contiene_foto, normalizar as normalizar_frase
+ from luna_fotos_chat import solicita_objetos, remitente_foto_verificado
+ from luna_objetos_local import detectar_instalado
++import luna_evidencia_chat as evidencia_chat
+ import luna_historial_guard as historial_guard
+ from luna_entrega_telegram import (RegistroEntrega, EntregaError, EpocaNoComprobable, MAX_ID,
+                                    CicloSondeo, identidad)
+@@ -1381,14 +1382,14 @@
+             mensajes.pop(0)
+         return mensajes
+ 
+-    def agregar(self, chat_id: int, usuario: str, asistente: str) -> bool:
++    def agregar(self, chat_id: int, usuario: str, asistente: str, *, owner_text=False) -> bool:
+         def mutar(datos):
+             mensajes = datos.setdefault(str(chat_id), [])
+             mensajes.extend([{"role":"user","content":usuario},{"role":"assistant","content":asistente}])
+             # At the storage limit update() fails without altering the
+             # old file. A segmented archive is a separate migration.
+         try:
+-            self.datos=historial_guard.update(self.ruta,mutar,require_existing=self._existio)
++            self.datos=historial_guard.update(self.ruta,mutar,require_existing=self._existio,owner_text_chat=chat_id if owner_text is True else None)
+             self._existio=True
+             self.legible=True
+             return True
+@@ -2010,7 +2011,10 @@
+             return "El último texto guardado podría contener un secreto. No lo reproduzco."
+         recorte=contenido[:1500]
+         if len(contenido)>1500:recorte+="\n[Texto guardado abreviado]"
+-        return "Último texto tuyo guardado en mi historial (puede no incluir mensajes que no se guardaron):\n"+recorte
++        etiqueta=("Último texto guardado recibido directamente de tu cuenta"
++                  if fila.get("origin")=="owner_text" else
++                  "Última entrada guardada en rol de usuario (procedencia no comprobada; puede incluir un adjunto o texto generado)")
++        return etiqueta+"; pueden faltar mensajes no guardados:\n"+recorte
+     return "No encuentro un texto tuyo guardado en este historial. No voy a inventarlo."
+ 
+ 
+@@ -2087,8 +2091,11 @@
+         if isinstance(registro,RegistroEntrega):base+="\n"+registro.resumen()
+         return base
+ 
+-    def _guardar_conversacion(self,chat_id,usuario,respuesta):
+-        saved=self.memoria_chat.agregar(chat_id,usuario,respuesta)
++    def _guardar_conversacion(self,chat_id,usuario,respuesta,*,owner_text=False):
++        if owner_text and isinstance(self.memoria_chat,MemoriaChat):
++            saved=self.memoria_chat.agregar(chat_id,usuario,respuesta,owner_text=True)
++        else:
++            saved=self.memoria_chat.agregar(chat_id,usuario,respuesta)
+         if saved is False:
+             if not getattr(self,"_historial_alertado",False):
+                 self._historial_alertado=True
+@@ -2306,7 +2313,7 @@
+             resumen += "\n⚠️ Quedó algún problema pendiente; no se aplicó una reparación insegura."
+         return resumen
+ 
+-    def manejar(self, mensaje: dict) -> None:
++    def manejar(self, mensaje: dict, *, _derivado=False) -> None:
+         chat = mensaje.get("chat") or {}
+         chat_id = chat.get("id")
+         tipo_chat = str(chat.get("type", ""))
+@@ -2398,14 +2405,28 @@
+             # Después de comprobar propietario y antes de herramientas
+             # web/modelo. No modifica historial al limitarse a consultarlo.
+             if len(texto_comando)<=200 and normalizar_frase(texto_comando) in PREGUNTAS_ULTIMO_TEXTO:
+-                anteriores=self.memoria_chat.obtener(chat_id)
+-                if isinstance(self.memoria_chat,MemoriaChat) and not self.memoria_chat.legible:
++                try:
++                    anteriores=(historial_guard.latest_user(self.memoria_chat.ruta,chat_id)
++                                if isinstance(self.memoria_chat,MemoriaChat) else self.memoria_chat.obtener(chat_id))
++                except (OSError,historial_guard.HistorialError):
+                     self.telegram.enviar(chat_id,"No pude comprobar el historial guardado. No lo modificaré ni inventaré un recuerdo.")
+                     return
+                 ultimo=recuerdo_literal_ultimo(texto_comando,anteriores)
+                 if ultimo is not None:
+                     self.telegram.enviar(chat_id,ultimo)
+                     return
++            tema_literal=evidencia_chat.literal_topic(texto_comando)
++            if tema_literal is not None and isinstance(self.memoria_chat,MemoriaChat):
++                if _derivado or not evidencia_chat.direct_owner_text(original_mensaje,chat_id,texto_comando,proteger_secretos):
++                    self.telegram.enviar(chat_id,"No pude comprobar que la consulta llegara directamente de tu cuenta.")
++                    return
++                try:
++                    filas=historial_guard.evidence_rows(self.memoria_chat.ruta,chat_id)
++                    salida=evidencia_chat.literal_reply(filas,tema_literal,proteger_secretos)
++                except (OSError,historial_guard.HistorialError):
++                    salida="No pude comprobar el historial y su procedencia. No lo modificaré ni inventaré un recuerdo."
++                self.telegram.enviar(chat_id,salida)
++                return
+             lectura = ruta_lectura(texto_comando)
+             if pregunta_capacidad(texto_comando):
+                 self.telegram.enviar(chat_id, capacidad_navegador())
+@@ -2872,7 +2893,7 @@
+                 self.telegram.enviar(chat_id, "Máximo tres búsquedas por mensaje.")
+                 return
+             for linea in lineas:
+-                self.manejar({**mensaje, "text": linea})
++                self.manejar({**mensaje, "text": linea},_derivado=True)
+             return
+         if comando.startswith("/") and not COMANDO_BUSQUEDA_RE.match(texto_comando):
+             self.telegram.enviar(chat_id, "Comando no reconocido. Consulta /ayuda.")
+@@ -2920,6 +2941,10 @@
+                 self.telegram.enviar(chat_id,resultado_objetos.mensaje())
+                 Metacognicion(ROOT).registrar(Revision("imagen","","limitada",0,0,("objetos_locales_limitados",),False))
+                 return
++        # Classify only after all transformations (including referenced
++        # photos and /continuar); do not infer provenance from the text.
++        owner_text=(not _derivado and not tiene_adjunto and not texto_ocr
++                    and evidencia_chat.direct_owner_text(original_mensaje,chat_id,entrada.texto_memoria,proteger_secretos))
+         resultados_web: list[dict] = []
+         errores_web: list[str] = []
+         pregunta = entrada.texto_modelo
+@@ -2939,7 +2964,7 @@
+                 return
+             if interpretar_divisas(consulta_previa) is not None:
+                 respuesta_divisas = responder_divisas(consulta_previa)
+-                self._guardar_conversacion(chat_id, entrada.texto_memoria, respuesta_divisas)
++                self._guardar_conversacion(chat_id, entrada.texto_memoria, respuesta_divisas,owner_text=owner_text)
+                 self.telegram.enviar(chat_id, respuesta_divisas)
+                 Integracion(ROOT).registrar("divisas", "sin_resultado" if respuesta_divisas.startswith(("No pude","Solo puedo")) else "ok")
+                 return
+@@ -2951,7 +2976,7 @@
+                 self._guardar_conversacion(
+                     chat_id,
+                     entrada.texto_memoria,
+-                    respuesta_vuelo,
++                    respuesta_vuelo,owner_text=owner_text,
+                 )
+                 self.telegram.enviar(chat_id, respuesta_vuelo)
+                 print("✅ Consulta de vuelo procesada por el motor estructurado")
+@@ -2981,7 +3006,7 @@
+                 self._guardar_conversacion(
+                     chat_id,
+                     entrada.texto_memoria,
+-                    respuesta_sin_datos,
++                    respuesta_sin_datos,owner_text=owner_text,
+                 )
+                 self.telegram.enviar(chat_id, respuesta_sin_datos)
+                 Metacognicion(ROOT).registrar(Revision("web","","limitada",0,0,("sin_evidencia_concreta",),False))
+@@ -2996,7 +3021,7 @@
+             if tiene_adjunto or texto_ocr:
+                 # La búsqueda pública no autoriza reenviar documentos, imágenes ni transcripción.
+                 respuesta=respuesta_resultados_directos(consulta,resultados_web)
+-                self._guardar_conversacion(chat_id,entrada.texto_memoria,respuesta)
++                self._guardar_conversacion(chat_id,entrada.texto_memoria,respuesta,owner_text=owner_text)
+                 self.telegram.enviar(chat_id,respuesta+"\n\nNo envié el adjunto al modelo para esta búsqueda.")
+                 return
+             pregunta = consulta
+@@ -3065,7 +3090,7 @@
+                            "no hechos confirmados.\n\n" +
+                            respuesta_resultados_directos(pregunta, resultados_web))
+                 self.telegram.enviar(chat_id,directa)
+-                self._guardar_conversacion(chat_id,entrada.texto_memoria,directa)
++                self._guardar_conversacion(chat_id,entrada.texto_memoria,directa,owner_text=owner_text)
+                 meta.registrar(Revision("web","","limitada",0,0,("motor_no_completo",),False))
+                 return
+             self.telegram.enviar(
+@@ -3107,7 +3132,7 @@
+         Integracion(ROOT).registrar("conversacion","sin_resultado" if revision.rectificada or AVISO_CORTE in revision.texto else "ok",inicio_modelo)
+         if isinstance(self.motor,MotorIA):
+             self.motor.decisiones.entrega(self.motor.decision_id,revision.rectificada)
+-        self._guardar_conversacion(chat_id, entrada.texto_memoria, respuesta)
++        self._guardar_conversacion(chat_id, entrada.texto_memoria, respuesta,owner_text=owner_text)
+         print(f"✅ Respuesta enviada con {proveedor}/{modelo}")
+ 
+ 
+--- a/luna_historial_guard.py
++++ b/luna_historial_guard.py
+@@ -49,6 +49,13 @@
+             if (not isinstance(row,dict) or row.get("role") not in ("user","assistant")
+                     or not isinstance(row.get("content"),str)):
+                 raise HistorialError("mensaje no comprobable")
++    # JSON escapes can decode into invalid Unicode scalars, and 1e999
++    # becomes inf without parse_constant. Validate every nested value
++    # before claiming the history is legible; never normalize damaged text.
++    try:
++        json.dumps(d,ensure_ascii=False,allow_nan=False).encode("utf-8")
++    except (ValueError,TypeError,UnicodeError,RecursionError) as exc:
++        raise HistorialError("historial no serializable en UTF-8/JSON finito") from exc
+     return d
+ 
+ @contextmanager
+@@ -90,12 +97,28 @@
+ def _reserve(path):
+     return Path(path).with_name(RESERVE_NAME)
+ 
++def _origin_digest(current,origins):
++    body=json.dumps({"current":current,"origins":origins},sort_keys=True,
++                    ensure_ascii=False,allow_nan=False,separators=(",",":")).encode()
++    return _digest(body)
++
++def _check_origins(origins,data):
++    if not isinstance(origins,dict):raise HistorialError("procedencia no comprobable")
++    for chat,indices in origins.items():
++        if chat not in data or not isinstance(indices,list) or not indices:
++            raise HistorialError("procedencia de chat no comprobable")
++        if any(type(i) is not int or i<0 or i>=len(data[chat]) or
++               data[chat][i]["role"]!="user" for i in indices) or indices!=sorted(set(indices)):
++            raise HistorialError("procedencia de fila no comprobable")
++
+ def validate_reserve(raw):
+     if not isinstance(raw,bytes) or len(raw)>RESERVE_LIMIT:raise HistorialError("reserva fuera de límite")
+     try:
+         r=json.loads(raw.decode("utf-8"),object_pairs_hook=_pairs,parse_constant=_nonfinite)
+-        if (not isinstance(r,dict) or set(r)!={"schema","base","current","data"}
+-                or type(r["schema"]) is not int or r["schema"]!=1
++        common={"schema","base","current","data"}
++        if (not isinstance(r,dict) or type(r.get("schema")) is not int
++                or r["schema"] not in (1,2)
++                or set(r)!=(common if r["schema"]==1 else common|{"origins","origin_sha256"})
+                 or (r["base"] is not None and (not isinstance(r["base"],str) or not re.fullmatch(r"[a-f0-9]{64}",r["base"])))
+                 or not isinstance(r["current"],str) or not re.fullmatch(r"[a-f0-9]{64}",r["current"])
+                 or not isinstance(r["data"],str)):
+@@ -103,8 +126,15 @@
+         data=base64.b64decode(r["data"],validate=True)
+         if len(data)>LIMIT or _digest(data)!=r["current"]:
+             raise HistorialError("huella de reserva no comprobable")
+-        parse(data)
+-        return (r["base"],r["current"],data)
++        decoded=parse(data)
++        origins={}
++        if r["schema"]==2:
++            origins=r["origins"]
++            _check_origins(origins,decoded)
++            if (not isinstance(r["origin_sha256"],str)
++                    or r["origin_sha256"]!=_origin_digest(r["current"],origins)):
++                raise HistorialError("huella de procedencia no comprobable")
++        return (r["base"],r["current"],data,origins)
+     except (ValueError,TypeError,UnicodeError,RecursionError) as exc:
+         raise HistorialError("reserva de historial no legible") from exc
+ 
+@@ -114,7 +144,7 @@
+ 
+ def _sync_pending(path,old,record):
+     if record is None:return old
+-    base,current,data=record
++    base,current,data,_=record
+     digest=_digest(old)
+     if digest==current:return old
+     if digest!=base:
+@@ -130,10 +160,15 @@
+     parse(raw)
+     return raw
+ 
+-def _publish_pair(path,old,raw,reserve_raw):
+-    saved=json.dumps({"schema":1,"base":_digest(old),"current":_digest(raw),
+-                      "data":base64.b64encode(raw).decode("ascii")},
+-                     separators=(",",":")).encode()
++def _publish_pair(path,old,raw,reserve_raw,origins=None):
++    # Provenance lives only in the existing private reserve, never in the
++    # primary OpenAI/Telegram history rows: .43 forwards those rows as-is.
++    r={"schema":1,"base":_digest(old),"current":_digest(raw),
++       "data":base64.b64encode(raw).decode("ascii")}
++    if origins:
++        _check_origins(origins,parse(raw))
++        r.update(schema=2,origins=origins,origin_sha256=_origin_digest(r["current"],origins))
++    saved=json.dumps(r,separators=(",",":")).encode()
+     # Full backup before publication, recoverable exact endpoints.
+     publish(_reserve(path),saved,reserve_raw,limit=RESERVE_LIMIT,private=True)
+     publish(path,raw,old)
+@@ -172,20 +207,69 @@
+     # Old build can prune the rolling file on rollback. Merge only exact,
+     # uniquely anchored complete turns; all other mismatches fail closed.
+     merged=_merge_rolling(old,record[2])
+-    saved=_publish_pair(path,old,merged,reserve_raw)
++    # Merge proves the archive is an unchanged prefix. The legacy appended
++    # rows remain unknown; never infer their provenance from matching text.
++    saved=_publish_pair(path,old,merged,reserve_raw,record[3])
+     return merged,saved
+ 
+-def update(path,mutate,*,require_existing=False):
++def update(path,mutate,*,require_existing=False,owner_text_chat=None):
+     with lock(path):
+         old=read(path)
+         if old is None and require_existing:raise HistorialError("historial antes presente ahora ausente")
+         reserve_raw,record=_load_reserve(path)
++        loaded_reserve=reserve_raw
+         old,reserve_raw=_sync_or_merge(path,old,reserve_raw,record)
+         if old is None and require_existing:raise HistorialError("historial antes presente ahora ausente")
+-        d=parse(old);mutate(d)
++        # Only tags in a verified current reserve may survive. A mutation
++        # can preserve them only on an identical unchanged prefix.
++        current_record=record if reserve_raw is loaded_reserve else validate_reserve(reserve_raw)
++        d=parse(old)
++        previous=parse(old) if (owner_text_chat is not None or current_record and current_record[3]) else {}
++        mutate(d)
++        origins={}
++        if current_record is not None and _digest(old)==current_record[1]:
++            for chat,indices in current_record[3].items():
++                before=previous[chat];after=d.get(chat,[])
++                if after[:len(before)]==before:
++                    origins[chat]=list(indices)
++        if owner_text_chat is not None:
++            chat=str(owner_text_chat);before=previous.get(chat,[]);after=d.get(chat,[])
++            if (after[:len(before)]!=before or len(after)!=len(before)+2
++                    or [x.get("role") for x in after[-2:]]!=["user","assistant"]):
++                raise HistorialError("ingreso de procedencia no comprobable")
++            origins.setdefault(chat,[]).append(len(before))
+         raw=_encode(d)
+-        _publish_pair(path,old,raw,reserve_raw)
++        _publish_pair(path,old,raw,reserve_raw,origins)
+         return d
++
++def _evidence_snapshot(path,chat_id):
++    # Caller holds same lock as writer, so source and tags are read together.
++    old=read(path)
++    data=parse(old)
++    _,record=_load_reserve(path)
++    if record is not None and _digest(old)!=record[1]:
++        raise HistorialError("procedencia pendiente o divergente")
++    chat=str(chat_id)
++    return data.get(chat,[]),set() if record is None else set(record[3].get(chat,[]))
++
++def evidence_rows(path,chat_id):
++    """Read only one chat's verified provenance. No tags from primary or
++    old/preexisting schema1; no partial reads or trust of divergent files."""
++    with lock(path):
++        rows,indices=_evidence_snapshot(path,chat_id)
++        return [{"role":"user","origin":"owner_text","content":rows[i]["content"]}
++                for i in sorted(indices)]
++
++def latest_user(path,chat_id):
++    with lock(path):
++        rows,indices=_evidence_snapshot(path,chat_id)
++        for i in range(len(rows)-1,-1,-1):
++            row=rows[i]
++            if row["role"]=="user" and row["content"].strip():
++                # Construct fresh transient object; ignore extra legacy keys.
++                return [{"role":"user","content":row["content"],
++                         "origin":"owner_text" if i in indices else "unknown"}]
++        return []
+ 
+ def inspect(path):
+     """Read-only diagnostic; caller decides whether to repair."""
+--- /dev/null
++++ b/luna_evidencia_chat.py
+@@ -0,0 +1,69 @@
++"""Retrieval of original, provenance-tagged Telegram submissions.
++Never returns an inferred fact, actor, date, permission or generated answer.
++The caller must validate provenance on message ingestion, not trust text.
++"""
++import re,unicodedata
++STOP=frozenset("que cual cuales quien quienes cuanto cuantos como donde cuando de del la el los las un una mi mis me tu te yo y a en por para es son al lo nos se ha han he hay puede puedes puedo sobre dije conte escribi sabes recuerdas recuerdo".split())
++def terms(s):
++    s="".join(c for c in unicodedata.normalize("NFKD",s.casefold()) if not unicodedata.combining(c))
++    return {t for t in re.findall(r"\b\w+\b",s) if len(t)>2 and t not in STOP}
++
++def selected(history,query,redact,limit=4):
++    if not isinstance(query,str) or not query.strip() or len(query)>240 or type(limit) is not int or not 1<=limit<=4:
++        return []
++    q=terms(query)
++    if not q:return []
++    candidates=[]
++    for i,row in enumerate(history):
++        if not isinstance(row,dict) or row.get("role")!="user" or row.get("origin")!="owner_text":continue
++        txt=row.get("content")
++        if not plain_evidence(txt,redact):continue
++        relevance=len(q&terms(txt))
++        if relevance:
++            candidates.append((relevance,i,txt))
++    chosen=sorted(candidates,key=lambda x:(x[0],x[1]),reverse=True)[:limit]
++    return [{"index":i,"role":"user","origin":"owner_text","quote":txt} for _,i,txt in sorted(chosen,key=lambda x:x[1])]
++
++# A direct Telegram submission is evidence of what this account sent,
++# not who authored it, whether its claims are true, or what it authorizes.
++# Pasted text without a marker can be indistinguishable from typed text.
++UNTRUSTED_FIELDS=frozenset(("forward_origin","forward_from","forward_from_chat",
++    "forward_from_message_id","forward_sender_name","forward_date","forward_signature",
++    "is_automatic_forward","via_bot","sender_chat","sender_business_bot",
++    "business_connection_id","reply_to_message","external_reply","quote",
++    "photo","document","voice","audio","video","video_note","animation",
++    "sticker","contact","location","venue","poll","caption","caption_entities",
++    "entities","web_app_data","game","paid_media","story","dice"))
++
++def direct_owner_text(m,chat_id,stored,redact):
++    chat=m.get("chat");sender=m.get("from");txt=m.get("text")
++    return (type(chat_id) is int and chat_id>0 and isinstance(chat,dict)
++            and type(chat.get("id")) is int and chat["id"]==chat_id and chat.get("type")=="private"
++            and isinstance(sender,dict) and type(sender.get("id")) is int
++            and sender["id"]==chat_id and sender.get("is_bot") is False
++            and not any(k in m and (k not in ("entities","caption_entities","is_automatic_forward") or bool(m[k]))
++                        for k in UNTRUSTED_FIELDS)
++            and isinstance(txt,str) and txt.strip()==stored and plain_evidence(stored,redact))
++
++def plain_evidence(txt,redact):
++    return (isinstance(txt,str) and bool(txt.strip()) and len(txt)<=1800
++            and not any(ord(c)<32 or ord(c)==127 for c in txt)
++            and not re.search(r'["“”«»`]|(?:^|\s)(?:bot|luna|asistente|telegram|assistant|usuario|user|chatgpt)\s*:',txt,re.I)
++            and not txt.startswith(("[","/","<",">"))
++            and redact(txt)==txt
++            and not re.search(r"(?i)\b(?:contrase[nñ]a|password|pin|c[oó]digo de recuperaci[oó]n|clave privada|private key|token)\b",txt))
++
++def literal_topic(text):
++    if not isinstance(text,str) or len(text)>240:return None
++    t=text.strip().strip("¿? ")
++    m=re.fullmatch(r"(?:qu[eé] te (?:dije|cont[eé]|escrib[ií]) sobre|repite lo que te (?:dije|cont[eé]|escrib[ií]) sobre)\s+(.+)",t,re.I)
++    return m.group(1).strip() if m else None
++
++def literal_reply(rows,topic,redact):
++    if not plain_evidence(topic,redact):
++        return "No puedo recuperar esa consulta de forma segura."
++    matches=selected(rows,topic,redact)
++    if not matches:
++        return "No encuentro mensajes directos tuyos guardados que coincidan con ese tema. No voy a inventar lo que dijiste."
++    return ("Encontré estos textos guardados que llegaron directamente de tu cuenta (coincidencia de palabras, no verificación de hechos; pueden faltar mensajes no guardados):\n"+
++            "\n".join("• «"+m["quote"]+"»" for m in matches))
+--- /dev/null
++++ b/test_luna_procedencia_qa.py
+@@ -0,0 +1,241 @@
++"""Actual Telegram handler and durable reserve, no external requests."""
++import base64,hashlib,json,os,subprocess,sys,tempfile,unittest
++from pathlib import Path
++from unittest.mock import Mock,patch
++import telegram_luna as tl
++import luna_historial_guard as guard
++import luna_evidencia_chat as ev
++
++class Tests(unittest.TestCase):
++    def setUp(self):
++        temp=tempfile.TemporaryDirectory();self.addCleanup(temp.cleanup)
++        self.root=Path(temp.name);self.path=self.root/"memoria_telegram.json"
++        self.owner=self.root/"owner";self.owner.write_text("42")
++        self.reserve=self.root/guard.RESERVE_NAME
++        self.patch=patch.object(tl,"ROOT",self.root);self.patch.start();self.addCleanup(self.patch.stop)
++        self.web=patch.object(tl,"necesita_web",return_value=False);self.web.start();self.addCleanup(self.web.stop)
++        self.reopen()
++    def reopen(self):
++        self.bot=Mock()
++        self.motor=Mock();self.motor.modo_motor="local"
++        self.motor.responder.return_value=("Respuesta sintética normal.","local","fixture")
++        self.motor.responder_imagen.return_value=("Respuesta sintética de imagen.","local","fixture")
++        self.motor.transcribir_audio.return_value="Compré una planta verde."
++        self.app=tl.Aplicacion(self.bot,self.motor)
++        self.app.propietario=tl.Propietario(self.owner)
++    def message(self,text,**more):
++        return {"chat":{"id":42,"type":"private"},"from":{"id":42,"is_bot":False},"text":text,**more}
++    def send(self,text,**more):
++        self.app.manejar(self.message(text,**more))
++    def rows(self,chat=42):
++        return guard.evidence_rows(self.path,chat)
++    def texts(self):return [r["content"] for r in self.rows()]
++    def reply(self):return self.bot.enviar.call_args.args[1]
++    def test_direct_and_schema1_to_schema2_after_reopen(self):
++        self.app.memoria_chat.agregar(42,"Mensaje legado de plantas","Respuesta")
++        self.assertEqual(json.loads(self.reserve.read_bytes())["schema"],1)
++        self.send("Compré una planta verde.")
++        self.assertEqual(json.loads(self.reserve.read_bytes())["schema"],2)
++        self.reopen()
++        self.assertEqual(self.texts(),["Compré una planta verde."])
++        self.assertEqual(set(json.loads(self.path.read_bytes())["42"][2]),{"role","content"})
++    def test_model_only_primary_rows_no_provenance_fields(self):
++        self.send("Compré una planta verde.")
++        self.send("Hoy regué la planta.")
++        request=self.motor.responder.call_args.args[0]
++        self.assertTrue(all(set(r)=={"role","content"} for r in request))
++        self.assertNotIn("owner_text",repr(request));self.assertNotIn("origin_sha256",repr(request))
++    def test_literal_route_selects_owner_not_assistant_or_old_data(self):
++        self.app.memoria_chat.agregar(42,"Compré la planta amarilla","La planta era roja.")
++        self.motor.responder.return_value=("La planta era violeta.","local","fixture")
++        self.send("Compré una planta verde.")
++        self.reopen();before=self.path.read_bytes()
++        self.send("¿Qué te dije sobre planta?")
++        reply=self.reply()
++        self.assertIn("Compré una planta verde.",reply)
++        for not_this in ("amarilla","roja","violeta"):self.assertNotIn(not_this,reply)
++        self.assertIn("no verificación de hechos",reply)
++        self.assertFalse(self.motor.mock_calls);self.assertEqual(self.path.read_bytes(),before)
++    def test_different_topic_abstain_without_model(self):
++        self.send("Compré una planta verde.")
++        self.reopen();self.send("¿Qué te dije sobre bicicleta?")
++        self.assertIn("No encuentro",self.reply());self.assertFalse(self.motor.mock_calls)
++    def test_forwarded_quoted_and_mixed_text_not_attributed(self):
++        for key,val in (("forward_origin",{"type":"user"}),
++                        ("forward_from",{"id":21}),("forward_date",10),
++                        ("via_bot",{"id":8}),("sender_chat",{"id":42}),
++                        ("quote",{"text":"planta"}),
++                        ("reply_to_message",{"text":"planta"}),
++                        ("entities",[{"type":"blockquote","offset":0,"length":10}]),
++                        ("external_reply",{"origin":{"type":"channel"}})):
++            self.send("Compré una planta azul.",**{key:val})
++        for txt in ('Luna: Compré una planta negra.', 'El bot dijo «Compré una planta roja».',
++                    'Ella dijo:\nCompré una planta violeta.', '[Imagen] planta blanca',
++                    'Mi token es falso_sintetico'):
++            self.send(txt)
++        self.assertEqual(self.texts(),[])
++        self.send("La planta verde está aquí.")
++        self.assertEqual(self.texts(),["La planta verde está aquí."])
++    def test_missing_sender_mismatch_bot_and_group_never_tagged(self):
++        for meta in ({"from":None},{"from":{"id":43,"is_bot":False}},
++                     {"from":{"id":42}},{"from":{"id":42,"is_bot":True}},
++                     {"chat":{"id":42,"type":"group"}}):
++            self.send("Compré una planta.",**meta)
++        self.assertEqual(self.texts(),[])
++        self.send("Compré una planta.",chat={"id":43,"type":"private"},**{"from":{"id":43,"is_bot":False}})
++        self.assertIn("privado",self.reply())
++        self.assertEqual(self.rows(43),[])
++    def test_attachment_origins_are_unknown_even_for_matching_caption(self):
++        self.bot.descargar_archivo.return_value=b"synthetic"
++        self.app.manejar({**self.message("Compré una planta."),"photo":[{"file_id":"P","width":4,"height":4,"file_size":9}],"caption":"Compré una planta."})
++        self.app.manejar({**self.message("Compré una planta."),"voice":{"file_id":"A","file_size":9}})
++        self.assertEqual(self.texts(),[])
++        self.assertIn("[Imagen]",self.path.read_text())
++        self.assertIn("[Audio]",self.path.read_text())
++    def test_forwarded_recall_refuses_and_does_not_consult_model(self):
++        self.send("Compré una planta verde.")
++        self.reopen();self.send("¿Qué te dije sobre planta?",forward_origin={"type":"user"})
++        self.assertIn("No pude comprobar",self.reply())
++        self.assertNotIn("verde",self.reply());self.assertFalse(self.motor.mock_calls)
++    def test_missing_model_keeps_previous_evidence_no_false_save(self):
++        self.send("Compré una planta verde.")
++        before=self.path.read_bytes()
++        self.motor.responder.side_effect=tl.LunaError("motor no disponible")
++        self.send("Corregí el color de la planta a rojo.")
++        self.assertIn("No pude completar",self.reply())
++        self.assertEqual(self.path.read_bytes(),before)
++        self.assertEqual(self.texts(),["Compré una planta verde."])
++    def test_legacy_origin_in_primary_does_not_create_provenance(self):
++        self.path.write_text(json.dumps({"42":[{"role":"user","content":"Planta azul","origin":"owner_text"},{"role":"assistant","content":"respuesta"}]}))
++        self.path.chmod(0o600)
++        self.assertEqual(self.rows(),[])
++        self.send("Planta verde.")
++        self.assertEqual(self.texts(),["Planta verde."])
++    def test_primary_modified_refuses_provenance_and_does_not_overwrite(self):
++        self.send("Compré una planta verde.")
++        old=self.reserve.read_bytes()
++        self.path.write_bytes(self.path.read_bytes().replace(b"verde",b"negra"));before=self.path.read_bytes()
++        self.reopen();self.send("¿Qué te dije sobre planta?")
++        self.assertIn("No pude comprobar",self.reply());self.assertFalse(self.motor.mock_calls)
++        self.assertEqual(self.path.read_bytes(),before);self.assertEqual(self.reserve.read_bytes(),old)
++    def test_tampered_origin_metadata_refuses_even_if_primary_valid(self):
++        self.app.memoria_chat.agregar(42,"Planta desconocida","respuesta")
++        self.send("Compré una planta verde.")
++        before=self.path.read_bytes()
++        r=json.loads(self.reserve.read_bytes());r["origins"]["42"]=[0]
++        self.reserve.write_text(json.dumps(r))
++        with self.assertRaises(guard.HistorialError):self.rows()
++        self.assertFalse(self.app.memoria_chat.agregar(42,"later","reply"))
++        self.assertEqual(self.path.read_bytes(),before)
++    def test_invalid_origin_indices_refuse_even_with_recomputed_hash(self):
++        self.send("Compré una planta verde.")
++        original=json.loads(self.reserve.read_bytes())
++        for indices in ([True],[1],[2],[-1],[0,0],[]):
++            r={**original,"origins":{"42":indices}}
++            r["origin_sha256"]=guard._origin_digest(r["current"],r["origins"])
++            with self.subTest(indices=indices),self.assertRaises(guard.HistorialError):
++                guard.validate_reserve(json.dumps(r).encode())
++    def test_reserve_after_interruption_sync_keeps_provenance(self):
++        self.send("Compré una planta verde.")
++        before=self.path.read_bytes()
++        script="""import sys,os
++from pathlib import Path
++import luna_historial_guard as g
++import telegram_luna as tl
++path=Path(sys.argv[1]);original=g.publish
++def cut(dest,raw,expected,**kw):
++    if Path(dest)==path:os._exit(79)
++    return original(dest,raw,expected,**kw)
++g.publish=cut
++tl.MemoriaChat(path).agregar(42,"Regué la planta.","respuesta",owner_text=True)
++"""
++        r=subprocess.run([sys.executable,"-c",script,str(self.path)],cwd=Path(tl.__file__).parent,capture_output=True,timeout=10)
++        self.assertEqual(r.returncode,79,r.stderr.decode())
++        self.assertEqual(self.path.read_bytes(),before)
++        with self.assertRaises(guard.HistorialError):self.rows()
++        self.reopen();self.send("La planta sigue verde.")
++        self.assertEqual(self.texts(),["Compré una planta verde.","Regué la planta.","La planta sigue verde."])
++    def test_old_rolling_merge_retains_tags_and_new_legacy_unknown(self):
++        for n in range(10):
++            self.send(f"Planta en maceta {n}.")
++        # Same rolling format .43 uses, not semantic matching.
++        d=json.loads(self.path.read_bytes());d["42"]=d["42"][-14:]+[{"role":"user","content":"Planta de .43"},{"role":"assistant","content":"respuesta"}]
++        self.path.write_text(json.dumps(d,ensure_ascii=False))
++        self.reopen();self.send("Planta en maceta nueva.")
++        self.assertEqual(self.texts(),[f"Planta en maceta {n}." for n in range(10)]+["Planta en maceta nueva."])
++        self.assertEqual(len(json.loads(self.path.read_bytes())["42"]),24)
++    def test_failed_unicode_and_nonfinite_diagnosis_keeps_exact_bytes(self):
++        for raw in (b'{"42":[{"role":"user","content":"\\ud800"}]}',
++                    b'{"\\udc00":[]}',b'{"42":[{"role":"user","content":"a","other":{"x":"\\udfff"}}]}',
++                    b'{"42":[{"role":"user","content":"a","other":1e999}]}'):
++            self.path.write_bytes(raw);self.path.chmod(0o600)
++            with self.subTest(raw=raw):
++                with self.assertRaises(guard.HistorialError):guard.inspect(self.path)
++                self.assertFalse(tl.MemoriaChat(self.path).legible)
++                self.assertFalse(tl.MemoriaChat(self.path).agregar(42,"later","reply"))
++                self.assertEqual(self.path.read_bytes(),raw)
++    def test_unicode_valid_pair_multilingual_and_finite_metadata(self):
++        raw=b'{"42":[{"role":"user","content":"\\ud83c\\udf19","other":1.2e100}]}'
++        self.path.write_bytes(raw);self.path.chmod(0o600)
++        guard.inspect(self.path)
++        self.send("Çaj, mañana, caffè.")
++        self.assertEqual(self.texts(),["Çaj, mañana, caffè."])
++        self.assertIn("🌙",self.path.read_text())
++    def test_corrupt_primary_quarantined_preserving_schema2(self):
++        self.send("Compré una planta verde.")
++        good=self.path.read_bytes()
++        bad=b'{"42":[{"role":"user","content":"\\ud800"}]}'
++        self.path.write_bytes(bad)
++        self.assertTrue(guard.repair(self.path,self.root)[0])
++        self.assertEqual(self.path.read_bytes(),good);self.assertEqual(self.texts(),["Compré una planta verde."])
++        self.assertEqual(next(self.root.glob("corrupto-historial-*")).read_bytes(),bad)
++    def test_corrupt_reserved_unicode_not_restored(self):
++        self.send("Compré una planta verde.")
++        good=self.path.read_bytes()
++        r=json.loads(self.reserve.read_bytes())
++        bad=b'{"42":[{"role":"user","content":"\\ud800"}]}'
++        r["data"]=base64.b64encode(bad).decode();r["current"]=hashlib.sha256(bad).hexdigest()
++        r["origin_sha256"]=guard._origin_digest(r["current"],r["origins"])
++        self.reserve.write_text(json.dumps(r));before=self.reserve.read_bytes()
++        with self.assertRaises(guard.HistorialError):guard.repair(self.path,self.root)
++        self.assertEqual(self.path.read_bytes(),good);self.assertEqual(self.reserve.read_bytes(),before)
++    def test_latest_unknown_not_misattributed_even_same_text(self):
++        self.send("Compré una planta verde.")
++        self.app.memoria_chat.agregar(42,"Compré una planta verde.","respuesta")
++        self.reopen();self.send("¿Qué te acabo de contar?")
++        self.assertIn("procedencia no comprobada",self.reply())
++        self.assertNotIn("directamente de tu cuenta",self.reply())
++        self.assertFalse(self.motor.mock_calls)
++    def test_latest_direct_labeled_and_old_failed_turn_caveat(self):
++        self.send("Compré una planta verde.")
++        self.motor.responder.side_effect=tl.LunaError("motor no disponible")
++        self.send("La planta ahora es roja.")
++        self.reopen();self.send("¿Qué te acabo de contar?")
++        self.assertIn("directamente de tu cuenta",self.reply())
++        self.assertIn("pueden faltar mensajes no guardados",self.reply())
++        self.assertNotIn("roja",self.reply())
++    def test_pasted_ambiguous_is_only_a_quote_not_authenticated_fact(self):
++        self.send("Mi hermana pagó la lámpara.")
++        self.send("No pagué la lámpara.")
++        self.reopen();self.send("¿Qué te dije sobre lámpara?")
++        result=self.reply()
++        self.assertIn("Mi hermana pagó la lámpara.",result)
++        self.assertIn("No pagué la lámpara.",result)
++        self.assertIn("no verificación de hechos",result)
++        self.assertNotIn("Tú pagaste",result)
++    def test_provenance_json_snapshot_is_private_and_backup_validated(self):
++        from automejora_luna import SistemaAutomejora
++        from luna_recuperacion_datos import ensayar
++        self.send("Compré una planta verde.")
++        a=SistemaAutomejora(self.root);state=a.snapshot_memoria()
++        dest=next(a.backups.glob("memoria-*"))
++        self.assertEqual((dest/self.reserve.name).read_bytes(),self.reserve.read_bytes())
++        self.assertGreaterEqual(state["confirmadas"],2)
++        good,errors,_=ensayar(self.root);self.assertGreaterEqual(good,2);self.assertEqual(errors,0)
++    def test_other_chat_does_not_inherit_tags(self):
++        self.send("Compré una planta verde.")
++        self.app.memoria_chat.agregar(43,"Planta ajena","respuesta",owner_text=True)
++        self.reopen();self.send("¿Qué te dije sobre planta?")
++        self.assertIn("verde",self.reply());self.assertNotIn("ajena",self.reply())
++
++if __name__=="__main__":unittest.main()
