@@ -1,0 +1,221 @@
+# QA aislada, no publicar como 8.0.44 ni ejecutar en el teléfono
+# Base exacta: 3267631a9e88ba7d740354fc008b9770532a8460; delta 6f9d09149287481c47c167b6cdf6204f6f75321d6d86ca5c7a3556ae99a26705
+# Patch ASCII/UTF-8 SHA256 d4e0c1bbc8ed282c7ea866592d86c28dae63d6faa20a62d6b505360104c7ba25
+# telegram_luna.py inicial 4861f3ff5a675da38ae4a4961dd059355836c322325be4e9bdbe76717e69d49a, final 06adabc44d77bf9541a6ce0b65d6aa77264a3f05965897a4b9a2b04b474f404c
+# 748 pruebas locales, fixture HTTP real solo loopback; no cuenta real, no prueba de Redmi.
+--- a/telegram_luna.py
++++ b/telegram_luna.py
+@@ -145,18 +145,42 @@
+     return valores
+ 
+ 
+-def _detalle_seguro(datos: bytes | str) -> str:
+-    if isinstance(datos, bytes):
+-        texto = datos.decode("utf-8", errors="replace")
+-    else:
+-        texto = str(datos)
++class _SinRedireccionesAPI(urllib.request.HTTPRedirectHandler):
++    """Los destinos API son fijos: nunca reenviar cabeceras a una URL de respuesta."""
++    def redirect_request(self, req, fp, code, msg, headers, newurl):
++        return None
++
++
++_MAX_JSON_API = 16 * 1024 * 1024
++_MAX_ERROR_API = 8192
++
++
++def _abrir_api(peticion, timeout):
++    return urllib.request.build_opener(_SinRedireccionesAPI()).open(peticion, timeout=timeout)
++
++
++def _leer_json_api(respuesta):
++    bruto = respuesta.read(_MAX_JSON_API + 1)
++    if len(bruto) > _MAX_JSON_API:
++        raise LunaError("La respuesta JSON supera el límite de seguridad.")
++    return bruto.decode("utf-8", errors="replace")
++
++
++def _error_http_api(error):
++    # No conservar mensajes del servidor: pueden contener una consulta, URL,
++    # credencial o dato personal reflejado. Solo la señal fija de compatibilidad.
++    codigo = error.code
++    detalle = "Redirección API rechazada" if 300 <= codigo < 400 else "Solicitud API rechazada"
+     try:
+-        objeto = json.loads(texto)
+-        texto = str(objeto.get("error", objeto))
+-    except (json.JSONDecodeError, AttributeError):
++        if codigo == 400:
++            bruto = error.read(_MAX_ERROR_API + 1)
++            if len(bruto) <= _MAX_ERROR_API and b"max_completion_tokens" in bruto:
++                detalle = "max_completion_tokens no admitido"
++    except (OSError, ValueError):
+         pass
+-    texto = re.sub(r"(?i)(bearer|token|api[_ -]?key)\s*[:=]?\s*[^\s,}]+", r"\1=***", texto)
+-    return " ".join(texto.split())[:500]
++    finally:
++        error.close()
++    return HttpJsonError(codigo, detalle)
+ 
+ 
+ def pedir_json(
+@@ -174,13 +198,12 @@
+         headers.setdefault("Content-Type", "application/json")
+     peticion = urllib.request.Request(url, data=datos, headers=headers, method=metodo)
+     try:
+-        with urllib.request.urlopen(peticion, timeout=timeout) as respuesta:
+-            contenido = respuesta.read().decode("utf-8", errors="replace")
++        with _abrir_api(peticion, timeout) as respuesta:
++            contenido = _leer_json_api(respuesta)
+     except urllib.error.HTTPError as error:
+-        detalle = _detalle_seguro(error.read())
+-        raise HttpJsonError(error.code, detalle or error.reason) from None
++        raise _error_http_api(error) from None
+     except (urllib.error.URLError, TimeoutError, OSError) as error:
+-        raise LunaError(f"Red: {type(error).__name__}: {error.reason if hasattr(error, 'reason') else error}") from None
++        raise LunaError(f"Red: {type(error).__name__}") from None
+     try:
+         salida = json.loads(contenido)
+     except json.JSONDecodeError:
+@@ -241,13 +264,12 @@
+         method="POST",
+     )
+     try:
+-        with urllib.request.urlopen(peticion, timeout=timeout) as respuesta:
+-            bruto = respuesta.read().decode("utf-8", errors="replace")
++        with _abrir_api(peticion, timeout) as respuesta:
++            bruto = _leer_json_api(respuesta)
+     except urllib.error.HTTPError as error:
+-        raise HttpJsonError(error.code, _detalle_seguro(error.read())) from None
++        raise _error_http_api(error) from None
+     except (urllib.error.URLError, TimeoutError, OSError) as error:
+-        detalle = error.reason if hasattr(error, "reason") else error
+-        raise LunaError(f"Red al procesar archivo: {type(error).__name__}: {detalle}") from None
++        raise LunaError(f"Red al procesar archivo: {type(error).__name__}") from None
+     try:
+         salida = json.loads(bruto)
+     except json.JSONDecodeError:
+@@ -1320,7 +1342,7 @@
+             timeout=timeout,
+         )
+         if not datos.get("ok"):
+-            raise LunaError(f"Telegram rechazó {metodo}: {_detalle_seguro(str(datos.get('description', 'error')))}")
++            raise LunaError("Telegram rechazó la operación solicitada.")
+         return datos
+ 
+     def enviar_voz(self, chat_id: int, audio: bytes) -> None:
+@@ -1358,7 +1380,7 @@
+         url = f"https://api.telegram.org/file/bot{self.token}/{ruta.lstrip('/')}"
+         peticion = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+         try:
+-            with urllib.request.urlopen(peticion, timeout=60) as respuesta:
++            with _abrir_api(peticion, 60) as respuesta:
+                 tamano = respuesta.headers.get("Content-Length")
+                 if tamano and int(tamano) > MAX_DOWNLOAD_BYTES:
+                     raise LunaError("El archivo supera el límite de 12 MB")
+@@ -1366,8 +1388,9 @@
+         except LunaError:
+             raise
+         except (urllib.error.URLError, TimeoutError, OSError, ValueError) as error:
+-            detalle = error.reason if hasattr(error, "reason") else error
+-            raise LunaError(f"No pude descargar el archivo: {detalle}") from None
++            if isinstance(error, urllib.error.HTTPError):
++                error.close()
++            raise LunaError(f"No pude descargar el archivo: {type(error).__name__}") from None
+         if len(contenido) > MAX_DOWNLOAD_BYTES:
+             raise LunaError("El archivo supera el límite de 12 MB")
+         return contenido
+--- /dev/null
++++ b/test_luna_transporte_844_qa.py
+@@ -0,0 +1,92 @@
++"""QA de transporte HTTP local: nunca usa cuentas, Internet ni claves reales."""
++from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
++import threading
++import unittest
++from unittest.mock import patch
++import urllib.error
++import telegram_luna as tl
++
++TOKEN = "SYNTHETIC_9f8c_PRIVATE"
++class TestTransporte(unittest.TestCase):
++    def setUp(self):
++        self.target_hits=[]
++        hits=self.target_hits
++        class Target(BaseHTTPRequestHandler):
++            def log_message(self,*a): pass
++            def do_GET(self):
++                hits.append(self.headers.get("Authorization"))
++                self.send_response(200);self.end_headers();self.wfile.write(b'{"ok":true}')
++        try:
++            target=ThreadingHTTPServer(("127.0.0.1",0),Target)
++        except OSError:
++            self.skipTest("Servidor local no permitido por el entorno QA")
++        self.addCleanup(target.server_close)
++        self.addCleanup(target.shutdown)
++        threading.Thread(target=target.serve_forever,daemon=True).start()
++        location=f"http://127.0.0.1:{target.server_port}/target"
++        class Source(BaseHTTPRequestHandler):
++            def log_message(self,*a): pass
++            def do_GET(self):
++                if self.path.startswith("/redirect"):
++                    self.send_response(int(self.path.rsplit("/",1)[1]));self.send_header("Location",location);self.end_headers()
++                elif self.path=="/error":
++                    self.send_response(400);self.end_headers();self.wfile.write(('{"error":"max_completion_tokens '+TOKEN+'"}').encode())
++                elif self.path=="/big":
++                    self.send_response(200);self.end_headers();self.wfile.write(b'{"data":"'+b'x'*1024+b'"}')
++                else:
++                    self.send_response(200);self.end_headers();self.wfile.write(b'{"ok":true}')
++            def do_POST(self): self.do_GET()
++        source=ThreadingHTTPServer(("127.0.0.1",0),Source)
++        self.addCleanup(source.server_close)
++        self.addCleanup(source.shutdown)
++        threading.Thread(target=source.serve_forever,daemon=True).start()
++        self.base=f"http://127.0.0.1:{source.server_port}"
++        self.headers={"Authorization":"Bearer "+TOKEN}
++    def test_json_get_redirect_never_sends_authorization(self):
++        for status in (301,302,303,307,308):
++            with self.subTest(status=status):
++                with self.assertRaises(tl.HttpJsonError) as err:
++                    tl.pedir_json(self.base+f"/redirect/{status}",cabeceras=self.headers)
++                self.assertEqual(err.exception.status,status)
++                self.assertEqual(self.target_hits,[])
++    def test_json_post_redirect_never_recontacts(self):
++        with self.assertRaises(tl.HttpJsonError):
++            tl.pedir_json(self.base+"/redirect/302",metodo="POST",cuerpo={"prompt":TOKEN},cabeceras=self.headers)
++        self.assertEqual(self.target_hits,[])
++    def test_multipart_redirect_never_recontacts(self):
++        with self.assertRaises(tl.HttpJsonError):
++            tl.pedir_json_multipart(self.base+"/redirect/303",campos={},nombre_campo="audio",nombre_archivo="a.wav",contenido=b"dummy",mime="audio/wav",cabeceras=self.headers)
++        self.assertEqual(self.target_hits,[])
++    def test_provider_error_not_reflected(self):
++        with self.assertRaises(tl.HttpJsonError) as err:
++            tl.pedir_json(self.base+"/error",cabeceras=self.headers)
++        self.assertNotIn(TOKEN,str(err.exception))
++        self.assertIn("max_completion_tokens",err.exception.detail)
++    def test_normal_json_and_multipart(self):
++        self.assertEqual(tl.pedir_json(self.base+"/ok",cabeceras=self.headers),{"ok":True})
++        self.assertEqual(tl.pedir_json_multipart(self.base+"/ok",campos={},nombre_campo="audio",nombre_archivo="a.wav",contenido=b"dummy",mime="audio/wav",cabeceras=self.headers),{"ok":True})
++    def test_limit_response(self):
++        with patch.object(tl,"_MAX_JSON_API",64):
++            with self.assertRaisesRegex(tl.LunaError,"límite"):
++                tl.pedir_json(self.base+"/big")
++    def test_telegram_json_description_not_reflected(self):
++        bot=tl.TelegramBot("123:fake",solicitante=lambda *a,**k:{"ok":False,"description":TOKEN})
++        with self.assertRaises(tl.LunaError) as err:bot.get_me()
++        self.assertNotIn(TOKEN,str(err.exception))
++    def test_file_download_redirect_denied_without_reflecting_url(self):
++        # El destino inicial real es fijo. Solo puente de prueba al servidor local.
++        bot=tl.TelegramBot("123:"+TOKEN,solicitante=lambda *a,**k:{"ok":True,"result":{"file_path":"photos/sample.jpg"}})
++        original=tl._abrir_api
++        def redirect_fixture(request,timeout):
++            self.assertTrue(request.full_url.startswith("https://api.telegram.org/file/bot123:"))
++            return original(urllib.request.Request(self.base+"/redirect/302"),timeout)
++        with patch.object(tl,"_abrir_api",side_effect=redirect_fixture):
++            with self.assertRaises(tl.LunaError) as err:bot.descargar_archivo("synthetic")
++        self.assertNotIn(TOKEN,str(err.exception));self.assertEqual(self.target_hits,[])
++    def test_network_exception_not_reflected(self):
++        with patch.object(tl,"_abrir_api",side_effect=urllib.error.URLError(TOKEN)):
++            with self.assertRaises(tl.LunaError) as err:tl.pedir_json(self.base+"/ok")
++            self.assertNotIn(TOKEN,str(err.exception))
++            with self.assertRaises(tl.LunaError) as err:
++                tl.pedir_json_multipart(self.base+"/ok",campos={},nombre_campo="audio",nombre_archivo="a.wav",contenido=b"dummy",mime="audio/wav")
++            self.assertNotIn(TOKEN,str(err.exception))
