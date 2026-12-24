@@ -3,7 +3,7 @@ from pathlib import Path
 import tempfile,unittest,os,io,unittest.mock as mock
 import provision_vision_qa as p
 here=Path(__file__).parent
-worker=(here/"worker-arm64").read_bytes()
+worker=(here/"worker-encoded-arm64").read_bytes()
 fixtures={p.MODEL:here/"model.onnx",p.AAR:here/"ort.aar",p.CARD:here/"model-card.md",
           p.LICENSE:here/"ort-LICENSE",p.THIRDPARTY:here/"ort-ThirdPartyNotices.txt"}
 def fixture(pin,dest):
