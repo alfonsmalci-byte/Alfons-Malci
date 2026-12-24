@@ -393,18 +393,27 @@ jobs:
               if len(homes)!=1 or homes[0]==APP:raise AssertionError("Cannot identify the disposable launcher")
               home=homes[0]
               def home_visible():
-                  focus=adb("shell","dumpsys","window","windows")
+                  # Android 15 actual light fixture run 51501175535: the
+                  # "windows" subsection omits mCurrentFocus; full window dump and the
+                  # activity manager's top resumed record agree on the real launcher.
+                  focus=adb("shell","dumpsys","window")
+                  activity_state=adb("shell","dumpsys","activity","activities")
                   lines=[l for l in focus.splitlines() if "mCurrentFocus=" in l]
-                  return any(home+"/" in l and APP+"/" not in l for l in lines)
+                  resumed=[l for l in activity_state.splitlines() if
+                           any(k in l for k in ("topResumedActivity=","mResumedActivity=","ResumedActivity:"))]
+                  return (any(home+"/" in l for l in lines)
+                          and any(home+"/" in l for l in resumed)
+                          and not any(APP+"/" in l for l in lines+resumed))
               send(PROMPT)
               need(("Generando con el modelo local…",),{APP},timeout=55)
               live=pid()
               if len(live)!=1 or read_history()!=prior:raise AssertionError("Expected one pending real inference")
               proc=live[0];pending=draft_hash()
               adb("shell","input","keyevent","KEYCODE_HOME")
-              deadline=time.monotonic()+5
+              deadline=time.monotonic()+8
               while not home_visible() and time.monotonic()<deadline:time.sleep(.25)
-              if not home_visible():raise AssertionError("Cannot establish that Luna is hidden")
+              if not home_visible():raise AssertionError("Cannot establish agreeing window and resumed Home signals")
+              print("LUNA_ACTUAL_HOME_FOCUS_AND_RESUMED_CONFIRMED",flush=True)
               # No force-stop: device still running. Require an initial snapshot while hidden.
               first_history=read_history()
               if first_history!=prior:
@@ -481,7 +490,7 @@ jobs:
                   raise SystemExit("use no argument for observation or --expect-stop for a later candidate")
               main(bool(sys.argv[1:]))
           PY
-          printf '%s  %s\n' 52f6f9ba100a3731485b2b664238ee9018894b50dc0622de5957138db9b4cfbd android-cognitive-qa/hidden_observation.py | sha256sum -c
+          printf '%s  %s\n' 80435afe5609d9b2419fed7bc1aadc2fb9468ab209e349f13ad4f4c8a95dddc7 android-cognitive-qa/hidden_observation.py | sha256sum -c
           python3 -m py_compile android-cognitive-qa/hidden_observation.py
           timeout 150 python3 -u android-cognitive-qa/hidden_observation.py
       - name: Stop isolated emulator
