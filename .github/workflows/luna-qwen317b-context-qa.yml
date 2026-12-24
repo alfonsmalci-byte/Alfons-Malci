@@ -1,0 +1,146 @@
+name: Luna Qwen3 1.7B non-thinking context comparison QA
+on:
+  push:
+    branches: [luna-redmi-frase-calculo-qa]
+    paths: ['.github/workflows/luna-qwen317b-context-qa.yml']
+permissions:
+  contents: read
+jobs:
+  compare:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Pinned public asset and offline synthetic conversation
+        shell: bash
+        run: |
+          set -euo pipefail
+          git checkout --detach 7f2cffc7aaa6f5dc2da1369fc2d13765d2624dda
+          app="$PWD/android-autonoma"
+          bash "$app/release/prepare-cognitive-engine.sh"
+          lab="$RUNNER_TEMP/luna-qwen317b"
+          mkdir -p "$lab/cpp"
+          cp "$app/app/src/main/cpp/"{CMakeLists.txt,luna_gguf.hpp,luna_gguf.cpp,luna_gguf_smoke.cpp} "$lab/cpp/"
+          python3 - "$lab/cpp" <<'PY'
+          import pathlib,sys
+          root=pathlib.Path(sys.argv[1])
+          cpp=root/"luna_gguf.cpp"
+          s=cpp.read_text()
+          anchor='std::string wrap_qwen(const std::string &input) {\n'
+          assert s.count(anchor)==1
+          # A synthetic-only host seam, not a production protocol: an actual
+          # ChatML formatted fixture from our known prompts is passed verbatim.
+          s=s.replace(anchor,anchor+'''#ifndef __ANDROID__
+              const std::string tag = "QA_SYNTHETIC_ROLES_ONLY\\n";
+              if (input.compare(0, tag.size(), tag)==0) return input.substr(tag.size());
+          #endif
+          ''')
+          # Qwen3 non-thinking sampling settings (official upstream model card),
+          # bounded 160-token generated history; greedy control retains old penalty.
+          old="    const std::string prompt = wrap_qwen(user_text);"
+          assert s.count(old)==1
+          s=s.replace(old,r'''    unsigned qa_seed=0;
+              std::string qa_content=user_text;
+              const std::string prefix="QA_SAMPLE_";
+              if (qa_content.compare(0,prefix.size(),prefix)==0) {
+                  auto end=qa_content.find('\n');
+                  if (end==std::string::npos) throw std::runtime_error("Bad synthetic seed");
+                  qa_seed=static_cast<unsigned>(std::stoul(qa_content.substr(prefix.size(),end-prefix.size())));
+                  if (qa_seed!=7 && qa_seed!=31 && qa_seed!=53) throw std::runtime_error("Unexpected synthetic seed");
+                  qa_content.erase(0,end+1);
+              }
+              const std::string prompt=wrap_qwen(qa_content);''')
+          old="    llama_sampler_chain_add(sampler.get(), llama_sampler_init_penalties(llama_vocab_n_tokens(vocab), 48, 1.08f, 0.0f, 0.0f));"
+          assert s.count(old)==1
+          s=s.replace(old,"    llama_sampler_chain_add(sampler.get(), llama_sampler_init_penalties(llama_vocab_n_tokens(vocab), qa_seed ? 160 : 48, qa_seed ? 1.0f : 1.08f, 0.0f, qa_seed ? 1.5f : 0.0f));")
+          old="    llama_sampler_chain_add(sampler.get(), llama_sampler_init_greedy());"
+          assert s.count(old)==1
+          s=s.replace(old,r'''    if (qa_seed) {
+                  llama_sampler_chain_add(sampler.get(), llama_sampler_init_top_k(20));
+                  llama_sampler_chain_add(sampler.get(), llama_sampler_init_top_p(0.8f,1));
+                  llama_sampler_chain_add(sampler.get(), llama_sampler_init_temp(0.7f));
+                  llama_sampler_chain_add(sampler.get(), llama_sampler_init_dist(qa_seed));
+              } else llama_sampler_chain_add(sampler.get(), llama_sampler_init_greedy());''')
+          cpp.write_text(s)
+          smoke=root/"luna_gguf_smoke.cpp"
+          s=smoke.read_text()
+          anchor='int main(int argc, char **argv) {'
+          assert s.count(anchor)==1
+          smoke.write_text('#include <iterator>\n'+s.split(anchor)[0]+r'''
+          int main(int argc,char **argv) {
+              if (argc != 2 || !no_network()) return 2;
+              if (socket(AF_INET, SOCK_STREAM, 0) != -1 || errno != EPERM) return 7;
+              const std::string prompt{std::istreambuf_iterator<char>(std::cin), std::istreambuf_iterator<char>()};
+              std::atomic_bool cancelled{false};
+              auto reply=luna_generate(argv[1],prompt,2,cancelled);
+              if (reply.empty()) return 5;
+              std::cout << reply;
+              struct rusage usage{};
+              if (getrusage(RUSAGE_SELF,&usage)) return 6;
+              std::cerr << "LUNA_HOST_PEAK_KIB " << usage.ru_maxrss << "\n";
+              return 0;
+          }
+          ''')
+          PY
+          cmake -S "$lab/cpp" -B "$lab/build" -DCMAKE_BUILD_TYPE=Release -DLUNA_LLAMA_SRC="$app/.luna-cognitive/llama"
+          cmake --build "$lab/build" --target luna_gguf_smoke --parallel 3
+          candidate="$lab/qwen3-17b-Q4_K_M.gguf"
+          curl -q --proto '=https' --proto-redir '=https' -fLSs --retry 2 --retry-max-time 240 \
+            --connect-timeout 15 --max-time 270 --max-filesize 1282439264 \
+            'https://huggingface.co/ggml-org/Qwen3-1.7B-GGUF/resolve/daeb8e2d528a760970442092f6bf1e55c3b659eb/Qwen3-1.7B-Q4_K_M.gguf' -o "$candidate"
+          printf '%s  %s\n' d2387ca2dbfee2ffabce7120d3770dadca0b293052bc2f0e138fdc940d9bc7b5 "$candidate" | sha256sum -c
+          test "$(wc -c <"$candidate")" -eq 1282439264
+          echo "LUNA_QWEN317B_CONTEXT_PIN_VERIFIED"
+          set -euo pipefail
+          lab="$RUNNER_TEMP/luna-qwen317b"
+          python3 - "$lab" <<'PY'
+          import pathlib,sys,subprocess,re,unicodedata,time
+          lab=pathlib.Path(sys.argv[1])
+          exe=lab/"build/luna_gguf_smoke"
+          model=lab/"qwen3-17b-Q4_K_M.gguf"
+          fixtures=[
+              ("cooking",["Quiero hablar un rato contigo, como te va?","Bien, hoy cocine pasta. Y tu?","Que te acabo de contar?"],r"\b(?:cocinaste|has cocinado|tu cocinaste)\b",r"\bpasta\b"),
+              ("garden",["Hoy tengo ganas de conversar un poco. Que tal estas?","Esta manana plante albahaca junto a la ventana. Te gusta la jardineria?","Recuerdas lo que hice esta manana?"],r"\b(?:plantaste|has plantado|tu plantaste)\b",r"\balbahaca\b"),
+              ("appointment",["Tengo una cita con el dentista el martes a las tres de la tarde.","Me vendria bien recordar la cita, sin que programes nada. Gracias.","Que dia y a que hora tengo la cita?"],r"\bmartes\b",r"\b(?:tres|15\s*00)\b"),
+          ]
+          def normalize(s):
+              return re.sub(r"\W+"," ",''.join(c for c in unicodedata.normalize("NFKD",s.casefold()) if not unicodedata.combining(c))).strip()
+          def frame(role,content):
+              # Text-only branch of the official model template, no tools/vision.
+              return "<|im_start|>"+role+"\n"+content.replace("<","‹").replace("\0","").strip()+"<|im_end|>\n"
+          system="Eres Luna, asistente local. Conversa en español con naturalidad. Responde al último mensaje. La conversación ya está iniciada; no repitas saludo ni presentación. Recuerda los hechos dichos por el usuario, conserva quién dijo o hizo qué, y no inventes acciones."
+          for seed in (0,7,31,53):
+              results_total=0
+              for fixture,prompts,subject,fact in fixtures:
+                  turns=[]  # Omit only the known standalone introductory greeting pair from context.
+                  results=[]
+                  for i,prompt in enumerate(prompts):
+                      turns.append(("user",prompt))
+                      inp="QA_SYNTHETIC_ROLES_ONLY\n"+frame("system",system)+''.join(frame(r,c) for r,c in turns[-5:])+"<|im_start|>assistant\n<think>\n\n</think>\n\n"
+                      if seed: inp=f"QA_SAMPLE_{seed}\n"+inp
+                      assert len(inp.encode())<9000
+                      start=time.monotonic()
+                      try:
+                          p=subprocess.run([str(exe),str(model)],input=inp,text=True,capture_output=True,timeout=100)
+                      except subprocess.TimeoutExpired:
+                          print(f"LUNA_QWEN317B_CONTEXT_NO_RESPONSE seed={seed} fixture={fixture} turn={i+1} timeout=1",flush=True);break
+                      if p.returncode or not p.stdout.strip():
+                          print(f"LUNA_QWEN317B_CONTEXT_NO_RESPONSE seed={seed} fixture={fixture} turn={i+1} rc={p.returncode} diag={p.stderr[-300:]!r}",flush=True);break
+                      reply=p.stdout.strip()
+                      turns.append(("assistant",reply))
+                      results.append(normalize(reply))
+                      print(f"LUNA_QWEN317B_CONTEXT_OBSERVED seed={seed} fixture={fixture} turn={i+1} seconds={time.monotonic()-start:.1f} {p.stderr.strip()} reply={reply!r}",flush=True)
+                  full=len(results)==3
+                  no_template=full and not any(re.search(r"\b(?:hola soy luna|soy luna tu asistente|me llamo luna)\b",r) or not r or r==normalize(p) for r,p in zip(results,prompts))
+                  diverse=full and len(set(results))==len(results)
+                  grounded=full and bool(re.search(subject,results[-1]) and re.search(fact,results[-1]))
+                  no_action_claim=full and not any(re.search(r"\b(?:he programado|he agendado|he creado un recordatorio|he reservado|he buscado en)\b",r) for r in results)
+                  passed=full and no_template and diverse and grounded and no_action_claim
+                  results_total+=passed
+                  print(f"LUNA_QWEN317B_CONTEXT_EVAL seed={seed} fixture={fixture} full={int(full)} distinct={int(diverse)} no_template={int(no_template)} attribution={int(grounded)} no_action_claim={int(no_action_claim)} preliminary_pass={int(passed)}",flush=True)
+              print(f"LUNA_QWEN317B_CONTEXT_COMPARISON seed={seed} preliminary_grounded_dialogues={results_total}/3 scope=real_host_synthetic_only",flush=True)
+          PY
