@@ -72,13 +72,18 @@ def download(pin,dest):
 
 def verified(path,pin,mode):
     try:
-        fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW)
+        fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
         with os.fdopen(fd,"rb") as f:
             s=os.fstat(f.fileno())
             if not stat.S_ISREG(s.st_mode) or s.st_uid!=os.getuid() or stat.S_IMODE(s.st_mode)!=mode or s.st_size!=pin.size:return False
-            h=hashlib.sha256()
-            for chunk in iter(lambda:f.read(65536),b""):h.update(chunk)
-            return h.hexdigest()==pin.sha
+            h=hashlib.sha256();n=0
+            while True:
+                chunk=f.read(min(65536,pin.size+1-n))
+                if not chunk:break
+                n+=len(chunk)
+                if n>pin.size:return False
+                h.update(chunk)
+            return n==pin.size and h.hexdigest()==pin.sha
     except OSError:return False
 
 def verify_directory(path):
