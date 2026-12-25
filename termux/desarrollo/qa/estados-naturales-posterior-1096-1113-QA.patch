@@ -1,0 +1,530 @@
+--- a/luna_cognicion.py
++++ b/luna_cognicion.py
+@@ -154,9 +154,8 @@
+             db.executemany("INSERT INTO pasos_locales(plan_id,orden,herramienta,entrada) VALUES (?,?,?,?)",[(id_,i+1,h,a) for i,(h,a) in enumerate(pasos)])
+         return f"Plan local {id_} guardado ({len(pasos)} pasos). Nada ejecutado. Consecuencias previstas: solo cálculo, verificación o lectura de memoria local; si falta RAM se aplaza y si hay contradicción se detiene. Sin cambios externos. Usa /ejecutar_plan {id_} para autorizar su ejecución."
+     def listar(self):
+-        with closing(self._db()) as db:
+-            filas=db.execute("SELECT p.id,p.titulo,COUNT(s.orden),COUNT(s.resultado) FROM planes_locales p JOIN pasos_locales s ON p.id=s.plan_id GROUP BY p.id ORDER BY p.id DESC LIMIT 20").fetchall()
+-        return "\n".join(f"{i}. {t} — {n}/{total} completados" for i,t,total,n in filas) or "No hay planes guardados."
++        from luna_estado_local import reply
++        return reply(self.root,"plan")
+     def estado(self,valor):
+         id_=self._numero(valor)
+         with closing(self._db()) as db:
+--- /dev/null
++++ b/luna_estado_local.py
+@@ -0,0 +1,220 @@
++"""Read existing local work records, not an execution or authorization engine."""
++from __future__ import annotations
++from contextlib import contextmanager,closing
++from pathlib import Path
++import os,re,sqlite3,stat,unicodedata
++from luna_evidencia_chat import memory_safe,unsafe_presentation
++from luna_herramientas_v10 import proteger_secretos
++from luna_experiencia import clasificar
++
++LIMIT=15
++UNAVAILABLE="No pude comprobar el registro local (ocupado, inseguro o incompatible). No cambié datos ni ejecuté trabajos."
++_FOOTER="Solo estado registrado localmente; no prueba de ejecución externa ni autorización."
++_FILES={"plan":"herramientas_luna.sqlite3","tarea":"herramientas_luna.sqlite3","objetivo":"objetivos_luna.sqlite3"}
++_ID=r"[1-9][0-9]{0,8}"
++_HEAD=re.compile(r"^(/(?:planes|estado_plan|objetivos|estado_objetivo|tareas|autonomia))(?=@|\s|$)",re.I)
++_PLURAL={"planes":"plan","objetivos":"objetivo","tareas":"tarea"}
++_SINGULAR={"plan":"plan","objetivo":"objetivo","tarea":"tarea"}
++_STATES={"borrador","activo","pausado","bloqueado","cancelado","completado"}
++_STEP_STATES={"pendiente","esperando","en_curso","bloqueado","completado"}
++_PLAN_TOOLS={"calcular","razonar","verificar","memoria"}
++_OBJ_TOOLS=_PLAN_TOOLS|{"investigar","conocimiento","recursos","metacognicion","decisiones","experiencias","verificar_resultado"}
++class StateError(ValueError):pass
++
++def intent(text):
++    """Bounded, exact question/command grammar; no inference from prose."""
++    if not isinstance(text,str) or not text.strip():return None
++    t=text.strip()
++    m=_HEAD.match(t)
++    if m:
++        cmd=m[1].lower();parts=t.split(maxsplit=1);arg=parts[1].strip() if len(parts)==2 else ""
++        if cmd=="/autonomia":
++            if arg in {"pausa","reanudar"}:return None
++            return ("objetivo",None if not arg else 0,cmd)
++        if cmd in ("/planes","/objetivos","/tareas"):
++            return (_PLURAL[cmd[1:]],None if not arg else 0,cmd)
++        kind=cmd.split("_")[1]
++        return (kind,int(arg) if re.fullmatch(_ID,arg) else 0,cmd)
++    if len(t)>240:return None
++    t="".join(c for c in unicodedata.normalize("NFD",t.casefold()) if unicodedata.category(c)!="Mn")
++    t=re.sub(r"[ \t]+"," ",t.strip("¿? "))
++    m=re.fullmatch(r"(?:como van|cuales son|que) (?:mis |tus |los |las )?(planes|objetivos|tareas)(?: (?:pendientes|guardados|guardadas))?",t)
++    if not m:m=re.fullmatch(r"que (planes|objetivos|tareas) (?:tengo|tienes)(?: pendientes)?",t)
++    if m:return (_PLURAL[m[1]],None,None)
++    m=re.fullmatch(r"(?:que queda por hacer (?:del|de la)|como va (?:el|la|mi)|cual es el estado (?:del|de la)|estado (?:del|de la)) (plan|objetivo|tarea) #?([0-9]{1,30})",t)
++    if m:return (_SINGULAR[m[1]],int(m[2]) if re.fullmatch(_ID,m[2]) else 0,None)
++    m=re.fullmatch(r"que queda por hacer (?:de mis|de los|de las) (planes|objetivos|tareas)",t)
++    if m:return (_PLURAL[m[1]],None,None)
++    return None
++
++def _ident(s):return s.st_dev,s.st_ino
++def _sidecars(p):
++    for suffix in ("-wal","-shm","-journal"):
++        try:Path(str(p)+suffix).lstat()
++        except FileNotFoundError:continue
++        raise StateError("sidecar")
++def _file_ok(s):
++    return stat.S_ISREG(s.st_mode) and s.st_uid==os.getuid() and s.st_nlink==1 and not s.st_mode&0o077 and 100<=s.st_size<=64*1024*1024
++
++@contextmanager
++def _snapshot(root,kind):
++    root=Path(root).absolute()
++    rs=root.lstat()
++    if not stat.S_ISDIR(rs.st_mode) or rs.st_uid!=os.getuid() or rs.st_mode&0o022 or root.resolve(strict=True)!=root:
++        raise StateError("root")
++    p=root/_FILES[kind]
++    _sidecars(p)
++    try:ps=p.lstat()
++    except FileNotFoundError:
++        yield None;return
++    if not _file_ok(ps):raise StateError("file")
++    fd=os.open(p,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
++    try:
++        fs=os.fstat(fd);header=os.read(fd,100)
++        if _ident(fs)!=_ident(ps) or not _file_ok(fs) or header[:16]!=b"SQLite format 3\0" or header[18:20]!=b"\1\1":
++            # WAL mode may need to create shared-memory sidecars for a reader.
++            # Do not open it here, nor a database needing journal recovery.
++            raise StateError("header")
++    finally:os.close(fd)
++    with closing(sqlite3.connect(p.as_uri()+"?mode=ro&cache=private",uri=True,timeout=.15)) as db:
++        db.execute("PRAGMA query_only=ON")
++        db.execute("PRAGMA trusted_schema=OFF")
++        db.execute("PRAGMA temp_store=MEMORY")
++        if db.execute("PRAGMA query_only").fetchone()!=(1,) or db.execute("PRAGMA trusted_schema").fetchone()!=(0,):
++            raise StateError("sqlite protection")
++        budget=[0]
++        def progress():
++            budget[0]+=1
++            return int(budget[0]>250)
++        db.set_progress_handler(progress,1000)
++        db.execute("BEGIN")
++        _sidecars(p)
++        if _ident(p.lstat())!=_ident(ps) or _ident(root.lstat())!=_ident(rs):raise StateError("replaced")
++        yield db
++        if _ident(p.lstat())!=_ident(ps) or _ident(root.lstat())!=_ident(rs):raise StateError("replaced")
++        _sidecars(p)
++        db.rollback()
++
++# Exact known schemas; no views, virtual tables or unbounded SQL input.
++def _table(db,name,columns):
++    row=db.execute("SELECT type,sql FROM sqlite_master WHERE name=?",(name,)).fetchone()
++    if row is None:return False
++    if row[0]!="table" or not isinstance(row[1],str) or not re.match(r"CREATE\s+TABLE\s+",row[1],re.I):
++        raise StateError("schema")
++    if tuple(x[1] for x in db.execute("PRAGMA table_info("+name+")"))!=columns:raise StateError("schema")
++    return True
++
++def _display(text):
++    if not isinstance(text,str) or not memory_safe(text,proteger_secretos) or unsafe_presentation(text,allow_linebreak=True):
++        return "[texto sensible o no comprobable omitido]"
++    text=" ".join(text.split())
++    return text if len(text)<=100 else text[:97]+"…"
++
++def _id_ok(x):return type(x) is int and 1<=x<=999999999
++def _records(db,table,idcol,num,select,order):
++    if num is not None:return db.execute("SELECT "+select+" FROM "+table+" WHERE "+idcol+"=?",(num,)).fetchall()
++    return db.execute("SELECT "+select+" FROM "+table+" ORDER BY "+order+" LIMIT "+str(LIMIT+1)).fetchall()
++
++def _plan_step(h,r):
++    if r is None:return "sin registro"
++    if not isinstance(r,str) or not r.strip():return "no interpretable"
++    if h=="memoria":
++        return "sin evidencia" if r=="No encontré recuerdos coincidentes." else "lectura registrada"
++    cls=clasificar(r)
++    if h=="verificar" and cls=="contradiccion":return "contradicción"
++    if cls=="error":return "error registrado"
++    if cls=="sin_resultado" or r.startswith("No se puede deducir"):return "sin evidencia"
++    if h=="verificar" and r.startswith("Correcto. Comprobación exacta:"):return "resultado registrado"
++    if h=="calcular" and re.fullmatch(r"Resultado local: [+-]?[0-9]+(?:\.[0-9]+)?",r):return "resultado registrado"
++    if h=="razonar" and r.startswith(("Cálculo local: ","Resultado exacto: ","Infinitas soluciones:","Sin solución:","Demostrado: ")):
++        return "resultado registrado"
++    return "no interpretable"
++
++def _plan_lines(db,num):
++    a=_table(db,"planes_locales",("id","titulo","fecha"));b=_table(db,"pasos_locales",("plan_id","orden","herramienta","entrada","resultado"))
++    if not a and not b:return ["No hay planes guardados en la base local."]
++    if not a or not b:raise StateError("schema")
++    rows=_records(db,"planes_locales","id",num,"id,CASE WHEN length(titulo)<=120 THEN titulo END","id DESC")
++    lines=[]
++    for i,title in rows[:LIMIT]:
++        steps=db.execute("SELECT orden,herramienta,CASE WHEN length(entrada)<=300 THEN entrada END,CASE WHEN length(resultado)<=1600 THEN resultado WHEN resultado IS NOT NULL THEN '' ELSE NULL END FROM pasos_locales WHERE plan_id=? ORDER BY orden LIMIT 7",(i,)).fetchall()
++        if not _id_ok(i) or not 1<=len(steps)<=6 or [x[0] for x in steps]!=list(range(1,len(steps)+1)) or any(x[1] not in _PLAN_TOOLS for x in steps):raise StateError("steps")
++        labels=[_plan_step(h,r) for _,h,_,r in steps]
++        n=sum(x in {"resultado registrado","lectura registrada"} for x in labels)
++        others=[f"{labels.count(x)} {x}" for x in ("contradicción","sin evidencia","error registrado","no interpretable","sin registro") if x in labels]
++        lines.append(f"Plan {i}: {_display(title)} — {n}/{len(steps)} con resultado local registrado"+("; "+", ".join(others) if others else "")+".")
++        if num is not None:
++            for (o,h,arg,result),label in zip(steps,labels):
++                lines.append(f"Paso {o} ({h} {_display(arg)}): {label}."+(" Resultado guardado: "+_display(result) if result is not None else ""))
++        if "contradicción" in labels:lines.append(f"Contradicción registrada en paso {labels.index('contradicción')+1}; no afirmo plan completado.")
++    if not rows:return ["No existe ese plan en el registro local." if num else "No hay planes guardados en la base local."]
++    if len(rows)>LIMIT:lines.append("Hay más planes guardados; muestro los 15 más recientes.")
++    lines.append("Sin registro no distingue pendiente de intento interrumpido.")
++    return lines
++
++def _objective_step(h,e,r):
++    if e!="completado":return e
++    if not isinstance(r,str) or not r.strip():return "incoherente"
++    if h in _PLAN_TOOLS or h=="verificar_resultado":
++        label=_plan_step("verificar" if h=="verificar_resultado" else h,r)
++        return "completado" if label in ("resultado registrado","lectura registrada") else "incoherente"
++    if clasificar(r)!="ok" or r.startswith(("No se pudo","Todavía no hay","No se puede deducir")) or "no disponible" in r[:500]:
++        return "incoherente"
++    return "completado"
++
++def _objective_lines(db,num):
++    a=_table(db,"objetivos",("id","titulo","prioridad","horizonte","estado","fecha"))
++    b=_table(db,"pasos",("objetivo","orden","herramienta","entrada","estado","resultado","proxima","intentos","inicio"))
++    c=_table(db,"control",("id","pausa"))
++    if not any((a,b,c)):return ["Aún no hay objetivos guardados en la base local."]
++    if not all((a,b,c)):raise StateError("schema")
++    pause=db.execute("SELECT pausa FROM control WHERE id=1").fetchone()
++    if pause not in ((0,),(1,)):raise StateError("control")
++    rows=_records(db,"objetivos","id",num,"id,CASE WHEN length(titulo)<=120 THEN titulo END,estado","prioridad,id DESC")
++    lines=["Motor de objetivos: pausa registrada." if pause==(1,) else "Motor de objetivos: pausa no registrada (no comprueba que esté funcionando)."]
++    for i,title,state in rows[:LIMIT]:
++        steps=db.execute("SELECT orden,herramienta,CASE WHEN length(entrada)<=300 THEN entrada END,estado,CASE WHEN length(resultado)<=2800 THEN resultado WHEN resultado IS NOT NULL THEN '' ELSE NULL END FROM pasos WHERE objetivo=? ORDER BY orden LIMIT 9",(i,)).fetchall()
++        if not _id_ok(i) or state not in _STATES or not 1<=len(steps)<=8 or [x[0] for x in steps]!=list(range(1,len(steps)+1)) or any(h not in _OBJ_TOOLS or e not in _STEP_STATES for _,h,_,e,_ in steps):raise StateError("steps")
++        labels=[_objective_step(h,e,r) for _,h,_,e,r in steps]
++        n=labels.count("completado")
++        other=[f"{labels.count(x)} {x.replace('_',' ')}" for x in ("pendiente","esperando","en_curso","bloqueado","incoherente") if x in labels]
++        lines.append(f"Objetivo {i}: {_display(title)} — estado guardado {state}; {n}/{len(steps)} marcados completados con resultado"+("; "+", ".join(other) if other else "")+".")
++        if n<len(steps) and state=="completado":lines.append("Estado incoherente; no afirmo objetivo completado.")
++        if num is not None:
++            for (o,h,arg,_,result),label in zip(steps,labels):
++                lines.append(f"Paso {o} ({h} {_display(arg)}): {label.replace('_',' ')}."+(" Resultado guardado: "+_display(result) if result is not None else ""))
++    if not rows:lines.append("No existe ese objetivo en el registro local." if num else "Aún no hay objetivos guardados en la base local.")
++    if len(rows)>LIMIT:lines.append("Hay más objetivos guardados; muestro hasta 15 por prioridad.")
++    if any("en curso" in x for x in lines):lines.append("En curso es una marca guardada, no prueba de un proceso vivo.")
++    return lines
++
++def _task_lines(db,num):
++    if not _table(db,"tareas",("id","texto","hecha","fecha")):return ["No hay tareas guardadas en la base local."]
++    if num is None:
++        stats=db.execute("SELECT COUNT(*),SUM(hecha=0),SUM(hecha=1) FROM tareas").fetchone()
++        total,pending,done=stats;pending=pending or 0;done=done or 0
++        if total>1000 or total!=pending+done:raise StateError("tasks")
++        rows=db.execute("SELECT id,CASE WHEN length(texto)<=500 THEN texto END,hecha FROM tareas WHERE hecha=0 ORDER BY id LIMIT ?",(LIMIT+1,)).fetchall()
++        lines=[f"Tareas locales: {pending} pendientes, {done} marcadas hechas. No son avisos programados."]
++        if not pending:lines.append("No hay tareas pendientes.")
++    else:
++        rows=db.execute("SELECT id,CASE WHEN length(texto)<=500 THEN texto END,hecha FROM tareas WHERE id=?",(num,)).fetchall()
++        lines=[] if rows else ["No existe esa tarea en el registro local."]
++    for i,title,state in rows[:LIMIT]:
++        if not _id_ok(i) or type(state) is not int or state not in (0,1):raise StateError("task")
++        lines.append(f"Tarea {i}: {_display(title)} — {'marcada hecha' if state else 'pendiente'}.")
++    if len(rows)>LIMIT:lines.append("Hay más tareas pendientes; muestro las primeras 15.")
++    return lines
++
++def reply(root,kind,num=None):
++    if kind not in _FILES or (num is not None and not _id_ok(num)):return "Indica un número válido para consultar el registro, sin ejecutar nada."
++    try:
++        with _snapshot(root,kind) as db:
++            if db is None:lines=[{"plan":"No hay planes guardados","objetivo":"Aún no hay objetivos guardados","tarea":"No hay tareas guardadas"}[kind]+" en esta base local: aún no existe el archivo."]
++            else:lines={"plan":_plan_lines,"objetivo":_objective_lines,"tarea":_task_lines}[kind](db,num)
++        # Keep the qualification intact even when many records contain long titles.
++        out="\n".join(lines)
++        if len(out)>3200:out=out[:3100]+"\n[Vista acotada; consulta un número concreto.]"
++        return out+"\n"+_FOOTER
++    except (OSError,sqlite3.Error,StateError,UnicodeError,TypeError,ValueError):
++        return UNAVAILABLE
+--- a/luna_herramientas_v10.py
++++ b/luna_herramientas_v10.py
+@@ -139,8 +139,8 @@
+                 numero=db.execute('INSERT INTO tareas(texto) VALUES(?)',(proteger_secretos(argumento),)).lastrowid
+             return f'Tarea {numero} guardada; consulta /tareas. No programa avisos.'
+         if comando=='/tareas':
+-            with closing(self._db()) as db, db:filas=db.execute('SELECT id,texto FROM tareas WHERE hecha=0 ORDER BY id LIMIT 30').fetchall()
+-            return ('Tareas pendientes (hasta 30):\n'+'\n'.join(f'{i}. {t}' for i,t in filas))[:3800] if filas else 'No hay tareas pendientes.'
++            from luna_estado_local import reply
++            return reply(self.root,"tarea")
+         if comando=='/hecho':
+             if not argumento.isdigit():raise ValueError('Usa /hecho número.')
+             with closing(self._db()) as db, db:cursor=db.execute('UPDATE tareas SET hecha=1 WHERE id=?',(int(argumento),))
+--- a/luna_objetivos.py
++++ b/luna_objetivos.py
+@@ -198,9 +198,5 @@
+         return "\n".join(lineas)
+ 
+     def resumen(self):
+-        with closing(self._db()) as db:
+-            pausa=db.execute("SELECT pausa FROM control WHERE id=1").fetchone()[0]
+-            filas=db.execute("SELECT o.id,o.titulo,o.estado,o.horizonte,o.prioridad,COUNT(p.orden),SUM(p.estado='completado') FROM objetivos o JOIN pasos p ON o.id=p.objetivo GROUP BY o.id ORDER BY o.prioridad,o.id DESC LIMIT 20").fetchall()
+-        lineas=["Motor de objetivos: "+("pausado" if pausa else "habilitado; un paso por ciclo, solo autorizados.")]+[f"#{i} {t}: {e}, {h}, prioridad {['alta','normal','baja'][pr]}, {n}/{total}" for i,t,e,h,pr,total,n in filas]
+-        if not filas:lineas.append("Aún no hay objetivos.")
+-        return "\n".join(lineas)
++        from luna_estado_local import reply
++        return reply(self.raiz,"objetivo")
+--- a/telegram_luna.py
++++ b/telegram_luna.py
+@@ -87,6 +87,7 @@
+ from luna_fotos_chat import solicita_objetos, remitente_foto_verificado
+ from luna_objetos_local import detectar_instalado
+ import luna_evidencia_chat as evidencia_chat
++import luna_estado_local as estado_local
+ import luna_historial_guard as historial_guard
+ from luna_entrega_telegram import (RegistroEntrega, EntregaError, EpocaNoComprobable, MAX_ID,
+                                    CicloSondeo, identidad)
+@@ -2351,6 +2352,24 @@
+             return
+ 
+         original_mensaje=mensaje
++        # A local work-state query is never an instruction to execute a plan.
++        # Verify the original owner submission before reading any state, and
++        # keep the answer out of model/web and conversational histories.
++        query=mensaje.get("text") if isinstance(mensaje.get("text"),str) else mensaje.get("caption")
++        consulta_estado=estado_local.intent(query)
++        if consulta_estado is not None:
++            kind,num,cmd=consulta_estado
++            direct=False
++            if not _derivado and isinstance(query,str):
++                if cmd is None:
++                    direct=evidencia_chat.direct_owner_text(original_mensaje,chat_id,query.strip(),proteger_secretos)
++                else:
++                    direct=evidencia_chat.direct_owner_command(original_mensaje,chat_id,query.strip(),cmd,proteger_secretos,getattr(self.telegram,"verified_username",None))
++            if not direct:
++                self.telegram.enviar(chat_id,"No pude comprobar que la consulta llegara directamente de tu cuenta; no leí el registro local.")
++                return
++            self.telegram.enviar(chat_id,estado_local.reply(ROOT,kind,num))
++            return
+         contexto=getattr(self,"contexto_fotos",None)
+         if contexto is None:
+             contexto=ContextoFotos()
+@@ -2595,15 +2614,16 @@
+                 texto_comando = "Continúa la respuesta anterior desde el punto donde quedó, sin repetir lo ya escrito."
+                 mensaje["text"] = texto_comando
+                 comando = ""
+-            if comando in {"/objetivo","/objetivos","/autorizar_objetivo","/estado_objetivo","/pausar_objetivo","/reanudar_objetivo","/cancelar_objetivo","/avance_objetivo","/autonomia"}:
++            if comando in {"/objetivos","/estado_objetivo","/planes","/estado_plan","/tareas"}:
++                self.telegram.enviar(chat_id,"No pude comprobar la consulta de estado original; no leí el registro local.")
++                return
++            if comando in {"/objetivo","/autorizar_objetivo","/pausar_objetivo","/reanudar_objetivo","/cancelar_objetivo","/avance_objetivo","/autonomia"}:
+                 objetivos=Objetivos(ROOT)
+                 try:
+                     if comando=="/objetivo":salida=objetivos.crear(argumento)
+-                    elif comando=="/objetivos":salida=objetivos.resumen()
+-                    elif comando=="/estado_objetivo":salida=objetivos.estado(argumento)
+                     elif comando=="/avance_objetivo":salida=objetivos.avanzar(argumento)
+                     elif comando=="/autonomia":
+-                        if argumento.strip() not in {"pausa","reanudar"}:salida=objetivos.resumen()
++                        if argumento.strip() not in {"pausa","reanudar"}:salida="No pude comprobar la consulta de estado original; no leí el registro local."
+                         else:salida=objetivos.control("pausa_global" if argumento.strip()=="pausa" else "reanudar_global")
+                     else:salida=objetivos.control(comando[1:].split("_")[0],argumento)
+                 except (ValueError,OSError,sqlite3.Error) as exc:salida="Objetivo no completado: "+proteger_secretos(str(exc))[:200]
+@@ -2647,12 +2667,10 @@
+             if comando == "/experiencias":
+                 self.telegram.enviar(chat_id, Experiencia(ROOT).resumen())
+                 return
+-            if comando in {"/plan","/planes","/ejecutar_plan","/estado_plan"}:
++            if comando in {"/plan","/ejecutar_plan"}:
+                 planes=PlanesLocales(ROOT)
+                 try:
+                     if comando=="/plan": salida=planes.crear(argumento)
+-                    elif comando=="/planes": salida=planes.listar()
+-                    elif comando=="/estado_plan": salida=planes.estado(argumento)
+                     else: salida=planes.ejecutar(argumento)
+                 except (ValueError,sqlite3.Error,OSError) as exc:
+                     salida="No pude completar el plan: "+proteger_secretos(str(exc))[:200]
+@@ -2785,7 +2803,7 @@
+             if comando == "/sistema":
+                 self.telegram.enviar(chat_id, resumen_sistema(ROOT, getattr(self.motor, "entorno", {})))
+                 return
+-            if comando in {"/calcular", "/tarea", "/tareas", "/hecho", "/archivos", "/buscar_archivo", "/salud_local"}:
++            if comando in {"/calcular", "/tarea", "/hecho", "/archivos", "/buscar_archivo", "/salud_local"}:
+                 inicio=time.monotonic()
+                 ciclos=Ciclos(ROOT)
+                 salida=ciclos.recuperar(argumento) if comando=="/calcular" else None
+--- /dev/null
++++ b/test_luna_estado_local_qa.py
+@@ -0,0 +1,173 @@
++"""Actual SQLite state and Telegram entrypoint, no external calls or personal data."""
++import os,pathlib,sqlite3,tempfile,unittest
++from contextlib import closing
++from unittest.mock import patch,Mock
++import luna_estado_local as e
++from luna_cognicion import PlanesLocales
++from luna_objetivos import Objetivos
++from luna_herramientas_v10 import Herramientas
++from test_telegram_luna import _aplicacion_falsa
++
++class EstadoLocal(unittest.TestCase):
++    def setUp(self):
++        tmp=tempfile.TemporaryDirectory();self.addCleanup(tmp.cleanup);self.root=pathlib.Path(tmp.name)
++        self.h=Herramientas(self.root);self.p=PlanesLocales(self.root);self.o=Objetivos(self.root)
++    def snapshot(self):
++        return {p.name:(p.read_bytes(),p.stat().st_mode,p.stat().st_mtime_ns) for p in self.root.iterdir() if p.is_file() and not p.is_symlink()}
++    def direct(self,text,**extra):return {"chat":{"id":1,"type":"private"},"from":{"id":1,"is_bot":False},"text":text,**extra}
++    def app_query(self,text,app=None,**extra):
++        app=app or _aplicacion_falsa(Mock())
++        with patch("telegram_luna.ROOT",self.root):
++            app.manejar(self.direct(text,**extra))
++        app.motor.responder.assert_not_called()
++        return app.telegram.enviados[-1][1]
++    def test_exact_intents_no_action_or_prose_intercepted(self):
++        for text,expected in (("¿Cómo van mis planes?",("plan",None,None)),("Qué objetivos tengo",("objetivo",None,None)),("Qué tareas tengo pendientes",("tarea",None,None)),("¿Qué queda por hacer del plan 2?",("plan",2,None)),("¿Cómo va el objetivo 2?",("objetivo",2,None)),("Estado de la tarea #1",("tarea",1,None)),("¿Cómo va el plan 0?",("plan",0,None)),("/estado_plan 1",("plan",1,"/estado_plan")),("/autonomia",("objetivo",None,"/autonomia"))):
++            with self.subTest(text=text):self.assertEqual(e.intent(text),expected)
++        for text in ("ejecuta plan 1","¿qué queda por hacer?","qué tareas tengo pendientes y ejecuta todo","dijiste 'cómo van mis planes'","/autonomia pausa","quiero plan pendiente","¿cómo va mi trabajo?","qué objetivos tengo\nqué tareas tengo"):
++            with self.subTest(text=text):self.assertIsNone(e.intent(text))
++    def test_missing_database_no_create_and_no_history(self):
++        app=_aplicacion_falsa(Mock());app.memoria_chat=Mock()
++        for query in ("¿Cómo van mis planes?","¿Qué objetivos tengo?","¿Qué tareas tengo pendientes?"):
++            self.assertIn("aún no existe el archivo",self.app_query(query,app))
++        self.assertEqual(list(self.root.iterdir()),[])
++        self.assertFalse(app.memoria_chat.mock_calls)
++    def test_real_plan_contradiction_not_completed_or_retried(self):
++        self.p.crear("Ensayo | calcular 2+3 | verificar 2+3=8 | calcular 3*2")
++        with patch("luna_cognicion.exigir_ram"):self.assertIn("contradicción",self.p.ejecutar("1"))
++        before=self.snapshot()
++        for query in ("¿Cómo van mis planes?","¿Qué queda por hacer del plan 1?","/estado_plan 1"):
++            with patch.object(PlanesLocales,"ejecutar",side_effect=AssertionError("query must not execute")):
++                s=self.app_query(query)
++                self.assertIn("1/3 con resultado local registrado",s)
++                self.assertIn("contradicción",s);self.assertIn("1 sin registro",s)
++                self.assertNotIn("2/3",s)
++        self.assertIn("Paso 3 (calcular 3*2): sin registro.",s)
++        self.assertIn("valor propuesto: 8",s)
++        self.assertEqual(self.p.listar(),e.reply(self.root,"plan"))
++        self.assertEqual(before,self.snapshot())
++    def test_no_evidence_or_uninterpretable_not_counted(self):
++        self.p.crear("Ensayo | memoria desconocido | razonar hechos: A; reglas: A -> B; objetivo: Z | calcular 3+4")
++        with patch("luna_cognicion.exigir_ram"):self.p.ejecutar("1")
++        with closing(sqlite3.connect(self.h.ruta)) as db,db:
++            db.execute("UPDATE pasos_locales SET resultado='texto misterioso' WHERE orden=3")
++        before=self.snapshot();s=e.reply(self.root,"plan",1)
++        self.assertIn("0/3",s);self.assertIn("2 sin evidencia",s);self.assertIn("1 no interpretable",s)
++        self.assertEqual(before,self.snapshot())
++    def test_real_objective_step_completed_then_pending_verified(self):
++        self.o.crear("calcular 4*5");self.o.control("autorizar","1")
++        with patch("luna_objetivos.mantenimiento_disponible",return_value=(True,"")),patch("luna_cognicion.exigir_ram"):
++            self.assertIn("20",self.o.avanzar())
++        before=self.snapshot()
++        with patch.object(Objetivos,"avanzar",side_effect=AssertionError("no query execution")),patch.object(Objetivos,"control",side_effect=AssertionError("no query authorization")):
++            s=self.app_query("¿Cómo va el objetivo 1?")
++        self.assertIn("1/2 marcados completados",s);self.assertIn("Paso 2 (verificar_resultado",s)
++        self.assertIn("pendiente",s);self.assertIn("estado guardado activo",s)
++        self.assertEqual(before,self.snapshot());self.assertEqual(self.o.resumen(),e.reply(self.root,"objetivo"))
++    def test_objective_false_completed_and_stale_running_mark(self):
++        self.o.crear("Ensayo | verificar 2+2=5 | investigar SQLite")
++        with closing(sqlite3.connect(self.o.ruta)) as db,db:
++            db.execute("UPDATE objetivos SET estado='completado'")
++            db.execute("UPDATE pasos SET estado='completado',resultado='Incorrecto. Resultado real: 4; valor propuesto: 5.' WHERE orden=1")
++            db.execute("UPDATE pasos SET estado='en_curso' WHERE orden=2")
++        before=self.snapshot();s=self.app_query("¿Cómo va el objetivo 1?")
++        self.assertIn("0/2",s);self.assertIn("Estado incoherente",s);self.assertIn("no prueba de un proceso vivo",s)
++        self.assertEqual(before,self.snapshot())
++    def test_real_task_counts_and_legacy_sensitive_marker_omitted(self):
++        self.h.comando("/tarea","revisar copia")
++        self.h.comando("/tarea","caso cerrado")
++        self.h.comando("/hecho","2")
++        with closing(self.h._db()) as db,db:
++            db.execute("INSERT INTO tareas(texto) VALUES(?)",("token: SYNTHETIC_LUNA_ONLY_NEVER_DISPLAY",))
++        before=self.snapshot()
++        s=self.app_query("¿Qué tareas tengo pendientes?")
++        self.assertIn("2 pendientes, 1 marcadas hechas",s);self.assertIn("revisar copia",s);self.assertNotIn("caso cerrado",s)
++        self.assertIn("omitido",s);self.assertNotIn("SYNTHETIC_LUNA_ONLY_NEVER_DISPLAY",s)
++        self.assertIn("marcada hecha",self.app_query("Estado de la tarea 2"))
++        self.assertEqual(before,self.snapshot())
++        self.assertIn("No hay planes",e.reply(self.root,"plan"));self.assertEqual(before,self.snapshot())
++    def test_legacy_sensitive_plan_and_result_not_displayed(self):
++        self.p.crear("Prueba | memoria texto")
++        with closing(self.h._db()) as db,db:
++            db.execute("UPDATE planes_locales SET titulo='contraseña: SYNTHETIC_TITLE'")
++            db.execute("UPDATE pasos_locales SET entrada='api key: SYNTHETIC_ARG',resultado='private key: SYNTHETIC_RESULT'")
++        before=self.snapshot();s=e.reply(self.root,"plan",1)
++        self.assertNotIn("SYNTHETIC_",s);self.assertIn("omitido",s);self.assertEqual(before,self.snapshot())
++    def test_forward_reply_group_sender_entities_and_derived_no_read(self):
++        app=_aplicacion_falsa(Mock());app.memoria_chat=Mock()
++        cases=[self.direct("¿Cómo van mis planes?",forward_origin={}),self.direct("¿Cómo van mis planes?",reply_to_message={}),self.direct("¿Cómo van mis planes?",photo=[{}]),self.direct("¿Cómo van mis planes?",entities=[{"type":"blockquote","offset":0,"length":5}]),self.direct("¿Cómo van mis planes?",**{"from":{"id":2,"is_bot":False}}),self.direct("¿Cómo van mis planes?",**{"chat":{"id":1,"type":"group"}}),{"chat":{"id":1,"type":"private"},"from":{"id":1,"is_bot":False},"caption":"¿Cómo van mis planes?","photo":[{"file_id":"synthetic"}]},self.direct("/planes",forward_origin={})]
++        with patch("telegram_luna.ROOT",self.root),patch("luna_estado_local.reply",side_effect=AssertionError("not direct")) as read:
++            for m in cases:
++                app.manejar(m)
++                self.assertIn("no leí el registro local",app.telegram.enviados[-1][1])
++            app.manejar(self.direct("¿Cómo van mis planes?"),_derivado=True)
++            self.assertIn("no leí el registro local",app.telegram.enviados[-1][1])
++            read.assert_not_called()
++        app.motor.responder.assert_not_called();self.assertFalse(app.memoria_chat.mock_calls)
++    def test_slash_entity_bound_to_exact_verified_bot(self):
++        app=_aplicacion_falsa(Mock());app.telegram.verified_username="LunaBot"
++        cmd="/planes@LunaBot"
++        s=self.app_query(cmd,app,entities=[{"type":"bot_command","offset":0,"length":len(cmd)}])
++        self.assertIn("No hay planes",s)
++        s=self.app_query("/planes@OtroBot",app,entities=[{"type":"bot_command","offset":0,"length":len("/planes@OtroBot")}])
++        self.assertIn("no leí el registro",s)
++        self.assertIn("número válido",self.app_query("/estado_plan 0",app))
++        self.assertEqual(list(self.root.iterdir()),[])
++    def test_symlink_shared_mode_and_hardlink_rejected(self):
++        self.h.comando("/tarea","dato");p=self.h.ruta;target=self.root/"original.sqlite3";p.rename(target);p.symlink_to(target)
++        before=target.read_bytes();self.assertEqual(e.reply(self.root,"tarea"),e.UNAVAILABLE);self.assertEqual(target.read_bytes(),before)
++        p.unlink();target.rename(p);p.chmod(0o644)
++        self.assertEqual(e.reply(self.root,"tarea"),e.UNAVAILABLE);self.assertEqual(p.stat().st_mode&0o777,0o644)
++        p.chmod(0o600)
++        if hasattr(os,"link"):
++            os.link(p,target);self.assertEqual(e.reply(self.root,"tarea"),e.UNAVAILABLE);target.unlink()
++        else:print("LUNA_STATUS_HARDLINK_CREATION_UNAVAILABLE_ON_THIS_PYTHON")
++        self.assertEqual(p.read_bytes(),before);self.assertIn("dato",e.reply(self.root,"tarea"))
++    def test_wal_sidecars_no_read_or_creation(self):
++        self.h.comando("/tarea","dato");p=self.h.ruta
++        with closing(sqlite3.connect(p)) as db:
++            self.assertEqual(db.execute("PRAGMA journal_mode=WAL").fetchone(),("wal",))
++            db.execute("INSERT INTO tareas(texto) VALUES('otro dato')");db.commit()
++            before=self.snapshot();self.assertEqual(e.reply(self.root,"tarea"),e.UNAVAILABLE);self.assertEqual(before,self.snapshot())
++        before=self.snapshot();self.assertEqual(e.reply(self.root,"tarea"),e.UNAVAILABLE);self.assertEqual(before,self.snapshot())
++        self.assertFalse(any(x.endswith(("-wal","-shm")) for x in before))
++    def test_exclusive_lock_no_mutation(self):
++        self.h.comando("/tarea","dato");before=self.snapshot()
++        with closing(sqlite3.connect(self.h.ruta)) as db:
++            db.execute("BEGIN EXCLUSIVE")
++            self.assertEqual(e.reply(self.root,"tarea"),e.UNAVAILABLE)
++            db.rollback()
++        self.assertEqual(before,self.snapshot())
++    def test_invalid_schema_or_view_no_create(self):
++        p=self.h.ruta
++        with closing(sqlite3.connect(p)) as db,db:
++            db.execute("CREATE TABLE datos (id INTEGER, texto TEXT, hecha INTEGER, fecha TEXT)")
++            db.execute("INSERT INTO datos VALUES(1,'SYNTHETIC_VIEW',0,'')")
++            db.execute("CREATE VIEW tareas AS SELECT * FROM datos")
++        p.chmod(0o600);before=self.snapshot()
++        self.assertEqual(e.reply(self.root,"tarea"),e.UNAVAILABLE);self.assertEqual(before,self.snapshot())
++        with closing(sqlite3.connect(p)) as db,db:
++            db.execute("CREATE TABLE planes_locales (id INTEGER PRIMARY KEY, titulo TEXT NOT NULL, fecha INTEGER NOT NULL)")
++        before=self.snapshot();self.assertEqual(e.reply(self.root,"plan"),e.UNAVAILABLE);self.assertEqual(before,self.snapshot())
++    def test_busy_rollback_journal_read_refuses_without_mtime_change(self):
++        self.h.comando("/tarea","dato");p=self.h.ruta
++        with closing(sqlite3.connect(p)) as db:
++            db.execute("BEGIN IMMEDIATE");db.execute("UPDATE tareas SET texto='uncommitted'")
++            self.assertTrue(pathlib.Path(str(p)+"-journal").exists())
++            before=self.snapshot();self.assertEqual(e.reply(self.root,"tarea"),e.UNAVAILABLE);self.assertEqual(before,self.snapshot())
++            db.rollback()
++        self.assertIn("dato",e.reply(self.root,"tarea"))
++    def test_root_symlink_and_insecure_directory_rejected(self):
++        self.h.comando("/tarea","dato")
++        before=self.snapshot();self.root.chmod(0o777)
++        try:self.assertEqual(e.reply(self.root,"tarea"),e.UNAVAILABLE)
++        finally:self.root.chmod(0o700)
++        with tempfile.TemporaryDirectory() as external:
++            link=pathlib.Path(external)/"link";link.symlink_to(self.root,target_is_directory=True)
++            self.assertEqual(e.reply(link,"tarea"),e.UNAVAILABLE)
++        self.assertEqual(before,self.snapshot())
++    def test_bounded_summary_reports_more_records(self):
++        for i in range(19):self.h.comando("/tarea",f"tarea sintética {i}")
++        before=self.snapshot();s=e.reply(self.root,"tarea")
++        self.assertIn("19 pendientes",s);self.assertEqual(s.count(" — pendiente."),15);self.assertIn("Hay más",s)
++        self.assertEqual(before,self.snapshot())
+--- a/test_luna_objetivos_821.py
++++ b/test_luna_objetivos_821.py
+@@ -100,7 +100,7 @@
+         app=_aplicacion_falsa(Mock())
+         with patch("telegram_luna.ROOT",self.root):
+             for cmd,esperado in (("/objetivo calcular 5*8","borrador"),("/autorizar_objetivo 1","activo"),("/avance_objetivo 1","40"),("/objetivos","1/2"),("/avance_objetivo 1","Correcto.")):
+-                app.manejar({"chat":{"id":1,"type":"private"},"text":cmd})
++                app.manejar({"chat":{"id":1,"type":"private"},"from":{"id":1,"is_bot":False},"text":cmd})
+                 self.assertIn(esperado,app.telegram.enviados[-1][1])
+         app.motor.responder.assert_not_called()
+ 
