@@ -1,0 +1,380 @@
+--- a/android-autonoma/app/src/main/java/org/luna/autonoma/LocalStore.java
++++ b/android-autonoma/app/src/main/java/org/luna/autonoma/LocalStore.java
+@@ -39,6 +39,10 @@
+     private static final String SOURCE_SQL = "CREATE TABLE turn_source (uid TEXT PRIMARY KEY NOT NULL, "
+         + "prompt_sha256 TEXT NOT NULL CHECK(length(prompt_sha256)=64), "
+         + "origin TEXT NOT NULL CHECK(origin='direct_submission')) WITHOUT ROWID";
++    // Same turn database; acceptance metadata only, no second text store.
++    // Generic direct-submission tags never prove that a teaching was accepted.
++    private static final String MEMORY_SQL = "CREATE TABLE turn_memory_acceptance (uid TEXT PRIMARY KEY NOT NULL, "
++        + "reply_sha256 TEXT NOT NULL CHECK(length(reply_sha256)=64)) WITHOUT ROWID";
+ 
+     private static final int CONTEXT_TURNS = 2;
+     static final int VISIBLE_HISTORY_TURNS = 40;
+@@ -150,6 +154,11 @@
+ 
+     /** Source tags describe a submitted draft without an attachment, not authorship. */
+     void add(UUID id, String prompt, String reply, boolean directSubmission) {
++        add(id,prompt,reply,directSubmission,false);
++    }
++
++    /** Accepted explicit learning and the original turn commit atomically. */
++    void add(UUID id, String prompt, String reply, boolean directSubmission, boolean acceptedMemory) {
+         if (!validText(prompt) || !validText(reply)) {
+             throw new IllegalArgumentException("El turno está vacío o supera el límite local");
+         }
+@@ -160,6 +169,21 @@
+             int source=sourceState(db);
+             if (source==1 && containsSource(db,id.toString()))
+                 throw new IllegalStateException("Ya existe procedencia para ese turno");
++            int memory=memoryState(db);
++            if(memory==1&&containsMemory(db,id.toString()))
++                throw new IllegalStateException("Ya existe aceptación para ese turno");
++            if(acceptedMemory){
++                ExplicitMemory.Intent intent=ExplicitMemory.detect(prompt);
++                if(!tag||!ExplicitMemory.isLearning(intent)||memory<0)
++                    throw new IllegalStateException("Aceptación local no comprobable");
++                // Recheck the same deterministic decision within the write
++                // transaction; a stale correction cannot create a receipt.
++                ExplicitMemory.Result expected=ExplicitMemory.answer(intent,explicitSubmissions(db),null);
++                if(!expected.directSource()||!expected.reply().equals(reply))
++                    throw new IllegalStateException("El dato cambió antes de guardarlo");
++                if(memory==0)db.execSQL(MEMORY_SQL);
++                if(memoryState(db)!=1)throw new IllegalStateException("Aceptación local no comprobable");
++            }
+             if (tag) {
+                 if (source<0) throw new IllegalStateException("Procedencia local no comprobable");
+                 if (source==0) db.execSQL(SOURCE_SQL);
+@@ -172,6 +196,11 @@
+                 entry.put("origin","direct_submission");
+                 db.insertOrThrow("turn_source",null,entry);
+             }
++            if(acceptedMemory){
++                ContentValues entry=new ContentValues();
++                entry.put("uid",id.toString());entry.put("reply_sha256",digest(reply));
++                db.insertOrThrow("turn_memory_acceptance",null,entry);
++            }
+             db.setTransactionSuccessful();
+         } finally { db.endTransaction(); }
+     }
+@@ -186,6 +215,23 @@
+             if(c.moveToFirst())return -1;
+         }
+         return 1;
++    }
++
++    private static int memoryState(SQLiteDatabase db) {
++        try(Cursor c=db.rawQuery("SELECT type,sql FROM sqlite_master WHERE name='turn_memory_acceptance' COLLATE NOCASE",null)){
++            if(!c.moveToFirst())return 0;
++            if(!"table".equals(c.getString(0))||!MEMORY_SQL.equals(c.getString(1))||c.moveToNext())return -1;
++        }
++        try(Cursor c=db.rawQuery("SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name='turn_memory_acceptance'",null)){
++            if(c.moveToFirst())return -1;
++        }
++        return 1;
++    }
++
++    private static boolean containsMemory(SQLiteDatabase db,String uid){
++        try(Cursor c=db.rawQuery("SELECT uid FROM turn_memory_acceptance WHERE uid=?",new String[]{uid})){
++            return c.moveToFirst();
++        }
+     }
+ 
+     private static boolean containsSource(SQLiteDatabase db,String uid) {
+@@ -222,6 +268,35 @@
+                 if(LiteralEvidence.eligible(prompt)&&LiteralEvidence.topic(prompt)==null&&LiteralEvidence.statusQuestion(prompt)==null&&!ExplicitMemory.isQuery(prompt)&&digest(prompt).equals(hash))result.add(prompt);
+             }
+         }
++        return result;
++    }
++
++    /**
++     * Accepted teaching receipts, independent of the rolling dialogue window.
++     * All original text stays in turns. No legacy generic tag is promoted.
++     */
++    List<String> acceptedExplicitSubmissions() {
++        return explicitSubmissions(getReadableDatabase());
++    }
++
++    private static List<String> explicitSubmissions(SQLiteDatabase db){
++        List<String> result=new ArrayList<>();
++        int memory=memoryState(db);
++        if(memory==0)return result;
++        if(memory<0||sourceState(db)!=1)throw new IllegalStateException("Aceptación local no comprobable");
++        try(Cursor c=db.rawQuery("SELECT t.prompt,t.reply,s.prompt_sha256,s.origin,m.reply_sha256 "
++                +"FROM turn_memory_acceptance m LEFT JOIN turns t ON t.uid=m.uid "
++                +"LEFT JOIN turn_source s ON s.uid=m.uid ORDER BY t.id DESC LIMIT "+(ExplicitMemory.MAX_ACCEPTED+1),null)){
++            while(c.moveToNext()){
++                String prompt=c.getString(0),reply=c.getString(1),hash=c.getString(2),origin=c.getString(3),replyHash=c.getString(4);
++                if(result.size()>=ExplicitMemory.MAX_ACCEPTED||!validText(prompt)||!validText(reply)
++                        ||!"direct_submission".equals(origin)||!LiteralEvidence.eligible(prompt)
++                        ||!ExplicitMemory.isLearning(ExplicitMemory.detect(prompt))
++                        ||!digest(prompt).equals(hash)||!digest(reply).equals(replyHash))
++                    throw new IllegalStateException("Aceptación local no comprobable");
++                result.add(prompt);
++            }
++        }catch(IllegalArgumentException issue){throw new IllegalStateException("Aceptación local no comprobable",issue);}
+         return result;
+     }
+ 
+@@ -375,6 +450,8 @@
+                 }
+             }
+             int source=sourceState(db);
++            int memory=memoryState(db);
++            if(memory<0)throw new IOException("Aceptación local no comprobable; historial conservado");
+             for (Turn turn : recovered) {
+                 try (Cursor current = db.query(TABLE, COLS, "uid=?", new String[]{turn.uid},
+                         null, null, null, "1")) {
+@@ -387,7 +464,7 @@
+                 }
+                 // Imported v1 rows have unknown provenance. Never resurrect an
+                 // orphan metadata tag if the same UID is reused by an archive.
+-                if (source==1 && containsSource(db,turn.uid))
++                if ((source==1 && containsSource(db,turn.uid))||(memory==1&&containsMemory(db,turn.uid)))
+                     throw new IOException("La copia coincide con una procedencia huérfana; historial conservado");
+                 ContentValues entry = values(turn);
+                 if (archiveId < 0) entry.put("id", archiveId++);
+--- a/android-autonoma/app/src/main/java/org/luna/autonoma/MainActivity.java
++++ b/android-autonoma/app/src/main/java/org/luna/autonoma/MainActivity.java
+@@ -386,7 +386,7 @@
+                     literal="No anoté ni consulté ese dato: necesito un texto directo sin adjuntos, citas ni datos sensibles.";
+                 else {
+                     try {
+-                        ExplicitMemory.Result result=ExplicitMemory.answer(memory,store.recentDirectSubmissions(),known);
++                        ExplicitMemory.Result result=ExplicitMemory.answer(memory,store.acceptedExplicitSubmissions(),known);
+                         literal=result.reply();memorySource=result.directSource();
+                     }catch(IllegalStateException issue){literal="No pude comprobar la procedencia local. Conservé el historial.";}
+                 }
+@@ -412,7 +412,7 @@
+             if(stop!=null)stop.claimSave();
+             if(updateName&&!profile.edit().putString("display_name",introduced).commit())
+                 throw new LocalProblem("No se pudo guardar tu nombre en este móvil.");
+-            store.add(draft.id,text,answer.text,!draft.attachment && topic==null && status==null && (memory==null||memorySource) && LiteralEvidence.eligible(text));
++            store.add(draft.id,text,answer.text,!draft.attachment && topic==null && status==null && (memory==null||memorySource) && LiteralEvidence.eligible(text),memorySource);
+             runOnUiThread(()->{
+                 if(!isDestroyed()&&prompt.getText().toString().equals(rawText)&&draftHasAttachment==containsAttachment){
+                     prompt.setText("");draftHasAttachment=false;
+--- a/android-autonoma/app/src/main/java/org/luna/autonoma/ExplicitMemory.java
++++ b/android-autonoma/app/src/main/java/org/luna/autonoma/ExplicitMemory.java
+@@ -22,7 +22,8 @@
+     private static final Pattern FIELD=Pattern.compile("[\\p{L}\\p{M}][\\p{L}\\p{M}\\p{N} -]{1,59}");
+     private static final Pattern VALUE=Pattern.compile("[\\p{L}\\p{M}\\p{N}][\\p{L}\\p{M}\\p{N} .:/+,-]{0,159}");
+     private static final Pattern TENTATIVE=Pattern.compile("(?iu)\\b(?:quiz[aá]s?|tal vez|creo|puede ser|posiblemente|probablemente|no s[eé]|a lo mejor|si)\\b");
+-    static final String LIMIT=" Solo uso hasta 200 textos guardados enviados desde este móvil sin adjunto marcado; pueden faltar otros. No verifico que sean hechos.";
++    static final int MAX_ACCEPTED=512;
++    static final String LIMIT=" Solo uso enseñanzas y correcciones aceptadas en este móvil, hasta 512 registros sin retirar los anteriores. No verifico que sean hechos.";
+     record Intent(String kind,String field,String value,String previous){}
+     record Result(String reply,boolean directSource){}
+     private ExplicitMemory(){}
+@@ -51,6 +52,9 @@
+         if(!field(f)||!value(v)||correct&&!value(old))return new Intent("invalid-teach","","","");
+         return new Intent(teach?"teach":"correct",f,v,old);
+     }
++    static boolean isLearning(Intent intent){
++        return intent!=null&&(intent.kind().equals("teach")||intent.kind().equals("correct"));
++    }
+     static boolean isQuery(String text){
+         Intent i=detect(text);
+         return i!=null&&(i.kind().equals("query")||i.kind().equals("summary")||i.kind().equals("invalid-query"));
+@@ -59,7 +63,8 @@
+     private static State state(List<String> newestFirst){
+         Map<String,String> values=new LinkedHashMap<>();
+         Set<String> conflicting=new HashSet<>();
+-        for(int j=Math.min(200,newestFirst.size())-1;j>=0;j--){
++        if(newestFirst.size()>MAX_ACCEPTED)throw new IllegalStateException("Demasiados registros de aceptación");
++        for(int j=newestFirst.size()-1;j>=0;j--){
+             String t=newestFirst.get(j);
+             Intent i=detect(t);
+             if(i==null||!LiteralEvidence.eligible(t)||conflicting.contains(i.field()))continue;
+@@ -67,8 +72,9 @@
+             if(i.kind().equals("teach")){
+                 if(have==null)values.put(i.field(),i.value());
+                 else if(!key(have).equals(key(i.value()))){values.remove(i.field());conflicting.add(i.field());}
+-            }else if(i.kind().equals("correct")&&have!=null&&key(have).equals(key(i.previous()))){
+-                values.put(i.field(),i.value());
++            }else if(i.kind().equals("correct")){
++                if(have!=null&&key(have).equals(key(i.previous())))values.put(i.field(),i.value());
++                else {values.remove(i.field());conflicting.add(i.field());}
+             }
+         }
+         return new State(values,conflicting);
+@@ -100,6 +106,7 @@
+             return new Result("Tengo anotado: tu "+i.field()+" es «"+current+"»."+LIMIT,false);
+         }
+         if(i.kind().equals("teach")){
++            if(current==null&&evidence.size()>=MAX_ACCEPTED)return new Result("Alcancé el límite de enseñanzas aceptadas. No anoté otro dato ni retiré los anteriores.",false);
+             if(current==null)return new Result("Anoté tu dato explícito: tu "+i.field()+" es «"+i.value()+"».",true);
+             if(key(current).equals(key(i.value())))return new Result("Ese dato ya está anotado: «"+current+"».",false);
+             return new Result("Ya tengo otro valor anotado: «"+current+"». No lo cambié. Puedes indicar una corrección explícita: «Corrige mi "+i.field()+": ahora es nuevo valor, ya no "+current+"».",false);
+@@ -107,6 +114,7 @@
+         if(i.kind().equals("correct")){
+             if(current==null||!key(current).equals(key(i.previous())))return new Result("No pude comprobar el valor anterior indicado. No cambié ese recuerdo."+LIMIT,false);
+             if(key(current).equals(key(i.value())))return new Result("Ese valor ya está anotado.",false);
++            if(evidence.size()>=MAX_ACCEPTED)return new Result("Alcancé el límite de enseñanzas aceptadas. No anoté otra corrección ni retiré las anteriores.",false);
+             return new Result("Anoté la corrección: tu "+i.field()+" es «"+i.value()+"». El mensaje anterior se conserva en tu historial.",true);
+         }
+         return new Result("No pude comprobar esa petición de memoria.",false);
+--- a/android-cognitive-qa/ExplicitMemoryQa.java
++++ b/android-cognitive-qa/ExplicitMemoryQa.java
+@@ -36,12 +36,18 @@
+         ArrayList<String> many=new ArrayList<>();
+         for(int n=0;n<200;n++)many.add("Nota sintética "+n);
+         many.add(green);
+-        ask("¿Qué sabes de mi color favorito?",many,null,false,"No encontré","«verde»");
++        ask("¿Qué sabes de mi color favorito?",many,null,false,"«verde»");
++        ArrayList<String> capacity=new ArrayList<>();
++        capacity.add(green);
++        for(int n=1;n<ExplicitMemory.MAX_ACCEPTED;n++)capacity.add(0,"Recuerda que mi campo "+n+" es dato.");
++        ask("Recuerda que mi otro campo es valor.",capacity,null,false,"límite");
++        ask(blue,capacity,null,false,"límite");
++        ask("¿Qué sabes de mi color favorito?",List.of(blue),null,false,"incompatibles","«azul»");
+         req(ExplicitMemory.detect("¿Cuál es mi nombre?")==null,"profile name untouched");
+         req(ExplicitMemory.detect("Hola")==null,"ordinary conversation not rewritten");
+         req(ExplicitMemory.isQuery("y que más sabes de my?")&&!ExplicitMemory.isQuery(green),"query source");
+         checks++;
+-        req(checks==18,"test count");
+-        System.out.println("LUNA_EXPLICIT_MEMORY_18_CHECKS_PASS");checks=0;
++        req(checks==21,"test count");
++        System.out.println("LUNA_EXPLICIT_MEMORY_21_CHECKS_PASS");checks=0;
+     }
+ }
+--- a/android-cognitive-qa/ProvenanceStoreQa.java
++++ b/android-cognitive-qa/ProvenanceStoreQa.java
+@@ -189,20 +189,21 @@
+                 String query="Que sabes de mi color favorito?";
+                 String attached="Recuerda que mi color favorito es morado.";
+                 String summary="y que más sabes de my?";
+-                UUID queryId=UUID.randomUUID();
++                UUID queryId=UUID.randomUUID(),greenId=UUID.randomUUID();
+                 try{
+                     byte[] explicitBackup;
+                     try(LocalStore s=new LocalStore(c,explicitDb)){
+                         for(String txt:List.of(green,blue,conflict)){
+-                            ExplicitMemory.Result a=ExplicitMemory.answer(ExplicitMemory.detect(txt),s.recentDirectSubmissions(),"Irene");
++                            ExplicitMemory.Result a=ExplicitMemory.answer(ExplicitMemory.detect(txt),s.acceptedExplicitSubmissions(),"Irene");
+                             req(a.directSource()==!txt.equals(conflict),"accept exact teaching and correction, refuse replacement");
+-                            s.add(UUID.randomUUID(),txt,a.reply(),a.directSource());
++                            s.add(txt.equals(green)?greenId:UUID.randomUUID(),txt,a.reply(),a.directSource(),a.directSource());
+                         }
+-                        s.add(queryId,query,ExplicitMemory.answer(ExplicitMemory.detect(query),s.recentDirectSubmissions(),"Irene").reply(),false);
++                        s.add(queryId,query,ExplicitMemory.answer(ExplicitMemory.detect(query),s.acceptedExplicitSubmissions(),"Irene").reply(),false);
+                         s.add(UUID.randomUUID(),attached,"attachment fixture",false);
+-                        s.add(UUID.randomUUID(),summary,ExplicitMemory.answer(ExplicitMemory.detect(summary),s.recentDirectSubmissions(),"Irene").reply(),true);
++                        s.add(UUID.randomUUID(),summary,ExplicitMemory.answer(ExplicitMemory.detect(summary),s.acceptedExplicitSubmissions(),"Irene").reply(),true);
+                         req(s.recent(40).size()==6,"explicit primary rows");
+-                        req(s.recentDirectSubmissions().equals(List.of(blue,green)),"only accepted teaching source");
++                        req(s.recentDirectSubmissions().equals(List.of(blue,green))&&s.acceptedExplicitSubmissions().equals(List.of(blue,green)),"only accepted teaching source");
++                        req(count(s.getReadableDatabase(),"SELECT count(*) FROM turn_memory_acceptance")==2,"only accepted receipt tags");
+                         req(count(s.getReadableDatabase(),"SELECT count(*) FROM turn_source")==2,"only accepted tags");
+                         ContentValues row=new ContentValues();
+                         row.put("uid",queryId.toString());
+@@ -217,23 +218,66 @@
+                     }
+                     try(LocalStore s=new LocalStore(c,explicitDb)){
+                         List<String> rows=s.recentDirectSubmissions();
+-                        req(rows.equals(List.of(blue,green)),"explicit after reopen");
++                        req(rows.equals(List.of(blue,green))&&s.acceptedExplicitSubmissions().equals(rows),"explicit after reopen");
+                         String answer=ExplicitMemory.answer(ExplicitMemory.detect(summary),rows,"Irene").reply();
+                         req(answer.contains("Nombre del perfil: «Irene»")&&answer.contains("color favorito: «azul»")&&!answer.contains("«verde»")&&!answer.contains("«rojo»"),"actual corrected value");
+                         req(count(s.getReadableDatabase(),"SELECT count(*) FROM turn_source")==3,"legacy query metadata retained");
+                         s.restoreEncrypted(new ByteArrayInputStream(explicitBackup),password);
+-                        req(s.recent(40).size()==6&&s.recentDirectSubmissions().equals(rows),"explicit encrypted restore");
++                        req(s.recent(40).size()==6&&s.recentDirectSubmissions().equals(rows)&&s.acceptedExplicitSubmissions().equals(rows),"explicit encrypted restore");
+                         for(String txt:List.of(green,blue,conflict,query,attached,summary))
+                             req(s.recent(40).stream().anyMatch(t->t.prompt.equals(txt)),"exact original explicit row retained");
+                     }
+                     String fresh="qa-explicit-fresh-"+UUID.randomUUID();
+                     try(LocalStore s=new LocalStore(c,fresh)){
+                         s.restoreEncrypted(new ByteArrayInputStream(explicitBackup),password);
+-                        req(s.recent(40).size()==6&&s.recentDirectSubmissions().isEmpty(),"old backup source unknown not elevated");
+-                        req(ExplicitMemory.answer(ExplicitMemory.detect(query),s.recentDirectSubmissions(),null).reply().contains("No encontré"),"restore not invent evidence");
++                        req(s.recent(40).size()==6&&s.recentDirectSubmissions().isEmpty()&&s.acceptedExplicitSubmissions().isEmpty(),"old backup source unknown not elevated");
++                        req(ExplicitMemory.answer(ExplicitMemory.detect(query),s.acceptedExplicitSubmissions(),null).reply().contains("No encontré"),"restore not invent evidence");
+                     }finally{c.deleteDatabase(fresh);}
++                    String orphanAcceptance="qa-orphan-acceptance-"+UUID.randomUUID();
++                    try(LocalStore s=new LocalStore(c,orphanAcceptance)){
++                        ExplicitMemory.Result a=ExplicitMemory.answer(ExplicitMemory.detect(green),List.of(),null);
++                        s.add(greenId,green,a.reply(),true,true);
++                        // Fixture-only prior-writer orphan. No recovery may
++                        // reattach its receipt to an imported unknown turn.
++                        s.getWritableDatabase().delete("turns","uid=?",new String[]{greenId.toString()});
++                        s.getWritableDatabase().delete("turn_source","uid=?",new String[]{greenId.toString()});
++                        try{s.restoreEncrypted(new ByteArrayInputStream(explicitBackup),password);throw new AssertionError("orphan memory receipt resurrected");}
++                        catch(java.io.IOException expected){}
++                        req(s.recent(40).isEmpty()&&count(s.getReadableDatabase(),"SELECT count(*) FROM turn_memory_acceptance")==1,"orphan receipt and rollback retained");
++                    }finally{c.deleteDatabase(orphanAcceptance);}
+                 }finally{c.deleteDatabase(explicitDb);}
+                 out.putString("LUNA_EXPLICIT_MEMORY_PROVENANCE","PASS");
++                // This separate fixture survives the real old writer next.
++                // Generic direct text and ordinary turns must not displace
++                // accepted explicit learning or elevate an unaccepted statement.
++                try(LocalStore s=new LocalStore(c,"qa-memory-retention")){
++                    req(s.recent(40).isEmpty(),"fresh durable acceptance fixture");
++                    String legacy="Recuerda que mi ciudad favorita es Roma.";
++                    s.add(UUID.randomUUID(),legacy,"respuesta antigua sin aceptación",true);
++                    req(s.acceptedExplicitSubmissions().isEmpty(),"generic provenance not acceptance");
++                    ExplicitMemory.Result a=ExplicitMemory.answer(ExplicitMemory.detect(green),s.acceptedExplicitSubmissions(),null);
++                    s.add(UUID.randomUUID(),green,a.reply(),true,true);
++                    for(int n=0;n<205;n++)s.add(UUID.randomUUID(),"Nota conversacional "+n,"respuesta sintética",true);
++                    req(!s.recentDirectSubmissions().contains(green),"old rolling window lost teaching");
++                    req(s.acceptedExplicitSubmissions().equals(List.of(green)),"teaching survives 205 direct ordinary turns");
++                    String stale="Corrige mi color favorito: ahora es rojo, ya no verde.";
++                    ExplicitMemory.Result staleAnswer=ExplicitMemory.answer(ExplicitMemory.detect(stale),s.acceptedExplicitSubmissions(),null);
++                    ExplicitMemory.Result b=ExplicitMemory.answer(ExplicitMemory.detect(blue),s.acceptedExplicitSubmissions(),null);
++                    s.add(UUID.randomUUID(),blue,b.reply(),true,true);
++                    try{s.add(UUID.randomUUID(),stale,staleAnswer.reply(),true,true);throw new AssertionError("stale correction saved");}
++                    catch(IllegalStateException expected){}
++                    try{s.add(UUID.randomUUID(),"Recuerda que mi otro campo es valor.","texto arbitrario",true,true);throw new AssertionError("fake receipt accepted");}
++                    catch(IllegalStateException expected){}
++                    try{s.add(UUID.randomUUID(),"Recuerda que mi otro campo es valor.","texto de adjunto",false,true);throw new AssertionError("non-direct acceptance saved");}
++                    catch(IllegalStateException expected){}
++                    req(s.recent(500).size()==208,"failed acceptance transaction conserved all 208 turns");
++                    req(s.acceptedExplicitSubmissions().equals(List.of(blue,green)),"only accepted correction and teaching");
++                    req(count(s.getReadableDatabase(),"SELECT count(*) FROM turn_memory_acceptance")==2,"two receipt tags");
++                    req(count(s.getReadableDatabase(),"SELECT count(*) FROM pragma_table_info('turn_memory_acceptance')")==2,"metadata only, no duplicate prompt");
++                    String summaryText=ExplicitMemory.answer(ExplicitMemory.detect(summary),s.acceptedExplicitSubmissions(),null).reply();
++                    req(summaryText.contains("«azul»")&&!summaryText.contains("Roma")&&!summaryText.contains("«rojo»"),"durable corrected evidence only");
++                }
++                out.putString("LUNA_DURABLE_EXPLICIT_MEMORY","PASS");
+                 out.putString("LUNA_PROVENANCE_CANDIDATE","PASS");
+             } else if("after-old".equals(mode)){
+                 try(LocalStore s=new LocalStore(c,DB)){
+@@ -244,6 +288,22 @@
+                     s.add(UUID.randomUUID(),"La planta sigue verde.","respuesta nueva",true);
+                     req(s.recentDirectSubmissions().size()==2,"append after old");
+                 }
++                try(LocalStore s=new LocalStore(c,"qa-memory-retention")){
++                    req(s.recent(500).size()==209,"old writer appended without touching original turns");
++                    List<String> accepted=s.acceptedExplicitSubmissions();
++                    req(accepted.equals(List.of("Corrige mi color favorito: ahora es azul, ya no verde.","Recuerda que mi color favorito es verde.")),"old writer preserved acceptance metadata");
++                    req(count(s.getReadableDatabase(),"PRAGMA user_version")==1,"same database version");
++                    ByteArrayOutputStream b=new ByteArrayOutputStream();s.exportEncrypted(b,password);
++                    s.restoreEncrypted(new ByteArrayInputStream(b.toByteArray()),password);
++                    req(s.recent(500).size()==209&&s.acceptedExplicitSubmissions().equals(accepted),"same database v1 restore kept all turns and tags");
++                    // Fixture-only corruption, not a production repair or deletion.
++                    s.getWritableDatabase().execSQL("UPDATE turn_memory_acceptance SET reply_sha256=?",
++                            new Object[]{"0".repeat(64)});
++                    try{s.acceptedExplicitSubmissions();throw new AssertionError("corrupt receipt accepted");}
++                    catch(IllegalStateException expected){}
++                    req(s.recent(500).size()==209&&count(s.getReadableDatabase(),"SELECT count(*) FROM turn_memory_acceptance")==2,"refusal kept original rows and metadata");
++                }finally{c.deleteDatabase("qa-memory-retention");}
++                out.putString("LUNA_DURABLE_EXPLICIT_AFTER_OLD","PASS");
+                 out.putString("LUNA_PROVENANCE_AFTER_OLD","PASS");
+             }else throw new IllegalArgumentException("fixture mode");
+             rc=Activity.RESULT_OK;
+--- a/android-cognitive-qa/ProvenanceLegacyQa.java
++++ b/android-cognitive-qa/ProvenanceLegacyQa.java
+@@ -21,6 +21,12 @@
+                     if(!cur.moveToFirst()||cur.getInt(0)!=1)throw new AssertionError("version changed");
+                 }
+                 s.add("nota del escritor anterior","respuesta antigua");
++                // Old LocalStore source, unchanged, opens the same new DB.
++                try(LocalStore memory=new LocalStore(c,"qa-memory-retention")){
++                    if(memory.recent(500).size()!=208)throw new AssertionError("durable history changed");
++                    memory.add("nota del escritor antiguo","respuesta antigua");
++                    if(memory.recent(500).size()!=209)throw new AssertionError("old append failed");
++                }
+                 out.putString("LUNA_PROVENANCE_LEGACY_APPEND","PASS");
+             }else throw new IllegalArgumentException("fixture mode");
+             rc=Activity.RESULT_OK;
