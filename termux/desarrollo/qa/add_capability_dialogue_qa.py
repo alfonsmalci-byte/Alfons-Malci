@@ -6,7 +6,7 @@ def sha(p):return hashlib.sha256(p.read_bytes()).hexdigest()
 def code(p):return {x.name:sha(x) for x in sorted(p.glob("*.py"))}
 p=root/"manual_1144_installed_maps.json";assert sha(p)=="89c5eed6960ef0ec3c22000882c51045b25c1d2cf33a65d0de5e7f86b3ac8f68"
 m=json.loads(p.read_text());assert code(new)==m["new"] and code(old)==m["old"]
-for n,digest in (("luna_capacidades_dialogo.py","c3aaad63927d72830f3958c4fb017ba81a391f2e875014380c004596bc1de342"),("test_luna_capacidades_dialogo_qa.py","e2e2687d1634076420da8e82feed1e1c2d4032b20b8b9d7514baa60ec41155")):
+for n,digest in (("luna_capacidades_dialogo.py","c3aaad63927d72830f3958c4fb017ba81a391f2e875014380c004596bc1de342"),("test_luna_capacidades_dialogo_qa.py","e2e2687d1634076420da8e82feed1e1c2d4032b20b8b8b9d7514baa60ec41155")):
     p=root/n;assert sha(p)==digest
     assert not (new/n).exists();(new/n).write_bytes(p.read_bytes())
 target=new/"telegram_luna.py";assert sha(target)=="88ebf173c516a9975021fcbb4c4b6855757a8e836c1e8fbe8b1f2c368f455b19"
