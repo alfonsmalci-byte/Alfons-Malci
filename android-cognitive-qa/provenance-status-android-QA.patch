@@ -1,0 +1,231 @@
+--- a/android-autonoma/app/src/main/java/org/luna/autonoma/LocalStore.java
++++ b/android-autonoma/app/src/main/java/org/luna/autonoma/LocalStore.java
+@@ -153,7 +153,7 @@
+         if (!validText(prompt) || !validText(reply)) {
+             throw new IllegalArgumentException("El turno está vacío o supera el límite local");
+         }
+-        boolean tag=directSubmission&&LiteralEvidence.eligible(prompt)&&LiteralEvidence.topic(prompt)==null;
++        boolean tag=directSubmission&&LiteralEvidence.eligible(prompt)&&LiteralEvidence.topic(prompt)==null&&LiteralEvidence.statusQuestion(prompt)==null;
+         SQLiteDatabase db=getWritableDatabase();
+         db.beginTransaction();
+         try {
+@@ -219,7 +219,7 @@
+                 +"ORDER BY turns.id DESC LIMIT 200",null)){
+             while(c.moveToNext()){
+                 String prompt=c.getString(0), hash=c.getString(1);
+-                if(LiteralEvidence.eligible(prompt)&&digest(prompt).equals(hash))result.add(prompt);
++                if(LiteralEvidence.eligible(prompt)&&LiteralEvidence.topic(prompt)==null&&LiteralEvidence.statusQuestion(prompt)==null&&digest(prompt).equals(hash))result.add(prompt);
+             }
+         }
+         return result;
+--- a/android-autonoma/app/src/main/java/org/luna/autonoma/MainActivity.java
++++ b/android-autonoma/app/src/main/java/org/luna/autonoma/MainActivity.java
+@@ -377,12 +377,13 @@
+             boolean updateName=introduced!=null&&!introduced.equals(known);
+             String simple=LunaContext.profileReply(text,updateName?introduced:known,introduced);
+             String topic=LiteralEvidence.topic(text);
++            String status=LiteralEvidence.statusQuestion(text);
+             String literal=null;
+-            if(topic!=null){
++            if(topic!=null||status!=null){
+                 if(containsAttachment || !LiteralEvidence.eligible(text))
+                     literal="No consulté la memoria: necesito una pregunta directa sin adjuntos ni citas.";
+                 else {
+-                    try {literal=LiteralEvidence.reply(topic,store.recentDirectSubmissions());}
++                    try {literal=status!=null?LiteralEvidence.statusReply(status,store.recentDirectSubmissions()):LiteralEvidence.reply(topic,store.recentDirectSubmissions());}
+                     catch(IllegalStateException issue){literal="No pude comprobar la procedencia local. Conservé el historial.";}
+                 }
+             }
+@@ -400,7 +401,7 @@
+             if(stop!=null)stop.claimSave();
+             if(updateName&&!profile.edit().putString("display_name",introduced).commit())
+                 throw new LocalProblem("No se pudo guardar tu nombre en este móvil.");
+-            store.add(draft.id,text,answer.text,!draft.attachment && topic==null && LiteralEvidence.eligible(text));
++            store.add(draft.id,text,answer.text,!draft.attachment && topic==null && status==null && LiteralEvidence.eligible(text));
+             runOnUiThread(()->{
+                 if(!isDestroyed()&&prompt.getText().toString().equals(rawText)&&draftHasAttachment==containsAttachment){
+                     prompt.setText("");draftHasAttachment=false;
+--- a/android-autonoma/app/src/main/java/org/luna/autonoma/LiteralEvidence.java
++++ b/android-autonoma/app/src/main/java/org/luna/autonoma/LiteralEvidence.java
+@@ -6,6 +6,8 @@
+ import java.util.Comparator;
+ import java.util.HashSet;
+ import java.util.List;
++import java.util.LinkedHashMap;
++import java.util.Map;
+ import java.util.Locale;
+ import java.util.Set;
+ import java.util.regex.Matcher;
+@@ -47,6 +49,71 @@
+         }
+         return values;
+     }
++    // Explicit, bounded historical questions. Not a classifier of current
++    // consent, execution, identity, truthfulness or arbitrary language.
++    static String statusQuestion(String text){
++        if(text==null||text.length()>160)return null;
++        String t=text.strip().toLowerCase(Locale.ROOT);
++        if(!t.endsWith("?"))return null;
++        if(t.startsWith("¿"))t=t.substring(1);
++        t=t.substring(0,t.length()-1).strip();
++        if(t.matches("te ped[ií] comparar (?:precios|planes)"))return "comparacion";
++        if(t.matches("te autoric[eé] a (?:contratar|comprar)"))return "permiso";
++        if(t.matches("qui[eé]n instalar[aá] el programa"))return "instalacion";
++        if(t.matches("se (?:contrat[oó]|compr[oó]) algo"))return "resultado";
++        return null;
++    }
++    private static String statusClause(String clause){
++        if(clause.matches("(?:puedes comparar|compara) (?:planes|precios)"))return "comparacion";
++        if(clause.matches("no (?:contrates|compres) nada|no te autorizo a (?:contratar|comprar) nada"))return "negativa";
++        if(clause.matches("yo (?:instalar[eé]|instalo) el programa"))return "instala_usuario";
++        if(clause.matches("t[uú] (?:instalar[aá]s|instalas) el programa"))return "instala_luna";
++        return null;
++    }
++    private static final Pattern PRICE=Pattern.compile("(?iu)¿?(?:y )?cu[aá]nto (?:cuesta|costar[ií]a) (?:el|la|un|una) [\\p{L}\\p{N}_ -]{1,80}\\?");
++    private static Map<String,String> statusEvidence(List<String> newestFirst){
++        Map<String,String> found=new LinkedHashMap<>();
++        for(int i=0;i<newestFirst.size()&&i<200;i++){
++            String text=newestFirst.get(i);
++            if(!eligible(text)||text.length()>220||topic(text)!=null||statusQuestion(text)!=null)continue;
++            String t=text.strip();
++            if(PRICE.matcher(t).matches()){found.putIfAbsent("precio",text);continue;}
++            if(t.endsWith("."))t=t.substring(0,t.length()-1);
++            String[] clauses=t.toLowerCase(Locale.ROOT).split(";",-1);
++            if(clauses.length>3)continue;
++            List<String> kinds=new ArrayList<>();
++            for(String c:clauses){
++                String k=statusClause(c.strip());if(k==null){kinds.clear();break;}kinds.add(k);
++            }
++            for(String k:kinds)found.putIfAbsent(k,text);
++        }
++        return found;
++    }
++    private static String quote(Map<String,String> found,String key){return "«"+found.get(key)+"»";}
++    static String statusReply(String kind,List<String> newestFirst){
++        Map<String,String> found=statusEvidence(newestFirst);
++        String note=" Solo son textos guardados enviados desde este móvil sin un adjunto marcado; pueden faltar otros. No prueban autoría ni hechos. No determino un permiso vigente ni ejecuto acciones con esta consulta.";
++        return switch(kind){
++            case "comparacion" -> found.containsKey("comparacion")?
++                "Encontré una petición o permiso de comparar: "+quote(found,"comparacion")+"."+note:
++                found.containsKey("precio")?
++                "Encontré una consulta de precio: "+quote(found,"precio")+". No encontré una petición explícita de comparar."+note:
++                "No encontré una petición explícita de comparar precios en los textos comprobables."+note;
++            case "permiso" -> (found.containsKey("negativa")?
++                "Encontré una negativa explícita: "+quote(found,"negativa")+".":
++                "No encontré una negativa explícita en los textos comprobables.")
++                +" Consultar precios no demuestra autorización de contratación."+note;
++            case "instalacion" -> found.containsKey("instala_usuario")&&found.containsKey("instala_luna")?
++                "Encontré textos que asignan la instalación a personas distintas. No puedo determinar quién lo hará."+note:
++                found.containsKey("instala_usuario")?
++                "Según este texto, tú instalarías el programa: "+quote(found,"instala_usuario")+"; no confirma que se haya realizado."+note:
++                found.containsKey("instala_luna")?
++                "Según este texto, Luna instalaría el programa: "+quote(found,"instala_luna")+"; no confirma que se haya realizado."+note:
++                "No encontré una asignación explícita de la instalación en los textos comprobables."+note;
++            case "resultado" -> "No tengo una comprobación de ejecución de una contratación. Un plan, una pregunta de precio o una negativa no prueban si se realizó una compra."+note;
++            default -> null;
++        };
++    }
+     private record Match(int index,int score,String text){}
+     static String reply(String topic,List<String> newestFirst){
+         if(!eligible(topic))return "No pude consultar ese tema de forma segura.";
+@@ -54,7 +121,7 @@
+         List<Match> matches=new ArrayList<>();
+         for(int i=0;i<newestFirst.size()&&i<200;i++){
+             String text=newestFirst.get(i);
+-            if(!eligible(text)||topic(text)!=null)continue;
++            if(!eligible(text)||topic(text)!=null||statusQuestion(text)!=null)continue;
+             Set<String> t=terms(text);t.retainAll(query);
+             if(!t.isEmpty())matches.add(new Match(i,t.size(),text));
+         }
+--- a/android-cognitive-qa/ProvenanceStoreQa.java
++++ b/android-cognitive-qa/ProvenanceStoreQa.java
+@@ -83,12 +83,16 @@
+                     req(count(s.getReadableDatabase(),"SELECT count(*) FROM turn_source")==1,"orphan evidence preserved");
+                 }finally{c.deleteDatabase(orphan);}
+                 LiteralEvidenceSecretQa.main(new String[0]);
++                LiteralEvidenceProviderQa.main(new String[0]);
++                LiteralEvidenceStatusQa.main(new String[0]);
+                 String credentialDb="qa-credential-"+UUID.randomUUID();
+                 String ordinary="El proveedor es una empresa de prueba.";
+                 String[] sensitive={"El proveedor: API_KEY=synthetic123",
+                     "El proveedor: mi api\u200bkey es synthetic123",
+                     "El proveedor: mi clave de acceso es synthetic123",
+-                    "El proveedor: secret=synthetic123"};
++                    "El proveedor: secret=synthetic123",
++                    "El proveedor: GROQ_API_KEY=synthetic123",
++                    "El proveedor: CLIENT_SECRET=synthetic123"};
+                 UUID[] ids=new UUID[sensitive.length];
+                 try {
+                     byte[] credentialBackup;
+@@ -128,6 +132,55 @@
+                     }
+                 }finally{c.deleteDatabase(credentialDb);}
+                 out.putString("LUNA_LEGACY_CREDENTIAL_PROVENANCE","PASS");
++                String statusDb="qa-status-"+UUID.randomUUID();
++                String comparison="Compara planes; Yo instalaré el programa.";
++                String price="Cuánto cuesta el servidor?";
++                String refusal="No contrates nada.";
++                String conditional="Si te digo no contrates nada.";
++                String question="Te autorice a contratar?";
++                String secret="No contrates nada; GROQ_API_KEY=synthetic123";
++                String attachment="Tú instalarás el programa.";
++                UUID questionId=UUID.randomUUID();
++                try{
++                    byte[] statusBackup;
++                    try(LocalStore s=new LocalStore(c,statusDb)){
++                        for(String txt:List.of(comparison,price,refusal,conditional))
++                            s.add(UUID.randomUUID(),txt,"respuesta",true);
++                        s.add(questionId,question,"consulta",true);
++                        s.add(UUID.randomUUID(),secret,"respuesta",true);
++                        s.add(UUID.randomUUID(),attachment,"respuesta",false);
++                        req(s.recent(40).size()==7,"status primary rows");
++                        req(count(s.getReadableDatabase(),"SELECT count(*) FROM turn_source")==4,"status eligible tag count");
++                        req(s.recentDirectSubmissions().equals(List.of(conditional,refusal,price,comparison)),"status trusted source order");
++                        // The earlier vulnerable writer could have tagged a query.
++                        // Preserve the old row and metadata but exclude it from recall.
++                        ContentValues row=new ContentValues();
++                        row.put("uid",questionId.toString());
++                        byte[] digest=java.security.MessageDigest.getInstance("SHA-256")
++                                .digest(question.getBytes(java.nio.charset.StandardCharsets.UTF_8));
++                        StringBuilder hex=new StringBuilder(64);
++                        for(byte b:digest)hex.append(Character.forDigit((b>>>4)&15,16)).append(Character.forDigit(b&15,16));
++                        row.put("prompt_sha256",hex.toString());row.put("origin","direct_submission");
++                        s.getWritableDatabase().insertOrThrow("turn_source",null,row);
++                        req(s.recentDirectSubmissions().equals(List.of(conditional,refusal,price,comparison)),"legacy status query not recalled");
++                        ByteArrayOutputStream b=new ByteArrayOutputStream();s.exportEncrypted(b,password);statusBackup=b.toByteArray();
++                    }
++                    try(LocalStore s=new LocalStore(c,statusDb)){
++                        List<String> rows=s.recentDirectSubmissions();
++                        req(rows.equals(List.of(conditional,refusal,price,comparison)),"status after reopen");
++                        String permission=LiteralEvidence.statusReply("permiso",rows);
++                        req(permission.contains("negativa explícita: «"+refusal+"»")&&!permission.contains(conditional)&&!permission.contains("synthetic123"),"status refusal exact");
++                        req(LiteralEvidence.statusReply("comparacion",rows).contains(comparison),"status comparison");
++                        req(LiteralEvidence.statusReply("instalacion",rows).contains("tú instalarías")&&!LiteralEvidence.statusReply("instalacion",rows).contains("personas distintas"),"attachment not provenance");
++                        req(LiteralEvidence.statusReply("resultado",rows).contains("No tengo una comprobación"),"result unknown");
++                        req(count(s.getReadableDatabase(),"SELECT count(*) FROM turn_source")==5,"source metadata retained");
++                        s.restoreEncrypted(new ByteArrayInputStream(statusBackup),password);
++                        req(s.recent(40).size()==7&&s.recentDirectSubmissions().equals(rows),"status encrypted restore");
++                        for(String txt:List.of(comparison,price,refusal,conditional,question,secret,attachment))
++                            req(s.recent(40).stream().anyMatch(t->t.prompt.equals(txt)),"exact status row retained");
++                    }
++                }finally{c.deleteDatabase(statusDb);}
++                out.putString("LUNA_HISTORICAL_STATUS_PROVENANCE","PASS");
+                 out.putString("LUNA_PROVENANCE_CANDIDATE","PASS");
+             } else if("after-old".equals(mode)){
+                 try(LocalStore s=new LocalStore(c,DB)){
+--- a/android-cognitive-qa/provenance_ui_qa.py
++++ b/android-cognitive-qa/provenance_ui_qa.py
+@@ -15,9 +15,12 @@
+     turn(activity,"Que te dije sobre Irene?","Encontré estos textos guardados",("«Me llamo Irene»","no verificación"),forbidden=("calcula 6+7",))
+     turn(activity,"Que te dije sobre Irene?","Encontré estos textos guardados",("«Me llamo Irene»",),forbidden=("«Que te dije sobre Irene? »","«Que te dije sobre Irene?»"))
+     turn(activity,"Que te dije sobre montana?","No encontré coincidencias",("otros mensajes",))
++    turn(activity,"Te autorice a contratar?","No encontré una negativa explícita",("no demuestra autorización de contratación","No determino un permiso vigente"))
++    turn(activity,"Se contrato algo?","No tengo una comprobación de ejecución",("no prueban si se realizó una compra",))
+     rows=read_history()
+-    assert len(rows)==5 and rows[0][2]=="Me llamo Irene"
++    assert len(rows)==7 and rows[0][2]=="Me llamo Irene"
+     require_no_model_copy();guest();offline()
+     print("LUNA_ACTUAL_UI_LITERAL_RECALL_WITHOUT_MODEL_AND_REOPEN_PASS",flush=True)
++    print("LUNA_ACTUAL_UI_STATUS_ABSTENTION_WITHOUT_MODEL_PASS",flush=True)
+ 
+ if __name__=="__main__":main(pathlib.Path(sys.argv[1]).resolve(strict=True))
