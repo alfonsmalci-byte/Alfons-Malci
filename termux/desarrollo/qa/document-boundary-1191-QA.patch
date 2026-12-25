@@ -1,0 +1,69 @@
+--- a/luna_web_real.py
++++ b/luna_web_real.py
+@@ -295,7 +295,7 @@
+                     'prosa':prosa,'caracteres_extraidos':total,'lectura_parcial':True,
+                     'leida_utc':time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime()),
+                     'javascript_ejecutado':False,'ancla_estado':'definicion_verificada',
+-                    'ancla_identificador':identificador}
++                    'ancla_identificador':identificador,'consulta_no_comprobada':bool(pregunta.strip())}
+     bloques=parrafos_html(raw)
+     # Cuando no hay párrafos semánticos, solo se admiten frases completas recuperables.
+     prosa=seleccionar(bloques or text.splitlines(),pregunta,12)
+@@ -321,7 +321,8 @@
+                 text="\n\n".join("[Fragmento parcial] "+u for u in ventanas[:4])
+     return {'url':current,'title':title[:250],'texto':text,'datos_estructurados':estructurados,
+             'prosa':prosa,'caracteres_extraidos':total,'lectura_parcial':total>8000,'leida_utc':time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime()),
+-            'javascript_ejecutado':False,**({'ancla_estado':'no_verificada'} if ancla else {})}
++            'javascript_ejecutado':False,'consulta_no_comprobada':bool(pregunta.strip()),
++            **({'ancla_estado':'no_verificada'} if ancla else {})}
+ 
+ def presentar_pagina(page):
+     modo="extracto seleccionado" if page["lectura_parcial"] else "texto HTML extraído"
+@@ -329,7 +330,13 @@
+     if page.get('ancla_estado')=='definicion_verificada':
+         salida+="Definición documental localizada: "+page['ancla_identificador']+". No ejecutada.\n\n"
+     elif page.get('ancla_estado')=='no_verificada':
++        if page.get('consulta_no_comprobada'):
++            # Do not let unrelated whole-page text masquerade as an answer to a
++            # question about an exact section that was not actually found.
++            return salida+"No pude localizar una definición exacta para el fragmento del enlace. No muestro texto general como respuesta a esa sección. No tengo una respuesta verificada a tu pregunta con esta referencia. No ejecuté ninguna acción sugerida."
+         salida+="No pude localizar una definición exacta para el fragmento del enlace; este es texto general de la página, no la sección verificada.\n\n"
++    if page.get('consulta_no_comprobada'):
++        salida+="Esto es texto recuperado de la fuente, no una solución comprobada a tu pregunta. No ejecuté ninguna acción sugerida.\n\n"
+     salida+=page["texto"] or "(sin texto HTML extraído)"
+     if page.get("datos_estructurados"):
+         salida+="\n\nDatos JSON-LD publicados por el sitio (no verificados independientemente):\n"+page["datos_estructurados"]
+--- /dev/null
++++ b/test_luna_limite_respuesta_documental_qa.py
+@@ -0,0 +1,31 @@
++"""Distinguish retrieved text and verified answer. Never infer or execute advice."""
++import unittest
++from unittest.mock import Mock,patch
++from luna_web_real import _procesar_pagina,presentar_pagina,leer_pagina
++from test_telegram_luna import _aplicacion_falsa
++from test_luna_definicion_anclada_qa import PRE,POST,A,URL
++LIMIT='no una solución comprobada a tu pregunta'
++ABSTAIN='No tengo una respuesta verificada a tu pregunta'
++class DocumentBoundaryQA(unittest.TestCase):
++ def test_exact_with_question(self):
++  p=_procesar_pagina(PRE+A+POST,URL,'¿Funciona en todos los casos?')
++  o=presentar_pagina(p);self.assertIn(LIMIT,o);self.assertIn(URL,o);self.assertIn('Definición documental localizada: api.demo',o);self.assertIn('No ejecuté ninguna acción sugerida',o);self.assertNotIn('todos los casos',o)
++ def test_exact_without_question(self):
++  o=presentar_pagina(_procesar_pagina(PRE+A+POST,URL,''));self.assertNotIn(LIMIT,o);self.assertIn('Definición documental localizada',o);self.assertIn('conserva el archivo original',o)
++ def test_missing_anchor_question_no_general_body(self):
++  o=presentar_pagina(_procesar_pagina(PRE+A+POST,URL+'-ausente','¿Funciona?'));self.assertIn(ABSTAIN,o);self.assertNotIn('Información general',o);self.assertNotIn('conserva el archivo original',o)
++ def test_missing_anchor_without_question(self):
++  o=presentar_pagina(_procesar_pagina(PRE+A+POST,URL+'-ausente',''));self.assertIn('texto general',o);self.assertIn('Información general',o);self.assertNotIn(ABSTAIN,o)
++ def test_redirect_lost_anchor_question(self):
++  with patch('luna_navegacion.descargar_publico',return_value=('https://example.org/other.html',PRE+A+POST)):
++   o=presentar_pagina(leer_pagina(URL,'¿Funciona?'))
++  self.assertIn(ABSTAIN,o);self.assertIn('https://example.org/other.html',o);self.assertNotIn('Información general',o)
++ def test_general_page_with_question(self):
++  o=presentar_pagina(_procesar_pagina(PRE+A+POST,URL.split('#')[0],'¿Funciona?'));self.assertIn(LIMIT,o);self.assertIn('Información general',o);self.assertNotIn('Definición documental localizada',o)
++ def test_actual_handler_irrelevant_question_only_evidence(self):
++  motor=Mock();app=_aplicacion_falsa(motor)
++  with patch('luna_navegacion.descargar_publico',return_value=(URL,PRE+A+POST)) as red:
++   app.manejar({'chat':{'id':1,'type':'private'},'text':'abre '+URL+' | ¿Cómo publico un vídeo?'})
++  motor.responder.assert_not_called();red.assert_called_once_with(URL)
++  o=app.telegram.enviados[-1][1];self.assertIn(LIMIT,o);self.assertIn(URL,o);self.assertIn('conserva el archivo original',o);self.assertNotIn('publico un vídeo',o)
++if __name__=='__main__':unittest.main()
