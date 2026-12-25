@@ -1,0 +1,126 @@
+--- a/android-autonoma/app/src/main/java/org/luna/autonoma/MainActivity.java
++++ b/android-autonoma/app/src/main/java/org/luna/autonoma/MainActivity.java
+@@ -381,6 +381,7 @@
+             ExplicitMemory.Intent memory=ExplicitMemory.detect(text);
+             Boolean actorNote=ActorEvidence.teaching(text);
+             ActorEvidence.Intent actorQuery=ActorEvidence.query(text);
++            String capabilityDialogue=CapabilityDialogue.intent(text);
+             boolean memorySource=false;
+             String literal=null;
+             if(actorNote!=null){
+@@ -410,6 +411,14 @@
+                     try {literal=ActorEvidence.reply(actorQuery,store.recentDirectSubmissions());}
+                     catch(IllegalStateException issue){literal="No pude comprobar la procedencia local. Conservé el historial.";}
+                 }
++            }else if(capabilityDialogue!=null&&!containsAttachment){
++                if(!LiteralEvidence.eligible(text))literal="No consulté el contexto: necesito un texto directo sin citas ni datos sensibles.";
++                else {
++                    try {
++                        String prior=capabilityDialogue.equals("comparacion")?null:store.latestDirectSubmission();
++                        literal=CapabilityDialogue.reply(text,prior);
++                    }catch(IllegalStateException issue){literal="No pude comprobar el contexto guardado. Dime si te refieres al OCR o al detector; conservé el historial.";}
++                }
+             }
+             LunaBrain.Result answer;
+             try{answer=literal!=null?new LunaBrain.Result(literal,LunaBrain.Route.TOOL):
+--- a/android-autonoma/app/src/main/java/org/luna/autonoma/LocalStore.java
++++ b/android-autonoma/app/src/main/java/org/luna/autonoma/LocalStore.java
+@@ -281,6 +281,23 @@
+         finally{Arrays.fill(raw,(byte)0);}
+     }
+ 
++    /** Immediate prior turn only. Never reuse an earlier tagged text after an unknown turn. */
++    String latestDirectSubmission(){
++        SQLiteDatabase db=getReadableDatabase();
++        int state=sourceState(db);
++        if(state==0)return null;
++        if(state<0)throw new IllegalStateException("Procedencia local no comprobable");
++        try(Cursor c=db.rawQuery("SELECT t.prompt,s.prompt_sha256 FROM turns t "
++                +"LEFT JOIN turn_source s ON t.uid=s.uid AND s.origin='direct_submission' "
++                +"ORDER BY t.id DESC LIMIT 1",null)){
++            if(!c.moveToFirst()||c.isNull(1))return null;
++            String prompt=c.getString(0),hash=c.getString(1);
++            if(!LiteralEvidence.eligible(prompt))return null;
++            if(!digest(prompt).equals(hash))throw new IllegalStateException("Procedencia local no comprobable");
++            return prompt;
++        }
++    }
++
+     /** Bounded local evidence only. No reply or private history is passed to the model here. */
+     List<String> recentDirectSubmissions() {
+         SQLiteDatabase db=getReadableDatabase();
+--- /dev/null
++++ b/android-autonoma/app/src/main/java/org/luna/autonoma/CapabilityDialogue.java
+@@ -0,0 +1,72 @@
++package org.luna.autonoma;
++
++import java.text.Normalizer;
++import java.util.Locale;
++import java.util.regex.Pattern;
++
++/** Grounded explanation of this Android app, not actual image analysis. */
++final class CapabilityDialogue {
++    private static String key(String raw){
++        if(raw==null||raw.isBlank()||raw.length()>260)return "";
++        String t=Normalizer.normalize(raw.toLowerCase(Locale.ROOT),Normalizer.Form.NFKD).replaceAll("\\p{M}+","");
++        return t.replaceAll("[^a-z0-9 ]"," ").strip().replaceAll(" +"," ");
++    }
++    private static final Pattern IMAGE=Pattern.compile("\\b(?:foto|fotos|imagen|imagenes)\\b");
++    private static final Pattern OCR=Pattern.compile("\\bocr\\b|\\b(?:leer|extraer|transcribir|reconocer)\\s+(?:(?:el|la|los|las)\\s+)?(?:texto|textos|letras|numeros|hora impresa)\\b");
++    private static final Pattern OBJECT=Pattern.compile("\\bdetector de objetos\\b|\\b(?:reconocer|reconocimiento|identificar|detectar)\\s+(?:(?:el|la|los|las|un|una|que)\\s+)?(?:objeto|objetos|reloj|gato|perro|coche|caja)\\b");
++    private static final Pattern COMPARE=Pattern.compile("^(?:(?:me puedes )?(?:explica|explicame|dime)(?:\\s|$)|(?:que|cual es la) diferencia\\b)");
++    private static final Pattern PICK=Pattern.compile("\\b(?:cual|que)\\s+(?:(?:herramienta|metodo)\\s+)?(?:usarias|utilizarias|elegirias|usar|recomiendas|sirve)\\b|\\bque (?:herramienta|metodo) (?:usarias|utilizarias|sirve)\\b");
++    private static final Pattern CLOCK=Pattern.compile("\\breloj\\b");
++    private static final Pattern PRINTED=Pattern.compile("\\b(?:hora impresa|numeros impresos|texto visible|letras visibles)\\b");
++    private static final Pattern NO_NUM=Pattern.compile("\\bsin (?:numeros|texto|letras)\\b");
++    private static final Pattern HANDS=Pattern.compile("\\b(?:agujas|manecillas)\\b|\\bleer (?:la )?hora\\b");
++    private static final Pattern ACTION=Pattern.compile("\\b(?:analiza|analizame|escanea|escaneame|ejecuta|descarga|instala|abre|activa|envia|compra|contrata)\\b");
++    private static final Pattern FALLBACK=Pattern.compile("^(?:y )?si (?:no (?:esta disponible|funciona|la tienes|lo tienes)|falta (?:esa|la) herramienta) (?:que me dirias|que harias|que hago|como me ayudas|que alternativa (?:hay|tengo))$");
++    private static final Pattern AMBIG=Pattern.compile("\\b(?:o|ambos|ambas)\\b");
++    private static final Pattern CANDIDATE_OBJECT=Pattern.compile("\\b(?:reloj|gato|perro|coche|caja)\\b");
++    private CapabilityDialogue(){}
++    private static boolean found(Pattern p,String t){return p.matcher(t).find();}
++    private static boolean compare(String t){
++        return found(COMPARE,t)&&(t.contains("diferencia")||t.contains("compar"))&&found(IMAGE,t)&&found(OCR,t)&&found(OBJECT,t)&&!found(ACTION,t);
++    }
++    private static String choice(String t){
++        if(t.isEmpty()||found(ACTION,t)||found(AMBIG,t))return null;
++        if(!found(PICK,t)&&!t.startsWith("y para ")&&!t.startsWith("y si "))return null;
++        if(found(CLOCK,t)&&found(HANDS,t)&&!found(PRINTED,t))return "analogo";
++        boolean text=found(OCR,t)||found(PRINTED,t)&&t.matches(".*\\bleer\\b.*");
++        boolean obj=found(OBJECT,t)||found(IMAGE,t)&&found(CANDIDATE_OBJECT,t);
++        if(found(NO_NUM,t)&&obj&&!text)return "objeto";
++        if(text&&!obj)return "texto";
++        if(obj&&!text)return "objeto";
++        return null;
++    }
++    static String intent(String raw){
++        String t=key(raw);
++        if(compare(t))return "comparacion";
++        if(FALLBACK.matcher(t).matches())return "alternativa";
++        if(choice(t)!=null)return "seleccion";
++        return null;
++    }
++    /** Previous is one immediately preceding verified direct prompt. */
++    static String reply(String raw,String previous){
++        String t=key(raw),p=key(previous),i=intent(raw);
++        if("comparacion".equals(i))return "OCR extrae el texto visible de una foto. Reconocer y etiquetar objetos es una capacidad distinta, que esta app no tiene comprobada.";
++        if("seleccion".equals(i)){
++            if(!found(IMAGE,t)&&!compare(p)&&choice(p)==null)return null;
++            String k=choice(t);
++            if("texto".equals(k))return "Usaría OCR para leer los números o el texto impreso si son visibles y el lector funciona; no reconocimiento de objetos. No he analizado una foto.";
++            if("objeto".equals(k)){
++                if(found(CLOCK,t))return "Para identificar un reloj usaría detección de objetos, no OCR; esta app no tiene esa capacidad comprobada y no puede interpretar las agujas. No he analizado una foto.";
++                return "Para reconocer objetos necesitaría un detector que admita sus clases; esta app no tiene esa capacidad comprobada. No he analizado una foto.";
++            }
++            if("analogo".equals(k))return "Esta app no tiene una comprobación de lectura de la hora de un reloj de agujas sin texto visible. Puedes decirme dónde apuntan para ayudarte a interpretarlo.";
++        }
++        if("alternativa".equals(i)){
++            String k=choice(p);
++            if("texto".equals(k))return "Si te refieres al OCR y no funciona, no diré que leí los números de una foto. Puedes escribirlos y te ayudaré con ellos.";
++            if("objeto".equals(k))return "Si te refieres a detectar objetos, esta app no tiene una detección comprobada. Puedes describirme sus rasgos y te ayudaré a identificarlo, sin afirmar que lo vi.";
++            if("analogo".equals(k))return "Si no puedes indicar dónde apuntan las agujas, no podré comprobar la hora. Puedes escribir la hora que ves o aportar una lectura independiente.";
++        }
++        return null;
++    }
++}
