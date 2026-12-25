@@ -83,6 +83,25 @@ class Test(unittest.TestCase):
         (self.root/STATE).write_text(json.dumps({"bloqueado":e.EXPECTED}));self.refuse()
     def test_original_journal_only(self):
         (self.root/ORIGINAL).write_text("{}");self.refuse()
+    def seed_manual_journal(self):
+        p=self.root/JOURNAL
+        p.write_text(json.dumps({"schema":1,"package":e.EXPECTED,"token":"a"*32,
+                                 "services":self.supervisor.states,"ready":{}}))
+        p.chmod(0o600)
+    def test_recovery_read_only(self):
+        self.seed_manual_journal()
+        before=self.snapshot()
+        self.assertEqual(self.inspect(),"RECUPERACION_COMPROBABLE")
+        self.assertEqual(self.snapshot(),before)
+    def test_recovery_refuses_extra_code(self):
+        self.seed_manual_journal()
+        (self.root/"unexpected.py").write_text("foreign")
+        self.refuse()
+    def test_recovery_refuses_modified_unchanged(self):
+        self.seed_manual_journal()
+        n=next(n for n,v in MAPS["old"].items() if MAPS["new"].get(n)==v and n not in {"luna_actualizador_motor.py","luna_canal_entrega.py","luna_recursos.py"})
+        (self.root/n).write_text("foreign")
+        self.refuse()
     def test_manual_unknown_journal(self):
         p=self.root/JOURNAL;p.write_text("{}");p.chmod(0o600);self.refuse()
     def test_not_running(self):
