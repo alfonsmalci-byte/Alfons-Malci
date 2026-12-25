@@ -1,0 +1,616 @@
+--- a/android-autonoma/app/src/main/java/org/luna/autonoma/LocalStore.java
++++ b/android-autonoma/app/src/main/java/org/luna/autonoma/LocalStore.java
+@@ -24,6 +24,7 @@
+ import java.util.Collections;
+ import java.util.HashSet;
+ import java.util.List;
++import java.util.Set;
+ import java.util.UUID;
+ import javax.crypto.Cipher;
+ import javax.crypto.SecretKeyFactory;
+@@ -44,6 +45,12 @@
+     private static final String MEMORY_SQL = "CREATE TABLE turn_memory_acceptance (uid TEXT PRIMARY KEY NOT NULL, "
+         + "reply_sha256 TEXT NOT NULL CHECK(length(reply_sha256)=64)) WITHOUT ROWID";
+ 
++    // Recovered teaching receipts are deliberately NOT direct-submission tags.
++    // They record integrity of an explicitly restored authenticated archive,
++    // not the author, device identity, permission or external event.
++    private static final String RECOVERY_SQL = "CREATE TABLE turn_memory_recovery (uid TEXT PRIMARY KEY NOT NULL, "
++        + "prompt_sha256 TEXT NOT NULL CHECK(length(prompt_sha256)=64), reply_sha256 TEXT NOT NULL CHECK(length(reply_sha256)=64)) WITHOUT ROWID";
++
+     private static final int CONTEXT_TURNS = 2;
+     static final int VISIBLE_HISTORY_TURNS = 40;
+     private static final String[] COLS = {"uid", "prompt", "reply"};
+@@ -53,6 +60,7 @@
+     private static final int SALT_BYTES = 16, NONCE_BYTES = 12, TAG_BYTES = 16;
+     private static final int ITERATIONS = 600_000;
+     private static final byte[] MAGIC = {'L','U','N','A','A','U','T',1};
++    private static final byte[] MAGIC_V2 = {'L','U','N','A','A','U','T',2};
+     private static final SecureRandom RNG = new SecureRandom();
+ 
+     public static final class Turn {
+@@ -170,6 +178,9 @@
+             if (source==1 && containsSource(db,id.toString()))
+                 throw new IllegalStateException("Ya existe procedencia para ese turno");
+             int memory=memoryState(db);
++            int recovery=recoveryState(db);
++            if(recovery<0||recovery==1&&containsRecovered(db,id.toString()))
++                throw new IllegalStateException("Aceptación recuperada no comprobable");
+             if(memory==1&&containsMemory(db,id.toString()))
+                 throw new IllegalStateException("Ya existe aceptación para ese turno");
+             if(acceptedMemory){
+@@ -228,6 +239,23 @@
+         return 1;
+     }
+ 
++    private static int recoveryState(SQLiteDatabase db){
++        try(Cursor c=db.rawQuery("SELECT type,sql FROM sqlite_master WHERE name='turn_memory_recovery' COLLATE NOCASE",null)){
++            if(!c.moveToFirst())return 0;
++            if(!"table".equals(c.getString(0))||!RECOVERY_SQL.equals(c.getString(1))||c.moveToNext())return -1;
++        }
++        try(Cursor c=db.rawQuery("SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name='turn_memory_recovery'",null)){
++            if(c.moveToFirst())return -1;
++        }
++        return 1;
++    }
++
++    private static boolean containsRecovered(SQLiteDatabase db,String uid){
++        try(Cursor c=db.rawQuery("SELECT uid FROM turn_memory_recovery WHERE uid=?",new String[]{uid})){
++            return c.moveToFirst();
++        }
++    }
++
+     private static boolean containsMemory(SQLiteDatabase db,String uid){
+         try(Cursor c=db.rawQuery("SELECT uid FROM turn_memory_acceptance WHERE uid=?",new String[]{uid})){
+             return c.moveToFirst();
+@@ -279,25 +307,70 @@
+         return explicitSubmissions(getReadableDatabase());
+     }
+ 
++    private record Accepted(long id,Turn turn) {}
++
++    private static List<Accepted> acceptedRows(SQLiteDatabase db){
++        List<Accepted> result=new ArrayList<>();
++        int memory=memoryState(db),recovery=recoveryState(db);
++        if(memory<0||recovery<0||memory==1&&sourceState(db)!=1)
++            throw new IllegalStateException("Aceptación local no comprobable");
++        if(memory==0&&recovery==0)return result;
++        String direct="SELECT t.id,m.uid,t.prompt,t.reply,s.prompt_sha256,s.origin,m.reply_sha256,0 "
++                +"FROM turn_memory_acceptance m LEFT JOIN turns t ON t.uid=m.uid "
++                +"LEFT JOIN turn_source s ON s.uid=m.uid";
++        String archived="SELECT t.id,m.uid,t.prompt,t.reply,m.prompt_sha256,'archive_recovery',m.reply_sha256,1 "
++                +"FROM turn_memory_recovery m LEFT JOIN turns t ON t.uid=m.uid";
++        String q=(memory==1?direct:"")+(memory==1&&recovery==1?" UNION ALL ":"")+(recovery==1?archived:"")
++                +" ORDER BY 1 DESC LIMIT "+(ExplicitMemory.MAX_ACCEPTED+1);
++        Set<String> seen=new HashSet<>();
++        try(Cursor c=db.rawQuery(q,null)){
++            while(c.moveToNext()){
++                String uid=c.getString(1),prompt=c.getString(2),reply=c.getString(3),hash=c.getString(4),
++                        origin=c.getString(5),replyHash=c.getString(6);
++                if(c.isNull(0)||result.size()>=ExplicitMemory.MAX_ACCEPTED||!seen.add(uid)
++                        ||!validText(prompt)||!validText(reply)
++                        ||!(c.getInt(7)==0?"direct_submission":"archive_recovery").equals(origin)
++                        ||!LiteralEvidence.eligible(prompt)||!ExplicitMemory.isLearning(ExplicitMemory.detect(prompt))
++                        ||!digest(prompt).equals(hash)||!digest(reply).equals(replyHash))
++                    throw new IllegalStateException("Aceptación local no comprobable");
++                result.add(new Accepted(c.getLong(0),new Turn(uid,prompt,reply)));
++            }
++        }catch(IllegalArgumentException issue){throw new IllegalStateException("Aceptación local no comprobable",issue);}
++        return result;
++    }
++
+     private static List<String> explicitSubmissions(SQLiteDatabase db){
+         List<String> result=new ArrayList<>();
+-        int memory=memoryState(db);
+-        if(memory==0)return result;
+-        if(memory<0||sourceState(db)!=1)throw new IllegalStateException("Aceptación local no comprobable");
+-        try(Cursor c=db.rawQuery("SELECT t.prompt,t.reply,s.prompt_sha256,s.origin,m.reply_sha256 "
+-                +"FROM turn_memory_acceptance m LEFT JOIN turns t ON t.uid=m.uid "
+-                +"LEFT JOIN turn_source s ON s.uid=m.uid ORDER BY t.id DESC LIMIT "+(ExplicitMemory.MAX_ACCEPTED+1),null)){
+-            while(c.moveToNext()){
+-                String prompt=c.getString(0),reply=c.getString(1),hash=c.getString(2),origin=c.getString(3),replyHash=c.getString(4);
+-                if(result.size()>=ExplicitMemory.MAX_ACCEPTED||!validText(prompt)||!validText(reply)
+-                        ||!"direct_submission".equals(origin)||!LiteralEvidence.eligible(prompt)
+-                        ||!ExplicitMemory.isLearning(ExplicitMemory.detect(prompt))
+-                        ||!digest(prompt).equals(hash)||!digest(reply).equals(replyHash))
+-                    throw new IllegalStateException("Aceptación local no comprobable");
+-                result.add(prompt);
+-            }
+-        }catch(IllegalArgumentException issue){throw new IllegalStateException("Aceptación local no comprobable",issue);}
++        for(Accepted a:acceptedRows(db))result.add(a.turn().prompt);
+         return result;
++    }
++
++    // Re-evaluate the exact accepted replies in chronology. A password
++    // authenticates the archive, not the original device/author. Never
++    // interpret a free-form reply or archive flag alone as a teaching.
++    private static void validateTeaching(List<Turn> oldestFirst) throws IOException {
++        List<String> prior=new ArrayList<>();
++        if(oldestFirst.size()>ExplicitMemory.MAX_ACCEPTED)throw new IOException("Demasiadas enseñanzas");
++        for(Turn turn:oldestFirst){
++            ExplicitMemory.Intent intent=ExplicitMemory.detect(turn.prompt);
++            if(!ExplicitMemory.isLearning(intent)||!LiteralEvidence.eligible(turn.prompt))
++                throw new IOException("Enseñanza recuperada no comprobable");
++            ExplicitMemory.Result expected=ExplicitMemory.answer(intent,prior,null);
++            if(!expected.directSource()||!expected.reply().equals(turn.reply))
++                throw new IOException("Secuencia de enseñanzas incompatible; no se modificó el historial");
++            prior.add(0,turn.prompt);
++        }
++    }
++
++    private static Set<String> verifiedAcceptance(SQLiteDatabase db) throws IOException {
++        List<Accepted> current=acceptedRows(db);
++        List<Turn> oldest=new ArrayList<>();
++        Set<String> uids=new HashSet<>();
++        for(int i=current.size()-1;i>=0;i--){
++            Turn t=current.get(i).turn();oldest.add(t);uids.add(t.uid);
++        }
++        validateTeaching(oldest);
++        return uids;
+     }
+ 
+     boolean containsTurn(String id) {
+@@ -334,14 +407,14 @@
+ 
+     // Only authenticated ciphertext is held while Android's document picker is open.
+     static final class PreparedBackup implements AutoCloseable {
+-        private final byte[] salt, nonce, ciphertext;
++        private final byte[] magic, salt, nonce, ciphertext;
+         private boolean closed;
+-        private PreparedBackup(byte[] salt, byte[] nonce, byte[] ciphertext) {
+-            this.salt=salt; this.nonce=nonce; this.ciphertext=ciphertext;
++        private PreparedBackup(byte[] magic, byte[] salt, byte[] nonce, byte[] ciphertext) {
++            this.magic=magic; this.salt=salt; this.nonce=nonce; this.ciphertext=ciphertext;
+         }
+         void writeTo(OutputStream output) throws IOException {
+             if (closed) throw new IOException("La copia preparada ya no está disponible");
+-            output.write(MAGIC);
++            output.write(magic);
+             output.write(salt);
+             output.write(nonce);
+             output.write(ciphertext);
+@@ -356,19 +429,30 @@
+     PreparedBackup prepareEncryptedBackup(char[] password)
+             throws IOException, GeneralSecurityException {
+         checkPassword(password);
+-        byte[] plain = exportPayload();
++        return prepareEncryptedBackup(password,false);
++    }
++
++    PreparedBackup prepareEncryptedBackup(char[] password,boolean complete)
++            throws IOException, GeneralSecurityException {
++        checkPassword(password);
++        byte[] magic=complete?MAGIC_V2:MAGIC;
++        byte[] plain = exportPayload(complete);
+         try {
+             byte[] salt = random(SALT_BYTES);
+             byte[] nonce = random(NONCE_BYTES);
+-            return new PreparedBackup(salt, nonce, cipher(Cipher.ENCRYPT_MODE, password, salt, nonce).doFinal(plain));
++            return new PreparedBackup(magic,salt, nonce, cipher(Cipher.ENCRYPT_MODE, password, salt, nonce,magic).doFinal(plain));
+         } finally {
+             Arrays.fill(plain, (byte) 0);
+         }
+     }
+ 
+-    private byte[] exportPayload() throws IOException {
++    private byte[] exportPayload(boolean complete) throws IOException {
+         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+-        try (Cursor cursor = getReadableDatabase().query(TABLE, COLS, null, null, null, null, "id ASC");
++        SQLiteDatabase db=getReadableDatabase();
++        db.beginTransactionNonExclusive();
++        try {
++        Set<String> accepted=complete?verifiedAcceptance(db):Collections.emptySet();
++        try (Cursor cursor = db.query(TABLE, COLS, null, null, null, null, "id ASC");
+              DataOutputStream payload = new DataOutputStream(bytes)) {
+             int entries = 0;
+             while (cursor.moveToNext()) {
+@@ -382,7 +466,7 @@
+                             || bytes.size() + 1 + 36 + 8 + prompt.length + reply.length + 1 > MAX_BACKUP_BYTES) {
+                         throw new BackupLimit();
+                     }
+-                    payload.writeByte(1);
++                    payload.writeByte(accepted.contains(cursor.getString(0))?2:1);
+                     payload.write(uid);
+                     payload.writeInt(prompt.length);
+                     payload.write(prompt);
+@@ -395,16 +479,20 @@
+             }
+             payload.writeByte(0);
+         }
++        db.setTransactionSuccessful();
+         return bytes.toByteArray();
++        }finally{db.endTransaction();}
+     }
+ 
+     public static final class RestoreResult {
+         public final int added;
+         public final int existing;
+-
+-        private RestoreResult(int added, int existing) {
++        public final int restoredTeaching;
++
++        private RestoreResult(int added, int existing,int restoredTeaching) {
+             this.added = added;
+             this.existing = existing;
++            this.restoredTeaching=restoredTeaching;
+         }
+     }
+ 
+@@ -417,24 +505,26 @@
+         byte[] salt = new byte[SALT_BYTES];
+         byte[] nonce = new byte[NONCE_BYTES];
+         source.readFully(magic);
+-        if (!Arrays.equals(MAGIC, magic)) throw new IOException("Formato de copia no admitido");
++        boolean complete=Arrays.equals(MAGIC_V2,magic);
++        if (!complete&&!Arrays.equals(MAGIC, magic)) throw new IOException("Formato de copia no admitido");
+         source.readFully(salt);
+         source.readFully(nonce);
+         byte[] encrypted = readBounded(source, MAX_BACKUP_BYTES + TAG_BYTES);
+         if (encrypted.length <= TAG_BYTES) throw new IOException("Copia incompleta");
+-        byte[] plain = cipher(Cipher.DECRYPT_MODE, password, salt, nonce).doFinal(encrypted);
+-        List<Turn> recovered;
+-        try {
+-            recovered = parsePayload(plain);
++        byte[] plain = cipher(Cipher.DECRYPT_MODE, password, salt, nonce,magic).doFinal(encrypted);
++        Archive recovered;
++        try {
++            recovered = parsePayload(plain,complete);
+         } finally {
+             Arrays.fill(plain, (byte) 0);
+         }
+-        return merge(recovered);
+-    }
+-
+-    private RestoreResult merge(List<Turn> recovered) throws IOException {
++        return merge(recovered,complete);
++    }
++
++    private RestoreResult merge(Archive archive,boolean complete) throws IOException {
++        List<Turn> recovered=archive.turns();
+         SQLiteDatabase db = getWritableDatabase();
+-        int added = 0;
++        int added = 0,teaching=0;
+         db.beginTransaction();
+         try {
+             // Legacy backups have no clock or sequence shared with this database.
+@@ -451,7 +541,9 @@
+             }
+             int source=sourceState(db);
+             int memory=memoryState(db);
+-            if(memory<0)throw new IOException("Aceptación local no comprobable; historial conservado");
++            int recovery=recoveryState(db);
++            if(memory<0||recovery<0||complete&&source<0)throw new IOException("Aceptación local no comprobable; historial conservado");
++            Set<String> previous=complete?verifiedAcceptance(db):Collections.emptySet();
+             for (Turn turn : recovered) {
+                 try (Cursor current = db.query(TABLE, COLS, "uid=?", new String[]{turn.uid},
+                         null, null, null, "1")) {
+@@ -459,33 +551,50 @@
+                         if (!turn.prompt.equals(current.getString(1)) || !turn.reply.equals(current.getString(2))) {
+                             throw new IOException("La copia contradice un turno existente");
+                         }
++                        if(complete&&archive.accepted().contains(turn.uid)&&!previous.contains(turn.uid)){
++                            addRecovered(db,turn);
++                            teaching++;
++                        }
+                         continue;
+                     }
+                 }
+                 // Imported v1 rows have unknown provenance. Never resurrect an
+                 // orphan metadata tag if the same UID is reused by an archive.
+-                if ((source==1 && containsSource(db,turn.uid))||(memory==1&&containsMemory(db,turn.uid)))
++                if ((source==1 && containsSource(db,turn.uid))||(memory==1&&containsMemory(db,turn.uid))||(recovery==1&&containsRecovered(db,turn.uid)))
+                     throw new IOException("La copia coincide con una procedencia huérfana; historial conservado");
+                 ContentValues entry = values(turn);
+                 if (archiveId < 0) entry.put("id", archiveId++);
+                 db.insertOrThrow(TABLE, null, entry);
+                 added++;
+-            }
++                if(complete&&archive.accepted().contains(turn.uid)){addRecovered(db,turn);teaching++;}
++            }
++            if(complete)verifiedAcceptance(db); // incompatible chronology rolls back everything
+             db.setTransactionSuccessful();
+         } finally {
+             db.endTransaction();
+         }
+-        return new RestoreResult(added, recovered.size() - added);
+-    }
+-
+-    private static List<Turn> parsePayload(byte[] plain) throws IOException {
++        return new RestoreResult(added, recovered.size() - added,teaching);
++    }
++
++    private static void addRecovered(SQLiteDatabase db,Turn turn) throws IOException {
++        int state=recoveryState(db);
++        if(state==0)db.execSQL(RECOVERY_SQL);
++        if(recoveryState(db)!=1)throw new IOException("Aceptación recuperada no comprobable");
++        ContentValues vals=new ContentValues();
++        vals.put("uid",turn.uid);vals.put("prompt_sha256",digest(turn.prompt));vals.put("reply_sha256",digest(turn.reply));
++        db.insertOrThrow("turn_memory_recovery",null,vals);
++    }
++
++    private record Archive(List<Turn> turns,Set<String> accepted) {}
++    private static Archive parsePayload(byte[] plain,boolean complete) throws IOException {
+         DataInputStream payload = new DataInputStream(new ByteArrayInputStream(plain));
+         List<Turn> turns = new ArrayList<>();
+-        HashSet<String> ids = new HashSet<>();
++        HashSet<String> ids = new HashSet<>(),accepted=new HashSet<>();
++        List<Turn> teaching=new ArrayList<>();
+         for (;;) {
+             int record = payload.readUnsignedByte();
+             if (record == 0) break;
+-            if (record != 1 || turns.size() == MAX_TURNS) throw new IOException("Copia inválida o demasiado grande");
++            if ((record != 1 && !(complete&&record==2)) || turns.size() == MAX_TURNS) throw new IOException("Copia inválida o demasiado grande");
+             byte[] token = new byte[36];
+             payload.readFully(token);
+             String uid = new String(token, StandardCharsets.US_ASCII);
+@@ -496,10 +605,13 @@
+             } catch (IllegalArgumentException ex) {
+                 throw new IOException("Identidad de turno inválida", ex);
+             }
+-            turns.add(new Turn(uid, readText(payload), readText(payload)));
++            Turn turn=new Turn(uid, readText(payload), readText(payload));
++            turns.add(turn);
++            if(record==2){if(teaching.size()>=ExplicitMemory.MAX_ACCEPTED)throw new IOException("Demasiadas enseñanzas");teaching.add(turn);accepted.add(uid);}
+         }
+         if (payload.read() != -1) throw new IOException("Datos extra en la copia");
+-        return turns;
++        validateTeaching(teaching);
++        return new Archive(turns,accepted);
+     }
+ 
+     private static String readText(DataInputStream input) throws IOException {
+@@ -539,7 +651,7 @@
+         return bytes;
+     }
+ 
+-    private static Cipher cipher(int operation, char[] password, byte[] salt, byte[] nonce)
++    private static Cipher cipher(int operation, char[] password, byte[] salt, byte[] nonce,byte[] magic)
+             throws GeneralSecurityException {
+         PBEKeySpec parameters = new PBEKeySpec(password, salt, ITERATIONS, 256);
+         byte[] key = null;
+@@ -547,7 +659,7 @@
+             key = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(parameters).getEncoded();
+             Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+             cipher.init(operation, new SecretKeySpec(key, "AES"), new GCMParameterSpec(128, nonce));
+-            cipher.updateAAD(MAGIC);
++            cipher.updateAAD(magic);
+             return cipher;
+         } finally {
+             parameters.clearPassword();
+--- a/android-autonoma/app/src/main/java/org/luna/autonoma/MainActivity.java
++++ b/android-autonoma/app/src/main/java/org/luna/autonoma/MainActivity.java
+@@ -472,7 +472,7 @@
+                         "\nEl modelo y los datos de chat se guardan en este móvil.")
+                     .setPositiveButton("Cerrar",null).show();
+             }
+-            if(which==3) askArchivePassword(null);
++            if(which==3) chooseBackupFormat();
+             if(which==4) pick(RESTORE,"application/octet-stream",false);
+             if(which==5) playVoice("Prueba de voz: siete.",true);
+             if(which==6) openConfirmedFacts();
+@@ -1108,8 +1108,14 @@
+             status.setText("Android no tiene un selector de archivos disponible.");
+         }
+     }
++    private void chooseBackupFormat() {
++        new AlertDialog.Builder(this).setTitle("Copia cifrada")
++            .setItems(new String[]{"Chats y enseñanzas aceptadas (v2)","Solo chats (compatible con versiones anteriores, v1)"},
++                (dlg,which)->askArchivePassword(null,which==0))
++            .setNegativeButton("Cancelar",null).show();
++    }
+     /** Restore asks only after Android has handed back a readable document URI. */
+-    private void askArchivePassword(Uri restoreFile) {
++    private void askArchivePassword(Uri restoreFile,boolean complete) {
+         if(busy||isFinishing()||isDestroyed()) return;
+         boolean restoring=restoreFile!=null;
+         EditText password=new EditText(this);
+@@ -1117,8 +1123,10 @@
+         password.setSaveEnabled(false);
+         password.setFilters(new InputFilter[]{new InputFilter.LengthFilter(256)});
+         AlertDialog dialog=new AlertDialog.Builder(this).setTitle(restoring?"Contraseña de la copia":"Cifrar copia de chats")
+-            .setMessage((restoring?"Los chats se combinan sin borrar los que ya tienes.":"La copia solo incluye los chats.")
+-                +" La copia de chats v1 no incluye las marcas locales de procedencia: los turnos importados nuevos quedan sin esa marca. No incluye encargos, datos privados confirmados, claves, modelos ni ajustes. Usa una contraseña de al menos 10 caracteres. Luna no la guardará.")
++            .setMessage((restoring?"Los chats se combinan sin borrar los que ya tienes. Si eliges una copia v2, las enseñanzas comprobables se recuperan como datos de esa copia, no como mensajes nuevos ni autorización. Si contradice un recuerdo existente, no se modifica nada.":complete?
++                "La copia v2 incluye chats y enseñanzas aceptadas. Las versiones anteriores solo pueden leer v1.":
++                "La copia v1 solo incluye los chats; no recupera las enseñanzas ni marcas de procedencia.")
++                +" No incluye encargos, datos privados confirmados, claves, modelos ni ajustes. Usa una contraseña de al menos 10 caracteres. Luna no la guardará.")
+             .setView(password).setNegativeButton("Cancelar",null).setPositiveButton("Continuar",null).create();
+         archivePasswordDialog=dialog;
+         if(restoring)restorePasswordDialog=dialog;
+@@ -1136,7 +1144,7 @@
+             password.setText("");
+             dialog.dismiss();
+             if(restoring) restoreArchive(restoreFile,chars);
+-            else prepareBackup(chars);
++            else prepareBackup(chars,complete);
+         });
+     }
+ 
+@@ -1144,7 +1152,7 @@
+         if(pendingRestoreFile==null||busy||!restoreForeground||isFinishing()||isDestroyed())return;
+         Uri uri=pendingRestoreFile;
+         pendingRestoreFile=null;
+-        askArchivePassword(uri);
++        askArchivePassword(uri,false);
+     }
+ 
+     private void restoreArchive(Uri uri,char[] password) {
+@@ -1159,16 +1167,16 @@
+                     }
+                 }
+                 loadHistory("Copia autenticada y combinada con el historial local · Añadidos: "+counts.added+
+-                    " · Ya guardados: "+counts.existing+" · Menú: Historial anterior");
++                    " · Ya guardados: "+counts.existing+" · Enseñanzas recuperadas: "+counts.restoredTeaching+" · Menú: Historial anterior");
+             } finally {Arrays.fill(password,'\0');}
+         });
+     }
+-    private void prepareBackup(char[] password) {
++    private void prepareBackup(char[] password,boolean complete) {
+         clearBackup();
+         status.setText("Preparando la copia cifrada…");
+         runTask(()->{
+             LocalStore.PreparedBackup backup;
+-            try { backup=store.prepareEncryptedBackup(password); }
++            try { backup=store.prepareEncryptedBackup(password,complete); }
+             catch(LocalStore.BackupLimit limit) {
+                 throw new LocalProblem("El historial supera el límite de la copia. No se creó ningún archivo.");
+             } finally { Arrays.fill(password,'\0'); }
+--- a/android-autonoma/app/src/main/java/org/luna/autonoma/ExplicitMemory.java
++++ b/android-autonoma/app/src/main/java/org/luna/autonoma/ExplicitMemory.java
+@@ -23,7 +23,7 @@
+     private static final Pattern VALUE=Pattern.compile("[\\p{L}\\p{M}\\p{N}][\\p{L}\\p{M}\\p{N} .:/+,-]{0,159}");
+     private static final Pattern TENTATIVE=Pattern.compile("(?iu)\\b(?:quiz[aá]s?|tal vez|creo|puede ser|posiblemente|probablemente|no s[eé]|a lo mejor|si)\\b");
+     static final int MAX_ACCEPTED=512;
+-    static final String LIMIT=" Solo uso enseñanzas y correcciones aceptadas en este móvil, hasta 512 registros sin retirar los anteriores. No verifico que sean hechos.";
++    static final String LIMIT=" Solo uso enseñanzas aceptadas localmente o recuperadas de una copia cifrada elegida por ti, hasta 512 registros sin retirar los anteriores. No verifico que sean hechos ni permisos.";
+     record Intent(String kind,String field,String value,String previous){}
+     record Result(String reply,boolean directSource){}
+     private ExplicitMemory(){}
+--- a/android-cognitive-qa/ProvenanceStoreQa.java
++++ b/android-cognitive-qa/ProvenanceStoreQa.java
+@@ -21,6 +21,108 @@
+     @Override public void onCreate(Bundle args){super.onCreate(args);mode=args.getString("mode");start();}
+     static void req(boolean x,String t){if(!x)throw new AssertionError(t);}
+     static int count(SQLiteDatabase db,String sql){try(Cursor c=db.rawQuery(sql,null)){req(c.moveToFirst(),"count result");return c.getInt(0);}}
++    static byte[] completeBackup(LocalStore store,char[] password)throws Exception{
++        ByteArrayOutputStream bytes=new ByteArrayOutputStream();
++        try(LocalStore.PreparedBackup b=store.prepareEncryptedBackup(password,true)){b.writeTo(bytes);}
++        return bytes.toByteArray();
++    }
++    static void learn(LocalStore store,String prompt){
++        ExplicitMemory.Result answer=ExplicitMemory.answer(ExplicitMemory.detect(prompt),store.acceptedExplicitSubmissions(),null);
++        req(answer.directSource(),"fixture teaching accepted");
++        store.add(UUID.randomUUID(),prompt,answer.reply(),true,true);
++    }
++    static void assertArchiveRefused(LocalStore store,byte[] archive,char[] password,int rows)throws Exception{
++        try{store.restoreEncrypted(new ByteArrayInputStream(archive),password);throw new AssertionError("invalid archive accepted");}
++        catch(java.io.IOException|java.security.GeneralSecurityException expected){}
++        req(store.recent(500).size()==rows,"rejection preserved rows");
++    }
++    static void backupV2(Context c,char[] password)throws Exception{
++        String green="Recuerda que mi color favorito es verde.",blue="Corrige mi color favorito: ahora es azul, ya no verde.";
++        String red="Corrige mi color favorito: ahora es rojo, ya no azul.",query="¿Cuál es mi color favorito?";
++        byte[] v1,v2;
++        String source="qa-backup-v2-source";
++        try(LocalStore s=new LocalStore(c,source)){
++            req(s.recent(40).isEmpty(),"empty backup test");
++            learn(s,green);
++            s.add(UUID.randomUUID(),"Recuerda que mi ciudad favorita es Roma.","respuesta antigua sin aceptación",true);
++            s.add(UUID.randomUUID(),"Recuerda que mi ciudad favorita es Madrid.","respuesta adjunta",false);
++            learn(s,blue);
++            ByteArrayOutputStream out=new ByteArrayOutputStream();s.exportEncrypted(out,password);v1=out.toByteArray();
++            v2=completeBackup(s,password);
++            req(v1[7]==1&&v2[7]==2,"explicit archive versions");
++            LocalStore.RestoreResult same=s.restoreEncrypted(new ByteArrayInputStream(v2),password);
++            req(same.added==0&&same.existing==4&&same.restoredTeaching==0,"same store no new receipt");
++        }finally{c.deleteDatabase(source);}
++        // Fresh actual SQLite restored from authenticated v2, no direct tag.
++        // Leave this fixture for the actual old writer to open and append.
++        try(LocalStore dest=new LocalStore(c,"qa-v2-old-writer")){
++            req(dest.recent(40).isEmpty(),"fresh archive restore");
++            LocalStore.RestoreResult result=dest.restoreEncrypted(new ByteArrayInputStream(v2),password);
++            req(result.added==4&&result.restoredTeaching==2,"all turns and explicit receipts restored");
++            req(dest.acceptedExplicitSubmissions().equals(List.of(blue,green)),"acceptance chronology recovered");
++            req(dest.recentDirectSubmissions().isEmpty(),"archive rows never direct authority");
++            req(count(dest.getReadableDatabase(),"SELECT count(*) FROM turn_memory_recovery")==2,"only accepted receipts copied");
++            req(count(dest.getReadableDatabase(),"SELECT count(*) FROM pragma_table_info('turn_memory_recovery')")==3,"no duplicate plaintext");
++            req(ExplicitMemory.answer(ExplicitMemory.detect(query),dest.acceptedExplicitSubmissions(),null).reply().contains("«azul»"),"actual corrected teaching recovered");
++            req(ExplicitMemory.answer(ExplicitMemory.detect("¿Qué sabes de mi ciudad favorita?"),dest.acceptedExplicitSubmissions(),null).reply().contains("No encontré"),"unknown teaching not elevated");
++            result=dest.restoreEncrypted(new ByteArrayInputStream(v2),password);
++            req(result.added==0&&result.restoredTeaching==0,"idempotent restore");
++            byte[] tampered=v2.clone();tampered[tampered.length-1]^=1;
++            assertArchiveRefused(dest,tampered,password,4);
++            byte[] header=v2.clone();header[7]=1;
++            assertArchiveRefused(dest,header,password,4);
++            assertArchiveRefused(dest,v2,"wrong fixture password".toCharArray(),4);
++            req(dest.acceptedExplicitSubmissions().equals(List.of(blue,green)),"auth failure preserved receipts");
++            learn(dest,red);
++            req(dest.acceptedExplicitSubmissions().equals(List.of(red,blue,green)),"local correction of explicitly recovered teaching");
++            req(dest.recentDirectSubmissions().equals(List.of(red)),"only new direct correction tagged");
++            byte[] again=completeBackup(dest,password);
++            String fresh="qa-v2-relay";
++            try(LocalStore relay=new LocalStore(c,fresh)){
++                LocalStore.RestoreResult re=relay.restoreEncrypted(new ByteArrayInputStream(again),password);
++                req(re.added==5&&re.restoredTeaching==3&&relay.acceptedExplicitSubmissions().equals(List.of(red,blue,green)),"re-export retains archived and new accepted records");
++                req(relay.recentDirectSubmissions().isEmpty(),"re-export never elevates source");
++            }finally{c.deleteDatabase(fresh);}
++        }
++        String v1first="qa-v1-first",conflict="qa-v2-conflict";
++        try(LocalStore dest=new LocalStore(c,v1first)){
++            LocalStore.RestoreResult r=dest.restoreEncrypted(new ByteArrayInputStream(v1),password);
++            req(r.added==4&&r.restoredTeaching==0&&dest.acceptedExplicitSubmissions().isEmpty(),"v1 fresh never claims receipts");
++            r=dest.restoreEncrypted(new ByteArrayInputStream(v2),password);
++            req(r.added==0&&r.restoredTeaching==2&&dest.acceptedExplicitSubmissions().equals(List.of(blue,green)),"explicit v2 restore of same archived rows");
++            req(dest.recentDirectSubmissions().isEmpty(),"even existing v1 rows not direct");
++        }finally{c.deleteDatabase(v1first);}
++        try(LocalStore dest=new LocalStore(c,conflict)){
++            String own="Recuerda que mi color favorito es violeta.";
++            learn(dest,own);
++            assertArchiveRefused(dest,v2,password,1);
++            req(dest.acceptedExplicitSubmissions().equals(List.of(own))&&dest.recentDirectSubmissions().equals(List.of(own)),"conflict rollback kept exact accepted fact");
++            req(count(dest.getReadableDatabase(),"SELECT count(*) FROM sqlite_master WHERE name='turn_memory_recovery'")==0,"no partial recovery metadata");
++        }finally{c.deleteDatabase(conflict);}
++        // A password holder can create a valid ciphertext, but an invalid
++        // teaching marker/reply cannot bypass deterministic acceptance.
++        java.io.ByteArrayOutputStream raw=new java.io.ByteArrayOutputStream();
++        try(java.io.DataOutputStream d=new java.io.DataOutputStream(raw)){
++            d.writeByte(2);d.write(UUID.randomUUID().toString().getBytes(java.nio.charset.StandardCharsets.US_ASCII));
++            for(String t:List.of(green,"invented acceptance")){
++                byte[] b=t.getBytes(java.nio.charset.StandardCharsets.UTF_8);d.writeInt(b.length);d.write(b);
++            }
++            d.writeByte(0);
++        }
++        byte[] salt=new byte[16],nonce=new byte[12],magic={'L','U','N','A','A','U','T',2};
++        new java.security.SecureRandom().nextBytes(salt);new java.security.SecureRandom().nextBytes(nonce);
++        javax.crypto.spec.PBEKeySpec spec=new javax.crypto.spec.PBEKeySpec(password,salt,600000,256);
++        byte[] key=javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).getEncoded();
++        javax.crypto.Cipher cipher=javax.crypto.Cipher.getInstance("AES/GCM/NoPadding");
++        cipher.init(javax.crypto.Cipher.ENCRYPT_MODE,new javax.crypto.spec.SecretKeySpec(key,"AES"),new javax.crypto.spec.GCMParameterSpec(128,nonce));cipher.updateAAD(magic);
++        byte[] encrypted=cipher.doFinal(raw.toByteArray());Arrays.fill(key,(byte)0);spec.clearPassword();
++        ByteArrayOutputStream fabricated=new ByteArrayOutputStream();fabricated.write(magic);fabricated.write(salt);fabricated.write(nonce);fabricated.write(encrypted);
++        String invalid="qa-v2-forged";
++        try(LocalStore dest=new LocalStore(c,invalid)){
++            assertArchiveRefused(dest,fabricated.toByteArray(),password,0);
++            req(dest.acceptedExplicitSubmissions().isEmpty(),"forged teaching not restored");
++        }finally{c.deleteDatabase(invalid);}
++    }
+     @Override public void onStart(){
+         Bundle out=new Bundle();int rc=Activity.RESULT_CANCELED;
+         Context c=getTargetContext().getApplicationContext();
+@@ -277,6 +379,8 @@
+                     String summaryText=ExplicitMemory.answer(ExplicitMemory.detect(summary),s.acceptedExplicitSubmissions(),null).reply();
+                     req(summaryText.contains("«azul»")&&!summaryText.contains("Roma")&&!summaryText.contains("«rojo»"),"durable corrected evidence only");
+                 }
++                backupV2(c,password);
++                out.putString("LUNA_MEMORY_ARCHIVE_V2","PASS");
+                 out.putString("LUNA_DURABLE_EXPLICIT_MEMORY","PASS");
+                 out.putString("LUNA_PROVENANCE_CANDIDATE","PASS");
+             } else if("after-old".equals(mode)){
+@@ -303,6 +407,13 @@
+                     catch(IllegalStateException expected){}
+                     req(s.recent(500).size()==209&&count(s.getReadableDatabase(),"SELECT count(*) FROM turn_memory_acceptance")==2,"refusal kept original rows and metadata");
+                 }finally{c.deleteDatabase("qa-memory-retention");}
++                try(LocalStore dest=new LocalStore(c,"qa-v2-old-writer")){
++                    req(dest.recent(40).size()==6,"old writer appended to restored v2 DB");
++                    req(dest.acceptedExplicitSubmissions().equals(List.of("Corrige mi color favorito: ahora es rojo, ya no azul.","Corrige mi color favorito: ahora es azul, ya no verde.","Recuerda que mi color favorito es verde.")),"recovered and local receipts survive old writer");
++                    req(dest.recentDirectSubmissions().equals(List.of("Corrige mi color favorito: ahora es rojo, ya no azul.")),"old append and archive not elevated");
++                    req(count(dest.getReadableDatabase(),"PRAGMA user_version")==1,"DB remains v1 compatible");
++                }finally{c.deleteDatabase("qa-v2-old-writer");}
++                out.putString("LUNA_MEMORY_ARCHIVE_V2_AFTER_OLD","PASS");
+                 out.putString("LUNA_DURABLE_EXPLICIT_AFTER_OLD","PASS");
+                 out.putString("LUNA_PROVENANCE_AFTER_OLD","PASS");
+             }else throw new IllegalArgumentException("fixture mode");
+--- a/android-cognitive-qa/ProvenanceLegacyQa.java
++++ b/android-cognitive-qa/ProvenanceLegacyQa.java
+@@ -27,6 +27,11 @@
+                     memory.add("nota del escritor antiguo","respuesta antigua");
+                     if(memory.recent(500).size()!=209)throw new AssertionError("old append failed");
+                 }
++                try(LocalStore recovered=new LocalStore(c,"qa-v2-old-writer")){
++                    if(recovered.recent(40).size()!=5)throw new AssertionError("v2 restored history unavailable to old writer");
++                    recovered.add("nota antigua tras restaurar","respuesta antigua");
++                    if(recovered.recent(40).size()!=6)throw new AssertionError("old writer append failed");
++                }
+                 out.putString("LUNA_PROVENANCE_LEGACY_APPEND","PASS");
+             }else throw new IllegalArgumentException("fixture mode");
+             rc=Activity.RESULT_OK;
