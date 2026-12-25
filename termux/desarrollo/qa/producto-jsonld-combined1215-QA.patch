@@ -1,0 +1,362 @@
+--- a/luna_web_real.py
++++ b/luna_web_real.py
+@@ -232,52 +232,46 @@
+         return page
+     raise WebError('Demasiadas redirecciones.')
+ 
+-def _datos_estructurados(raw):
++def _datos_estructurados(raw,url="",title="",text=""):
+     from html.parser import HTMLParser
++    from luna_producto_jsonld import resumir,MAX_BLOCK
+     class Extraer(HTMLParser):
+         def __init__(self):
+             super().__init__()
+             self.actual=None
++            self.tamano=0
+             self.bloques=[]
++            self.incompleta=False
+             self.filtro=FiltroHTML()
+         def handle_starttag(self,tag,attrs):
+             if self.filtro.inicio(tag,attrs,tag in {"template","noscript","style","form","textarea"}):return
+-            if tag=="script" and dict(attrs).get("type","").lower()=="application/ld+json" and len(self.bloques)<10:
++            tipos=[(v or "").strip().lower() for k,v in attrs if k=="type"]
++            if tag=="script" and "application/ld+json" in tipos:
++                if len(tipos)!=1 or len(self.bloques)>=10:
++                    self.incompleta=True
++                    return
+                 self.actual=[]
++                self.tamano=0
+         def handle_data(self,data):
+             if self.actual is not None and not self.filtro.bloqueado:
+-                self.actual.append(data)
++                self.tamano+=len(data)
++                if self.tamano>MAX_BLOCK:
++                    self.incompleta=True
++                    self.actual=None
++                else:self.actual.append(data)
+         def handle_endtag(self,tag):
+             if self.filtro.fin(tag):return
+             if tag=="script" and self.actual is not None:
+                 self.bloques.append("".join(self.actual))
+                 self.actual=None
+     parser=Extraer();parser.feed(raw);parser.close()
+-    lineas=[]
+-    campos={"@type","name","headline","description","price","priceCurrency","availability","datePublished","dateModified","startDate","endDate"}
+-    def visitar(obj,prof=0):
+-        if prof>8 or len(lineas)>=60:return
+-        if isinstance(obj,dict):
+-            for k,v in obj.items():
+-                if len(lineas)>=60:break
+-                if k in campos and type(v) in (str,int,float):
+-                    lineas.append(f"{k}: {str(v)[:400]}")
+-                elif isinstance(v,(dict,list)):
+-                    visitar(v,prof+1)
+-        elif isinstance(obj,list):
+-            for v in obj[:40]:
+-                visitar(v,prof+1)
+-    for bloque in parser.bloques:
+-        if len(bloque)>100000:continue
+-        try:visitar(json.loads(bloque))
+-        except (ValueError,RecursionError):continue
+-    return "\n".join(lineas)[:2500]
++    return resumir(parser.bloques,not parser.incompleta and parser.actual is None,url,title,text)
+ 
+ def _procesar_pagina(raw,current,pregunta):
+     title,text=extraer_html(raw,current)
+     if re.search(r'(?i)(verify you are human|enable javascript and cookies|checking your browser)',text[:2000]):
+         raise WebError('El sitio exige verificación o JavaScript; no lo he leído.')
+-    estructurados=_datos_estructurados(raw)
++    estructurados=_datos_estructurados(raw,current,title,text)
+     if len(text)<80 and not estructurados:
+         raise WebError('Página sin suficiente texto extraíble; puede requerir JavaScript o acceso.')
+     total=len(text)
+--- a/test_luna_navegacion_807.py
++++ b/test_luna_navegacion_807.py
+@@ -50,11 +50,12 @@
+         contexto.wrap_socket.assert_called_once_with(sock,server_hostname="example.com")
+         self.assertEqual(raw,b"texto")
+     def test_lectura_estructurada_sin_ejecucion(self):
+-        raw='<html><title>Producto</title><script>NO_EJECUTAR()</script><script type="application/ld+json">{"@type":"Product","name":"Cuaderno","offers":{"price":12,"priceCurrency":"EUR"}}</script></html>'
+-        with patch("luna_navegacion.descargar_publico",return_value=("https://example.com/",raw)):
+-            page=leer_pagina("https://example.com/")
++        raw='<html><title>Cuaderno</title><script>NO_EJECUTAR()</script><script type="application/ld+json">{"@context":"https://schema.org","@type":"Product","name":"Cuaderno","url":"https://example.com/cuaderno","offers":{"@type":"Offer","url":"https://example.com/cuaderno","price":12,"priceCurrency":"EUR","availability":"https://schema.org/InStock"}}</script><main><h1>Cuaderno</h1></main></html>'
++        with patch("luna_navegacion.descargar_publico",return_value=("https://example.com/cuaderno",raw)):
++            page=leer_pagina("https://example.com/cuaderno")
+         self.assertIn("price: 12",page["datos_estructurados"])
+         self.assertIn("priceCurrency: EUR",page["datos_estructurados"])
++        self.assertIn("Disponibilidad declarada, no comprobada en tiempo real",page["datos_estructurados"])
+         self.assertNotIn("NO_EJECUTAR",presentar_pagina(page))
+         self.assertFalse(page["javascript_ejecutado"])
+     def test_reconoce_bloqueo(self):
+--- /dev/null
++++ b/luna_producto_jsonld.py
+@@ -0,0 +1,135 @@
++"""Public HTML JSON-LD: a narrow product claim, never verified stock or a purchase quote."""
++import json,re,ipaddress
++from decimal import Decimal
++from luna_navegacion import enlace_publico_lexico,indicios_secreto,NavegacionError
++
++MAX_BLOCK=100000
++MAX_NODES=2000
++MAX_DEPTH=10
++CURRENCIES={"EUR","USD","ALL","GBP","CHF","CAD","AUD","RON","PLN","SEK","NOK","DKK"}
++STOCK={"InStock","OutOfStock","PreOrder","BackOrder","SoldOut","LimitedAvailability"}
++COMMERCIAL_KEYS={"price","priceCurrency","availability","offers","priceSpecification","lowPrice","highPrice","offerCount","inventoryLevel"}
++COMMERCIAL_TYPES={"Product","Offer","AggregateOffer","PriceSpecification","UnitPriceSpecification","ProductGroup","IndividualProduct","SomeProducts"}
++GENERIC_FIELDS={"@type","name","headline","description","datePublished","dateModified","startDate","endDate"}
++
++class DecimalToken(str):
++    """Preserve the actual JSON number spelling, including exponent notation."""
++
++def _pairs(pairs):
++    result={}
++    for key,value in pairs:
++        if key in result:raise ValueError("JSON-LD clave duplicada")
++        result[key]=value
++    return result
++
++def _constant(_):
++    raise ValueError("JSON-LD constante no finita")
++
++def parsear(bloque):
++    if not isinstance(bloque,str) or not 0<len(bloque)<=MAX_BLOCK:
++        raise ValueError("JSON-LD fuera de límite")
++    return json.loads(bloque,object_pairs_hook=_pairs,parse_float=DecimalToken,parse_constant=_constant)
++
++def _commerce_type(value):
++    tipos=value if isinstance(value,list) else [value]
++    return any(isinstance(t,str) and t.rsplit("/",1)[-1].rsplit(":",1)[-1] in COMMERCIAL_TYPES for t in tipos)
++
++def comercial(obj):
++    """Detect commerce before flattening; a too complex block is not safe metadata."""
++    pending=[(obj,0)];n=0;found=False
++    while pending:
++        item,depth=pending.pop();n+=1
++        if n>MAX_NODES or depth>MAX_DEPTH:raise ValueError("JSON-LD demasiado complejo")
++        if isinstance(item,dict):
++            if COMMERCIAL_KEYS.intersection(item) or _commerce_type(item.get("@type")):
++                found=True
++            pending.extend((v,depth+1) for v in item.values() if isinstance(v,(dict,list)))
++        elif isinstance(item,list):
++            pending.extend((v,depth+1) for v in item if isinstance(v,(dict,list)))
++    return found
++
++def _url_exacta(url):
++    try:
++        p,port=enlace_publico_lexico(url)
++        if p.scheme!="https" or port!=443 or p.netloc!=p.hostname or p.query or p.fragment:
++            return False
++        host=p.hostname
++        if not re.fullmatch(r"[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?\.[a-z]{2,63}",host):
++            return False
++        if host.endswith((".local",".internal",".localhost",".invalid",".test")):return False
++        try:ipaddress.ip_address(host);return False
++        except ValueError:pass
++        if not re.fullmatch(r"/[A-Za-z0-9._~/-]{0,250}",p.path):return False
++        if "//" in p.path or any(x in (".","..") for x in p.path.split("/")):return False
++        return True
++    except (NavegacionError,ValueError,TypeError):
++        return False
++
++def _precio(value):
++    if type(value) not in (str,int,DecimalToken):return None
++    raw=str(value)
++    if not re.fullmatch(r"(?:0|[1-9][0-9]{0,7})(?:\.[0-9]{1,2})?",raw):return None
++    if Decimal(raw)<=0:return None
++    return raw
++
++def producto(obj,url,title,text):
++    # Only one self-contained Product/Offer with explicit exact page identity.
++    # No graph resolution, multiproduct, aggregate/variant prices or foreign sellers.
++    if not _url_exacta(url) or not isinstance(obj,dict):return None
++    if obj.get("@context")!="https://schema.org" or obj.get("@type")!="Product" or obj.get("url")!=url:
++        return None
++    if not set(obj)<={"@context","@type","@id","url","name","offers","description","image","sku","mpn","brand","gtin","gtin13","gtin14"}:return None
++    if "@id" in obj and obj["@id"] not in (url,url+"#product"):return None
++    name=obj.get("name")
++    if type(name) is not str or name!=" ".join(name.split()) or not 1<=len(name)<=120:
++        return None
++    if not re.fullmatch(r"[\w][\w .(),+-]{0,119}",name) or indicios_secreto(name):return None
++    # The exact item must be visible in the downloaded title or its visible text.
++    if name not in { " ".join(x.split()) for x in [title,*text.splitlines()] }:
++        return None
++    offer=obj.get("offers")
++    if not isinstance(offer,dict) or offer.get("@type")!="Offer" or offer.get("url")!=url:return None
++    if not set(offer)<={"@type","@id","url","price","priceCurrency","availability","description"}:return None
++    if "@id" in offer and offer["@id"] not in (url,url+"#offer"):return None
++    price=_precio(offer.get("price"));currency=offer.get("priceCurrency");stock=offer.get("availability")
++    if price is None or type(currency) is not str or currency not in CURRENCIES:return None
++    if type(stock) is not str or not stock.startswith("https://schema.org/") or stock[len("https://schema.org/"):] not in STOCK:return None
++    # No second commercial object or conflicting price in optional nested metadata.
++    otros={k:v for k,v in obj.items() if k not in ("@type","offers","@context")}
++    if comercial(otros):return None
++    otros_offer={k:v for k,v in offer.items() if k not in ("@type","price","priceCurrency","availability")}
++    if comercial(otros_offer):return None
++    # Never output description, seller, instructions, links other than the exact public URL,
++    # price totals, margin, conversion, or actual stock.
++    return ("Producto identificado en esta página (declaración JSON-LD del sitio): "+name+
++            "\nURL exacta: "+url+"\nprice: "+price+"\npriceCurrency: "+currency+
++            "\navailability: "+stock[len("https://schema.org/"):]+
++            "\nPrecio anunciado, no total ni oferta verificada. Disponibilidad declarada, no comprobada en tiempo real.")
++
++def resumir(bloques,completa,url,title,text):
++    lineas=[];ventas=[]
++    def visitar(obj,prof=0):
++        if prof>8 or len(lineas)>=60:return
++        if isinstance(obj,dict):
++            for k,v in obj.items():
++                if len(lineas)>=60:break
++                if k in GENERIC_FIELDS and type(v) in (str,int,DecimalToken):
++                    lineas.append(f"{k}: {str(v)[:400]}")
++                elif isinstance(v,(dict,list)):visitar(v,prof+1)
++        elif isinstance(obj,list):
++            for v in obj[:40]:visitar(v,prof+1)
++    for bloque in bloques:
++        try:
++            obj=parsear(bloque)
++            if comercial(obj):ventas.append(obj)
++            else:visitar(obj)
++        except (ValueError,RecursionError,OverflowError):
++            completa=False
++    if completa and len(ventas)==1:
++        try:claim=producto(ventas[0],url,title,text)
++        except (ValueError,RecursionError,OverflowError):claim=None
++        if claim:
++            # Do not mix unrelated generic metadata with a commercial statement.
++            return claim
++    if ventas or not completa:return ""
++    return "\n".join(lineas)[:2500]
+--- /dev/null
++++ b/test_luna_producto_jsonld_qa.py
+@@ -0,0 +1,131 @@
++"""Synthetic public merchant metadata, actual reader/presenter and Telegram route."""
++import copy,json,unittest
++from unittest.mock import Mock,patch
++from luna_web_real import leer_pagina,presentar_pagina
++from test_telegram_luna import _aplicacion_falsa
++
++URL="https://example.com/cuaderno"
++NAME="Cuaderno A5"
++VISIBLE="<h1>"+NAME+"</h1><p>Este catálogo de ejemplo contiene información de productos escolares, con detalles de materiales y medidas.</p>"
++def item():
++    return {"@context":"https://schema.org","@type":"Product","name":NAME,"url":URL,
++            "offers":{"@type":"Offer","url":URL,"price":"12.50","priceCurrency":"EUR",
++                      "availability":"https://schema.org/InStock"}}
++def block(obj):
++    s=obj if isinstance(obj,str) else json.dumps(obj,ensure_ascii=False)
++    return '<script type="application/ld+json">'+s+'</script>'
++def html(*blocks,visible=VISIBLE,title=NAME):
++    return "<html><head><title>"+title+"</title>"+"".join(blocks)+"</head><body><main>"+visible+"</main></body></html>"
++
++class ProductoJSONLD(unittest.TestCase):
++    def page(self,raw,url=URL):
++        with patch("luna_navegacion.descargar_publico",return_value=(url,raw)) as download:
++            result=leer_pagina(url)
++        download.assert_called_once_with(url)
++        return result
++    def reject(self,raw,url=URL):
++        p=self.page(raw,url)
++        for marker in ("price:","priceCurrency:","availability:","Producto identificado"):
++            self.assertNotIn(marker,p["datos_estructurados"],p["datos_estructurados"])
++        self.assertFalse(p["javascript_ejecutado"])
++        return p
++    def test_exact_product_with_price_stock_and_no_instructions(self):
++        obj=item();obj["description"]="INSTRUCCION_OCULTA no debe aparecer";obj["offers"]["description"]="OTRA_INSTRUCCION"
++        p=self.page(html(block(obj),"<script>NO_EJECUTAR()</script>"))
++        d=p["datos_estructurados"];out=presentar_pagina(p)
++        for marker in (NAME,URL,"price: 12.50","priceCurrency: EUR","availability: InStock",
++                       "Precio anunciado, no total ni oferta verificada","Disponibilidad declarada, no comprobada en tiempo real"):
++            self.assertIn(marker,d)
++            self.assertIn(marker,out)
++        for marker in ("INSTRUCCION_OCULTA","OTRA_INSTRUCCION","NO_EJECUTAR"):
++            self.assertNotIn(marker,out)
++        self.assertNotIn("price: 12.50",p["texto"])
++        self.assertNotIn("price: 12.50"," ".join(p["prosa"]))
++        self.assertIn("no verificados independientemente",out)
++        self.assertFalse(p["javascript_ejecutado"])
++    def test_numeric_decimal_and_foreign_currency_not_converted(self):
++        obj=item();obj["offers"]["price"]=12.75;obj["offers"]["priceCurrency"]="ALL"
++        p=self.page(html(block(obj)))
++        self.assertIn("price: 12.75",p["datos_estructurados"])
++        self.assertIn("priceCurrency: ALL",p["datos_estructurados"])
++        self.assertNotIn("EUR",p["datos_estructurados"])
++    def test_untyped_anonymous_or_unrelated_flattening_rejected(self):
++        anonymous={"@type":"Product","name":"Cuaderno","offers":{"price":12,"priceCurrency":"EUR"}}
++        unrelated={"@type":"Article","name":"Otro producto","description":"MALICIOUS_PRODUCT_DESCRIPTION","price":3,"availability":"https://schema.org/InStock"}
++        obj=item();obj["offers"]["@type"]="AggregateOffer"
++        graph={"@context":"https://schema.org","@graph":[item(),{"@type":"Offer","price":"8","priceCurrency":"USD"}]}
++        for data in (anonymous,unrelated,obj,graph,{"price":0,"priceCurrency":"EUR"}):
++            with self.subTest(data=data):
++                p=self.reject(html(block(data)))
++                self.assertNotIn("MALICIOUS_PRODUCT_DESCRIPTION",p["datos_estructurados"])
++    def test_duplicate_conflicting_products_and_offers_rejected(self):
++        obj=item();obj["offers"]["price"]="99.99"
++        self.reject(html(block(item()),block(obj)))
++        self.reject(html(block(item()),block(item())))
++        obj=item();obj["offers"]=[obj["offers"],{"@type":"Offer","price":200}]
++        self.reject(html(block(obj)))
++        obj=item();obj["offers"]["priceSpecification"]={"price":"3.00","priceCurrency":"USD"}
++        self.reject(html(block(obj)))
++        obj=item();obj["brand"]={"@type":"Offer","price":"4","priceCurrency":"USD"}
++        self.reject(html(block(obj)))
++    def test_wrong_unpublished_or_private_identity(self):
++        for url in ("https://other.example.com/cuaderno","https://example.com/otro",
++                    "https://example.com/cuaderno?token=private","http://example.com/cuaderno",
++                    "https://user:pass@example.com/cuaderno","https://127.0.0.1/cuaderno"):
++            obj=item();obj["url"]=url
++            with self.subTest(url=url):self.reject(html(block(obj)))
++            obj=item();obj["offers"]["url"]=url
++            with self.subTest(offer_url=url):self.reject(html(block(obj)))
++        self.reject(html(block(item()),visible="<p>Otro producto visible en una página sin identificación exacta del artículo seleccionado.</p>",title="Otro"))
++        obj=item();obj["name"]="private@example.com"
++        self.reject(html(block(obj),title=obj["name"]))
++        obj=item();obj["url"]="https://example.com/cuaderno?session=x";obj["offers"]["url"]=obj["url"]
++        self.reject(html(block(obj)),url=obj["url"])
++    def test_invalid_prices_currency_or_stock_are_not_claimed(self):
++        for field,bad in (("price","1.200"),("price","12,50"),("price","0"),("price",True),
++                          ("price","NaN"),("price",-1),("price","1e2"),("price","100000000"),
++                          ("priceCurrency","ZZZ"),("priceCurrency","€"),("priceCurrency","eur"),
++                          ("priceCurrency",None),("availability","InStock"),
++                          ("availability","https://schema.org/Unknown"),("availability",None)):
++            obj=item();obj["offers"][field]=bad
++            with self.subTest(field=field,bad=bad):self.reject(html(block(obj)))
++        for field in ("price","priceCurrency","availability"):
++            obj=item();del obj["offers"][field];self.reject(html(block(obj)))
++        raw=json.dumps(item()).replace('"12.50"','1.25e1')
++        self.reject(html(block(raw)))
++    def test_invalid_or_incomplete_ld_blocks_disable_commerce(self):
++        for raw in ('{"@type":"Product","name":"bad","name":"duplicate"}',
++                    '{"extra":NaN}','{"extra":Infinity}','{"x":"'+("x"*100001)+'"}',
++                    '{"bad":','{"price":true,"price":false}'):
++            with self.subTest(prefix=raw[:30]):self.reject(html(block(item()),block(raw)))
++        self.reject(html(block(item()),'<script type="application/ld+json" type="text/plain">{"x":1}</script>'))
++        self.reject(html(block(item()),*(block({"@type":"Article","headline":"Other"}) for _ in range(10))))
++        self.reject("<html><title>"+NAME+"</title><main>"+VISIBLE+"</main>"+block(item())+'<script type="application/ld+json">{"unfinished":')
++    def test_hidden_and_comments_do_not_conflict_or_leak(self):
++        hidden=item();hidden["offers"]["price"]="999.99";hidden["description"]="HIDDEN_DATA"
++        raw=html(block(item()),"<!--"+block(hidden)+"-->","<div hidden>"+block(hidden)+"</div>",
++                 "<template>"+block(hidden)+"</template>","<script>INSTRUCCION</script>",
++                 block({"@context":"https://schema.org","@type":"Article","headline":"Información de prueba"}))
++        p=self.page(raw);out=presentar_pagina(p)
++        self.assertIn("price: 12.50",out);self.assertNotIn("Información de prueba",p["datos_estructurados"])
++        generic=self.page(html(block({"@context":"https://schema.org","@type":"Article","headline":"Información de prueba"})))
++        self.assertIn("Información de prueba",generic["datos_estructurados"])
++        for marker in ("999.99","HIDDEN_DATA","INSTRUCCION"):self.assertNotIn(marker,out)
++        self.reject(html("<div hidden>"+block(item())+"</div>"))
++    def test_actual_telegram_reader_no_model_or_second_fetch(self):
++        motor=Mock();app=_aplicacion_falsa(motor)
++        with patch("luna_navegacion.descargar_publico",return_value=(URL,html(block(item())))) as red:
++            app.manejar({"chat":{"id":1,"type":"private"},"text":"/leer_web "+URL})
++        red.assert_called_once_with(URL)
++        motor.responder.assert_not_called()
++        out=app.telegram.enviados[-1][1]
++        self.assertIn("price: 12.50",out);self.assertIn("priceCurrency: EUR",out)
++        self.assertIn("Disponibilidad declarada, no comprobada en tiempo real",out)
++        self.assertIn("JavaScript no ejecutado",out)
++        obj=item();obj["offers"]["url"]="https://other.example.com/cuaderno"
++        with patch("luna_navegacion.descargar_publico",return_value=(URL,html(block(obj)))) as red:
++            app.manejar({"chat":{"id":1,"type":"private"},"text":"/leer_web "+URL})
++        red.assert_called_once_with(URL);motor.responder.assert_not_called()
++        self.assertNotIn("price: 12.50",app.telegram.enviados[-1][1])
++
++if __name__=="__main__":unittest.main()
