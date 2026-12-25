@@ -1,7 +1,7 @@
 """Android-15 native SAF preview of synthetic text, PDF text and image OCR.
 No model, phone, real user file, or persisted document content.
 """
-import pathlib,sys,subprocess,tempfile,time,re,shutil
+import pathlib,sys,subprocess,tempfile,time,re,base64,hashlib
 from core_rehearsal import APP,PRIVATE,adb,installed_activity,offline,read_history,restart,require_no_model_copy,edit,qa_root
 from explicit_comparison_rehearsal import guest,turn
 from ui_rehearsal import DOCS,click,find,need,tap,snapshot,label
@@ -23,13 +23,10 @@ def make_pdf(path):
 def create_fixtures():
     with tempfile.TemporaryDirectory() as d:
         d=pathlib.Path(d);(d/NAMES['txt']).write_text(TXT,encoding='utf-8');(d/NAMES['oversize']).write_text('X'*6001,encoding='utf-8');make_pdf(d/NAMES['pdf'])
-        converter=shutil.which('convert') or shutil.which('magick')
-        if converter:
-            subprocess.run([converter,'-size','1200x300','xc:white','-font','DejaVu-Sans','-pointsize','76','-fill','black','-gravity','center','-annotate','+0+0',OCR,str(d/NAMES['image'])],check=True,timeout=30)
-        else:
-            from PIL import Image,ImageDraw,ImageFont
-            img=Image.new('RGB',(1200,300),'white');draw=ImageDraw.Draw(img);font=ImageFont.truetype('/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',76)
-            draw.text((600,150),OCR,fill='black',font=font,anchor='mm');img.save(d/NAMES['image'])
+        # Exact synthetic fixture generated in advance; no Pillow or ImageMagick on the runner.
+        png=base64.b64decode((pathlib.Path(__file__).parent/'preview-ocr.png.b64').read_text().strip(),validate=True)
+        assert hashlib.sha256(png).hexdigest()=='d8203d16f40a274862d30848b7e6b5127e81bd84d791400d74bb902c6b92884e'
+        (d/NAMES['image']).write_bytes(png)
         adb('shell','mkdir','-p',DIR)
         for name in NAMES.values():adb('push',str(d/name),DIR+'/'+name,timeout=30)
         # Document provider discovers the actual local filesystem; no fabricated content URI.
