@@ -1,0 +1,52 @@
+--- a/android-autonoma/app/src/main/java/org/luna/autonoma/ActorEvidence.java
++++ b/android-autonoma/app/src/main/java/org/luna/autonoma/ActorEvidence.java
+@@ -25,11 +25,25 @@
+         Map.entry("hizo",List.of("hice","hiciste")),Map.entry("limpió",List.of("limpié","limpiaste")),
+         Map.entry("movió",List.of("moví","moviste")),Map.entry("reparó",List.of("reparé","reparaste")),
+         Map.entry("pagó",List.of("pagué","pagaste")),Map.entry("buscó",List.of("busqué","buscaste")));
++    // Tilde omission is tolerated only for the question and explicit
++    // third-person subject. "yo cambio" is present; "te envie" is ambiguous.
++    private static String unaccented(String verb){
++        return Normalizer.normalize(verb,Normalizer.Form.NFD).replaceAll("\\p{M}+","");
++    }
++    private static final Map<String,String> QUERY_VERBS=questionVerbs();
++    private static Map<String,String> questionVerbs(){
++        Map<String,String> result=new LinkedHashMap<>();
++        for(String verb:VERBS.keySet())for(String alias:List.of(verb,unaccented(verb))){
++            String old=result.putIfAbsent(alias,verb);
++            if(old!=null&&!old.equals(verb))throw new IllegalStateException("forma verbal ambigua");
++        }
++        return Map.copyOf(result);
++    }
+     private static final Set<String> KIN=Set.of("hermano","hermana","prima","primo","vecino","vecina","amigo","amiga","padre","madre","hijo","hija","compañero","compañera","abuelo","abuela","tío","tía","pareja");
+     private static final Set<String> TITLES=Set.of("el técnico","la técnica","el vendedor","la vendedora","el conductor","la conductora","el mecánico","la mecánica");
+     private static final Set<String> ARTICLES=Set.of("el","la","los","las","un","una","unos","unas");
+     private static final Set<String> STOP=Set.of("y","o","u","pero","porque","si","que","quien","quién","no","quizá","quizás","hoy","ayer","mañana","ahora","antes","despues","después","entonces","cuando","cuándo","como","cómo");
+-    private static final Set<String> NOT_NAME=Set.of("alguien","nadie","ella","él","ellos","ellas","usted","ustedes","nosotros","nosotras","todos","todas","también","entonces","después","hoy","ayer","mañana","ahora","nunca","siempre","solo","solamente","finalmente","luego","mi","tu","el","la","un","una","sí","si","no","que","quien","quién","lunes","martes","miércoles","jueves","viernes","sábado","domingo");
++    private static final Set<String> NOT_NAME=Set.of("alguien","nadie","yo","tú","me","te","ella","él","ellos","ellas","usted","ustedes","nosotros","nosotras","todos","todas","también","entonces","después","hoy","ayer","mañana","ahora","nunca","siempre","solo","solamente","finalmente","luego","mi","tu","el","la","un","una","sí","si","no","que","quien","quién","lunes","martes","miércoles","jueves","viernes","sábado","domingo");
+     private static final Pattern QUESTION=Pattern.compile("(?iu)¿?(?:(seg[uú]n lo que te (?:dije|cont[eé])),?\\s+)?(?:y\\s+)?qui[eé]n\\s+(\\S+)\\s+(.+)\\?");
+     private static final Pattern UNCERTAIN=Pattern.compile("(?iu)(?<![\\p{L}\\p{M}\\p{N}_])(?:quiz[aá]s?|posiblemente|probablemente|supongo|creo|dicen|dijo|dice|según|segun|parece|tal vez|a lo mejor|si|sino|pero|excepto|salvo|supuestamente|imaginemos|hipótesis|hipotesis)(?![\\p{L}\\p{M}\\p{N}_])");
+     private static final Pattern NEGATIVE=Pattern.compile("(?iu)(?<![\\p{L}\\p{M}\\p{N}_])(?:no|nunca|nadie|tampoco|sin)(?![\\p{L}\\p{M}\\p{N}_])");
+@@ -52,18 +66,18 @@
+     }
+     static Intent query(String text){
+         if(text==null||text.length()>200)return null;
+-        Matcher m=QUESTION.matcher(key(text));if(!m.matches()||!VERBS.containsKey(m.group(2)))return null;
+-        String obj=object(m.group(3));return obj==null?null:new Intent(m.group(2),obj,m.group(1)!=null);
++        Matcher m=QUESTION.matcher(key(text));if(!m.matches()||!QUERY_VERBS.containsKey(m.group(2)))return null;
++        String obj=object(m.group(3));return obj==null?null:new Intent(QUERY_VERBS.get(m.group(2)),obj,m.group(1)!=null);
+     }
+     private static String pattern(String v,List<String> forms){
+-        return "(?:"+Pattern.quote(forms.get(0))+"|"+Pattern.quote(forms.get(1))+"|"+Pattern.quote(v)+")";
++        return "(?:"+Pattern.quote(forms.get(0))+"|"+Pattern.quote(forms.get(1))+"|"+Pattern.quote(v)+"|"+Pattern.quote(unaccented(v))+")";
+     }
+     private static Pattern full(String vpat){return Pattern.compile("(?iu)^(?:(?:ayer|hoy|anoche)\\s+)?(.*?)\\s*(?<![\\p{L}\\p{M}\\p{N}_])("+vpat+")\\s+(.+)$");}
+     private static String actor(String raw,String v,String found,List<String> forms){
+         String low=key(raw);
+         if(found.equals(forms.get(0))&&Set.of("","yo","te","yo te").contains(low))return "tú";
+         if(found.equals(forms.get(1))&&Set.of("tú","tu","tú me","tu me","me").contains(low))return "Luna";
+-        if(!found.equals(v))return null;
++        if(!found.equals(v)&&!found.equals(unaccented(v)))return null;
+         if(low.startsWith("mi ")&&KIN.contains(low.substring(3)))return "tu "+low.substring(3);
+         if(low.startsWith("tu ")&&KIN.contains(low.substring(3)))return null;
+         if(TITLES.contains(low))return low;
