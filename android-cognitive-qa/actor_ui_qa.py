@@ -2,6 +2,7 @@
 import pathlib,sys
 from core_rehearsal import APP, adb, installed_activity, offline, read_history, restart, require_no_model_copy
 from explicit_comparison_rehearsal import guest,turn
+from ui_rehearsal import snapshot,label
 
 def main(apk):
     guest();offline()
@@ -23,4 +24,15 @@ def main(apk):
     assert len(read_history())==12
     guest();offline();require_no_model_copy()
     print("LUNA_ACTOR_ACTUAL_UI_NOTE_REOPEN_CONFLICT_PASS",flush=True)
-if __name__=="__main__":main(pathlib.Path(sys.argv[1]).resolve(strict=True))
+if __name__=="__main__":
+    try:main(pathlib.Path(sys.argv[1]).resolve(strict=True))
+    except Exception:
+        # Disposable synthetic app only: inspect actual foreground/draft and
+        # errors; never repeat an ambiguous Send or simulate a saved row.
+        try:
+            print("ACTOR_UI_FAILURE_STATE",[(n.get("package"),label(n)) for n in snapshot() if label(n)][:24],flush=True)
+            out=adb("shell","logcat","-d","-t","500",timeout=15)
+            for line in out.splitlines():
+                if any(x in line for x in ("AndroidRuntime","PatternSyntaxException","ExceptionInInitializerError","org.luna.autonoma","NoClassDefFoundError")):print(line[:500],flush=True)
+        except Exception as diagnostic:print("ACTOR_UI_DIAGNOSTIC_LIMIT",type(diagnostic).__name__,flush=True)
+        raise
