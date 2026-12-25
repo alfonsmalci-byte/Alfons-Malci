@@ -271,7 +271,15 @@ with zipfile.ZipFile(bundle) as z:
 original=entry.integrated
 def checkpoint(stage):
     if stage=="ready:luna-keys":
-        print("NATIVE_ROLLBACK_1127_CHILD_CHECKPOINT",flush=True)
+        # UI redirects stdout/stderr into a private log. Record the
+        # reached checkpoint independently, before the deliberate death.
+        marker=base/"fixture-checkpoint"
+        fd=os.open(marker,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
+        with os.fdopen(fd,"wb") as f:
+            f.write(b"ready:luna-keys\n");f.flush();os.fsync(f.fileno())
+        fd=os.open(base,os.O_RDONLY|os.O_DIRECTORY)
+        try:os.fsync(fd)
+        finally:os.close(fd)
         os._exit(79)
 def with_checkpoint(*args,**kwargs):
     return original(*args,**kwargs,checkpoint=checkpoint)
@@ -286,7 +294,11 @@ raise AssertionError("checkpoint not reached")
             for log in sorted((home/".luna_instalador_logs_qa").glob("*.log")):
                 print(log.name,"\n".join(log.read_text(errors="replace").splitlines()[-25:]),flush=True)
             raise AssertionError("native interruption did not reach checkpoint")
-        assert "NATIVE_ROLLBACK_1127_CHILD_CHECKPOINT" in q.stdout
+        marker=base/"fixture-checkpoint"
+        st=marker.lstat()
+        assert stat.S_ISREG(st.st_mode) and st.st_uid==os.getuid() and st.st_mode&0o777==0o600
+        assert marker.read_bytes()==b"ready:luna-keys\n"
+        print("NATIVE_ROLLBACK_1127_CHILD_CHECKPOINT",flush=True)
         assert (root/JOURNAL).is_file() and (root/ORIGINAL).is_file()
         assert code_map(root)==maps["new"] and b.inspect()[0]=="guarded"
         held=adapter_for(l)
