@@ -1,0 +1,153 @@
+--- a/android-autonoma/app/src/main/java/org/luna/autonoma/LocalStore.java
++++ b/android-autonoma/app/src/main/java/org/luna/autonoma/LocalStore.java
+@@ -296,6 +296,28 @@
+             if(!digest(prompt).equals(hash))throw new IllegalStateException("Procedencia local no comprobable");
+             return prompt;
+         }
++    }
++
++    /** Up to four consecutive direct submissions; never skip an unknown row. */
++    List<String> recentDirectBudgetSubmissions(){
++        SQLiteDatabase db=getReadableDatabase();
++        List<String> out=new ArrayList<>();
++        int state=sourceState(db);
++        if(state==0)return out;
++        if(state<0)throw new IllegalStateException("Procedencia local no comprobable");
++        try(Cursor c=db.rawQuery("SELECT t.prompt,s.prompt_sha256 FROM turns t "
++                +"LEFT JOIN turn_source s ON t.uid=s.uid AND s.origin='direct_submission' "
++                +"ORDER BY t.id DESC LIMIT 4",null)){
++            while(c.moveToNext()){
++                if(c.isNull(1))break;
++                String prompt=c.getString(0),hash=c.getString(1);
++                if(!LiteralEvidence.eligible(prompt))break;
++                if(!digest(prompt).equals(hash))throw new IllegalStateException("Procedencia local no comprobable");
++                out.add(prompt);
++            }
++        }
++        Collections.reverse(out);
++        return out;
+     }
+ 
+     /** Bounded local evidence only. No reply or private history is passed to the model here. */
+--- a/android-autonoma/app/src/main/java/org/luna/autonoma/MainActivity.java
++++ b/android-autonoma/app/src/main/java/org/luna/autonoma/MainActivity.java
+@@ -383,6 +383,7 @@
+             boolean scopeNote=HistoricalScope.note(text);
+             ActorEvidence.Intent actorQuery=ActorEvidence.query(text);
+             String capabilityDialogue=CapabilityDialogue.intent(text);
++            BudgetDialogue.Intent budgetDialogue=BudgetDialogue.intent(text);
+             boolean memorySource=false;
+             String literal=null;
+             if(actorNote!=null){
+@@ -411,6 +412,14 @@
+                 else {
+                     try {literal=ActorEvidence.reply(actorQuery,store.recentDirectSubmissions());}
+                     catch(IllegalStateException issue){literal="No pude comprobar la procedencia local. Conservé el historial.";}
++                }
++            }else if(budgetDialogue!=null&&!containsAttachment){
++                if(!LiteralEvidence.eligible(text))literal="No consulté el cálculo: necesito un texto directo sin citas ni datos sensibles.";
++                else {
++                    try {
++                        List<String> previous=budgetDialogue.kind().equals("initial")?List.of():store.recentDirectBudgetSubmissions();
++                        literal=BudgetDialogue.reply(text,previous);
++                    }catch(IllegalStateException issue){literal="No pude comprobar el contexto guardado. Indica cantidad, precio por unidad y presupuesto; conservé el historial.";}
+                 }
+             }else if(capabilityDialogue!=null&&!containsAttachment){
+                 if(!LiteralEvidence.eligible(text))literal="No consulté el contexto: necesito un texto directo sin citas ni datos sensibles.";
+--- /dev/null
++++ b/android-autonoma/app/src/main/java/org/luna/autonoma/BudgetDialogue.java
+@@ -0,0 +1,94 @@
++package org.luna.autonoma;
++
++import java.math.BigDecimal;
++import java.math.BigInteger;
++import java.util.ArrayList;
++import java.util.List;
++import java.util.Locale;
++import java.util.Map;
++import java.util.regex.Matcher;
++import java.util.regex.Pattern;
++
++/** Local exact arithmetic on values directly submitted, never a price lookup or purchase. */
++final class BudgetDialogue {
++    private static final Map<String,Integer> WORDS=Map.ofEntries(
++        Map.entry("cero",0),Map.entry("un",1),Map.entry("una",1),Map.entry("uno",1),Map.entry("dos",2),Map.entry("tres",3),Map.entry("cuatro",4),Map.entry("cinco",5),Map.entry("seis",6),Map.entry("siete",7),Map.entry("ocho",8),Map.entry("nueve",9),Map.entry("diez",10),Map.entry("once",11),Map.entry("doce",12),Map.entry("trece",13),Map.entry("catorce",14),Map.entry("quince",15),Map.entry("dieciséis",16),Map.entry("dieciseis",16),Map.entry("diecisiete",17),Map.entry("dieciocho",18),Map.entry("diecinueve",19),Map.entry("veinte",20),Map.entry("treinta",30),Map.entry("cuarenta",40),Map.entry("cincuenta",50),Map.entry("sesenta",60),Map.entry("setenta",70),Map.entry("ochenta",80),Map.entry("noventa",90),Map.entry("cien",100));
++    private static final Map<String,String> UNITS=Map.ofEntries(
++        Map.entry("unidad","unidades"),Map.entry("unidades","unidades"),Map.entry("producto","productos"),Map.entry("productos","productos"),Map.entry("artículo","artículos"),Map.entry("artículos","artículos"),Map.entry("articulo","artículos"),Map.entry("articulos","artículos"),Map.entry("caja","cajas"),Map.entry("cajas","cajas"),Map.entry("botella","botellas"),Map.entry("botellas","botellas"),Map.entry("pieza","piezas"),Map.entry("piezas","piezas"),Map.entry("paquete","paquetes"),Map.entry("paquetes","paquetes"));
++    private static String alternatives(Map<String,?> m){
++        List<String> keys=new ArrayList<>(m.keySet());
++        keys.sort((a,b)->Integer.compare(b.length(),a.length()));
++        return "(?:"+String.join("|",keys)+")";
++    }
++    private static final String WORD=alternatives(WORDS),UNIT=alternatives(UNITS);
++    private static final String QTY="(?:[0-9]{1,9}|"+WORD+")";
++    private static final String MONEY="(?:[0-9]{1,9}(?:[.,][0-9]{1,4}){0,3}|"+WORD+")";
++    private static final String MON="(?:euros?|€|eur)";
++    private static final String QUEST="(?:cu[aá]nto (?:cuesta[n]? (?:todo|todas juntas|todos juntos)|me queda|me sobra|me falta)|me alcanza|me sobra o me falta(?: dinero)?(?: ahora)? y cu[aá]nto)";
++    private static final String TAIL="(?:\\s*[,.;]?\\s*¿?"+QUEST+"\\??)?";
++    private static final Pattern FIRST=Pattern.compile("(?:en un ejemplo\\s+)?tengo\\s+("+MONEY+")\\s*"+MON+"\\s*[,;]?\\s*y\\s+(?:compro|quiero comprar|necesito)\\s+("+QTY+")\\s+("+UNIT+")\\s+a\\s+("+MONEY+")\\s*"+MON+"(?:\\s+cada un[oa])?"+TAIL);
++    private static final Pattern REVERSE=Pattern.compile("(?:en un ejemplo\\s+)?tengo\\s+("+QTY+")\\s+("+UNIT+")\\s+(?:de|a)\\s+("+MONEY+")\\s*"+MON+"\\s+cada un[oa]\\s+y\\s+(?:solo|s[oó]lo|dispongo de|tengo)\\s+("+MONEY+")\\s*"+MON+"\\s*[,.;]?\\s*¿?"+QUEST+"\\??");
++    private static final Pattern FOLLOW=Pattern.compile("(?:y\\s+)?"+QUEST);
++    private static final Pattern CORRECT=Pattern.compile("(?:perdona|perd[oó]n|no|corrijo|correcci[oó]n)\\s*[,.:]?\\s+(?:eran|son)\\s+("+QTY+")\\s+("+UNIT+")\\s*[,.]?\\s*¿?"+QUEST);
++    private record Budget(String p,String n,String u,String c){}
++    record Intent(String kind,Budget budget,String n,String u){}
++    private static String number(String t){Integer n=WORDS.get(t);return n==null?t:String.valueOf(n);}
++    static Intent intent(String text){
++        if(text==null||text.length()>350)return null;
++        String t=text.strip().toLowerCase(Locale.ROOT).replaceAll("^[¿?¡!. ]+|[¿?¡!. ]+$","").strip();
++        Matcher m=FIRST.matcher(t);
++        if(m.matches())return new Intent("initial",new Budget(number(m.group(1)),number(m.group(2)),UNITS.get(m.group(3)),number(m.group(4))),null,null);
++        m=REVERSE.matcher(t);
++        if(m.matches())return new Intent("initial",new Budget(number(m.group(4)),number(m.group(1)),UNITS.get(m.group(2)),number(m.group(3))),null,null);
++        m=CORRECT.matcher(t);
++        if(m.matches())return new Intent("correction",null,number(m.group(1)),UNITS.get(m.group(2)));
++        if(FOLLOW.matcher(t).matches())return new Intent("follow",null,null,null);
++        return null;
++    }
++    private static BigInteger cents(String t){
++        if(!t.matches("[0-9]{1,9}(?:[.,][0-9]{1,2})?"))throw new IllegalArgumentException("Importe ambiguo. Escribe euros sin separador de miles, con hasta dos decimales (p. ej., 1200 EUR o 2,35 EUR).");
++        return new BigDecimal(t.replace(',','.')).movePointRight(2).toBigIntegerExact();
++    }
++    private static String euros(BigInteger cents){
++        return new BigDecimal(cents,2).stripTrailingZeros().toPlainString();
++    }
++    static String reply(String text,List<String> previous){
++        Intent current=intent(text);
++        if(current==null||!LiteralEvidence.eligible(text))return null;
++        Budget budget=current.budget();
++        if(!current.kind().equals("initial")){
++            List<Intent> tail=new ArrayList<>();
++            for(int i=previous.size()-1;i>=Math.max(0,previous.size()-4);i--){
++                String prior=previous.get(i);
++                if(!LiteralEvidence.eligible(prior))break;
++                Intent data=intent(prior);if(data==null)break;
++                if(data.kind().equals("initial")){budget=data.budget();break;}
++                tail.add(data);
++            }
++            if(budget==null)return null;
++            for(int i=tail.size()-1;i>=0;i--){
++                Intent data=tail.get(i);
++                if(data.kind().equals("correction")){
++                    if(!data.u().equals(budget.u()))return null;
++                    budget=new Budget(budget.p(),data.n(),budget.u(),budget.c());
++                }
++            }
++            if(current.kind().equals("correction")){
++                if(!current.u().equals(budget.u()))return "El último cálculo guardado era de "+budget.u()+". Confírmame la nueva cantidad, precio unitario y presupuesto; no los sustituiré por suposición.";
++                budget=new Budget(budget.p(),current.n(),budget.u(),budget.c());
++            }
++        }
++        String prefix=(current.kind().equals("initial")?"Con los datos que indicas: ":"Con los datos del último cálculo guardado: ")+budget.n()+" "+budget.u()+", "+budget.c()+" EUR por unidad y presupuesto "+budget.p()+" EUR. ";
++        try {
++            BigInteger p=cents(budget.p()),c=cents(budget.c()),n=new BigInteger(budget.n());
++            if(n.signum()<=0)throw new IllegalArgumentException("La cantidad debe ser positiva.");
++            BigInteger cost=n.multiply(c),balance=p.subtract(cost);
++            if(!balance.add(cost).equals(p)||(c.signum()>0&&!cost.divideAndRemainder(c)[0].equals(n)))throw new ArithmeticException("La comprobación local no coincide.");
++            String result=balance.signum()<0?"Faltan "+euros(balance.negate())+" €.":"Alcanza; sobran "+euros(balance)+" €.";
++            if(balance.signum()<0&&c.signum()>0)result+=" Alternativa: como máximo "+p.divide(c)+" unidades con ese presupuesto.";
++            return prefix+result+"\nCoste: "+n+" × "+euros(c)+" € = "+euros(cost)+" €.\nSaldo: "+euros(p)+" − "+euros(cost)+" = "+euros(balance)+" €.\nCálculos con céntimos exactos. No incluye gastos no indicados. No he comprado nada ni comprobado precios externos.";
++        } catch(IllegalArgumentException|ArithmeticException e){
++            return prefix+"No pude calcularlo: "+e.getMessage()+" No he comprado nada ni comprobado precios externos.";
++        }
++    }
++}
