@@ -117,7 +117,16 @@ def preview_pick(kind,name=None):
     if kind=='pdf':click(('Elegir PDF',),{APP})
     if name is None:
         need(('Show roots','Open navigation drawer','Recent','Recientes',FOLDER),DOCS,timeout=12)
-        adb('shell','input','keyevent','4');need(('Adjuntar',),{APP},timeout=15);return
+        # Back first exits a nested directory; DocumentsUI may remain.
+        # Cancel only while the real picker is foreground, never back out
+        # of Luna after it has returned or force-stop either app.
+        for back in range(4):
+            need(('Show roots','Open navigation drawer'),DOCS,timeout=8)
+            adb('shell','input','keyevent','4')
+            if find(('Adjuntar',),{APP},timeout=5) is not None:
+                print('SAF_CANCEL_RETURNED_AFTER_BACK',back+1,flush=True)
+                return
+        raise AssertionError('System picker did not return after bounded Back navigation')
     select_folder(name)
 
 def preview_text(prefix,token,partial=False):
