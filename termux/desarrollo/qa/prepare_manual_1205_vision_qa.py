@@ -73,6 +73,12 @@ data=dict(old_data);data["delta.literal"]=package.encode();data["manual_1126_ins
 for n,oldpin,newpin in [("manual_integrated_941_qa.py",D1127,delta_sha),("manual_entry_preflight_qa.py",M1127,M1205)]:
     assert data[n].count(oldpin.encode())==1
     data[n]=data[n].replace(oldpin.encode(),newpin.encode())
+# The previous strict cardinality is part of the production gate, not a
+# generic bound. Update it to the independently verified exact 1205 map.
+key="manual_entry_preflight_qa.py"
+old_count=b'len(obj["new"]) != 185';new_count=b'len(obj["new"]) != 196'
+assert data[key].count(old_count)==1
+data[key]=data[key].replace(old_count,new_count)
 changed={n for n in data if data[n]!=old_data[n]}
 assert changed=={"delta.literal","manual_1126_installed_maps.json","manual_integrated_941_qa.py","manual_entry_preflight_qa.py"}
 for n,b in data.items():
@@ -99,6 +105,24 @@ fd=os.open(target,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
 with os.fdopen(fd,"wb") as f:f.write(a);f.flush();os.fsync(f.fileno())
 assert target.stat().st_mode&0o777==0o600
 new_scope=runpy.run_path(str(target));assert new_scope["verified_payload"]()==data
+# Test the actual imported map parser independently of the environment gate.
+# A package verifier alone could pass despite a stale count in the entry.
+parser_test=r"""
+import hashlib,runpy,sys
+scope=runpy.run_path(sys.argv[1]);data=scope["verified_payload"]()
+sys.meta_path.insert(0,scope["VerifiedModules"](data))
+from manual_entry_preflight_qa import maps_from_bytes
+raw=data["manual_1126_installed_maps.json"]
+maps=maps_from_bytes(raw)
+assert len(maps["old"])==112 and len(maps["new"])==196
+try:maps_from_bytes(raw+b" ")
+except RuntimeError:pass
+else:raise AssertionError("map parser accepted mutation")
+print("MANUAL_1205_ACTUAL_MAP_PARSER_EXACT_COUNT_PASS")
+"""
+p=subprocess.run([sys.executable,"-I","-c",parser_test,str(target)],capture_output=True,text=True,timeout=20)
+assert p.returncode==0,(p.returncode,p.stdout,p.stderr)
+print(p.stdout.strip(),flush=True)
 # Test outer verified snapshot and host gate on actual one-file entry.
 for mode in ("--verificar-paquete","--check","--abrir","--abrir-vision"):
     p=subprocess.run([sys.executable,"-I",str(target),mode],input="INSTALAR\n",text=True,capture_output=True,timeout=20)
