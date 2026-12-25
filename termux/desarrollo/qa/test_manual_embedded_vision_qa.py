@@ -54,9 +54,14 @@ with tempfile.TemporaryDirectory(prefix='luna-embedded-vision-qa-') as tmp:
   print('EMBEDDED_VISION_CONFIRM_CANCEL_NO_PROVISION_PASS',flush=True)
   # The guard is used through the real in-memory module; child source passed
   # as immutable verified bytes, not a fictional __file__. Public downloads only.
-  start=time.monotonic();state=prov.provision(luna,opt['worker'],fetch=opt['fetch'])
-  assert state=='prepared_verified' and prov.verify_directory(luna/prov.TARGET)
-  print('EMBEDDED_VISION_ACTUAL_PUBLIC_PROVISION_PASS',round(time.monotonic()-start,3),flush=True)
+  start=time.monotonic();consent=[];results=[];sentinel=luna/'unchanged-code-qa.txt';sentinel.write_text('synthetic original')
+  def ask(_):consent.append('INSTALAR');return 'INSTALAR'
+  def install_fixture():
+   assert consent==['INSTALAR'];results.append(prov.provision(luna,opt['worker'],fetch=opt['fetch']))
+   return 'old' # fixture intentionally does not mutate code or services
+  screen=io.StringIO();ret=run(home,lambda:'old',lambda:True,install_fixture,lambda:None,ask=ask,screen=screen,confirmation_note='Selección local, descarga pública 69,3 MB')
+  assert ret=='restored' and results==['prepared_verified'] and prov.verify_directory(luna/prov.TARGET) and sentinel.read_text()=='synthetic original'
+  print('EMBEDDED_VISION_ACTUAL_PUBLIC_PROVISION_AFTER_CONFIRM_PASS',round(time.monotonic()-start,3),flush=True)
   def filehashes(path):return {p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in path.iterdir()}
   prior=filehashes(luna/prov.TARGET)
   with patch.object(prov,'guarded_process',side_effect=AssertionError('unexpected network')):
