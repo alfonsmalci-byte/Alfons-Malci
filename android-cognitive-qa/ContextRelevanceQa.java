@@ -33,6 +33,7 @@ public final class ContextRelevanceQa {
         require(prompt("Continua esa historia sin cambiar el lugar.",followHistory).contains("VENTANA_ANTERIOR"),"narrative unchanged");
         require(prompt("Explain this in English.",warm).contains("TEMPERATURA_ANTERIOR"),"other language conservative");
         require(!prompt("Cambiemos de tema: que es una estrella?",warm).contains("Historial citado"),"explicit topic reset");
+        require(!prompt("Es cierto que una ventana fria debe alcanzar 100 grados Celsius para empanarse?",List.<String[]>of(bottle)).contains("Historial citado"),"self-contained premise uses no unrelated answer");
         var calls=new AtomicInteger();
         var result=LunaBrain.answer(bottle[0],warm,modelPrompt->{
             require(!modelPrompt.contains("TEMPERATURA_ANTERIOR")&&!modelPrompt.contains("VENTANA_ANTERIOR"),"retry must not reintroduce unrelated history");
