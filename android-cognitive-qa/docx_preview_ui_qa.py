@@ -11,14 +11,26 @@ TXT='LUNA TXT QA PRECIO 47 EUR';PDF='LUNA PDF QA PAGINA 1';OCR='LUNA OCR QA 47 E
 DOCX='LUNA DOCX QA PRECIO 47 EUR'
 NAMES={'txt':'LunaPreviewQA.txt','pdf':'LunaPreviewQA.pdf','image':'LunaPreviewQA.png','oversize':'LunaPreviewQA-Oversize.txt','docx':'LunaPreviewQA.docx','bad_docx':'LunaPreviewQA-DTD.docx'}
 def make_docx(path,bad=False):
-    types='<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>'
+    types='<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/><Override PartName="/word/header1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/></Types>'
     rels='<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>'
+    partrels='<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdStyles" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/><Relationship Id="rIdHeader" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/></Relationships>'
+    ns='http://schemas.openxmlformats.org/wordprocessingml/2006/main'
+    styles='<w:styles xmlns:w="'+ns+'"><w:style w:type="character" w:styleId="HiddenBaseQA"><w:name w:val="Hidden base"/><w:rPr><w:vanish/></w:rPr></w:style><w:style w:type="character" w:styleId="HiddenInheritedQA"><w:name w:val="Hidden inherited"/><w:basedOn w:val="HiddenBaseQA"/></w:style></w:styles>'
+    header='<w:hdr xmlns:w="'+ns+'"><w:p><w:r><w:t>ENCABEZADO_NO_LEIDO_QA</w:t></w:r></w:p></w:hdr>'
     declaration='<?xml version="1.0" encoding="UTF-8"?>'
     if bad:declaration+='<!DOCTYPE w:document [<!ENTITY x "NO_EXPANDIR_QA">]>'
     first='&x;' if bad else DOCX
-    document=declaration+'<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>'+first+'</w:t></w:r></w:p><w:p><w:r><w:t>Línea de prueba</w:t></w:r></w:p><w:tbl><w:tr><w:tc><w:p><w:r><w:t>Celda 5</w:t></w:r></w:p></w:tc></w:tr></w:tbl></w:body></w:document>'
+    document=(declaration+'<w:document xmlns:w="'+ns+'" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body>'
+      '<w:p><w:r><w:t>'+first+'</w:t></w:r></w:p><w:p><w:r><w:t>Línea de prueba</w:t></w:r></w:p>'
+      '<w:p><w:r><w:rPr><w:vanish/></w:rPr><w:t>OCULTO_DIRECTO_QA</w:t></w:r></w:p>'
+      '<w:p><w:r><w:rPr><w:rStyle w:val="HiddenInheritedQA"/></w:rPr><w:t>OCULTO_HEREDADO_QA</w:t></w:r></w:p>'
+      '<w:p><w:ins w:id="1" w:author="QA"><w:r><w:t>INSERCION_QA</w:t></w:r></w:ins>'
+      '<w:del w:id="2" w:author="QA"><w:r><w:delText>ELIMINADO_NO_LEIDO_QA</w:delText></w:r></w:del></w:p>'
+      '<w:tbl><w:tr><w:tc><w:p><w:r><w:t>Celda 5</w:t></w:r></w:p></w:tc></w:tr></w:tbl>'
+      '<w:sectPr><w:headerReference w:type="default" r:id="rIdHeader"/></w:sectPr></w:body></w:document>')
     with zipfile.ZipFile(path,'w',compression=zipfile.ZIP_DEFLATED) as z:
         z.writestr('[Content_Types].xml',types);z.writestr('_rels/.rels',rels);z.writestr('word/document.xml',document)
+        z.writestr('word/_rels/document.xml.rels',partrels);z.writestr('word/styles.xml',styles);z.writestr('word/header1.xml',header)
 def make_pdf(path):
     # Nine real pages; the ninth must not be presented by the bounded native renderer.
     objects=[b'<< /Type /Catalog /Pages 2 0 R >>',b'<< /Type /Pages /Count 9 /Kids ['+b' '.join(f'{4+i*2} 0 R'.encode() for i in range(9))+b'] >>',b'<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>']
@@ -165,7 +177,11 @@ def main(apk):
         adb('shell','input','keyevent','4')
     need(('Adjuntar',),{APP})
     preview_pick('docx',NAMES['docx']);shown=preview_text('Word DOCX local',DOCX)
-    assert 'Línea de prueba' in shown and 'Celda 5' in shown and 'Solo texto del cuerpo principal' in shown
+    assert 'Línea de prueba' in shown and 'Celda 5' in shown
+    assert 'Puede incluir texto oculto por el formato' in shown and 'No es una vista de Word' in shown
+    assert all(t in shown for t in ('OCULTO_DIRECTO_QA','OCULTO_HEREDADO_QA','INSERCION_QA'))
+    assert all(t not in shown for t in ('ELIMINADO_NO_LEIDO_QA','ENCABEZADO_NO_LEIDO_QA'))
+    print('LUNA_DOCX_VISIBILITY_DISCLOSURE_PASS',flush=True)
     click(('Cerrar',),{APP});preserved(history,draft);print('LUNA_DOCX_REAL_SAF_BODY_PASS',flush=True)
     preview_pick('docx',NAMES['bad_docx']);need(('DOCX no compatible, dañado o fuera del límite local.',),{APP},timeout=20)
     assert not any(label(n).startswith('Word DOCX local') or 'NO_EXPANDIR_QA' in label(n) for n in snapshot() if n.get('package')==APP)
