@@ -24,7 +24,29 @@ def password_box(title, value):
     else:raise AssertionError("Password field not identified")
     tap(boxes[0])
     adb("shell","input","text",value)
-    click(("Continuar",),{APP})
+    # The restore explanation is taller than the export dialog. The IME
+    # can cover the bottom action even though accessibility marks it
+    # visible. Hide the verified IME before tapping the actual dialog.
+    ime=adb("shell","dumpsys","input_method")
+    shown=bool(re.search(r"\b(?:mInputShown|mIsInputViewShown|mShowRequested)=true\b",ime))
+    if not shown:
+        shown=any("inputmethod" in (n.get("package") or "") for n in snapshot())
+    if shown:
+        adb("shell","input","keyevent","KEYCODE_BACK")
+        need((title,),{APP},timeout=15)
+        print("SAF_PASSWORD_IME_HIDDEN",flush=True)
+    button=need(("Continuar",),{APP})
+    assert button.get("class")=="android.widget.Button","password dialog action not a button"
+    print("SAF_PASSWORD_ACTION",title,button.get("bounds"),flush=True)
+    tap(button)
+    # The handler synchronously clears and closes this dialog before
+    # any backup/restore task. Never repeat an ambiguous accepted action.
+    end=time.monotonic()+15
+    while time.monotonic()<end:
+        current=snapshot()
+        if not any(n.get("package")==APP and label(n)==title for n in current):return
+        time.sleep(.4)
+    raise AssertionError("Password dialog did not dismiss after verified tap")
 
 def select_dir():
     # Use the actual Android document provider, never a fabricated URI.
