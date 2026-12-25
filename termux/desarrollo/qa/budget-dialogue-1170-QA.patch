@@ -1,0 +1,142 @@
+--- a/luna_historial_guard.py
++++ b/luna_historial_guard.py
+@@ -270,6 +270,18 @@
+                 return [{"role":"user","content":row["content"],
+                          "origin":"owner_text" if i in indices else "unknown"}]
+         return []
++
++def recent_direct_users(path,chat_id,limit=4):
++    """Contiguous complete user/assistant pairs, at most four, direct tags only."""
++    if type(limit) is not int or not 1<=limit<=4:raise HistorialError("límite de contexto no comprobable")
++    with lock(path):
++        rows,indices=_evidence_snapshot(path,chat_id)
++        out=[]
++        for i in range(len(rows)-2,max(-1,len(rows)-2-2*limit),-2):
++            if (i not in indices or rows[i]["role"]!="user" or
++                    rows[i+1]["role"]!="assistant" or not rows[i]["content"].strip()):break
++            out.append(rows[i]["content"])
++        return list(reversed(out))
+ 
+ def inspect(path):
+     """Read-only diagnostic; caller decides whether to repair."""
+--- a/telegram_luna.py
++++ b/telegram_luna.py
+@@ -2525,6 +2525,27 @@
+                     salida="No pude comprobar el historial y su procedencia. No lo modificaré ni inventaré un estado."
+                 self.telegram.enviar(chat_id,salida)
+                 return
++            import luna_presupuesto_dialogo as presupuesto_dialogo
++            consulta_presupuesto=presupuesto_dialogo.intent(texto_comando)
++            if consulta_presupuesto is not None and isinstance(self.memoria_chat,MemoriaChat):
++                if _derivado or not evidencia_chat.direct_owner_text(original_mensaje,chat_id,texto_comando,proteger_secretos):
++                    self.telegram.enviar(chat_id,"No pude comprobar que la consulta llegara directamente de tu cuenta.")
++                    return
++                try:
++                    previas=(historial_guard.recent_direct_users(self.memoria_chat.ruta,chat_id)
++                             if consulta_presupuesto[0]!="initial" else [])
++                    salida=presupuesto_dialogo.reply(ROOT,texto_comando,previas,proteger_secretos)
++                except (OSError,historial_guard.HistorialError):
++                    self.telegram.enviar(chat_id,"No pude comprobar el contexto guardado. Indica cantidad, precio por unidad y presupuesto; no inventaré los datos.")
++                    return
++                if salida is not None:
++                    try:
++                        guardado=self.memoria_chat.agregar(chat_id,texto_comando,salida,owner_text=True)
++                    except (OSError,historial_guard.HistorialError):
++                        guardado=False
++                    if guardado is not True:salida+=" No pude confirmar conservar esta respuesta en el historial."
++                    self.telegram.enviar(chat_id,salida)
++                    return
+             import luna_capacidades_dialogo as consulta_capacidad
+             tipo_capacidad=consulta_capacidad.intent(texto_comando)
+             if tipo_capacidad is not None and isinstance(self.memoria_chat,MemoriaChat):
+--- /dev/null
++++ b/luna_presupuesto_dialogo.py
+@@ -0,0 +1,88 @@
++"""Bounded local budget arithmetic in a natural conversation.
++
++Inputs are directly submitted hypothetical values, not verified prices or
++spending permission. Follow-ups use only a contiguous suffix of verified
++user turns, with all monetary operands restated in the result.
++"""
++import re
++from dataclasses import dataclass
++from luna_resolver import resolver_integrado, IMPORTE, MON
++from luna_evidencia_chat import plain_evidence
++
++WORDS={"cero":0,"un":1,"una":1,"uno":1,"dos":2,"tres":3,"cuatro":4,"cinco":5,"seis":6,"siete":7,"ocho":8,"nueve":9,"diez":10,"once":11,"doce":12,"trece":13,"catorce":14,"quince":15,"dieciséis":16,"dieciseis":16,"diecisiete":17,"dieciocho":18,"diecinueve":19,"veinte":20,"treinta":30,"cuarenta":40,"cincuenta":50,"sesenta":60,"setenta":70,"ochenta":80,"noventa":90,"cien":100}
++WORD="(?:"+"|".join(sorted(WORDS,key=len,reverse=True))+")"
++QTY=r"(?:[0-9]{1,9}|"+WORD+r")"
++MONEY=r"(?:"+IMPORTE+"|"+WORD+r")"
++UNITS={"unidad":"unidades","unidades":"unidades","producto":"productos","productos":"productos","artículo":"artículos","artículos":"artículos","articulo":"artículos","articulos":"artículos","caja":"cajas","cajas":"cajas","botella":"botellas","botellas":"botellas","pieza":"piezas","piezas":"piezas","paquete":"paquetes","paquetes":"paquetes"}
++UNIT="(?:"+"|".join(sorted(UNITS,key=len,reverse=True))+")"
++# Complete finite clauses only; no extraction from a pasted quotation,
++# external listing, hypothetical condition or a request to execute a purchase.
++QUEST=r"(?:cu[aá]nto (?:cuesta[n]? (?:todo|todas juntas|todos juntos)|me queda|me sobra|me falta)|me alcanza|me sobra o me falta(?: dinero)?(?: ahora)? y cu[aá]nto)"
++TAIL=rf"(?:\s*[,.;]?\s*(?:¿)?{QUEST}\??)?"
++FIRST=re.compile(rf"(?:en un ejemplo\s+)?tengo\s+(?P<p>{MONEY})\s*{MON}\s*[,;]?\s*y\s+(?:compro|quiero comprar|necesito)\s+(?P<n>{QTY})\s+(?P<u>{UNIT})\s+a\s+(?P<c>{MONEY})\s*{MON}(?:\s+cada un[oa])?{TAIL}",re.I)
++FIRST_REVERSE=re.compile(rf"(?:en un ejemplo\s+)?tengo\s+(?P<n>{QTY})\s+(?P<u>{UNIT})\s+(?:de|a)\s+(?P<c>{MONEY})\s*{MON}\s+cada un[oa]\s+y\s+(?:solo|s[oó]lo|dispongo de|tengo)\s+(?P<p>{MONEY})\s*{MON}\s*[,.;]?\s*¿?{QUEST}\??",re.I)
++FOLLOW=re.compile(rf"(?:y\s+)?{QUEST}",re.I)
++CORRECT=re.compile(rf"(?:perdona|perd[oó]n|no|corrijo|correcci[oó]n)\s*[,.:]?\s+(?:eran|son)\s+(?P<n>{QTY})\s+(?P<u>{UNIT})\s*[,.]?\s*¿?{QUEST}",re.I)
++
++@dataclass(frozen=True)
++class Budget:
++    p:str
++    n:str
++    u:str
++    c:str
++
++def _number(t):
++    return str(WORDS[t]) if t in WORDS else t
++
++def _clean(text):
++    return text.casefold().strip().strip("¿?¡!. ").strip()
++
++def intent(text):
++    if not isinstance(text,str) or len(text)>350:return None
++    t=_clean(text)
++    m=FIRST.fullmatch(t) or FIRST_REVERSE.fullmatch(t)
++    if m:
++        return ("initial",Budget(_number(m["p"]),_number(m["n"]),UNITS[m["u"]],_number(m["c"])))
++    m=CORRECT.fullmatch(t)
++    if m:return ("correction",(_number(m["n"]),UNITS[m["u"]]))
++    if FOLLOW.fullmatch(t):return ("follow",None)
++    return None
++
++def reply(root,text,previous,redact):
++    current=intent(text)
++    if current is None:return None
++    if not plain_evidence(text,redact):return None
++    action,arg=current
++    if action=="initial":
++        budget=arg
++    else:
++        # Never skip an unrelated or unknown-origin turn to look for an
++        # older convenient budget. No inference from assistant replies.
++        budget=None
++        continuations=[]
++        for prior in reversed(previous):
++            if not plain_evidence(prior,redact):break
++            parsed=intent(prior)
++            if parsed is None:break
++            kind,data=parsed
++            if kind=="initial":
++                budget=data
++                break
++            continuations.append(parsed)
++        if budget is None:return None
++        for kind,data in reversed(continuations):
++            if kind=="correction":
++                if data[1]!=budget.u:return None
++                budget=Budget(budget.p,data[0],budget.u,budget.c)
++        if action=="correction":
++            if arg[1]!=budget.u:
++                return "El último cálculo guardado era de "+budget.u+". Confírmame la nueva cantidad, precio unitario y presupuesto; no los sustituiré por suposición."
++            budget=Budget(budget.p,arg[0],budget.u,budget.c)
++    canonical=f"Tengo {budget.p} EUR y compro {budget.n} unidades a {budget.c} EUR cada una"
++    result=resolver_integrado(root,canonical)
++    if result is None:return "No pude reconocer los datos del cálculo local."
++    if action!="initial":
++        prefix=f"Con los datos del último cálculo guardado: {budget.n} {budget.u}, {budget.c} EUR por unidad y presupuesto {budget.p} EUR. "
++    else:
++        prefix=f"Con los datos que indicas: {budget.n} {budget.u}, {budget.c} EUR por unidad y presupuesto {budget.p} EUR. "
++    return prefix+result+" No he comprado nada ni comprobado precios externos."
