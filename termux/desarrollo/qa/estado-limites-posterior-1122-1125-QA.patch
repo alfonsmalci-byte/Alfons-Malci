@@ -1,0 +1,126 @@
+--- a/luna_estado_local.py
++++ b/luna_estado_local.py
+@@ -95,13 +95,24 @@
+         _sidecars(p)
+         db.rollback()
+ 
++# SQLite length(TEXT) stops at the first NUL. Bound transfer in bytes
++# before testing text length, reject NUL and non-TEXT storage classes.
++# Only fixed column names and limits defined here are interpolated.
++def _text_col(name,limit,*,result=False):
++    return (f"CASE WHEN typeof({name})='text' AND length(CAST({name} AS BLOB))<={4*limit} "
++            f"AND instr({name},char(0))=0 AND length({name})<={limit} THEN {name}"+
++            (f" WHEN {name} IS NOT NULL THEN ''" if result else "")+" END")
++
++def _int_col(name):
++    return f"CASE WHEN typeof({name})='integer' THEN {name} END"
++
+ # Exact known schemas; no views, virtual tables or unbounded SQL input.
+ def _table(db,name,columns):
+-    row=db.execute("SELECT type,sql FROM sqlite_master WHERE name=?",(name,)).fetchone()
++    row=db.execute("SELECT "+_text_col("type",16)+","+_text_col("sql",4096)+" FROM sqlite_master WHERE name=?",(name,)).fetchone()
+     if row is None:return False
+     if row[0]!="table" or not isinstance(row[1],str) or not re.match(r"CREATE\s+TABLE\s+",row[1],re.I):
+         raise StateError("schema")
+-    if tuple(x[1] for x in db.execute("PRAGMA table_info("+name+")"))!=columns:raise StateError("schema")
++    if tuple(x[1] for x in db.execute("SELECT cid,"+_text_col("name",64)+" FROM pragma_table_info(?) LIMIT ?",(name,len(columns)+1)))!=columns:raise StateError("schema")
+     return True
+ 
+ def _display(text):
+@@ -134,10 +145,10 @@
+     a=_table(db,"planes_locales",("id","titulo","fecha"));b=_table(db,"pasos_locales",("plan_id","orden","herramienta","entrada","resultado"))
+     if not a and not b:return ["No hay planes guardados en la base local."]
+     if not a or not b:raise StateError("schema")
+-    rows=_records(db,"planes_locales","id",num,"id,CASE WHEN length(titulo)<=120 THEN titulo END","id DESC")
++    rows=_records(db,"planes_locales","id",num,",".join((_int_col("id"),_text_col("titulo",120))),"id DESC")
+     lines=[]
+     for i,title in rows[:LIMIT]:
+-        steps=db.execute("SELECT orden,herramienta,CASE WHEN length(entrada)<=300 THEN entrada END,CASE WHEN length(resultado)<=1600 THEN resultado WHEN resultado IS NOT NULL THEN '' ELSE NULL END FROM pasos_locales WHERE plan_id=? ORDER BY orden LIMIT 7",(i,)).fetchall()
++        steps=db.execute("SELECT "+",".join((_int_col("orden"),_text_col("herramienta",32),_text_col("entrada",300),_text_col("resultado",1600,result=True)))+" FROM pasos_locales WHERE plan_id=? ORDER BY orden LIMIT 7",(i,)).fetchall()
+         if not _id_ok(i) or not 1<=len(steps)<=6 or [x[0] for x in steps]!=list(range(1,len(steps)+1)) or any(x[1] not in _PLAN_TOOLS for x in steps):raise StateError("steps")
+         labels=[_plan_step(h,r) for _,h,_,r in steps]
+         n=sum(x in {"resultado registrado","lectura registrada"} for x in labels)
+@@ -168,12 +179,12 @@
+     c=_table(db,"control",("id","pausa"))
+     if not any((a,b,c)):return ["Aún no hay objetivos guardados en la base local."]
+     if not all((a,b,c)):raise StateError("schema")
+-    pause=db.execute("SELECT pausa FROM control WHERE id=1").fetchone()
++    pause=db.execute("SELECT "+_int_col("pausa")+" FROM control WHERE id=1").fetchone()
+     if pause not in ((0,),(1,)):raise StateError("control")
+-    rows=_records(db,"objetivos","id",num,"id,CASE WHEN length(titulo)<=120 THEN titulo END,estado","prioridad,id DESC")
++    rows=_records(db,"objetivos","id",num,",".join((_int_col("id"),_text_col("titulo",120),_text_col("estado",32))),"prioridad,id DESC")
+     lines=["Motor de objetivos: pausa registrada." if pause==(1,) else "Motor de objetivos: pausa no registrada (no comprueba que esté funcionando)."]
+     for i,title,state in rows[:LIMIT]:
+-        steps=db.execute("SELECT orden,herramienta,CASE WHEN length(entrada)<=300 THEN entrada END,estado,CASE WHEN length(resultado)<=2800 THEN resultado WHEN resultado IS NOT NULL THEN '' ELSE NULL END FROM pasos WHERE objetivo=? ORDER BY orden LIMIT 9",(i,)).fetchall()
++        steps=db.execute("SELECT "+",".join((_int_col("orden"),_text_col("herramienta",32),_text_col("entrada",300),_text_col("estado",32),_text_col("resultado",2800,result=True)))+" FROM pasos WHERE objetivo=? ORDER BY orden LIMIT 9",(i,)).fetchall()
+         if not _id_ok(i) or state not in _STATES or not 1<=len(steps)<=8 or [x[0] for x in steps]!=list(range(1,len(steps)+1)) or any(h not in _OBJ_TOOLS or e not in _STEP_STATES for _,h,_,e,_ in steps):raise StateError("steps")
+         labels=[_objective_step(h,e,r) for _,h,_,e,r in steps]
+         n=labels.count("completado")
+@@ -194,11 +205,11 @@
+         stats=db.execute("SELECT COUNT(*),SUM(hecha=0),SUM(hecha=1) FROM tareas").fetchone()
+         total,pending,done=stats;pending=pending or 0;done=done or 0
+         if total>1000 or total!=pending+done:raise StateError("tasks")
+-        rows=db.execute("SELECT id,CASE WHEN length(texto)<=500 THEN texto END,hecha FROM tareas WHERE hecha=0 ORDER BY id LIMIT ?",(LIMIT+1,)).fetchall()
++        rows=db.execute("SELECT "+",".join((_int_col("id"),_text_col("texto",500),_int_col("hecha")))+" FROM tareas WHERE hecha=0 ORDER BY id LIMIT ?",(LIMIT+1,)).fetchall()
+         lines=[f"Tareas locales: {pending} pendientes, {done} marcadas hechas. No son avisos programados."]
+         if not pending:lines.append("No hay tareas pendientes.")
+     else:
+-        rows=db.execute("SELECT id,CASE WHEN length(texto)<=500 THEN texto END,hecha FROM tareas WHERE id=?",(num,)).fetchall()
++        rows=db.execute("SELECT "+",".join((_int_col("id"),_text_col("texto",500),_int_col("hecha")))+" FROM tareas WHERE id=?",(num,)).fetchall()
+         lines=[] if rows else ["No existe esa tarea en el registro local."]
+     for i,title,state in rows[:LIMIT]:
+         if not _id_ok(i) or type(state) is not int or state not in (0,1):raise StateError("task")
+--- a/test_luna_estado_local_qa.py
++++ b/test_luna_estado_local_qa.py
+@@ -171,3 +171,51 @@
+         before=self.snapshot();s=e.reply(self.root,"tarea")
+         self.assertIn("19 pendientes",s);self.assertEqual(s.count(" — pendiente."),15);self.assertIn("Hay más",s)
+         self.assertEqual(before,self.snapshot())
++    def test_sql_projection_bounds_before_transfer_and_preserves_null(self):
++        with closing(sqlite3.connect(":memory:")) as db:
++            db.execute("CREATE TABLE probe(v)")
++            # The previous literal CASE accepted the entire string after NUL.
++            huge="A\0"+"x"*2000000
++            db.execute("INSERT INTO probe VALUES(?)",(huge,))
++            self.assertEqual(len(db.execute("SELECT CASE WHEN length(v)<=120 THEN v END FROM probe").fetchone()[0]),len(huge))
++            for limit in (32,120,300,500,1600,2800,4096):
++                with self.subTest(limit=limit):
++                    db.execute("DELETE FROM probe")
++                    db.executemany("INSERT INTO probe VALUES(?)",[(huge,),("A\0B",),("z"*(limit+1),),(b"blob",),(None,),("💡"*limit,),("Cálculo 87",),(7,)])
++                    for result in (False,True):
++                        projected=db.execute("SELECT "+e._text_col("v",limit,result=result)+" FROM probe").fetchall()
++                        missing="" if result else None
++                        self.assertEqual(projected,[(missing,)]*4+[(None,),("💡"*limit,),("Cálculo 87",),(missing,)])
++    def test_real_state_omits_large_nul_fields_without_changing_bytes(self):
++        self.p.crear("Ensayo | calcular 2+3")
++        self.o.crear("calcular 3*4")
++        self.h.comando("/tarea","dato")
++        huge="A\0"+"x"*2000000
++        with closing(self.h._db()) as db,db:
++            db.execute("UPDATE planes_locales SET titulo=?",(huge,))
++            db.execute("UPDATE pasos_locales SET entrada=?,resultado=?",(huge,huge))
++            db.execute("UPDATE tareas SET texto=?",(huge,))
++        with closing(sqlite3.connect(self.o.ruta)) as db,db:
++            db.execute("UPDATE objetivos SET titulo=?",(huge,))
++            db.execute("UPDATE pasos SET entrada=?,resultado=?,estado='completado' WHERE orden=1",(huge,huge))
++        before=self.snapshot()
++        original_display=e._display
++        def bounded(value):
++            if isinstance(value,str):self.assertLessEqual(len(value),2800);self.assertNotIn("\0",value)
++            return original_display(value)
++        with patch.object(e,"_display",side_effect=bounded):
++            for kind in ("plan","objetivo","tarea"):
++                r=e.reply(self.root,kind,1)
++                self.assertNotEqual(r,e.UNAVAILABLE);self.assertIn("omitido",r);self.assertNotIn("xxxxx",r)
++            self.assertIn("no interpretable",e.reply(self.root,"plan",1))
++            self.assertIn("incoherente",e.reply(self.root,"objetivo",1))
++        self.assertEqual(before,self.snapshot())
++    def test_invalid_tool_or_status_not_transferred_to_python(self):
++        self.p.crear("Ensayo | calcular 2+3")
++        self.o.crear("calcular 3*4")
++        huge="A\0"+"x"*2000000
++        for path,sql,kind in ((self.h.ruta,"UPDATE pasos_locales SET herramienta=?","plan"),(self.o.ruta,"UPDATE objetivos SET estado=?","objetivo"),(self.o.ruta,"UPDATE pasos SET estado=?","objetivo")):
++            with closing(sqlite3.connect(path)) as db,db:db.execute(sql,(huge,))
++            before=self.snapshot()
++            self.assertEqual(e.reply(self.root,kind,1),e.UNAVAILABLE)
++            self.assertEqual(before,self.snapshot())
