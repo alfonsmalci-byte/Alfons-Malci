@@ -1,0 +1,117 @@
+--- a/luna_evidencia_chat.py
++++ b/luna_evidencia_chat.py
+@@ -141,6 +141,7 @@
+ 
+ def status_question(text):
+     if not isinstance(text,str) or len(text)>160:return None
++    if _scope_question(text):return "alcance"
+     t=text.strip()
+     # Without a final question mark, a past-tense statement could be
+     # mistaken for an inquiry. Do not intercept assertions.
+@@ -176,6 +177,7 @@
+     return found
+ 
+ def status_reply(rows,kind,redact):
++    if kind=="alcance":return scope_reply(rows,redact)
+     found=_status_evidence(rows,redact)
+     def quote(k):return "«"+found[k]+"»"
+     note=" Solo son mensajes guardados de tu cuenta; pueden faltar otros. No determino un permiso vigente ni ejecuto acciones con esta consulta."
+@@ -214,6 +216,7 @@
+             +"\n".join("• «"+m["quote"]+"»" for m in matches))
+ 
+ def unanswered_status_reply(records,kind,redact):
++    if kind=="alcance":return scope_reply(unanswered_rows(records),redact,failed=True,empty_none=True)
+     found=_status_evidence(unanswered_rows(records),redact)
+     keys={"comparacion":("comparacion","precio"),"permiso":("negativa",),
+           "instalacion":("instala_usuario","instala_luna")}.get(kind,())
+@@ -359,3 +362,90 @@
+     elif actor=="Luna":reply=f"En {source} atribuiste esa acción a Luna ({thing}); esto no acredita una ejecución mía."
+     else:reply=f"Según {source}, atribuiste esa acción a {actor} ({thing})."
+     return reply+_ACTOR_NOTE
++
++# Historical scope only: show explicit, attributed clauses about a finite
++# action vocabulary. Never infer current permission, override an owner
++# denial or execute the quoted action.
++_SCOPE_Q=re.compile(r"(?iu)qu[eé] te (?:autoric[eé](?: a)?|permit[ií]) hacer|qu[eé] permiso te di")
++_SCOPE_VERBS=("comparar","buscar","anotar","revisar","leer","preparar","comprar","contratar","reservar","enviar","publicar","instalar","borrar","pagar","modificar")
++_SCOPE_ACTION=r"("+"|".join(_SCOPE_VERBS)+r")(?:lo|la|los|las)?(?: [a-záéíóúñü]+(?:[- ][a-záéíóúñü]+){0,12})?"
++_SCOPE_ALLOW=re.compile(r"(?iu)(?:puedes(?: solo| solamente| únicamente)?|te autorizo a|te permito) "+_SCOPE_ACTION)
++_SCOPE_DENY=re.compile(r"(?iu)(?:no puedes|no te autorizo a|no te permito) "+_SCOPE_ACTION)
++_SCOPE_SHORT_DENY=re.compile(r"(?iu)no "+_SCOPE_ACTION)
++_SCOPE_TAIL_BLOCK=re.compile(r"(?iu)\b(?:no|y|o|u|ni|pero|puedes|autorizo|permito|debes|tienes que|haz|hacer|"+ "|".join(_SCOPE_VERBS)+r")\b")
++
++def _scope_tail_clear(match):
++    # The complete verb match may carry an attached object pronoun. Reject
++    # a second instruction, conjunction, or unparsed negative in its tail.
++    tail=match.group(0)[match.end(1)-match.start():].strip()
++    return not _SCOPE_TAIL_BLOCK.search(tail)
++
++_SCOPE_DESIRE=re.compile(r"(?iu)(?:solo|solamente|únicamente) quiero "+_SCOPE_ACTION)
++_SCOPE_NEG_IMPER={"compres":"comprar","contrates":"contratar","reserves":"reservar","envíes":"enviar","publiques":"publicar","instales":"instalar","borres":"borrar","pagues":"pagar","modifiques":"modificar"}
++_SCOPE_NEG_RE=re.compile(r"(?iu)no ("+"|".join(_SCOPE_NEG_IMPER)+r")(?: [a-záéíóúñü]+(?:[- ][a-záéíóúñü]+){0,12})?")
++_SCOPE_UNCERTAIN=re.compile(r"(?iu)\b(?:si|sino|quiz[aá]s?|posiblemente|probablemente|dijo|dice|dicen|seg[uú]n|creo|supongo|tal vez|cuando|hasta|salvo|excepto|depende|espera|supuestamente|imaginemos)\b")
++
++def _scope_question(text):
++    t=text.strip().removeprefix("¿").strip()
++    if t.endswith("?"):
++        t=t[:-1].strip()
++        return _SCOPE_Q.fullmatch(t.removeprefix("dime ").removeprefix("Dime ")) is not None
++    return t.casefold().startswith("dime ") and _SCOPE_Q.fullmatch(t[5:]) is not None
++
++def _scope_clause(clause,*,short=False):
++    for kind,p in (("permitido",_SCOPE_ALLOW),("negado",_SCOPE_DENY),("deseo",_SCOPE_DESIRE)):
++        m=p.fullmatch(clause)
++        if m and _scope_tail_clear(m):return (kind,m[1].casefold(),clause)
++    m=_SCOPE_NEG_RE.fullmatch(clause)
++    if m and _scope_tail_clear(m):return ("negado",_SCOPE_NEG_IMPER[m[1].casefold()],clause)
++    if short:
++        m=_SCOPE_SHORT_DENY.fullmatch(clause)
++        if m and _scope_tail_clear(m):return ("negado",m[1].casefold(),clause)
++    return None
++
++def _scope_rows(rows,redact):
++    found=[]
++    # Only complete, eligible direct clauses. No silent substring extract
++    # inside third-party speech, conditional, a quote or mixed instruction.
++    for row in rows[-200:]:
++        if not isinstance(row,dict) or row.get("role")!="user" or row.get("origin")!="owner_text":continue
++        txt=row.get("content")
++        if not plain_evidence(txt,redact) or len(txt)>360 or _SCOPE_UNCERTAIN.search(txt) or "?" in txt or ":" in txt:continue
++        parsed=[]
++        for clause in txt.strip().removesuffix(".").split(";"):
++            for sentence in clause.split("."):
++                sentence=sentence.strip()
++                if not sentence:continue
++                pair=re.split(r"(?iu),\s*pero\s+",sentence)
++                if len(pair)==2:
++                    left=_scope_clause(pair[0].strip())
++                    right=_scope_clause(pair[1].strip(),short=True)
++                    if left is None or right is None or left[0]!="permitido" or right[0]!="negado":
++                        parsed=None;break
++                    # Keep both exact clause fragments, without making the
++                    # second fragment an independent unlinked command.
++                    parsed.extend((left,right))
++                else:
++                    one=_scope_clause(sentence)
++                    if len(pair)!=1 or one is None:parsed=None;break
++                    parsed.append(one)
++            if parsed is None:break
++        if parsed:found.extend(x for x in parsed if x[0]!="deseo")
++    return found
++
++def scope_reply(rows,redact,*,failed=False,empty_none=False):
++    found=_scope_rows(rows,redact)
++    if not found and empty_none:return None
++    note=(" Sólo son textos de tu cuenta guardados"+(" cuyo intento de respuesta no terminó" if failed else "")+
++          "; pueden faltar otros. No constituyen una autorización vigente ni prueban que se hiciera nada. No ejecutaré una acción con esta consulta.")
++    if not found:return "No encontré peticiones o negativas explícitas comprobables."+note
++    pos=list(dict.fromkeys((v,t) for k,v,t in found if k=="permitido"))
++    neg=list(dict.fromkeys((v,t) for k,v,t in found if k=="negado"))
++    out=[]
++    if pos:out.append("Textos de permiso o petición: "+"; ".join("«"+t+"»" for v,t in pos[-4:])+".")
++    if neg:out.append("Textos de negativa: "+"; ".join("«"+t+"»" for v,t in neg[-4:])+".")
++    if not pos:out.append("No encontré un texto positivo explícito.")
++    if not neg:out.append("No encontré una negativa explícita; eso no demuestra permiso.")
++    if {v for v,t in pos}&{v for v,t in neg}:out.append("Hay textos de ambos signos sobre una misma clase de acción; no decido cuál aplicaría ahora.")
++    if len(pos)>4 or len(neg)>4:out.append("Hay otros textos que esta lista no incluye.")
++    return " ".join(out)+note
