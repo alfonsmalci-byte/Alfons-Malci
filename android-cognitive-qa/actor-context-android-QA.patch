@@ -1,0 +1,165 @@
+--- a/android-autonoma/app/src/main/java/org/luna/autonoma/LocalStore.java
++++ b/android-autonoma/app/src/main/java/org/luna/autonoma/LocalStore.java
+@@ -170,7 +170,7 @@
+         if (!validText(prompt) || !validText(reply)) {
+             throw new IllegalArgumentException("El turno está vacío o supera el límite local");
+         }
+-        boolean tag=directSubmission&&LiteralEvidence.eligible(prompt)&&LiteralEvidence.topic(prompt)==null&&LiteralEvidence.statusQuestion(prompt)==null&&!ExplicitMemory.isQuery(prompt)&&ActorEvidence.query(prompt)==null&&(!Boolean.FALSE.equals(ActorEvidence.teaching(prompt))||HistoricalScope.note(prompt));
++        boolean tag=directSubmission&&LiteralEvidence.eligible(prompt)&&LiteralEvidence.topic(prompt)==null&&LiteralEvidence.statusQuestion(prompt)==null&&!ExplicitMemory.isQuery(prompt)&&ActorEvidence.query(prompt)==null&&ActorEvidence.selfQuestion(prompt)==null&&!ActorEvidence.selfAmbiguous(prompt)&&(!Boolean.FALSE.equals(ActorEvidence.teaching(prompt))||HistoricalScope.note(prompt));
+         SQLiteDatabase db=getWritableDatabase();
+         db.beginTransaction();
+         try {
+@@ -332,7 +332,7 @@
+                 +"ORDER BY turns.id DESC LIMIT 200",null)){
+             while(c.moveToNext()){
+                 String prompt=c.getString(0), hash=c.getString(1);
+-                if(LiteralEvidence.eligible(prompt)&&LiteralEvidence.topic(prompt)==null&&LiteralEvidence.statusQuestion(prompt)==null&&!ExplicitMemory.isQuery(prompt)&&ActorEvidence.query(prompt)==null&&(!Boolean.FALSE.equals(ActorEvidence.teaching(prompt))||HistoricalScope.note(prompt))&&digest(prompt).equals(hash))result.add(prompt);
++                if(LiteralEvidence.eligible(prompt)&&LiteralEvidence.topic(prompt)==null&&LiteralEvidence.statusQuestion(prompt)==null&&!ExplicitMemory.isQuery(prompt)&&ActorEvidence.query(prompt)==null&&ActorEvidence.selfQuestion(prompt)==null&&!ActorEvidence.selfAmbiguous(prompt)&&(!Boolean.FALSE.equals(ActorEvidence.teaching(prompt))||HistoricalScope.note(prompt))&&digest(prompt).equals(hash))result.add(prompt);
+             }
+         }
+         return result;
+--- a/android-autonoma/app/src/main/java/org/luna/autonoma/MainActivity.java
++++ b/android-autonoma/app/src/main/java/org/luna/autonoma/MainActivity.java
+@@ -382,6 +382,8 @@
+             Boolean actorNote=ActorEvidence.teaching(text);
+             boolean scopeNote=HistoricalScope.note(text);
+             ActorEvidence.Intent actorQuery=ActorEvidence.query(text);
++            String actorSelf=ActorEvidence.selfQuestion(text);
++            boolean actorSelfAmbiguous=ActorEvidence.selfAmbiguous(text);
+             String capabilityDialogue=CapabilityDialogue.intent(text);
+             BudgetDialogue.Intent budgetDialogue=BudgetDialogue.intent(text);
+             boolean memorySource=false;
+@@ -404,6 +406,17 @@
+                     literal="No consulté la memoria: necesito una pregunta directa sin adjuntos ni citas.";
+                 else {
+                     try {literal=status!=null?LiteralEvidence.statusReply(status,store.recentDirectSubmissions()):LiteralEvidence.reply(topic,store.recentDirectSubmissions());}
++                    catch(IllegalStateException issue){literal="No pude comprobar la procedencia local. Conservé el historial.";}
++                }
++            }else if(actorSelfAmbiguous){
++                if(containsAttachment||!LiteralEvidence.eligible(text))
++                    literal="No consulté la atribución: necesito una pregunta directa sin adjuntos ni citas.";
++                else literal="¿Te refieres a lo que hiciste en el pasado, o a lo que deberías hacer ahora? No asumiré una acción ni la ejecutaré.";
++            }else if(actorSelf!=null){
++                if(containsAttachment||!LiteralEvidence.eligible(text))
++                    literal="No consulté la atribución: necesito una pregunta directa sin adjuntos ni citas.";
++                else {
++                    try {literal=ActorEvidence.selfReply(actorSelf,store.recentDirectSubmissions());}
+                     catch(IllegalStateException issue){literal="No pude comprobar la procedencia local. Conservé el historial.";}
+                 }
+             }else if(actorQuery!=null){
+@@ -444,7 +457,7 @@
+             if(stop!=null)stop.claimSave();
+             if(updateName&&!profile.edit().putString("display_name",introduced).commit())
+                 throw new LocalProblem("No se pudo guardar tu nombre en este móvil.");
+-            store.add(draft.id,text,answer.text,!draft.attachment && topic==null && status==null && actorQuery==null && (!Boolean.FALSE.equals(actorNote)||scopeNote) && (memory==null||memorySource) && LiteralEvidence.eligible(text),memorySource);
++            store.add(draft.id,text,answer.text,!draft.attachment && topic==null && status==null && actorQuery==null && actorSelf==null && !actorSelfAmbiguous && (!Boolean.FALSE.equals(actorNote)||scopeNote) && (memory==null||memorySource) && LiteralEvidence.eligible(text),memorySource);
+             runOnUiThread(()->{
+                 if(!isDestroyed()&&prompt.getText().toString().equals(rawText)&&draftHasAttachment==containsAttachment){
+                     prompt.setText("");draftHasAttachment=false;
+--- a/android-autonoma/app/src/main/java/org/luna/autonoma/ActorEvidence.java
++++ b/android-autonoma/app/src/main/java/org/luna/autonoma/ActorEvidence.java
+@@ -24,7 +24,8 @@
+         Map.entry("escribió",List.of("escribí","escribiste")),Map.entry("leyó",List.of("leí","leíste")),
+         Map.entry("hizo",List.of("hice","hiciste")),Map.entry("limpió",List.of("limpié","limpiaste")),
+         Map.entry("movió",List.of("moví","moviste")),Map.entry("reparó",List.of("reparé","reparaste")),
+-        Map.entry("pagó",List.of("pagué","pagaste")),Map.entry("buscó",List.of("busqué","buscaste")));
++        Map.entry("pagó",List.of("pagué","pagaste")),Map.entry("buscó",List.of("busqué","buscaste")),
++        Map.entry("encargó",List.of("encargué","encargaste")),Map.entry("pidió",List.of("pedí","pediste")));
+     // Tilde omission is tolerated only for the question and explicit
+     // third-person subject. "yo cambio" is present; "te envie" is ambiguous.
+     private static String unaccented(String verb){
+@@ -79,6 +80,10 @@
+         if(found.equals(forms.get(1))&&Set.of("tú","tu","tú me","tu me","me").contains(low))return "Luna";
+         if(!found.equals(v)&&!found.equals(unaccented(v)))return null;
+         if(low.startsWith("mi ")&&KIN.contains(low.substring(3)))return "tu "+low.substring(3);
++        String[] parts=raw.split(" ",3);
++        if(parts.length==3&&parts[0].equalsIgnoreCase("mi")&&KIN.contains(key(parts[1]))
++                &&PROPER.matcher(parts[2]).matches()&&!NOT_NAME.contains(key(parts[2])))
++            return "tu "+key(parts[1])+" "+parts[2];
+         if(low.startsWith("tu ")&&KIN.contains(low.substring(3)))return null;
+         if(TITLES.contains(low))return low;
+         return PROPER.matcher(raw).matches()&&!NOT_NAME.contains(low)?(low.equals("luna")?"Luna":raw):null;
+@@ -96,9 +101,20 @@
+         }
+         return false;
+     }
++    private static final Map<String,String> ARTICLE_PAIR=Map.of("el","un","un","el","la","una","una","la","los","unos","unos","los","las","unas","unas","las");
++    private static String objectPattern(String obj){
++        String[] p=obj.split(" ",2);
++        return "(?:"+Pattern.quote(p[0])+"|"+Pattern.quote(ARTICLE_PAIR.get(p[0]))+") "+Pattern.quote(p[1]);
++    }
++    private static boolean sameObject(String actual,String wanted){
++        if(actual==null)return false;
++        String[] a=actual.split(" ",2),b=wanted.split(" ",2);
++        return (a[0].equals(b[0])||a[0].equals(ARTICLE_PAIR.get(b[0])))&&
++                (a[1].equals(b[1])||a[1].startsWith(b[1]+" del ")||a[1].startsWith(b[1]+" de "));
++    }
+     static String reply(Intent q,List<String> texts){
+         List<String> forms=VERBS.get(q.verb());String vp=pattern(q.verb(),forms);
+-        Pattern target=Pattern.compile("(?iu)(?<![\\p{L}\\p{M}\\p{N}_])"+vp+"\\s+"+Pattern.quote(q.object())+"(?![\\p{L}\\p{M}\\p{N}_])");
++        Pattern target=Pattern.compile("(?iu)(?<![\\p{L}\\p{M}\\p{N}_])"+vp+"\\s+"+objectPattern(q.object())+"(?![\\p{L}\\p{M}\\p{N}_])");
+         Pattern full=full(vp);Set<Hit> hits=new LinkedHashSet<>();boolean uncertain=false;
+         for(int i=0;i<texts.size()&&i<200;i++){
+             String raw=texts.get(i);if(!safe(raw)||raw.length()>360)continue;
+@@ -115,7 +131,7 @@
+                 Matcher m=full.matcher(clause);
+                 if(!m.matches()){uncertain=true;continue;}
+                 String a=actor(m.group(1).strip(),q.verb(),key(m.group(2)),forms),o=object(m.group(3));
+-                if(a==null||o==null||(!o.equals(q.object())&&!o.startsWith(q.object()+" del ")&&!o.startsWith(q.object()+" de "))){uncertain=true;continue;}
++                if(a==null||!sameObject(o,q.object())){uncertain=true;continue;}
+                 hits.add(new Hit(a,o));
+             }
+         }
+@@ -129,4 +145,52 @@
+         };
+         return r+NOTE;
+     }
++    // First-person past question, with an explicit "yo"; a broad "qué hice"
++    // is not one verb-specific retrieval. Missing accent may be subjunctive.
++    private static final Pattern SELF=Pattern.compile("¿?(?:(?:seg[uú]n lo que te (?:dije|cont[eé])),?\\s+)?(?:y\\s+)?qu[eé]\\s+(\\S+)\\s+yo\\?");
++    private static String selfForm(String raw){
++        if(raw==null||raw.length()>160)return null;
++        Matcher m=SELF.matcher(key(raw));return m.matches()?m.group(1):null;
++    }
++    static String selfQuestion(String raw){
++        String form=selfForm(raw);if(form==null)return null;
++        for(var e:VERBS.entrySet())if(!e.getKey().equals("hizo")&&e.getValue().get(0).equals(form))return e.getKey();
++        return null;
++    }
++    static boolean selfAmbiguous(String raw){
++        String form=selfForm(raw);if(form==null)return false;
++        for(var e:VERBS.entrySet()){
++            String first=e.getValue().get(0),alias=unaccented(first);
++            if(!e.getKey().equals("hizo")&&!first.equals(alias)&&alias.equals(form))return true;
++        }
++        return false;
++    }
++    static String selfReply(String verb,List<String> texts){
++        List<String> forms=VERBS.get(verb);
++        String first=forms.get(0),vp=Pattern.quote(first),alias=Pattern.quote(unaccented(first));
++        Pattern target=Pattern.compile("(?iu)(?<![\\p{L}\\p{M}\\p{N}_])(?:"+vp+"|"+alias+")(?![\\p{L}\\p{M}\\p{N}_])");
++        Pattern full=full(vp);
++        Set<String> hits=new java.util.TreeSet<>();
++        boolean uncertain=false;
++        for(int i=0;i<texts.size()&&i<200;i++){
++            String raw=texts.get(i);if(!safe(raw)||raw.length()>360)continue;
++            String text=Normalizer.normalize(raw.strip(),Normalizer.Form.NFC);
++            Boolean t=teaching(text);
++            if(t!=null){if(!t)continue;text=TEACH.matcher(text).replaceFirst("");}
++            if(!target.matcher(text).find()||query(text)!=null||selfQuestion(text)!=null)continue;
++            if(uncertain(text)||text.indexOf('?')>=0||text.indexOf('¡')>=0||text.indexOf(':')>=0){uncertain=true;continue;}
++            for(String part:text.split("[.;]",-1)){
++                String clause=part.strip();if(!target.matcher(clause).find())continue;
++                Matcher m=full.matcher(clause);
++                if(!m.matches()||!"tú".equals(actor(m.group(1).strip(),verb,key(m.group(2)),forms))){uncertain=true;continue;}
++                String obj=object(m.group(3));
++                if(obj==null){uncertain=true;continue;}
++                hits.add(obj);
++            }
++        }
++        if(uncertain)return "Encontré textos ambiguos sobre lo que hiciste tú. No puedo atribuirte esa acción con seguridad."+NOTE;
++        if(hits.isEmpty())return "No encontré un texto directo guardado que diga qué hiciste tú en esa acción. Eso no significa que no hicieras nada."+NOTE;
++        if(hits.size()>4)return "Encontré varios objetos atribuidos a esa acción. Dime de qué objeto o momento hablas; no voy a elegir uno arbitrariamente."+NOTE;
++        return "En tus textos directos dijiste que tú realizaste esa acción con: "+String.join(", ",hits)+"."+NOTE;
++    }
+ }
