@@ -1,0 +1,309 @@
+--- a/luna_autoconfiguracion.py
++++ b/luna_autoconfiguracion.py
+@@ -1,73 +1,29 @@
+-"""Prueba gratuita limitada, con datos sintéticos. No toca configuración privada."""
+-import base64,fcntl,json,os,secrets,struct,time,zlib
++"""Estado honesto de generación externa mientras la política de coste está cerrada.
++
++No reutilizar una aprobación de versiones anteriores como evidencia actual.
++No transmitir, crear ni borrar datos desde la vigilancia periódica.
++"""
+ from pathlib import Path
+-from luna_actualizador_motor import escribir_atomico
++
+ INTERVALO=86400
++ESTADO_BLOQUEADA="bloqueada"
++MOTIVO_BLOQUEO="generación remota bloqueada; coste total de cuenta y privacidad no comprobados"
+ 
+ def ruta_estado():
+     return Path.home()/'.config'/'luna'/'autoconfiguracion.json'
+ 
+-def _leer(p):
+-    try:
+-        if p.is_symlink():return {}
+-        d=json.loads(p.read_text());return d if isinstance(d,dict) else {}
+-    except (OSError,ValueError):return {}
+-
+ def evidencia_sonda():
+-    d=_leer(ruta_estado());ahora=time.time()
+-    return {tipo:d.get(campo) for tipo,campo,epoch in (("texto","estado","epoch"),("vision","vision_estado","vision_epoch"))
+-            if isinstance(d.get(epoch),(int,float)) and 0<=ahora-d[epoch]<=2*INTERVALO}
+-
+-def _imagen_color(rgb):
+-    def chunk(tipo,datos):return struct.pack('!I',len(datos))+tipo+datos+struct.pack('!I',zlib.crc32(tipo+datos)&0xffffffff)
+-    fila=b'\0'+bytes(rgb)*160
+-    return b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('!2I5B',160,160,8,2,0,0,0))+chunk(b'IDAT',zlib.compress(fila*160))+chunk(b'IEND',b'')
++    # La frontera de transporte no permite generación externa. Una sonda
++    # anterior (incluso reciente) no acredita coste, cuenta, privacidad ni
++    # ruta vigente. Mantener el fichero histórico intacto, sin leerlo.
++    return {"texto":ESTADO_BLOQUEADA,"vision":ESTADO_BLOQUEADA}
+ 
+ def resumen_sonda():
+-    d=evidencia_sonda();estado=d.get('texto')
+-    if estado=='aprobada':return 'OpenRouter: prueba sintética de generación gratuita aprobada. Visión: '+str(d.get('vision','pendiente'))+'.'
+-    if estado=='fallo':return 'OpenRouter: última prueba gratuita no aprobada; no se usó otro modelo.'
+-    return 'OpenRouter: prueba gratuita todavía no confirmada.'
++    return ("OpenRouter: sonda periódica no ejecutada; "+MOTIVO_BLOQUEO+
++            ". Evidencia anterior conservada, no acredita la ruta actual.")
+ 
+ def sonda_periodica(motor,salud):
+-    # Respeta modo local y cualquier override manual. Solo la ruta gratuita fija.
+-    if motor.modo_motor=='local' or not salud.get('openrouter',(False,''))[0]:return
+-    override=motor.entorno.get('OPENROUTER_MODEL','').strip()
+-    if override and override!='openrouter/free':return
+-    fila=motor._catalogos_confirmados.get('openrouter')
+-    if not fila or 'openrouter/free' not in fila[1]:return
+-    p=ruta_estado()
+-    try:
+-        p.parent.mkdir(parents=True,exist_ok=True,mode=0o700)
+-        if p.parent.is_symlink() or p.is_symlink():return
+-        fd=os.open(str(p)+'.lock',os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
+-        with os.fdopen(fd,'a+') as lock:
+-            try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+-            except BlockingIOError:return
+-            anterior=_leer(p);ahora=time.time()
+-            from telegram_luna import PROVEEDORES
+-            proveedor=PROVEEDORES['openrouter']
+-            # Dos sondas independientes, máximo una de cada tipo al día. No almacenar respuestas.
+-            if ahora-float(anterior.get('epoch',0))>=INTERVALO:
+-                anterior.update(epoch=ahora,estado='en curso')
+-                escribir_atomico(p,json.dumps(anterior).encode(),0o600)
+-                estado='fallo'
+-                try:
+-                    texto=motor._completar(proveedor,'openrouter/free',[{'role':'user','content':'Responde únicamente con el número 7.'}],limite=32,timeout=30)
+-                    if texto.strip() in {'7','7.'}:estado='aprobada'
+-                except Exception:pass
+-                anterior['estado']=estado
+-                escribir_atomico(p,json.dumps(anterior).encode(),0o600)
+-            if ahora-float(anterior.get('vision_epoch',0))>=INTERVALO and anterior.get('estado')=='aprobada':
+-                anterior.update(vision_epoch=ahora,vision_estado='en curso')
+-                escribir_atomico(p,json.dumps(anterior).encode(),0o600)
+-                color,rgb=secrets.choice((('rojo',(240,15,15)),('verde',(10,210,10)),('azul',(10,20,240))))
+-                imagen=base64.b64encode(_imagen_color(rgb)).decode('ascii')
+-                estado='fallo'
+-                try:
+-                    texto=motor._completar(proveedor,'openrouter/free',[{'role':'user','content':[{'type':'text','text':'Responde exclusivamente con el color dominante de la imagen: rojo, verde o azul.'},{'type':'image_url','image_url':{'url':'data:image/png;base64,'+imagen}}]}],limite=32,timeout=40)
+-                    if texto.strip().lower().rstrip('.')==color:estado='aprobada'
+-                except Exception:pass
+-                anterior['vision_estado']=estado
+-                escribir_atomico(p,json.dumps(anterior).encode(),0o600)
+-    except (OSError,ValueError,TypeError):return
++    # No llamar a un alias, inferencia o prueba automática aunque un
++    # catálogo o una clave se autentiquen. La autorización de una futura
++    # evaluación sintética deberá ser explícita, no heredada de vigilancia.
++    return None
+--- a/luna_auditoria_capacidades.py
++++ b/luna_auditoria_capacidades.py
+@@ -252,8 +252,8 @@
+  ("Divisas","red gratuita",divisas),("Inferencia local","modelo local",local),
+  ("Recuperación segura","local",reparacion),("Medición de recursos","dispositivo",recursos)]
+ NO_PROBADAS=[
+- ("Conversación y selección de modelos externos","espera sonda gratuita; otros proveedores no verificados"),
+- ("Visión de modelos externos","espera sonda sintética gratuita"),
++ ("Conversación y selección de modelos externos","generación remota bloqueada; coste total de cuenta y privacidad no comprobados"),
++ ("Visión de modelos externos","generación remota bloqueada; coste total de cuenta y privacidad no comprobados"),
+  ("Transcripción de voz","requiere audio y proveedor autorizado"),
+  ("Relaciones neuronales externas","sin enviar recuerdos a proveedores"),
+  ("Vuelos y precios comerciales","no se consume cuota"),
+@@ -275,14 +275,15 @@
+                         if f.get("nombre")=="Mantenimiento y suite" and f.get("estado")=="pendiente":
+                             f.update(estado="ok",detalle="ciclo posterior aprobado de esta versión (suite incluye simulaciones)")
+             except (OSError,ValueError,TypeError,AttributeError):pass
+-            from luna_autoconfiguracion import evidencia_sonda
+-            pruebas=evidencia_sonda()
+-            for f in d.get("casos",[]):
+-                clave={"Conversación y selección de modelos externos":"texto","Visión de modelos externos":"vision"}.get(f.get("nombre"))
+-                if clave and pruebas.get(clave)=="aprobada":
+-                    f.update(estado="ok",detalle="OpenRouter gratuito: sonda sintética real aprobada; resto de motores no verificados")
+-                elif clave and pruebas.get(clave)=="fallo":
+-                    f.update(estado="pendiente",detalle="sonda gratuita no aprobada; no se usó fallback de pago")
++        # No promover datos históricos de ninguna versión a estado funcional
++        # actual de generación. Esta vista no sobrescribe el informe guardado.
++        from luna_autoconfiguracion import evidencia_sonda,ESTADO_BLOQUEADA,MOTIVO_BLOQUEO
++        pruebas=evidencia_sonda()
++        for f in d.get("casos",[]):
++            clave={"Conversación y selección de modelos externos":"texto","Visión de modelos externos":"vision"}.get(f.get("nombre"))
++            if clave and pruebas.get(clave)==ESTADO_BLOQUEADA:
++                f.update(estado="pendiente",detalle=MOTIVO_BLOQUEO+
++                         "; evidencia anterior no acredita la ruta actual")
+         return d
+     except (ValueError,OSError):return {}
+ 
+--- a/telegram_luna.py
++++ b/telegram_luna.py
+@@ -1178,6 +1178,8 @@
+                     if not vistos:
+                         return True, "catálogo accesible; sin modelos Free elegibles visibles; tarifa de cuenta y generación no comprobadas"
+                     return True, f"catálogo accesible; {len(vistos)} modelo(s) Free elegibles; tarifa de cuenta y generación no comprobadas"
++                if nombre == "openrouter":
++                    return True, f"autenticación OK; {len(vistos)} modelo(s) etiquetados como gratuitos; coste total de cuenta y generación no comprobados"
+                 return True, f"autenticación OK; {len(datos['data'])} modelo(s) visibles"
+             except HttpJsonError as error:
+                 if nombre == "groq": self._groq_registrar_catalogo_ruta(iniciado, [])
+@@ -1228,7 +1230,9 @@
+                     lineas.append(f"{nombre}: catálogo pendiente o no autenticado");continue
+                 previstos=[m for m in fila[1] if nombre=="openrouter" or m in PROVEEDORES[nombre].modelos_base]
+                 elegido=actual if actual in fila[1] else (previstos[0] if not actual and previstos else "sin selección confirmada")
+-                coste="ruta gratuita explícita" if nombre=="openrouter" else "tarifa de cuenta no comprobada"
++                coste=("modelos etiquetados como gratuitos; coste total de cuenta y privacidad no comprobados"
++                       if nombre=="openrouter" else "tarifa de cuenta no comprobada")
++                coste+="; generación externa bloqueada"
+                 lineas.append(f"{nombre}: {elegido}; {coste}. Catálogo: {', '.join(fila[1][:3]) or 'sin modelos compatibles'}")
+         lineas.append(resumen_sonda())
+         lineas.append("Una lista de modelos no demuestra generación. No se crean claves ni se activan planes.")
+--- a/test_luna_autoconfiguracion_842.py
++++ b/test_luna_autoconfiguracion_842.py
+@@ -21,17 +21,15 @@
+         fn=Mock();m=self.motor(fn,OPENROUTER_MODEL='vendor/paid');self.assertEqual(m._listar_modelos(PROVEEDORES['openrouter']),[])
+         with self.assertRaisesRegex(Exception,'coste'):m._completar(PROVEEDORES['openrouter'],'vendor/paid',[])
+         fn.assert_not_called()
+-    def test_daily_free_probe_no_private_payload(self):
+-        calls=[]
+-        def fn(url,**kwargs):
+-            if url.endswith('/key'):return {'data':{'is_free_tier':False}}
+-            if url.endswith('/models'):return {'data':[{'id':'openrouter/free'}]}
+-            calls.append(kwargs['cuerpo']);respuesta='rojo' if isinstance(calls[-1]['messages'][0]['content'],list) else '7';return {'choices':[{'message':{'content':respuesta},'finish_reason':'stop'}]}
+-        m=self.motor(fn);salud=m.comprobar_salud()
+-        with tempfile.TemporaryDirectory() as t,patch.object(a,'ruta_estado',return_value=Path(t)/'estado.json'),patch('luna_cerebro_local.modo',return_value='nube'),patch.object(a.secrets,'choice',return_value=('rojo',(240,15,15))):
+-            a.sonda_periodica(m,salud);a.sonda_periodica(m,salud);self.assertIn('aprobada',a.resumen_sonda())
+-            self.assertNotIn('fake-key',(Path(t)/'estado.json').read_text())
+-        self.assertEqual(len(calls),2);self.assertEqual(calls[1]['model'],'openrouter/free');self.assertIn('data:image/png;base64,',calls[1]['messages'][0]['content'][1]['image_url']['url']);self.assertEqual(calls[0]['model'],'openrouter/free');self.assertEqual(calls[0]['provider']['max_price'],{'prompt':0,'completion':0});self.assertEqual(len(calls[0]['messages']),1)
++    def test_periodic_probe_blocked_even_with_injected_transport(self):
++        fn=Mock();m=self.motor(fn);m._catalogos_confirmados['openrouter']=(0,['openrouter/free'])
++        with tempfile.TemporaryDirectory() as t,patch.object(a,'ruta_estado',return_value=Path(t)/'estado.json'):
++            a.sonda_periodica(m,{'openrouter':(True,'ok')})
++            a.sonda_periodica(m,{'openrouter':(True,'ok')})
++            self.assertIn('bloqueada',a.resumen_sonda())
++            self.assertEqual(a.evidencia_sonda(),{'texto':'bloqueada','vision':'bloqueada'})
++            self.assertFalse((Path(t)/'estado.json').exists())
++        fn.assert_not_called()
+     def test_local_mode_never_probes(self):
+         fn=Mock();m=self.motor(fn);m._catalogos_confirmados['openrouter']=(0,['openrouter/free'])
+         with patch('luna_cerebro_local.modo',return_value='local'):a.sonda_periodica(m,{'openrouter':(True,'ok')})
+--- /dev/null
++++ b/test_luna_sonda_cerrada_qa.py
+@@ -0,0 +1,124 @@
++"""QA: real Telegram entry points, synthetic GET only; never activate a model."""
++import io,json,time,unittest,importlib
++from pathlib import Path
++from tempfile import TemporaryDirectory
++from unittest.mock import patch
++import telegram_luna as tl
++import luna_autoconfiguracion as a
++import luna_auditoria_capacidades as auditoria
++from test_telegram_luna import _RendimientoFalso,_aplicacion_falsa
++
++class SondaCerradaQA(unittest.TestCase):
++    def setUp(self):
++        self.calls=[]
++        self.temp=TemporaryDirectory()
++        self.addCleanup(self.temp.cleanup)
++        self.root=Path(self.temp.name)
++        self.cache=self.root/'estado.json'
++    def motor(self):
++        return tl.MotorIA({'OPENROUTER_API_KEY':'synthetic-never-real',
++            'LUNA_PROVIDERS':'openrouter'},rendimiento=_RendimientoFalso())
++    def http(self,req,timeout):
++        self.calls.append((req.get_method(),req.full_url,req.data))
++        self.assertEqual(req.get_method(),'GET')
++        self.assertIsNone(req.data)
++        if req.full_url=='https://openrouter.ai/api/v1/models':
++            body={'data':[{'id':'openrouter/free'},{'id':'z-ai/glm-5.3:free'},
++                         {'id':'vendor/paid'}]}
++        elif req.full_url=='https://openrouter.ai/api/v1/key':
++            body={'data':{'is_free_tier':True,'label':'synthetic-never-real',
++                          'limit':0,'limit_remaining':0}}
++        else: raise AssertionError('unexpected transport')
++        return io.BytesIO(json.dumps(body).encode())
++    def historic(self,epoch):
++        return json.dumps({'epoch':epoch,'estado':'aprobada',
++                           'vision_epoch':epoch,'vision_estado':'aprobada'}).encode()
++    def test_historical_recent_expired_and_restart_untouched(self):
++        for epoch in (time.time(),time.time()-3*a.INTERVALO):
++            with self.subTest(epoch=epoch):
++                raw=self.historic(epoch);self.cache.write_bytes(raw)
++                before=(self.cache.stat().st_mtime_ns,self.cache.read_bytes())
++                for _ in range(2):
++                    # A process/module restart must not revive prior approval.
++                    importlib.reload(a)
++                    m=self.motor()
++                    with patch.object(a,'ruta_estado',return_value=self.cache),\
++                         patch.object(tl,'_abrir_api',side_effect=self.http),\
++                         patch.object(m,'_completar',wraps=m._completar) as completar:
++                        a.sonda_periodica(m,{'openrouter':(True,'ok')})
++                        self.assertEqual(a.evidencia_sonda(),{'texto':'bloqueada','vision':'bloqueada'})
++                        self.assertIn('no ejecutada',a.resumen_sonda())
++                        self.assertNotIn('aprobada',a.resumen_sonda())
++                        completar.assert_not_called()
++                self.assertEqual((self.cache.stat().st_mtime_ns,self.cache.read_bytes()),before)
++                self.assertFalse(self.cache.with_suffix('.json.lock').exists())
++        self.assertEqual(self.calls,[])
++    def test_cache_missing_and_corrupt_do_not_create_or_modify(self):
++        m=self.motor()
++        with patch.object(a,'ruta_estado',return_value=self.cache),patch.object(tl,'_abrir_api',side_effect=self.http):
++            a.sonda_periodica(m,{'openrouter':(True,'ok')})
++            self.assertFalse(self.cache.exists())
++            self.cache.write_bytes(b'not valid JSON')
++            a.sonda_periodica(m,{'openrouter':(True,'ok')})
++            self.assertEqual(self.cache.read_bytes(),b'not valid JSON')
++            self.assertEqual(a.evidencia_sonda()['texto'],'bloqueada')
++        self.assertEqual(self.calls,[])
++    def test_configurar_vigilancia_and_configuracion_real_handler(self):
++        raw=self.historic(time.time());self.cache.write_bytes(raw)
++        m=self.motor();app=_aplicacion_falsa(m)
++        app.vigilante=tl.Vigilante(app.telegram,m,app.propietario)
++        with patch.object(a,'ruta_estado',return_value=self.cache),\
++             patch.object(tl,'_abrir_api',side_effect=self.http),\
++             patch.object(m,'_completar',wraps=m._completar) as completar:
++            app.manejar({'chat':{'id':1,'type':'private'},'text':'/configurar'})
++            first=app.telegram.enviados[-1][1]
++            self.assertIn('modelos etiquetados como gratuitos',first)
++            self.assertIn('generación externa bloqueada',first)
++            self.assertIn('coste total de cuenta y privacidad no comprobados',first)
++            self.assertIn('sonda periódica no ejecutada',first)
++            self.assertNotIn('ruta gratuita explícita',first)
++            self.assertNotIn('aprobada',first)
++            self.assertNotIn('synthetic-never-real',first)
++            self.assertEqual(len(self.calls),2)
++            app.vigilante.revisar(notificar=True)
++            app.vigilante.revisar(notificar=True)
++            self.assertEqual(len(self.calls),6)
++            app.manejar({'chat':{'id':1,'type':'private'},'text':'/configuracion'})
++            self.assertEqual(len(self.calls),6)
++            self.assertIn('generación externa bloqueada',app.telegram.enviados[-1][1])
++            completar.assert_not_called()
++            self.assertTrue(all(x[0]=='GET' for x in self.calls))
++        self.assertEqual(self.cache.read_bytes(),raw)
++    def test_capacidades_legacy_and_current_reports_do_not_promote(self):
++        raw=self.historic(time.time());self.cache.write_bytes(raw)
++        app=_aplicacion_falsa(self.motor())
++        for version in ('8.0.43',auditoria.NUCLEO_VERSION):
++            with self.subTest(version=version):
++                report={'version':version,'estado':'terminada','casos':[
++                    {'nombre':'Conversación y selección de modelos externos','estado':'ok','detalle':'OpenRouter gratuito: sonda sintética real aprobada'},
++                    {'nombre':'Visión de modelos externos','estado':'ok','detalle':'OpenRouter gratuito: sonda sintética real aprobada'},
++                    {'nombre':'Cálculo y lógica','estado':'ok','detalle':'resultado local'}]}
++                archivo=self.root/auditoria.ARCHIVO
++                blob=json.dumps(report,ensure_ascii=False).encode();archivo.write_bytes(blob)
++                with patch.object(a,'ruta_estado',return_value=self.cache),\
++                     patch.object(tl,'ROOT',self.root),patch.object(tl,'_abrir_api',side_effect=self.http):
++                    app.manejar({'chat':{'id':1,'type':'private'},'text':'/capacidades'})
++                text=app.telegram.enviados[-1][1]
++                self.assertIn('1 superadas',text)
++                self.assertIn('2 pendientes',text)
++                self.assertIn('⏸ Conversación y selección de modelos externos: generación remota bloqueada',text)
++                self.assertIn('⏸ Visión de modelos externos: generación remota bloqueada',text)
++                self.assertNotIn('sonda sintética real aprobada',text)
++                self.assertIn('resultado local',text)
++                self.assertEqual(archivo.read_bytes(),blob)
++        self.assertEqual(self.cache.read_bytes(),raw)
++        self.assertEqual(self.calls,[])
++    def test_transport_still_refuses_exact_free_and_alias(self):
++        m=self.motor()
++        with patch.object(tl,'_abrir_api',side_effect=self.http):
++            for name in ('openrouter/free','z-ai/glm-5.3:free'):
++                with self.subTest(name=name),self.assertRaises(tl.CosteNoVerificado):
++                    m._completar(tl.PROVEEDORES['openrouter'],name,[{'role':'user','content':'synthetic no data'}])
++        self.assertEqual(self.calls,[])
++
++if __name__=='__main__':unittest.main()
