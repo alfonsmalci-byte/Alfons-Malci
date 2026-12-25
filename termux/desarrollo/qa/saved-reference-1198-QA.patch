@@ -1,0 +1,249 @@
+--- a/luna_web_avanzada.py
++++ b/luna_web_avanzada.py
+@@ -11,12 +11,12 @@
+ from pathlib import Path
+ from urllib.parse import urlsplit,urljoin,urlunsplit
+ from urllib.robotparser import RobotFileParser
+-from luna_navegacion import descargar_publico,origen_web,NavegacionError
++from luna_navegacion import descargar_publico,origen_web,NavegacionError,enlace_publico_lexico,indicios_secreto
+ from luna_web_real import _procesar_pagina,normalizar
+ from luna_herramientas_v10 import proteger_secretos
+ from luna_recursos import exigir_ram
+ from luna_texto_web import seleccionar,FiltroHTML
+-from luna_conocimiento import indexar_informe
++from luna_conocimiento import indexar_informe,MODO_DEFINICION,ANCLA_DEFINICION,referencia_definicion,definiciones_guardadas,presentar_definicion,recuperar_definicion
+ 
+ MAX_PAGINAS=3
+ MAX_INFORMES=256
+@@ -99,8 +99,30 @@
+             "extractos":extractos(page,tema),"fecha":page["leida_utc"],
+             "parcial":bool(page["lectura_parcial"])},raw
+ 
++def explorar_definicion(url):
++    """Explicit archived URL, exactly one public HTTPS definition. No crawl."""
++    u,_=enlace_publico_lexico(url)
++    if u.scheme!='https' or u.query or not ANCLA_DEFINICION.fullmatch(u.fragment) or not u.path or EXCLUIR.search(u.path):
++        raise ValueError("La referencia guardable debe ser HTTPS, sin parámetros privados y con ancla exacta.")
++    exigir_ram(384,"referencia documental pública")
++    final,raw=descargar_publico(url,origen_restringido=origen_web(url))
++    # Never substitute a different definition after a redirect.
++    if final!=url:raise ValueError("La referencia cambió por redirección; no la guardé.")
++    p=_procesar_pagina(raw,final,"")
++    if p.get('ancla_estado')!='definicion_verificada' or p.get('ancla_identificador')!=u.fragment:
++        raise ValueError("No encontré la definición exacta; no guardé un texto general.")
++    d={'tema':u.fragment,'fuentes':[{'url':final,'titulo':p['title'][:180],'extractos':[p['texto']],
++        'fecha':p['leida_utc'],'parcial':True,'identificador':u.fragment}],
++        'coincidencias':[],'errores':[],'modo':MODO_DEFINICION,'fecha':int(time.time()),'calidad_extractos':MODO_DEFINICION}
++    if referencia_definicion(d) is None:raise ValueError("La definición no cumple el formato de evidencia pública; no la guardé.")
++    return d
++
+ def explorar(modo,argumento):
+     partes=[p.strip() for p in argumento.split("|")]
++    if modo=="navegar" and len(partes) in (1,2) and partes[0].startswith(('https://','http://')) and urlsplit(partes[0]).fragment:
++        # The optional topic is not transmitted or stored; exact anchor supplies context.
++        if len(partes)==2:validar_tema(partes[1])
++        return explorar_definicion(partes[0])
+     if modo=="navegar":
+         if len(partes)!=2:raise ValueError("Usa /navegar URL HTTPS | tema.")
+         tema=partes[1];urls=[validar_direccion(partes[0])]
+@@ -139,7 +161,15 @@
+ 
+ def archivar_informe(db,d):
+     db.execute("CREATE TABLE IF NOT EXISTS informes_web(id INTEGER PRIMARY KEY, fecha INTEGER NOT NULL, informe TEXT NOT NULL)")
++    if d.get('modo')==MODO_DEFINICION:
++        v=referencia_definicion(d)
++        if v is None:raise ValueError("Referencia documental no válida.")
++        # Identical public text at identical URL is one record; preserve the
++        # first read timestamp. Changed source/text remains a separate record.
++        for id_,anterior_def in definiciones_guardadas(db,v[1]):
++            if anterior_def[0]==v[0] and anterior_def[2]==v[2]:return id_
+     raw=json.dumps(d,ensure_ascii=False)
++    if d.get("modo")==MODO_DEFINICION and len(raw)>18000:raise ValueError("Referencia supera el límite del archivo.")
+     anterior=db.execute("SELECT id FROM informes_web WHERE fecha=? AND informe=?",(d["fecha"],raw)).fetchone()
+     if anterior:return anterior[0]
+     if db.execute("SELECT COUNT(*) FROM informes_web").fetchone()[0]>=MAX_INFORMES:
+@@ -171,9 +201,17 @@
+             if not arg.strip():
+                 filas=db.execute("SELECT id,informe FROM informes_web ORDER BY id DESC LIMIT 8").fetchall()
+                 return "\n".join(f"#{i}: {json.loads(d)['tema']}" for i,d in filas) or "Aún no hay informes web guardados."
+-            if not re.fullmatch(r"[1-9]\d{0,6}",arg.strip()):raise ValueError("Usa /informes_web [número].")
++            if not re.fullmatch(r"[1-9]\d{0,6}",arg.strip()):
++                if ANCLA_DEFINICION.fullmatch(arg.strip()) and "." in arg:
++                    return recuperar_definicion(db,arg.strip()) or "Referencia exacta no encontrada en el archivo local."
++                raise ValueError("Usa /informes_web [número].")
+             f=db.execute("SELECT informe FROM informes_web WHERE id=?",(int(arg),)).fetchone()
+-            return presentar(json.loads(f[0]),int(arg)) if f else "Informe no encontrado."
++            if not f:return "Informe no encontrado."
++            d=json.loads(f[0])
++            if d.get('modo')==MODO_DEFINICION:
++                v=referencia_definicion(d)
++                return presentar_definicion(v,int(arg)) if v else "Referencia documental no válida; no la presento como evidencia."
++            return presentar(d,int(arg))
+     def ejecutar(self,modo,arg):
+         exigir_ram(384,"investigación web")
+         # No se pasa el entorno con credenciales, ni el historial, ni datos de memoria.
+@@ -188,6 +226,9 @@
+             return presentar(d,id_)
+         except subprocess.TimeoutExpired:return "Investigación interrumpida por el límite de 50 segundos. No se guardó evidencia parcial."
+ def presentar(d,id_=None):
++    if d.get('modo')==MODO_DEFINICION:
++        v=referencia_definicion(d)
++        return presentar_definicion(v,id_,recuperada=False) if v else "Referencia documental no válida; no la presento como evidencia."
+     lineas=[f"Investigación HTML: {d['tema']}. Páginas descargadas: {len(d['fuentes'])}.","No se ejecutó JavaScript ni se consultó a un modelo."]
+     if d.get("calidad_extractos")=="prosa_completa":
+         conclusiones=[(i,f["extractos"][0]) for i,f in enumerate(d["fuentes"],1) if f["extractos"]]
+--- a/luna_conocimiento.py
++++ b/luna_conocimiento.py
+@@ -58,6 +58,60 @@
+     db.execute("INSERT OR IGNORE INTO conexion_web_indice(id,apto) VALUES (?,?)",(id_,int(bool(f))))
+     return True
+ 
++
++# Public definitions explicitly archived by the owner are separate from topical
++# inference. Reuse the existing report DB, never a new memory or a model.
++MODO_DEFINICION="definicion_exacta"
++ANCLA_DEFINICION=re.compile(r"[A-Za-z][A-Za-z0-9_.:-]{1,140}")
++def referencia_definicion(d):
++    """Validate the bounded stored record; no network or private query."""
++    if not isinstance(d,dict) or d.get("modo")!=MODO_DEFINICION or d.get("calidad_extractos")!=MODO_DEFINICION:return None
++    try:
++        if set(d)!={'tema','fuentes','coincidencias','errores','modo','fecha','calidad_extractos'} or d['coincidencias']!=[] or d['errores']!=[]:return None
++        fuentes=d['fuentes']
++        if not isinstance(fuentes,list) or len(fuentes)!=1:return None
++        if not isinstance(fuentes[0],dict) or set(fuentes[0])!={'url','titulo','extractos','fecha','parcial','identificador'} or fuentes[0]['parcial'] is not True:return None
++        f=fuentes[0];ident=f['identificador'];url=f['url'];titulo=f['titulo'];leida=f['fecha'];partes=f['extractos']
++        if not isinstance(ident,str) or not ANCLA_DEFINICION.fullmatch(ident) or d.get('tema')!=ident:return None
++        if not isinstance(url,str) or not isinstance(titulo,str) or not 1<=len(titulo)<=180 or not isinstance(leida,str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z",leida):return None
++        if not isinstance(partes,list) or len(partes)!=1 or not isinstance(partes[0],str) or not 1<=len(partes[0])<=8000:return None
++        from luna_navegacion import enlace_publico_lexico,indicios_secreto
++        u,_=enlace_publico_lexico(url)
++        if u.scheme!='https' or u.query or u.fragment!=ident or not u.path or indicios_secreto(titulo) or indicios_secreto(partes[0]):return None
++        if proteger_secretos(partes[0])!=partes[0] or proteger_secretos(titulo)!=titulo:return None
++        if type(d.get('fecha')) is not int or d['fecha']<=0:return None
++        return (url,ident,partes[0],titulo,leida)
++    except (ValueError,TypeError,KeyError,AttributeError):return None
++
++def definiciones_guardadas(db,ident):
++    # Existing reports cap 256. Bounded read avoids interpreting unrelated,
++    # malformed or oversized local records; never silently substitutes evidence.
++    filas=db.execute("SELECT id,informe FROM informes_web WHERE length(informe)<=18000 ORDER BY id DESC LIMIT 256").fetchall()
++    r=[]
++    for id_,raw in filas:
++        try:d=json.loads(raw);v=referencia_definicion(d)
++        except (ValueError,TypeError):continue
++        if v and v[1]==ident:r.append((id_,v))
++    return r
++
++def presentar_definicion(v,id_=None,*,recuperada=True):
++    url,ident,texto,titulo,leida=v
++    estado="Definición documental recuperada del archivo local; sin nueva consulta." if recuperada else "Definición documental leída de la fuente pública; sin ejecución."
++    salida=f"{estado}\n{ident} — {titulo}\nFuente: {url}\nLectura UTC: {leida}\n\n{texto}\n\nEs texto de la fuente, no una recomendación comprobada ni una prueba de actualidad."
++    if id_ is not None:
++        salida+=f"\nInforme #{id_}."+(" Si la lectura es idéntica, se conserva la primera fecha en el archivo." if not recuperada else "")
++    elif not recuperada:salida+="\nNo se guardó (límite alcanzado)."
++    return proteger_secretos(salida)
++
++def recuperar_definicion(db,ident):
++    if not isinstance(ident,str) or not ANCLA_DEFINICION.fullmatch(ident):return None
++    filas=definiciones_guardadas(db,ident)
++    if not filas:return None
++    if len(filas)==1:return presentar_definicion(filas[0][1],filas[0][0])
++    lineas=["Hay varias referencias guardadas para "+ident+". No verifico cuál está vigente; elige un informe:"]
++    for id_,v in filas[:8]:lineas.append(f"#{id_}: {v[0]} • lectura {v[4]}")
++    return proteger_secretos("\n".join(lineas))
++
+ class Conocimiento:
+     def __init__(self,raiz):
+         self.ruta=Path(raiz)/"curiosidad_luna.sqlite3"
+@@ -90,6 +144,18 @@
+ 
+     def buscar(self,tema,*,automatico=False):
+         if not isinstance(tema,str) or not 1<=len(tema)<=240 or proteger_secretos(tema)!=tema:return None
++        # Only an exact dotted identifier can use this route in ordinary
++        # dialogue. It does not rank or guess an API from a user's question.
++        if "." in tema and ANCLA_DEFINICION.fullmatch(tema):
++            try:
++                exigir_ram(256,"referencia documental local")
++                db=self._db()
++                if db is not None:
++                    with closing(db):
++                        exacta=recuperar_definicion(db,tema)
++                        if exacta:return exacta
++            except (ValueError,OSError,sqlite3.Error):return None
++            return None
+         q=tokens(tema)
+         if not q or len(q)>12:return None
+         try:
+--- /dev/null
++++ b/test_luna_referencia_guardada_qa.py
+@@ -0,0 +1,70 @@
++"""Exact public evidence archived in the existing report DB, not private memory."""
++import json,sqlite3,tempfile,unittest,subprocess
++from contextlib import closing
++from pathlib import Path
++from unittest.mock import Mock,patch
++from luna_web_avanzada import explorar,InvestigacionWeb
++from luna_conocimiento import Conocimiento,MODO_DEFINICION
++from test_luna_definicion_anclada_qa import PRE,POST,A,URL
++from test_telegram_luna import _aplicacion_falsa
++class SavedReferenceQA(unittest.TestCase):
++ def setUp(self):
++  t=tempfile.TemporaryDirectory();self.addCleanup(t.cleanup);self.root=Path(t.name)
++  for module in ('luna_web_avanzada.exigir_ram','luna_conocimiento.exigir_ram'):
++   p=patch(module);p.start();self.addCleanup(p.stop)
++ def doc(self,raw=PRE+A+POST,argument=URL):
++  with patch('luna_web_avanzada.descargar_publico',return_value=(URL,raw)) as red:
++   d=explorar('navegar',argument)
++  red.assert_called_once_with(URL,origen_restringido=('https','example.org',443));return d
++ def test_exact_one_page_no_private_topic(self):
++  d=self.doc(argument=URL+' | tema privado sintético no transmitido');self.assertEqual(d['tema'],'api.demo');self.assertEqual(d['modo'],MODO_DEFINICION);self.assertNotIn('privado sintético',json.dumps(d,ensure_ascii=False));self.assertIn('conserva el archivo original',d['fuentes'][0]['extractos'][0]);self.assertNotIn('Información general',d['fuentes'][0]['extractos'][0])
++ def test_no_query_credentials_or_guess(self):
++  for url in ('https://example.org/ref.html?personal=abc#api.demo','https://user:pass@example.org/ref.html#api.demo','http://example.org/ref.html#api.demo','https://example.org/ref.html#secret=abc'):
++   with patch('luna_web_avanzada.descargar_publico') as red:
++    with self.assertRaises(ValueError):explorar('navegar',url)
++    red.assert_not_called()
++  with patch('luna_web_avanzada.descargar_publico',return_value=(URL,PRE+POST)):
++   with self.assertRaises(ValueError):explorar('navegar',URL)
++  with patch('luna_web_avanzada.descargar_publico',return_value=('https://example.org/otra.html#api.demo',PRE+A+POST)):
++   with self.assertRaises(ValueError):explorar('navegar',URL)
++  self.assertFalse(InvestigacionWeb(self.root).ruta.exists())
++ def test_existing_db_dedup_reopen_no_network(self):
++  d=self.doc();w=InvestigacionWeb(self.root);self.assertEqual(w.guardar(d),1)
++  with closing(sqlite3.connect(w.ruta)) as db,db:before=db.execute('SELECT informe FROM informes_web').fetchone()[0]
++  later=json.loads(json.dumps(d));later['fecha']+=1;later['fuentes'][0]['fecha']='2027-01-01T00:00:00Z';self.assertEqual(w.guardar(later),1)
++  with closing(sqlite3.connect(w.ruta)) as db,db:self.assertEqual(db.execute('SELECT informe FROM informes_web').fetchall(),[(before,)])
++  self.assertEqual(w.ruta.stat().st_mode&0o777,0o600)
++  with patch('luna_navegacion.descargar_publico') as red:
++   for out in (InvestigacionWeb(self.root).informe('1'),InvestigacionWeb(self.root).informe('api.demo'),Conocimiento(self.root).automatico('¿Qué es api.demo?')):
++    self.assertIn('sin nueva consulta',out);self.assertIn(URL,out);self.assertIn('conserva el archivo original',out);self.assertNotIn('2027-01-01',out)
++   red.assert_not_called()
++ def test_multiple_versions_preserved_no_guess(self):
++  w=InvestigacionWeb(self.root);d=self.doc();self.assertEqual(w.guardar(d),1);d2=self.doc(raw=PRE+A.replace('conserva el archivo original','conserva la versión actual del documento')+POST);self.assertEqual(w.guardar(d2),2)
++  out=Conocimiento(self.root).automatico('¿Qué es api.demo?');self.assertIn('varias referencias',out);self.assertIn('#1',out);self.assertIn('#2',out);self.assertNotIn('conserva el archivo original',out)
++  self.assertIn('conserva el archivo original',w.informe('1'));self.assertIn('versión actual del documento',w.informe('2'))
++ def test_no_topic_inference_or_corrupt_record(self):
++  w=InvestigacionWeb(self.root);d=self.doc();self.assertEqual(w.guardar(d),1);c=Conocimiento(self.root);self.assertIsNone(c.automatico('¿Qué es archivo original?'))
++  bad=json.loads(json.dumps(d));bad['fuentes'][0]['url']='https://example.org/ref?private=abc#api.demo'
++  with self.assertRaises(ValueError):w.guardar(bad)
++  extra=json.loads(json.dumps(d));extra["consulta_privada"]="no almacenar"
++  with self.assertRaises(ValueError):w.guardar(extra)
++  self.assertIsNone(c.automatico("¿Qué es api.otra?"))
++  with closing(sqlite3.connect(w.ruta)) as db,db:db.execute('UPDATE informes_web SET informe=? WHERE id=1',(json.dumps(bad),))
++  self.assertIsNone(c.automatico('¿Qué es api.demo?'));self.assertIn('no válida',w.informe('1'))
++ def test_actual_handler_store_recall(self):
++  d=self.doc();app=_aplicacion_falsa(Mock())
++  r=subprocess.CompletedProcess(['worker'],0,stdout=json.dumps(d),stderr='')
++  with patch('telegram_luna.ROOT',self.root),patch('luna_web_avanzada.subprocess.run',return_value=r) as proceso:
++   app.manejar({'chat':{'id':1,'type':'private'},'text':'/navegar '+URL})
++  self.assertIn('Informe #1',app.telegram.enviados[-1][1]);proceso.assert_called_once()
++  app2=_aplicacion_falsa(Mock())
++  with patch('telegram_luna.ROOT',self.root),patch('luna_web_avanzada.subprocess.run') as proceso:
++   app2.manejar({'chat':{'id':1,'type':'private'},'text':'¿Qué es api.demo?'})
++  self.assertIn('sin nueva consulta',app2.telegram.enviados[-1][1]);self.assertIn(URL,app2.telegram.enviados[-1][1]);app.motor.responder.assert_not_called();app2.motor.responder.assert_not_called();proceso.assert_not_called()
++ def test_capacity_existing_rows_preserved(self):
++  w=InvestigacionWeb(self.root);d=self.doc();w.guardar(d)
++  with patch('luna_web_avanzada.MAX_INFORMES',1):
++   other=self.doc(raw=PRE+A.replace('conserva el archivo original','conserva la segunda referencia')+POST)
++   self.assertIsNone(w.guardar(other))
++  self.assertIn('conserva el archivo original',w.informe('1'));self.assertIn('Informe no encontrado',w.informe('2'))
++if __name__=='__main__':unittest.main()
