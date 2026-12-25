@@ -32,8 +32,31 @@ def create_fixtures():
         # Document provider discovers the actual local filesystem; no fabricated content URI.
         for name in NAMES.values():adb('shell','am','broadcast','-a','android.intent.action.MEDIA_SCANNER_SCAN_FILE','-d','file://'+DIR+'/'+name,check=False)
 
+def unique_document_row(name,timeout):
+    # DocumentsUI grid thumbnails may expose "filename, size, date" as
+    # a content description, and a distinct "Preview the file filename"
+    # action. Accept only the exact row or filename-comma row; never tap
+    # the preview action or guess when duplicate candidates exist.
+    end=time.monotonic()+timeout
+    while time.monotonic()<end:
+        matches={}
+        for node in snapshot():
+            if node.get("package") not in DOCS or node.get("enabled")=="false":continue
+            t=label(node).strip()
+            if t==name or t.startswith(name+","):
+                matches.setdefault(node.get("bounds",""),node)
+        if len(matches)==1:return next(iter(matches.values()))
+        if len(matches)>1:
+            # One explicit accessible row takes precedence over separate
+            # text descendants; distinct rows with the same prefix fail.
+            rows={b:n for b,n in matches.items() if label(n).strip().startswith(name+",")}
+            if len(rows)==1 and all(label(n).strip()==name for b,n in matches.items() if b not in rows):
+                return next(iter(rows.values()))
+        time.sleep(.35)
+    return None
+
 def select_folder(name):
-    n=find((name,),DOCS,timeout=5)
+    n=unique_document_row(name,5)
     if n is not None:tap(n);return
     folder=find((FOLDER,),DOCS,timeout=3)
     if folder is not None:tap(folder)
@@ -51,7 +74,9 @@ def select_folder(name):
                 root=need((product,'Internal storage','This device'),DOCS)
             tap(root);click(('Download','Downloads'),DOCS)
         click((FOLDER,),DOCS)
-    tap(need((name,),DOCS,timeout=15))
+    n=unique_document_row(name,15)
+    if n is None:raise AssertionError('Unique system document row not verified: '+name)
+    tap(n)
 
 def preview_pick(kind,name=None):
     guest();click(('Adjuntar',),{APP});click(('Leer sin añadir al chat',),{APP})
