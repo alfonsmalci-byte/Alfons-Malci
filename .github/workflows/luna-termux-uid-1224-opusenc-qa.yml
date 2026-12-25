@@ -630,14 +630,14 @@ jobs:
           real_which=shutil.which
           with patch.object(socket,"socket",NoNetwork),patch.object(socket,"getaddrinfo",denied),patch.object(socket,"create_connection",denied):
               # Missing both encoders must decline and never invoke synthesis/transport.
-              with patch.object(voz.shutil,"which",side_effect=lambda n:None if n in ("ffmpeg","opusenc") else real_which(n)),patch.object(voz,"_ejecutar",side_effect=denied),patch.object(telegram.urllib.request,"urlopen",side_effect=denied):
+              with patch.object(voz.shutil,"which",side_effect=lambda n:None if n in ("ffmpeg","opusenc") else real_which(n)),patch.object(voz,"_ejecutar",side_effect=denied),patch.object(telegram,"_abrir_api",side_effect=denied):
                   app.manejar(msg)
               assert len(app.telegram.enviados)==1 and "Falta ffmpeg u opusenc" in app.telegram.enviados[0][1]
               assert not packets
               app.telegram.enviados.clear()
               print("VOICE_MISSING_BOTH_ENCODERS_REFUSED_PASS",flush=True)
               # Real encoder and synth, only Telegram HTTP transport mocked.
-              with patch.object(telegram.urllib.request,"urlopen",side_effect=fake):
+              with patch.object(telegram,"_abrir_api",side_effect=fake):
                   app.manejar(msg)
           assert app.telegram.enviados==[],app.telegram.enviados
           motor.responder.assert_not_called()
