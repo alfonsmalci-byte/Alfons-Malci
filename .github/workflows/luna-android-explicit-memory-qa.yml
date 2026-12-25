@@ -1,0 +1,275 @@
+name: Luna · Private provenance explicit memory and correction Android SQLite QA
+on:
+  push:
+    branches: [luna-redmi-frase-calculo-qa]
+    paths: ['.github/workflows/luna-android-explicit-memory-qa.yml']
+permissions:
+  contents: read
+jobs:
+  verify-private-provenance:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+          cache-disabled: true
+          dependency-graph: disabled
+      - name: Locate and check the Android SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [[ ! -d "$sdk_root" ]]; then
+            echo "::error::Android SDK directory not found: $sdk_root"
+            exit 1
+          fi
+          sdk_bin=
+          for candidate in "$sdk_root/cmdline-tools/latest/bin" "$sdk_root"/cmdline-tools/*/bin; do
+            if [[ -x "$candidate/sdkmanager" && -x "$candidate/avdmanager" ]]; then
+              sdk_bin="$candidate"
+              break
+            fi
+          done
+          if [[ -z "$sdk_bin" ]]; then
+            echo "::error::No executable sdkmanager and avdmanager pair under $sdk_root/cmdline-tools"
+            ls -la "$sdk_root/cmdline-tools" || true
+            exit 1
+          fi
+          printf 'Android SDK: %s\nAndroid CLI: %s\n' "$sdk_root" "$sdk_bin"
+          printf 'ANDROID_HOME=%s\nANDROID_SDK_ROOT=%s\nLUNA_SDK_BIN=%s\n' "$sdk_root" "$sdk_root" "$sdk_bin" >> "$GITHUB_ENV"
+          printf '%s\n' "$sdk_bin" "$sdk_root/platform-tools" "$sdk_root/emulator" >> "$GITHUB_PATH"
+          "$sdk_bin/sdkmanager" --sdk_root="$sdk_root" --version
+      - name: Build and verify a single non-debug model-free QA APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! -f "$ANDROID_HOME/platforms/android-35/android.jar" || ! -x "$ANDROID_HOME/build-tools/35.0.0/apksigner" || ! -x "$ANDROID_HOME/build-tools/35.0.0/aapt" ]]; then
+            echo 'Installing the Android 35 platform and build tools'
+            "$LUNA_SDK_BIN/sdkmanager" --sdk_root="$ANDROID_HOME" 'platforms;android-35' 'build-tools;35.0.0'
+          fi
+          cat >"$RUNNER_TEMP/luna-maven-repository.init.gradle" <<'GROOVY'
+          import org.gradle.api.artifacts.repositories.MavenArtifactRepository
+          gradle.settingsEvaluated { settings ->
+              [settings.pluginManagement.repositories, settings.dependencyResolutionManagement.repositories].each { repositories ->
+                  repositories.withType(MavenArtifactRepository).configureEach { repo ->
+                      if (repo.url.host in ['repo.maven.apache.org', 'repo1.maven.org']) {
+                          repo.setUrl('https://maven-central.storage-download.googleapis.com/maven2/')
+                      }
+                  }
+              }
+          }
+          GROOVY
+          f="$RUNNER_TEMP/comparison-fixture"
+          mkdir -m 700 "$f"
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          export QA_ONLY_PASS=$(openssl rand -hex 24)
+          keytool -genkeypair -keystore "$f/lab.p12" -storetype PKCS12 -storepass:env QA_ONLY_PASS \
+            -keyalg RSA -keysize 2048 -validity 2 -alias qa -dname 'CN=Luna comparison QA only'
+
+          # Verify the exact checked-in source before applying the QA-only patch.
+          src=android-autonoma/app/src/main/java/org/luna/autonoma
+          echo "8f1c7487b3bd612ec7d9b48cad8922521592f06cef9a82d6e98aa05b8871280b  $src/LocalStore.java" | sha256sum -c -
+          echo "0720e8a657ee69e8327b0200014b4b5e40378fda6505d6d62ba6c47ab50689a8  $src/MainActivity.java" | sha256sum -c -
+          echo "5b50dfa7535a2bab5bba0309b8d354cc44bd484bd1e0cf6d036e79e29665a867  $src/SQLitePreservation.java" | sha256sum -c -
+          echo "c42beffc3e91f93990ae84afc8ec48f71fc7ea90d1e59acc0bc078773bd76a97  android-cognitive-qa/provenance-android-QA.patch" | sha256sum -c -
+          echo "7e491244b16a03b5b39e57bc94f1aee95451380f670d8c74473e57ee0ea19434  android-cognitive-qa/ProvenanceStoreQa.java" | sha256sum -c -
+          echo "5b0016f8d2839b223ef77b03cc56b1c60a0f02f8b6e51ea185c5877764766044  android-cognitive-qa/ProvenanceLegacyQa.java" | sha256sum -c -
+          echo "1aa2012832dda78b99a3dcafc1d9f4b8e0f81c9058e414e2016d8c40e5708785  android-cognitive-qa/provenance_ui_qa.py" | sha256sum -c -
+          jar="$ANDROID_HOME/platforms/android-35/android.jar"
+          git show 5414947ffadd2860cd7c6e2128f12e4a698ec9a1:"$src/LocalStore.java" > "$f/LocalStore.java"
+          echo "8f1c7487b3bd612ec7d9b48cad8922521592f06cef9a82d6e98aa05b8871280b  $f/LocalStore.java" | sha256sum -c -
+          patch -p1 < android-cognitive-qa/provenance-android-QA.patch
+          echo "3ed1635b31947ba6ebb1b4b34fa7bf4b6d2ebf4f8df6d5a9762c8595ae6df11d  $src/LocalStore.java" | sha256sum -c -
+          echo "4a7d6415d939073686e51b8f9b5e98595f622e68ee95df66376634dcda35e0e4  $src/MainActivity.java" | sha256sum -c -
+          echo "4e9cdb1c6fd972d9e5cfb23fb3652e98d3ac80d2ef92dd9c6351fa4bacc6e0e5  $src/LiteralEvidence.java" | sha256sum -c -
+          echo "c9fbb850353457ca0c376c97e8b8d91511da2f230d382d9deb9c03a3a0bedf18  android-cognitive-qa/provenance-secret-markers-QA.patch" | sha256sum -c -
+          echo "d7f5702caaaac8d6aaf178846758d92ed894a486160d7032668125463e49f357  android-cognitive-qa/LiteralEvidenceSecretQa.java" | sha256sum -c -
+          echo "083e4cfbe8ed896d576bb1218e1b435c20d0fa28994b62efcfb86b6731a7b07f  android-cognitive-qa/provenance-secret-store-QA.patch" | sha256sum -c -
+          patch -p1 < android-cognitive-qa/provenance-secret-markers-QA.patch
+          patch -p1 < android-cognitive-qa/provenance-secret-store-QA.patch
+          echo "b0869d52935c14f46121df3a727f02e188b07b39c3431c4cfda86f2b523e6d55  $src/LiteralEvidence.java" | sha256sum -c -
+          echo "f02010b0175b565c59293655a2b128df7a32d32d810cd4e9521ed3b46ee6e916  android-cognitive-qa/ProvenanceStoreQa.java" | sha256sum -c -
+          echo "61a6d808970231766f049f3c5b1b3ba3c57f03c298ed36bbe778caf3106bddce  android-cognitive-qa/provenance-provider-markers-QA.patch" | sha256sum -c -
+          echo "6e5d447f00a369cc0326585a32479eef1060998f09cf1b725cd25b80cbaadacc  android-cognitive-qa/LiteralEvidenceProviderQa.java" | sha256sum -c -
+          patch -p1 < android-cognitive-qa/provenance-provider-markers-QA.patch
+          echo "943e1a54dabe458403997aaf84b6a42994e1e4295a3521100ffda00a6e8ac8e0  $src/LiteralEvidence.java" | sha256sum -c -
+          echo "042cf23d63023dd392ddff02448e38cb1bf172cd8970c0b57d5c2bdcd439cdd8  android-cognitive-qa/provenance-status-android-QA.patch" | sha256sum -c -
+          echo "3bedf7bbcb5440e99f590cbcf9b410f2006969d51f7fe0e063ba156f520aaaf2  android-cognitive-qa/LiteralEvidenceStatusQa.java" | sha256sum -c -
+          patch -p1 < android-cognitive-qa/provenance-status-android-QA.patch
+          echo "1566fc81789a009a2596914669b717a8e8be9af1700d71dd150e6c55a32cf1f9  $src/LocalStore.java" | sha256sum -c -
+          echo "1137d4cce7efaf615af0e19ac9a8178e8e43e8d1aa34f2fc27f32252988857f5  $src/MainActivity.java" | sha256sum -c -
+          echo "2b116f663578c78675434e3d63bbb97fd9bf2d09af3bdd888859496f92cbd413  $src/LiteralEvidence.java" | sha256sum -c -
+          echo "199da73ad2321d97fdd1062b4319c2a8aa5e34e9c54ae7f06ba2b37645614f64  android-cognitive-qa/ProvenanceStoreQa.java" | sha256sum -c -
+          echo "1ce390a99d9f3ffc4655e8cbb05830d1d83124289f140efd75079a39353f5f81  android-cognitive-qa/provenance_ui_qa.py" | sha256sum -c -
+          echo "4c494a733f5f98e515430911458984c6459f91fa9e6c9f84545fdd1c16a8228e  android-cognitive-qa/provenance-explicit-memory-QA.patch" | sha256sum -c -
+          echo "b5299ba69a300393fc713d682caf7b7430775da820e28327ed4ab929d19dd3ab  android-cognitive-qa/ExplicitMemoryQa.java" | sha256sum -c -
+          patch -p1 < android-cognitive-qa/provenance-explicit-memory-QA.patch
+          echo "a3c2f4f3549d1431a1ac065ebfeda52eab271c77e96923c108d26be91fd2f9c8  $src/LocalStore.java" | sha256sum -c -
+          echo "cb8ed9ca898234b4f60d0407c57cdf92770d71e54b14d4b4cc61d0accbc2d20d  $src/MainActivity.java" | sha256sum -c -
+          echo "b82d8fa9606601ef6f3e6b4ca7f8319b80f77b1e695765dfe948be5a12f81901  $src/LiteralEvidence.java" | sha256sum -c -
+          echo "4643156f0823eb1e3b45fb62b680c6359f1519c6762985c6562a8ce22fb79490  $src/ExplicitMemory.java" | sha256sum -c -
+          echo "236d206befb987cfc9062f319b90ca14910bfd9ef14dc1a5b149759aebd721ce  android-cognitive-qa/ProvenanceStoreQa.java" | sha256sum -c -
+          echo "8c76fc03f629cd94e01f694ec1b38a711eab06ab8a0b4c5565cd6a77e55cb6ae  android-cognitive-qa/provenance_ui_qa.py" | sha256sum -c -
+          # Four monotonically increasing disposable fixture APKs allow the
+          # actual old source to open and append on the same Android DB.
+          for v in 1 2 3 4; do
+            p="$f/db-$v"; mkdir -p "$p/classes" "$p/dex"
+            if [[ "$v" == 1 || "$v" == 3 ]]; then
+              cls=ProvenanceLegacyQa
+              javac --release 17 -encoding UTF-8 -cp "$jar" -d "$p/classes" "$f/LocalStore.java" "$src/SQLitePreservation.java" "android-cognitive-qa/$cls.java"
+            else
+              cls=ProvenanceStoreQa
+              javac --release 17 -encoding UTF-8 -cp "$jar" -d "$p/classes" "$src/"{LocalStore,SQLitePreservation,LiteralEvidence,ExplicitMemory}.java "android-cognitive-qa/$cls.java" android-cognitive-qa/LiteralEvidenceSecretQa.java android-cognitive-qa/LiteralEvidenceProviderQa.java android-cognitive-qa/LiteralEvidenceStatusQa.java android-cognitive-qa/ExplicitMemoryQa.java
+            fi
+            mapfile -t classes < <(find "$p/classes" -name '*.class' -type f | sort)
+            "$bt/d8" --min-api 35 --lib "$jar" --output "$p/dex" "${classes[@]}"
+            cat > "$p/AndroidManifest.xml" <<XML
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.luna.provenance.fixture" android:versionCode="$v" android:versionName="qa">
+            <uses-sdk android:minSdkVersion="35" android:targetSdkVersion="35"/>
+            <application android:allowBackup="false" android:label="Luna provenance lab only"/>
+            <instrumentation android:name="org.luna.autonoma.$cls" android:targetPackage="org.luna.provenance.fixture"/>
+          </manifest>
+          XML
+            "$bt/aapt2" link -I "$jar" --manifest "$p/AndroidManifest.xml" -o "$p/unsigned.apk"
+            zip -qj "$p/unsigned.apk" "$p/dex/classes.dex"
+            "$bt/zipalign" -f 4 "$p/unsigned.apk" "$p/aligned.apk"
+            "$bt/apksigner" sign --ks "$f/lab.p12" --ks-key-alias qa --ks-pass env:QA_ONLY_PASS --out "$p/test.apk" "$p/aligned.apk"
+            "$bt/apksigner" verify --min-sdk-version 35 "$p/test.apk"
+          done
+          project=android-autonoma
+          gradle -I "$RUNNER_TEMP/luna-maven-repository.init.gradle" --no-daemon --no-build-cache --max-workers=2 -p "$project" :app:assembleRelease
+          "$bt/apksigner" sign --ks "$f/lab.p12" --ks-key-alias qa --ks-pass env:QA_ONLY_PASS \
+            --out "$f/comparison.apk" "$project/app/build/outputs/apk/release/app-release-unsigned.apk"
+          "$bt/apksigner" verify --min-sdk-version 35 --max-sdk-version 35 "$f/comparison.apk"
+          "$bt/aapt" dump badging "$f/comparison.apk" > "$f/badge"
+          grep -F "package: name='org.luna.autonoma'" "$f/badge"
+          if grep -Fq 'application-debuggable' "$f/badge"; then exit 1; fi
+          unzip -Z1 "$f/comparison.apk" >"$f/entries"
+          if grep -E '\.(gguf|litertlm)$' "$f/entries"; then exit 1; fi
+          sha256sum "$f/comparison.apk"
+      - name: Boot a clean Android 15 emulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          IMAGE='system-images;android-35;google_apis;x86_64'
+          "$LUNA_SDK_BIN/sdkmanager" --sdk_root="$ANDROID_HOME" "$IMAGE" 'platform-tools' emulator
+          export ANDROID_USER_HOME="$RUNNER_TEMP/luna-android-user"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          printf 'no\n' | "$LUNA_SDK_BIN/avdmanager" create avd --name luna-qa --package "$IMAGE" --path "$ANDROID_AVD_HOME/luna-qa.avd" --force
+          test -f "$ANDROID_AVD_HOME/luna-qa.ini"
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx luna-qa
+          # Download tooling before isolation; no physical, veth, or bridge interface
+          # is added to the namespace where emulator and its adb server run.
+          sudo ip netns add luna-qa
+          sudo ip -n luna-qa link set lo up
+          sudo ip -n luna-qa -brief link show
+          test "$(sudo ip -n luna-qa -o link show | wc -l)" = 1
+          if sudo ip -n luna-qa route get 192.0.2.1; then exit 1; fi
+          if sudo ip -n luna-qa -6 route get 2001:db8::1; then exit 1; fi
+          echo 'luna_host_netns_no_egress=PASS'
+          mkdir -p "$RUNNER_TEMP/luna-netns-bin"
+          cat >"$RUNNER_TEMP/luna-netns-bin/adb" <<'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          exec sudo nsenter --net=/run/netns/luna-qa --setgid "$(id -g)" --setuid "$(id -u)" -- \
+            /usr/bin/env HOME="$HOME" "$ANDROID_HOME/platform-tools/adb" "$@"
+          SH
+          chmod +x "$RUNNER_TEMP/luna-netns-bin/adb"
+          echo "$RUNNER_TEMP/luna-netns-bin" >> "$GITHUB_PATH"
+          export PATH="$RUNNER_TEMP/luna-netns-bin:$PATH"
+          nohup sudo nsenter --net=/run/netns/luna-qa --setgid "$(id -g)" --setuid "$(id -u)" -- \
+            /usr/bin/env HOME="$HOME" ANDROID_USER_HOME="$ANDROID_USER_HOME" ANDROID_EMULATOR_HOME="$ANDROID_EMULATOR_HOME" ANDROID_AVD_HOME="$ANDROID_AVD_HOME" \
+            "$ANDROID_HOME/emulator/emulator" -avd luna-qa -partition-size 4096 -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -memory 4096 > "$RUNNER_TEMP/emulator.log" 2>&1 < /dev/null &
+          timeout 240 adb wait-for-device || { tail -80 "$RUNNER_TEMP/emulator.log"; exit 1; }
+          for i in $(seq 1 90); do
+            if [[ $(adb shell getprop sys.boot_completed | tr -d '\r') == 1 ]]; then
+              adb shell getprop ro.build.version.sdk
+              adb shell getprop ro.product.cpu.abilist
+              exit 0
+            fi
+            sleep 3
+          done
+          tail -80 "$RUNNER_TEMP/emulator.log"
+          exit 1
+      - name: Verify actual legacy and revised stores and submit literal query in the real UI
+        shell: bash
+        run: |
+          set -euo pipefail
+          # adb must never consume the loop's remaining interface rows via its stdin.
+          shell() { timeout 12 adb shell -n "$@" </dev/null; }
+          test "$(shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+          test "$(shell getprop ro.build.version.sdk | tr -d '\r')" = 35
+          guest_links() { shell su 0 ip -o link show "$@" | tr -d '\r'; }
+          only_loopback_up() {
+            local links
+            links=$(guest_links up) || return 1
+            printf 'Up guest interfaces:\n%s\n' "$links"
+            [[ "$links" =~ ^[0-9]+:[[:space:]]lo:[[:space:]] && "$links" != *$'\n'* ]]
+          }
+          isolate_guest() {
+            local links iface line
+            shell cmd connectivity airplane-mode enable || return 1
+            shell svc wifi disable || return 1
+            shell svc data disable || return 1
+            links=$(guest_links up) || return 1
+            printf 'Guest interfaces before shutdown:\n%s\n' "$links"
+            [[ -n "$links" ]] || return 1
+            while IFS= read -r line; do
+              if [[ "$line" =~ ^[0-9]+:[[:space:]]([a-zA-Z0-9._-]+)(@[^[:space:]]+)?:[[:space:]] ]]; then
+                iface=${BASH_REMATCH[1]}
+              else
+                printf 'Unrecognized interface row: %s\n' "$line" >&2; return 1
+              fi
+              [[ "$iface" == lo ]] && continue
+              printf 'Bringing down %s\n' "$iface"
+              shell su 0 ip link set dev "$iface" down || return 1
+            done <<<"$links"
+            only_loopback_up
+          }
+          offline=0
+          for attempt in 1 2 3; do
+            printf 'Guest isolation attempt %s/3\n' "$attempt"
+            if isolate_guest && { sleep 2; only_loopback_up; }; then offline=1; break; fi
+            sleep 2
+          done
+          test "$offline" = 1
+          echo 'luna_guest_only_loopback_up=PASS'
+          f="$RUNNER_TEMP/comparison-fixture"
+          for entry in "1 seed ProvenanceLegacyQa LEGACY_SEED" "2 candidate ProvenanceStoreQa CANDIDATE" "3 append ProvenanceLegacyQa LEGACY_APPEND" "4 after-old ProvenanceStoreQa AFTER_OLD"; do
+            read -r v mode cls check <<< "$entry"
+            adb install -r "$f/db-$v/test.apk"
+            timeout 120 adb shell am instrument -w -r -e mode "$mode" "org.luna.provenance.fixture/org.luna.autonoma.$cls" | tee "$f/store-$v.out"
+            grep -Fx "INSTRUMENTATION_RESULT: LUNA_PROVENANCE_$check=PASS" "$f/store-$v.out"
+            grep -Fx 'INSTRUMENTATION_CODE: -1' "$f/store-$v.out"
+            if [[ "$v" == 2 ]]; then
+              grep -Fx "INSTRUMENTATION_RESULT: LUNA_LEGACY_CREDENTIAL_PROVENANCE=PASS" "$f/store-$v.out"
+              grep -Fx "INSTRUMENTATION_RESULT: LUNA_HISTORICAL_STATUS_PROVENANCE=PASS" "$f/store-$v.out"
+              grep -Fx "INSTRUMENTATION_RESULT: LUNA_EXPLICIT_MEMORY_PROVENANCE=PASS" "$f/store-$v.out"
+            fi
+          done
+          timeout 480 python3 -u android-cognitive-qa/provenance_ui_qa.py "$f/comparison.apk" | tee "$f/ui.out"
+          grep -Fx "LUNA_ACTUAL_UI_LITERAL_RECALL_WITHOUT_MODEL_AND_REOPEN_PASS" "$f/ui.out"
+          grep -Fx "LUNA_ACTUAL_UI_STATUS_ABSTENTION_WITHOUT_MODEL_PASS" "$f/ui.out"
+          grep -Fx "LUNA_ACTUAL_UI_EXPLICIT_MEMORY_CORRECTION_WITHOUT_MODEL_PASS" "$f/ui.out"
+      - name: Stop isolated emulator
+        if: always()
+        shell: bash
+        run: |
+          if sudo ip netns list | grep -q '^luna-qa\b'; then
+            "$RUNNER_TEMP/luna-netns-bin/adb" emu kill || true
+            "$RUNNER_TEMP/luna-netns-bin/adb" kill-server || true
+            sudo ip netns delete luna-qa
+          fi
