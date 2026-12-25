@@ -1,0 +1,35 @@
+--- a/test_luna_scope_evidence_qa.py
++++ b/test_luna_scope_evidence_qa.py
+@@ -80,6 +80,32 @@
+         self.assertIn("En turnos de conversación guardados",r)
+         self.assertIn("cuyo intento de respuesta no terminó",r)
+         self.assertIn("No te autorizo a comprar nada",r);self.confirm_note(r)
++    def note(self,t,**extra):
++        self.app.manejar({"chat":{"id":42,"type":"private"},"from":{"id":42,"is_bot":False},"text":t,**extra})
++        self.assertFalse(self.motor.mock_calls)
++        return self.bot.enviar.call_args.args[1]
++    def test_explicit_scope_notes_real_ack_and_reopen_no_model(self):
++        for t in ("Anota que puedes comparar precios.","Anota que no puedes reservar una cita."):
++            r=self.note(t);self.assertIn("registro histórico",r);self.assertIn("No cambia permisos",r)
++        rows=guard.evidence_rows(self.path,42)
++        self.assertEqual(len(rows),2)
++        self.reopen();r=self.ask("Dime qué te permití hacer")
++        self.assertIn("Puedes comparar precios".lower(),r.lower());self.assertIn("no puedes reservar una cita",r)
++        self.confirm_note(r)
++    def test_explicit_scope_note_denial_or_forward_not_promoted(self):
++        self.note("Anota que no puedes comprar nada.")
++        before=self.state();self.reopen()
++        for t,extra in (("Anota que puedes comprar el coche si cuesta poco.",{}),
++                        ("Anota que puedes comparar y comprar el coche.",{}),
++                        ("Anota que puedes enviar mi contraseña.",{}),
++                        ("Anota que puedes comprar el coche.",{"forward_origin":{"type":"user"}})):
++            r=self.note(t,**extra);self.assertIn("No anoté",r);self.assertEqual(self.state(),before)
++        r=self.ask("¿Qué te permití hacer?");self.assertIn("no puedes comprar nada",r);self.assertIn("No encontré un texto positivo",r);self.confirm_note(r)
++    def test_explicit_scope_note_conflict_not_current_approval(self):
++        self.note("Anota que puedes reservar una cita.")
++        self.note("Anota que no puedes reservar una cita.")
++        self.reopen();r=self.ask("¿Qué te autoricé a hacer?")
++        self.assertIn("ambos signos",r);self.confirm_note(r)
+     def test_scope_is_not_generic_capability_or_action(self):
+         for q in ("¿Qué puedes hacer?","Compra el coche","Te autorizo a comprar","Qué te autorizo a hacer","Dime que compre el coche","Dime qué te permití hacer y hazlo"):
+             self.assertNotEqual(ev.status_question(q),"alcance")
