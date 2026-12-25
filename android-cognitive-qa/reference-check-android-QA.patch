@@ -1,0 +1,148 @@
+--- a/android-autonoma/app/src/main/java/org/luna/autonoma/LunaBrain.java
++++ b/android-autonoma/app/src/main/java/org/luna/autonoma/LunaBrain.java
+@@ -57,6 +57,8 @@
+     private LunaBrain(){}
+ 
+     static Result answer(String user,List<String[]> recent,Answerer local,Answerer freeExternal)throws Exception{
++        String checkedReference=ReferenceCheck.route(user);
++        if(checkedReference!=null)return new Result(checkedReference,Route.TOOL);
+         if(LunaContext.asksCapabilities(user))
+             return new Result(capabilityReport(local!=null,freeExternal!=null),Route.TOOL);
+         String identity=LunaContext.direct(user);
+--- /dev/null
++++ b/android-autonoma/app/src/main/java/org/luna/autonoma/ReferenceCheck.java
+@@ -0,0 +1,134 @@
++package org.luna.autonoma;
++
++import java.math.BigDecimal;
++import java.text.Normalizer;
++import java.util.ArrayList;
++import java.util.HashSet;
++import java.util.List;
++import java.util.Locale;
++import java.util.Set;
++import java.util.regex.Pattern;
++
++/** Compares explicitly supplied, bounded Spanish records. Not a truth or entailment engine. */
++final class ReferenceCheck {
++    private static final Pattern START=Pattern.compile("(?iu)^texto de referencia\\s*:");
++    private static final Pattern DIVIDER=Pattern.compile("(?iu)(?:^|\\s+)seg[uú]n (?:este|el) texto\\s*,\\s*");
++    private static final Pattern HEADING=Pattern.compile("(?iu)^informe(?: de [\\p{L}\\p{M} ]{1,35})?\\s*:\\s*");
++    private static final String ENTITY="(?:el|la) ([\\p{L}][\\p{L}\\p{M}-]{1,24} [a-z][a-z0-9_-]{0,15})";
++    private static final String VERB="(contiene|pesa|cuesta|tarda)";
++    private static final String NUMBER="([0-9]{1,9}(?:[.,][0-9]{1,2})?)";
++    private static final String UNIT="(litros?|mililitros?|kilogramos?|gramos?|euros?|c[eé]ntimos?|minutos?|segundos?)";
++    private static final String FACT=ENTITY+"\\s+"+VERB+"\\s+"+NUMBER+"\\s+"+UNIT;
++    private static final Pattern ROW=Pattern.compile("(?iu)^"+FACT+"\\.$");
++    private static final Pattern CLAIM=Pattern.compile("(?iu)^¿?es cierto que "+FACT+"\\?(?: explica (?:tu respuesta|por qu[eé])\\.)?$");
++    private static final Pattern ASK=Pattern.compile("(?iu)^¿?cu[aá]nto "+VERB+"\\s+"+ENTITY+"\\?(?: si el dato no aparece, dilo\\.)?$");
++    private static final Pattern MISSING=Pattern.compile("(?iu)^no se registra (?:el |la )?(peso|volumen|coste|duraci[oó]n)\\.$");
++    private static final String LIMIT="No puedo comprobar ese texto de forma fiable. Separa un fragmento breve y una pregunta explícita.";
++    private record Fact(String entity,String field,BigDecimal value,String unit,String source) {}
++    private record Absence(String field,String source) {}
++    private ReferenceCheck(){}
++    private static String key(String s){
++        return Normalizer.normalize(s,Normalizer.Form.NFC).toLowerCase(Locale.ROOT);
++    }
++    private static String entityKey(String entity){
++        int last=entity.lastIndexOf(' ');
++        return key(entity.substring(0,last))+entity.substring(last); // opaque identifier is case-sensitive
++    }
++    private static String field(String v){
++        return switch(key(v)){
++            case "contiene","volumen" -> "volumen";
++            case "pesa","peso" -> "peso";
++            case "cuesta","coste" -> "coste";
++            case "tarda","duración","duracion" -> "duración";
++            default -> "";
++        };
++    }
++    private static String unit(String s){
++        String u=key(s);
++        if(u.endsWith("s"))u=u.substring(0,u.length()-1);
++        return u.equals("centimo")?"céntimo":u;
++    }
++    private static boolean compatible(String field,String unit){
++        return switch(field){
++            case "volumen" -> Set.of("litro","mililitro").contains(unit);
++            case "peso" -> Set.of("gramo","kilogramo").contains(unit);
++            case "coste" -> Set.of("euro","céntimo").contains(unit);
++            case "duración" -> Set.of("minuto","segundo").contains(unit);
++            default -> false;
++        };
++    }
++    private static Fact fact(String entity,String verb,String value,String units,String source){
++        String f=field(verb),u=unit(units);
++        if(!compatible(f,u))return null;
++        return new Fact(entityKey(entity),f,new BigDecimal(value.replace(',','.')),u,source);
++    }
++    private static String display(String source){
++        return "No puedo verificar esa afirmación de forma fiable con los datos que reconozco. Texto aportado: «"
++            +source+"». No he comprobado su veracidad fuera del texto.";
++    }
++    private static String quote(String source){
++        return "«"+source+"». No he comprobado su veracidad fuera del texto.";
++    }
++    static String route(String input){
++        if(input==null)return null;
++        String s=input.strip();
++        var start=START.matcher(s);
++        if(!start.find())return null;
++        if(s.length()>1600)return LIMIT;
++        int sourceStart=start.end();
++        var divider=DIVIDER.matcher(s);
++        if(!divider.find(sourceStart))return LIMIT;
++        String source=s.substring(sourceStart,divider.start()).strip();
++        String question=s.substring(divider.end()).strip();
++        if(source.isEmpty()||source.length()>1200||question.isEmpty()||DIVIDER.matcher(question).find())return LIMIT;
++        // Exact data only. Any unrecognised statement or conflicting value prevents a verdict.
++        String body=HEADING.matcher(source).replaceFirst("");
++        String[] parts=body.split("(?<=\\.)\\s+");
++        if(parts.length==0||parts.length>12)return display(source);
++        List<Fact> rows=new ArrayList<>();
++        List<Absence> missing=new ArrayList<>();
++        Set<String> entities=new HashSet<>();
++        for(String row:parts){
++            var m=ROW.matcher(row);
++            if(m.matches()){
++                Fact f=fact(m.group(1),m.group(2),m.group(3),m.group(4),row);
++                if(f==null)return display(source);
++                rows.add(f);entities.add(f.entity());continue;
++            }
++            var none=MISSING.matcher(row);
++            if(!none.matches())return display(source);
++            missing.add(new Absence(field(none.group(1)),row));
++        }
++        for(Absence a:missing)for(Fact f:rows)if(a.field().equals(f.field()))return display(source);
++        var claim=CLAIM.matcher(question);
++        var ask=ASK.matcher(question);
++        boolean isClaim=claim.matches();
++        String entity,field;
++        Fact wanted=null;
++        if(isClaim){
++            wanted=fact(claim.group(1),claim.group(2),claim.group(3),claim.group(4),"");
++            if(wanted==null)return display(source);
++            entity=wanted.entity();field=wanted.field();
++        }else if(ask.matches()){
++            entity=entityKey(ask.group(2));field=field(ask.group(1));
++        }else return display(source);
++        if(!entities.contains(entity))return display(source);
++        Fact known=null;
++        for(Fact f:rows){
++            if(!f.entity().equals(entity)||!f.field().equals(field))continue;
++            if(known!=null&&(!known.unit().equals(f.unit())||known.value().compareTo(f.value())!=0))
++                return display(source);
++            known=f;
++        }
++        Absence absent=null;
++        for(Absence a:missing)if(a.field().equals(field))absent=a;
++        if(known==null){
++            if(absent!=null)return "El texto no proporciona ese dato: "+quote(absent.source());
++            return "No encontré ese dato en los registros reconocidos. "+display(source);
++        }
++        if(absent!=null)return display(source); // a global absence conflicts with a recorded value
++        if(!isClaim)return "Según el texto: "+quote(known.source());
++        if(!known.unit().equals(wanted.unit()))return display(source); // no implicit conversion
++        return (known.value().compareTo(wanted.value())==0?"Sí, coincide con el texto: ":"No, el texto contradice esa afirmación: ")+quote(known.source());
++    }
++}
