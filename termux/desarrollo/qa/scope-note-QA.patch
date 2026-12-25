@@ -1,0 +1,29 @@
+--- a/luna_evidencia_chat.py
++++ b/luna_evidencia_chat.py
+@@ -403,6 +403,16 @@
+         if m and _scope_tail_clear(m):return ("negado",m[1].casefold(),clause)
+     return None
+ 
++def scope_note(text,redact):
++    """Explicit local record of a historical scope text; never a live permission."""
++    if not plain_evidence(text,redact) or len(text)>240:return False
++    m=re.fullmatch(r"(?iu)anota que\s+(.+)",text.strip())
++    if not m:return False
++    statement=m[1].removesuffix(".").strip()
++    if not statement or _SCOPE_UNCERTAIN.search(statement) or re.search(r"[;.:?¿!¡]",statement):return False
++    one=_scope_clause(statement)
++    return one is not None and one[0] in ("permitido","negado")
++
+ def _scope_rows(rows,redact):
+     found=[]
+     # Only complete, eligible direct clauses. No silent substring extract
+@@ -411,6 +421,9 @@
+         if not isinstance(row,dict) or row.get("role")!="user" or row.get("origin")!="owner_text":continue
+         txt=row.get("content")
+         if not plain_evidence(txt,redact) or len(txt)>360 or _SCOPE_UNCERTAIN.search(txt) or "?" in txt or ":" in txt:continue
++        if re.match(r"(?iu)^anota que\s+",txt.strip()):
++            if not scope_note(txt,redact):continue
++            txt=re.sub(r"(?iu)^anota que\s+","",txt.strip(),count=1)
+         parsed=[]
+         for clause in txt.strip().removesuffix(".").split(";"):
+             for sentence in clause.split("."):
