@@ -1,0 +1,41 @@
+--- a/test_luna_actor_evidence_qa.py
++++ b/test_luna_actor_evidence_qa.py
+@@ -113,6 +113,38 @@
+                   "¿Quién arregló la puerta o la ventana?","¿Quién pintó la puerta? Hazlo",
+                   "¿Quién cambió la rueda ayer?","¿Alguien reparó la puerta?"):
+             with self.subTest(t=t):self.assertIsNone(ev.actor_question(t))
++    def test_explicit_actor_note_no_model_and_reopen(self):
++        self.motor.responder.side_effect=tl.LunaError("motor no disponible")
++        self.send("Anota que mi hermano cambió la rueda.")
++        self.assertIn("Anoté tu mensaje",self.reply());self.assertFalse(self.motor.mock_calls)
++        rows=guard.evidence_rows(self.path,42)
++        self.assertEqual([x["content"] for x in rows],["Anota que mi hermano cambió la rueda."])
++        self.reopen()
++        self.assertIn("tu hermano",self.ask("¿Quién cambió la rueda?"))
++        self.send("Anota que mi prima cambió la rueda.")
++        self.assertIn("Anoté tu mensaje",self.reply())
++        self.reopen();self.assertIn("ambiguos o incompatibles",self.ask("¿Quién cambió la rueda?"))
++        self.assertEqual(len(guard.evidence_rows(self.path,42)),2)
++    def test_invalid_or_untrusted_actor_note_no_write(self):
++        self.send("Anota que yo escribí el correo.")
++        before=self.state();self.reopen()
++        for text,extra in (("Anota que mi hermano no cambió la rueda.",{}),
++                           ("Anota que quizá mi hermano cambió la rueda.",{}),
++                           ("Anota que mi hermano cambió la rueda.",{"forward_origin":{"type":"user"}}),
++                           ("Anota que mi contraseña es prueba123.",{}),
++                           ("Anota que mi hermano cambió la rueda. Mi prima no.",{})):
++            with self.subTest(text=text):
++                self.send(text,**extra)
++                self.assertIn("No anoté",self.reply());self.assertFalse(self.motor.mock_calls)
++                self.assertNotIn("prueba123",self.reply())
++                self.assertEqual(self.state(),before)
++    def test_corrupt_storage_no_false_ack_actor_note(self):
++        self.send("Anota que mi hermano cambió la rueda.")
++        self.path.write_bytes(self.path.read_bytes().replace(b"hermano",b"hermana"))
++        before=self.state();self.reopen()
++        self.send("Anota que Alicia arregló la lámpara.")
++        self.assertIn("No pude confirmar",self.reply())
++        self.assertEqual(self.state(),before);self.assertFalse(self.motor.mock_calls)
+     def test_no_relative_of_luna_inferred(self):
+         self.seed("Tu hermano cambió la rueda.")
+         self.assertIn("ambiguos o incompatibles",self.ask("¿Quién cambió la rueda?"))
