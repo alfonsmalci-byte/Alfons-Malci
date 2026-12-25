@@ -1,0 +1,40 @@
+name: Luna Termux - held exact metadata QA, no authorization
+on:
+  push:
+    branches: [luna-termux-sonda-cerrada-qa]
+    paths: ['.github/workflows/luna-held-candidate-metadata-qa.yml']
+permissions:
+  contents: read
+jobs:
+  isolated-public-metadata:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Synthetic exact metadata and CLI, no network or private data
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$(mktemp -d /tmp/luna-held-metadata.XXXXXX)"
+          mkdir -m 700 "$lab/home" "$lab/tmp"
+          cp termux/desarrollo/qa/{openrouter_held_candidate_metadata_qa.py,test_openrouter_held_candidate_metadata_qa.py} "$lab/"
+          sha256sum "$lab/"*.py
+          sudo unshare --net -- /bin/bash -c '
+            set -e
+            /usr/sbin/ip link set lo up
+            test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
+            if /usr/sbin/ip route get 192.0.2.1; then exit 1; fi
+            if /usr/sbin/ip -6 route get 2001:db8::1; then exit 1; fi
+            echo HELD_METADATA_NO_EGRESS_PASS
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" TMPDIR="$2/tmp" PATH="/usr/bin:/bin" LANG=C.UTF-8 /bin/bash -c "
+              set -euo pipefail
+              cd \"$2\"
+              /usr/bin/python3 -B -m unittest -v test_openrouter_held_candidate_metadata_qa 2>&1 | tee \"$2/test.log\"
+            "
+          ' _ "$(id -un)" "$lab"
+          grep -E '^Ran 9 tests in ' "$lab/test.log"
+          grep -Fx OK "$lab/test.log"
+          echo HELD_EXACT_METADATA_ONLY_9_PASS
