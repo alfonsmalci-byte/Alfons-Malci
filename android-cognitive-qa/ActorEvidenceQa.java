@@ -23,6 +23,14 @@ public final class ActorEvidenceQa {
         req(ask("¿Según lo que te dije, quién hizo la lista?","Mi hermano pintó la puerta.").contains("No encontré"),"explicit abstention");
         req(ask("¿Según lo que te dije, quién hizo la lista?","Luna: Mi hermano hizo la lista.","Mi token es ejemplo.","Anota que quizá mi hermano hizo la lista.").contains("No encontré"),"untrusted records");
         for(String t:List.of("Quien hizo la lista","¿Quién hará la lista?","Haz la lista","¿Quién inventó el teléfono?","¿Quién hizo la lista o el informe?"))req(ActorEvidence.query(t)==null,t);
+        req(Boolean.TRUE.equals(ActorEvidence.teaching("Anota que mi hermano cambio la rueda.")),"third-person typo");
+        req(Boolean.TRUE.equals(ActorEvidence.teaching("Anota que mi madre pago la factura.")),"third-person payment report");
+        req(ask("Quien cambio la rueda?","Anota que mi hermano cambio la rueda.").contains("tu hermano"),"unaccented recall");
+        req(ask("Quien pago la factura?","Anota que mi madre pago la factura.").contains("tu madre"),"payment not proven");
+        req(ask("Quien cambio la rueda?","Yo cambio la rueda.").contains("ambiguos"),"present not past");
+        for(String t:List.of("Anota que Yo cambio la rueda.","Anota que yo cambio la rueda.","Anota que te envie la nota.","Anota que yo envie la nota."))req(Boolean.FALSE.equals(ActorEvidence.teaching(t)),t);
+        req(ActorEvidence.query("Quien cambia la rueda?")==null,"present query not intercepted");
+        req(ask("Segun lo que te dije, quien arreglo la lámpara?","Anota que Alicia arreglo la lampara.").contains("No encontré"),"distinct accent object not guessed");
         System.out.println("LUNA_ACTOR_EVIDENCE_JAVA_PASS");
     }
 }
