@@ -1,0 +1,405 @@
+name: Luna Termux - combined reference and closed probe source QA
+on:
+  push:
+    branches: [luna-termux-sonda-cerrada-qa]
+    paths: ['.github/workflows/luna-termux-ref-sonda-combined-qa.yml']
+permissions:
+  contents: read
+jobs:
+  evidence-local:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Pin public source inputs only; no installer or assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$(mktemp -d /tmp/lq.XXXXXX)"
+          printf 'LUNA_RUNIT_LAB=%s\n' "$lab" >> "$GITHUB_ENV"
+          mkdir -m 700 "$lab/home" "$lab/tmp" "$lab/bin"
+          base="https://raw.githubusercontent.com/alfonsmalci-byte/Alfons-Malci"
+          curl -q --proto '=https' --proto-redir '=https' -fLsS --retry 3 --max-time 60 "$base/62f345abfeb1166fadd3c4086d295d0123ad745a/termux/desarrollo/fuente-8.0.42.tar.gz.b64" > "$lab/42.b64"
+          base64 -d "$lab/42.b64" > "$lab/42.tgz"
+          echo "b62da4952801c0d47422ecef8ad194cbd394a9415c966b022fcb53d5acf0a124  $lab/42.tgz" | sha256sum -c -
+          pin() {
+            local dest="$1" sha="$2" commit="$3" source="$4"
+            if [[ -f "$source" ]] && printf '%s  %s\n' "$sha" "$source" | sha256sum -c --status; then
+              cp "$source" "$lab/$dest"
+            else
+              curl -q --proto '=https' --proto-redir '=https' -fLsS --retry 3 --max-time 60 "$base/$commit/$source" > "$lab/$dest"
+            fi
+            printf '%s  %s\n' "$sha" "$lab/$dest" | sha256sum -c -
+          }
+          pin 43.py fbfee71efbcc6c60b33a67fc7d2d3b0ae9348bc227b6b84652ce4824b7732fc8 fb65eb92b4b5958866a6586e88602157533fa416 termux/desarrollo/qa/instalar-843-verificacion-local.py
+          pin 788.txt 5e9a695bd3f34e3aee5f9dc6bc14e696ccfbf3ac48b72dcaf075696d16718dec 5e21cfc0d67f7964219e815176d3faf8535b3b28 termux/LUNA-Actualizacion-8.0.44.txt
+          pin 792.patch 2a99806e1adc4c6414f33ab79363d0b5900bad386758dc67f05450bb209951ac 85d53e1bae2b0a3c2e4e9622f65bc9953f10c65e termux/desarrollo/qa/openrouter-cuenta-posterior-788-QA.patch
+          pin 798.patch 8f9f97095aabe445c81bcd871d5daaf481faca4a1c410848b5b978051a5caa73 e35a619a9dd08b901a1f00a4bfa87e8759593f5f termux/desarrollo/qa/transporte-neuronal-posterior-792-798-QA.patch
+          pin 805.patch 212092d29180d8bb140eb1bb5385152c6c985dca1892ed084bbabcfccaea67bf 2e50aa1e73a84adcb6396315d22e97a6c4070c18 termux/desarrollo/qa/ecuacion-factorial-posterior-798-805-QA.patch
+          pin 808.patch ebe0f00cc2326aa8efdd024e54f9162abdd18f0ba5895f9c296f57bee8fa4ba0 f317d4674fed6d3d998f3a65571b53b5211a8a58 termux/desarrollo/qa/vigilante-silencioso-posterior-805-808-QA.patch
+          pin 824.patch 79c81207337ab43e7e687d14b0e48d57102314da063c1ca8eaf182f96c2a16e8 4c4b960b2de8a1acd754a623bc9b11c40c8a430b termux/desarrollo/qa/fotos-con-texto-natural-posterior-808-824-QA.patch
+          pin 829.patch a4a589b4a4170e883d2045ff60392466a5fa72874e1c442fb944f75c7de56cb7 c954d31d8c15f8dd85166c7ce358bb40bab6fb6d termux/desarrollo/qa/reconexion-telegram-posterior-824-829-QA.patch
+          pin 837.patch 0e9e2a9ba2ae615fcb69d82ec6895f7c25539845a512965f018ac6ef568cfafa 28bb98d7f9d82e98072448e8005d4bdf93c522c9 termux/desarrollo/qa/objetos-locales-posterior-829-837-QA.patch
+          pin 842.patch 42109e1423511eb4744081a376ede2e72c4ff2aa2cc1e4662cafc018007efe39 4169feb2bd39d9e3b12ed799de1fa2875620dfd9 termux/desarrollo/qa/getme-posterior-837-842-QA.patch
+          pin 846.patch a97b28882bb57232d42607d1b36695fbbcfaa32a4201acd5581802becf10e789 c5f29f02a8c43ef1b96798c625d6e7f932d8dd54 termux/desarrollo/qa/nativo-encoded-posterior-842-846-QA.patch
+          pin 849.patch 870f3a10ec3533e3550cc67fdebdab0a35842a1f1c4491d4ff9859b712e24c06 2caf417cdc1e93c0cfc76b02bd8b1ad36c1806d5 termux/desarrollo/qa/archivos-especiales-posterior-846-849-QA.patch
+          pin 852.patch 824807c41438051f0d3005e6b9b001615723e1b2397f672bd7e8dd68b50edea6 3c474115b177dfa7cf9de5948caede837731740d termux/desarrollo/qa/arranque-sin-proveedor-posterior-849-852-QA.patch
+          pin 856.patch 3984b6fef828e6d3738e6cab364eecafafc7717d7b8a72c1dba817b9005d852a f6fcbacf8f41395e735cb1f8853ae4a3756fd914 termux/desarrollo/qa/recuerdo-literal-posterior-852-856-QA.patch
+          pin 861.patch 1acf79602a98ff2f2d416136e962f3ce5af57f351ece5e03d815bfa28137751b 4f08195d0ab689ed5e6921498c6af8dbd6792722 termux/desarrollo/qa/divisas-entrada-posterior-856-861-QA.patch
+          pin 880.patch 81bc8f6f70959a51c2ba22fb3207236ad08f634a55798e2d1d2e9244b71d4f0b d45d8c9be7d853850651a99d2f5c06b91591453a termux/desarrollo/qa/entrega-durable-posterior-861-880-QA.patch
+          pin 903.patch 715073a168520f19aece3a7ad4f22485ff7d3824b53dd28f85430871584d484a 2c9867c1e65a97a41e4cef3ab1c1e0d5fecd2617 termux/desarrollo/qa/epoca-telegram-posterior-880-903-QA.patch
+          pin 916.patch 275384854e345498831bd3ea5582b5e73d03e10529a29bd280d822f1442f00d6 24442cfc6ecbec95f213355c2c25bb46104aeb1c termux/desarrollo/qa/recibo-doble-interrupcion-posterior-903-916-QA.patch
+          pin 941.patch a7851c4c02d1590c1c1055b4486e9f13f7dfa634ac4f1e436041ba68db8bb798 27f284dd8eb06989f2b73879ea0f20e5a11ce5b0 termux/desarrollo/qa/historial-durable-posterior-916-941-QA.patch
+          pin 965.patch 63e4cdf3fa9fa9ff421672ea291c1262708c8850d024c38d10d583656addc0e7 fdf1e9d5671c92198cb0a442ca0f754f1a93daf9 termux/desarrollo/qa/procedencia-privada-posterior-941-965-QA.patch
+          pin 985.patch bb3159cb455ae7a8dcc888cae2b63a9e20075d7378b35c4863bf72e4ff608efc 139843be93eb9de11b223d73821145f5e7acbbdc termux/desarrollo/qa/recuerdos-explicitos-posterior-965-985-QA.patch
+          pin 1005.patch 2e2320bfe16e03b3950bbbe2a02765666ec74a21dc71e673dfeb5fc63f005933 3e586c88c023d1abf76c6b6878e501bfdfc0d04d termux/desarrollo/qa/correccion-campo-posterior-985-1005-QA.patch
+          pin 1020.patch 59d1bcca251bce7b991ac641e2019c1f523b62c92aa796f6cc9f06037a5eb037 3e586c88c023d1abf76c6b6878e501bfdfc0d04d termux/desarrollo/qa/estado-historico-posterior-1005-1020-QA.patch
+          pin 1032.patch 55a9eeed3d3ae9236d26a956bcd26f2e9a958c1d5e84e2db62a656f0fe098ea1 3e586c88c023d1abf76c6b6878e501bfdfc0d04d termux/desarrollo/qa/privacidad-legacy-posterior-1020-1032-QA.patch
+          pin 1046.patch 8be17289c15b8b10a8214d82527f11dd7d3cf60af0890b758fc34cdc361acb7a 3e586c88c023d1abf76c6b6878e501bfdfc0d04d termux/desarrollo/qa/ingreso-privado-age-posterior-1032-1046-QA.patch
+          pin 1054.patch 53c4c8ce52b48af90110b34811c644c29062bd4abab10e3e4cad923f02c191b5 3e586c88c023d1abf76c6b6878e501bfdfc0d04d termux/desarrollo/qa/corrupcion-age-posterior-1046-1054-QA.patch
+          pin 1062.patch 246405163342dfbe7757058eaa7d421740b42094e9ac536ad0a850e2ccc7fe1f 3e586c88c023d1abf76c6b6878e501bfdfc0d04d termux/desarrollo/qa/menu-local-age-posterior-1054-1062-QA.patch
+          pin 1073.patch c904eebc8c185ccea585fb2a81dd1dce52efec6ed1f296d0f68f2c5a91f8f5f4 3e586c88c023d1abf76c6b6878e501bfdfc0d04d termux/desarrollo/qa/socket-protegido-posterior-1062-1073-QA.patch
+          pin 1095.patch f539aca08faa21c770b889ac2b5594cf5e700704a30bf58675b02d1b11168515 3e586c88c023d1abf76c6b6878e501bfdfc0d04d termux/desarrollo/qa/runtime-protegido-posterior-1073-1095-QA.patch
+          pin 1096.patch dbdb815aa156c97d00bd8faff4ec17d4107d29a7372294baa03121f460bd6585 3e586c88c023d1abf76c6b6878e501bfdfc0d04d termux/desarrollo/qa/encuadre-no-stream-posterior-1095-1096-QA.patch
+          pin 1113.patch adfeb7eea17ce2548e1ac765dd5ed0c3a7611b1d4d956cd67e5f329cb1a1a0f1 3e586c88c023d1abf76c6b6878e501bfdfc0d04d termux/desarrollo/qa/estados-naturales-posterior-1096-1113-QA.patch
+          pin 1122.patch 234d16f2d218a1e5ccf4c742b3377a36cfaac516ff86993b586203b48683496c 3e586c88c023d1abf76c6b6878e501bfdfc0d04d termux/desarrollo/qa/acciones-directas-posterior-1113-1122-QA.patch
+          pin 1125.patch 0f2d2b6696465d58543fd6a8198da55e2538a4b0fd9776d4e54e75f6b5849823 3e586c88c023d1abf76c6b6878e501bfdfc0d04d termux/desarrollo/qa/estado-limites-posterior-1122-1125-QA.patch
+          pin 1126.patch 9e5f77721bcd3134931a9bbbad729931639e52c2d60df6f31bf3de0b896134d0 3e586c88c023d1abf76c6b6878e501bfdfc0d04d termux/desarrollo/qa/socket-qa-ruta-posterior-1125-1126-QA.patch
+          pin 1127.patch 8ae5e44d1f5d6e22f8f8b6b77551de865bec635e8ea607f7a6e422383826015e 3e586c88c023d1abf76c6b6878e501bfdfc0d04d termux/desarrollo/qa/platform-fixtures-posterior-1126-1127-QA.patch
+          pin manual_1127_installed_maps.json 9eb9f40938e58af23d886e65295fec58f9aec5dace31d7c37abf2e27539d1662 3e586c88c023d1abf76c6b6878e501bfdfc0d04d termux/desarrollo/qa/manual_1127_installed_maps.json
+      - name: Reconstruct exact source only
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$LUNA_RUNIT_LAB"
+          cd "$lab"
+          cat >"$lab/reconstruct.py" <<'PY'
+          import ast,sys,hashlib,shutil,tarfile,re
+          from pathlib import Path
+          src=Path("exact42")
+          src.mkdir()
+          with tarfile.open("42.tgz","r:gz") as archive:
+              members=archive.getmembers()
+              assert len(members)==109
+              for m in members:
+                  assert m.isfile() and re.fullmatch(r"[A-Za-z0-9_]+\.py",m.name)
+                  with (src/m.name).open("xb") as f:f.write(archive.extractfile(m).read())
+          sys.path.insert(0,str(src.resolve()))
+          import luna_actualizador_motor as motor
+          def get_assignment(s,n):
+              return next(ast.literal_eval(x.value) for x in ast.parse(s).body if isinstance(x,ast.Assign) and len(x.targets)==1 and isinstance(x.targets[0],ast.Name) and x.targets[0].id==n)
+          def prep(srcdir,dest,package):
+              shutil.copytree(srcdir,dest)
+              motor.BASES=get_assignment(package,"BASES")
+              changes=motor.preparar(Path(dest))
+              for n,v in changes.items():(Path(dest)/n).write_text(v,encoding="utf-8")
+              print(dest,len(changes),len(list(Path(dest).glob("*.py"))))
+          package=get_assignment(Path("43.py").read_text(),"PACKAGE")
+          assert hashlib.sha256(package.encode()).hexdigest()=="16d285105c5d95346efc58d2e042ad60463c28e0756e03e45bf6a1462477bd20"
+          prep("exact42","exact43",package)
+          prep("exact43","quietQA",Path("788.txt").read_text())
+          PY
+          cat >"$lab/normalize_age.py" <<'PY'
+          from pathlib import Path
+          p=Path("luna_ingreso_age.py");raw=p.read_bytes()
+          assert raw.endswith(b"\n\n") and not raw.endswith(b"\n\n\n")
+          p.write_bytes(raw[:-1])
+          PY
+          sudo unshare --net -- /bin/bash -c '
+            set -e
+            /usr/sbin/ip link set lo up
+            test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" TMPDIR="$2/tmp" PATH="/usr/bin:/bin" LANG=C.UTF-8 /bin/bash -c "
+              set -euo pipefail
+              cd \"$2\"
+              /usr/bin/python3 -I reconstruct.py
+              cd quietQA
+              patch -p1 < ../792.patch
+              patch -p1 < ../798.patch
+              patch -p1 < ../805.patch
+              patch -p1 < ../808.patch
+              patch -p1 < ../824.patch
+              patch -p1 < ../829.patch
+              patch -p1 < ../837.patch
+              patch -p1 < ../842.patch
+              patch -p1 < ../846.patch
+              patch -p1 < ../849.patch
+              patch -p1 < ../852.patch
+              patch -p1 < ../856.patch
+              patch -p1 < ../861.patch
+              patch -p1 < ../880.patch
+              patch -p1 < ../903.patch
+              patch -p1 < ../916.patch
+              patch -p1 < ../941.patch
+              patch -p1 < ../965.patch
+              patch -p1 < ../985.patch
+              patch -p1 < ../1005.patch
+              patch -p1 < ../1020.patch
+              patch -p1 < ../1032.patch
+              patch -p1 < ../1046.patch
+              patch -p1 < ../1054.patch
+              patch -p1 < ../1062.patch
+              patch -p1 < ../1073.patch
+              patch -p1 < ../1095.patch
+              patch -p1 < ../1096.patch
+              patch -p1 < ../1113.patch
+              patch -p1 < ../1122.patch
+              patch -p1 < ../1125.patch
+              patch -p1 < ../1126.patch
+              /usr/bin/python3 -I ../normalize_age.py
+              patch -p1 < ../1127.patch
+            "
+          ' _ "$(id -un)" "$lab"
+          /usr/bin/python3 - "$lab" <<'PY'
+          import hashlib,json,sys
+          from pathlib import Path
+          lab=Path(sys.argv[1])
+          m=json.loads((lab/"manual_1127_installed_maps.json").read_text())
+          def code(p):return {x.name:hashlib.sha256(x.read_bytes()).hexdigest() for x in p.glob("*.py")}
+          assert code(lab/"exact43")==m["old"] and code(lab/"quietQA")==m["new"]
+          print("SONDA_EXACT_1127_SOURCE_PASS")
+          PY
+      - name: Reconstruct pinned actor retrieval
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$LUNA_RUNIT_LAB"
+          cp termux/desarrollo/qa/actor-evidence-1127-QA.patch termux/desarrollo/qa/test_luna_actor_evidence_qa.py termux/desarrollo/qa/apply_actor_qa.py "$lab/"
+          echo "3563498a4afa1bf61724aff8ebbc7688308d1f46b7dafad6061f32ff42d814a1  $lab/actor-evidence-1127-QA.patch" | sha256sum -c -
+          echo "00fe51b05dc20807ada97e016ff4c46d7dea995cae8bdecbf3d83cc9a01a26ce  $lab/test_luna_actor_evidence_qa.py" | sha256sum -c -
+          echo "6c8a071a579de631f8f67e61c83d2b51fb89381433b3adc0a371e9bcaf245d47  $lab/apply_actor_qa.py" | sha256sum -c -
+          cp termux/desarrollo/qa/actor-teaching-QA.patch termux/desarrollo/qa/actor-teaching-tests-QA.patch termux/desarrollo/qa/add_actor_teaching_qa.py "$lab/"
+          echo "6523c495c1c6308cac7c18600e5d9e7130c0f01d229b07da35be84202bc2fc13  $lab/actor-teaching-QA.patch" | sha256sum -c -
+          echo "6a7005ab94340f6859c77e8a1643d8feb38751c5fd87330425b34f8c1c6c5c25  $lab/actor-teaching-tests-QA.patch" | sha256sum -c -
+          echo "c34502cbd9c4c7571d42b886d5db9b3e8e8f9c954f86fa53d1926e55ea67d632  $lab/add_actor_teaching_qa.py" | sha256sum -c -
+          sudo unshare --net -- /bin/bash -c '
+            set -e
+            /usr/sbin/ip link set lo up
+            test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" TMPDIR="$2/tmp" PATH="$2/bin:/usr/bin:/bin" LANG=C.UTF-8 /bin/bash -c "
+              set -e
+              cd \"$2/quietQA\"
+              /usr/bin/python3 -I \"$2/apply_actor_qa.py\"
+              /usr/bin/python3 -I \"$2/add_actor_teaching_qa.py\"
+            "
+          ' _ "$(id -un)" "$lab"
+          echo "QA only; no release, model activation, provider request or phone."
+      - name: Reconstruct pinned 1144
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$LUNA_RUNIT_LAB"
+          cp termux/desarrollo/qa/actor-accent-QA.patch termux/desarrollo/qa/actor-accent-tests-QA.patch termux/desarrollo/qa/add_actor_accent_qa.py termux/desarrollo/qa/manual_1141_installed_maps.json termux/desarrollo/qa/manual_1144_installed_maps.json termux/desarrollo/qa/prepare_1144_actor_qa.py "$lab/"
+          echo "eada4f49668e84e1f2671d9a4239e81256fca2d380da930a9d5dd63983370e38  $lab/actor-accent-QA.patch" | sha256sum -c -
+          echo "4c08e0b42c9108b9a49cce687321142d1dde9abfd45513806cf7b49608223dcd  $lab/actor-accent-tests-QA.patch" | sha256sum -c -
+          echo "76cd9b6a1f1c93ff181872305bc35daed9cd9146793ea2bd8d3b37409cf13ecb  $lab/add_actor_accent_qa.py" | sha256sum -c -
+          echo "f059eab23552819ad89bb1f76422a851d475eafe588b3b099a26823143550db2  $lab/prepare_1144_actor_qa.py" | sha256sum -c -
+          sudo unshare --net -- /bin/bash -c '
+            set -e
+            /usr/sbin/ip link set lo up
+            test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" TMPDIR="$2/tmp" PATH="$2/bin:/usr/bin:/bin" LANG=C.UTF-8 /bin/bash -c "
+              set -e
+              /usr/bin/python3 -I \"$2/add_actor_accent_qa.py\"
+              cd \"$2/quietQA\"
+            "
+          ' _ "$(id -un)" "$lab"
+      - name: Reconstruct pinned 1150
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$LUNA_RUNIT_LAB"
+          cp termux/desarrollo/qa/luna_capacidades_dialogo.py termux/desarrollo/qa/test_luna_capacidades_dialogo_qa.py termux/desarrollo/qa/add_capability_dialogue_qa.py termux/desarrollo/qa/manual_1150_installed_maps.json termux/desarrollo/qa/prepare_1150_capability_qa.py "$lab/"
+          echo "c3aaad63927d72830f3958c4fb017ba81a391f2e875014380c004596bc1de342  $lab/luna_capacidades_dialogo.py" | sha256sum -c -
+          echo "e2e2687d1634076420da8e82feed1e1c2d4032b20b8b8b9d7514baa60ec41155  $lab/test_luna_capacidades_dialogo_qa.py" | sha256sum -c -
+          echo "8a043b7b3e2b6d3b1ce00f725acdcbef6cae71cf6df36472c095dd7797751b47  $lab/add_capability_dialogue_qa.py" | sha256sum -c -
+          echo "8a379cc8138d1307b537136cbcf23a87f59ea6f0ea801d6b442c0c4fbb111446  $lab/manual_1150_installed_maps.json" | sha256sum -c -
+          echo "6afad6546ba58e8ceebcec7613654ba4e44132e2d5c1d86ed1ae94269a0f0c41  $lab/prepare_1150_capability_qa.py" | sha256sum -c -
+          sudo unshare --net -- /bin/bash -c '
+            set -e
+            /usr/sbin/ip link set lo up
+            test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" TMPDIR="$2/tmp" PATH="$2/bin:/usr/bin:/bin" LANG=C.UTF-8 /bin/bash -c "
+              set -e
+              /usr/bin/python3 -I \"$2/add_capability_dialogue_qa.py\"
+            "
+          ' _ "$(id -un)" "$lab"
+      - name: Reconstruct pinned 1163 scope baseline
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$LUNA_RUNIT_LAB"
+          cp termux/desarrollo/qa/scope-evidence-QA.patch termux/desarrollo/qa/test_luna_scope_evidence_qa.py termux/desarrollo/qa/apply_scope_qa.py termux/desarrollo/qa/scope-note-QA.patch termux/desarrollo/qa/scope-note-tests-QA.patch termux/desarrollo/qa/add_scope_note_qa.py "$lab/"
+          echo "4c5c12a868257a4f81da198e16c654309c10e117667825ddb147bd813908a1bb  $lab/scope-evidence-QA.patch" | sha256sum -c -
+          echo "cf88fba6e8c7ead7711c24110dbc45486261128620c860c479f867c94694750e  $lab/test_luna_scope_evidence_qa.py" | sha256sum -c -
+          echo "e0131de231fe73e6aa5de03eb048de857901163ad98939a9b4cc69676d87a4f9  $lab/apply_scope_qa.py" | sha256sum -c -
+          echo "968a9d00ab9b3a31ec40340d94311c1e46e8ab5fa0f34a8d60ecf2d8fb65e629  $lab/scope-note-QA.patch" | sha256sum -c -
+          echo "dd0915fe178004185ad39f22a87582035a574bfec468ca5c8a9735833ab54c49  $lab/scope-note-tests-QA.patch" | sha256sum -c -
+          echo "62e6cd1a010555a9d0f396e37c3331135bfd75431559f9709aa08dac3657e713  $lab/add_scope_note_qa.py" | sha256sum -c -
+          sudo unshare --net -- /bin/bash -c '
+            set -e
+            /usr/sbin/ip link set lo up
+            test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" TMPDIR="$2/tmp" PATH="$2/bin:/usr/bin:/bin" LANG=C.UTF-8 /bin/bash -c "
+              set -e
+              /usr/bin/python3 -I \"$2/apply_scope_qa.py\"
+              /usr/bin/python3 -I \"$2/add_scope_note_qa.py\"
+              cd \"$2/quietQA\"
+            "
+          ' _ "$(id -un)" "$lab"
+      - name: Reconstruct pinned 1170 budget baseline
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$LUNA_RUNIT_LAB"
+          cp termux/desarrollo/qa/manual_1163_installed_maps.json "$lab/"
+          echo "7a4779d9384d2e94aae5977e84e0e6907d9a0b2c1b0441d4075a4fbd7eb6ac5f  $lab/manual_1163_installed_maps.json" | sha256sum -c -
+          cp termux/desarrollo/qa/budget-dialogue-1170-QA.patch "$lab/"
+          echo "837db645b68c559b3d795e96cb95c08ee06e0684761752612dab305050abe5ac  $lab/budget-dialogue-1170-QA.patch" | sha256sum -c -
+          cp termux/desarrollo/qa/manual_1170_installed_maps.json "$lab/"
+          echo "d542b9054a28c5e13b97ffd425db6896458bb914dc76fff4324a509d5bde36b8  $lab/manual_1170_installed_maps.json" | sha256sum -c -
+          cp termux/desarrollo/qa/apply_budget_dialogue_qa.py "$lab/"
+          echo "f4ff34ea16b6528a31db9e2d065f5b50fcf9f45fa417aed6c4f8a773a6e07bf2  $lab/apply_budget_dialogue_qa.py" | sha256sum -c -
+          cp termux/desarrollo/qa/prepare_1170_budget_qa.py "$lab/"
+          echo "b9662abdd40c44d4f3a9467b49077b8d6494ec9dc10a57b63066ec9b014df0b9  $lab/prepare_1170_budget_qa.py" | sha256sum -c -
+          cp termux/desarrollo/qa/test_luna_presupuesto_dialogo_qa.py "$lab/"
+          echo "fc0bf26b4ee4241bbe37885a0031d530970d0d790082a786955dc4f73dbbf8d4  $lab/test_luna_presupuesto_dialogo_qa.py" | sha256sum -c -
+          sudo unshare --net -- /bin/bash -c '
+            set -e
+            /usr/sbin/ip link set lo up
+            test "$(/usr/sbin/ip -o link show | wc -l)" = 1
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" TMPDIR="$2/tmp" PATH="$2/bin:/usr/bin:/bin" LANG=C.UTF-8 /bin/bash -c "
+              set -e
+              cd \"$2/quietQA\"
+              cp ../test_luna_presupuesto_dialogo_qa.py .
+              patch -p1 < ../budget-dialogue-1170-QA.patch
+            "
+          ' _ "$(id -un)" "$lab"
+      - name: Reconstruct pinned 1177 without baseline repeats
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$LUNA_RUNIT_LAB"
+          cp termux/desarrollo/qa/actor-context-1177-QA.patch "$lab/"
+          echo "1082d91d0ad748033a716a1b074b8b3070972f08f1a82e9c0e058fcc05f2675f  $lab/actor-context-1177-QA.patch" | sha256sum -c -
+          cp termux/desarrollo/qa/manual_1177_installed_maps.json "$lab/"
+          echo "211fa5b257a564dae07c7266038b6a33c40fd3b50fd2a37cd290ac76148b1682  $lab/manual_1177_installed_maps.json" | sha256sum -c -
+          cp termux/desarrollo/qa/apply_actor_context_qa.py "$lab/"
+          echo "4d06b826e2157021358d2e61f65be46f2ff114a05f46abe9990cd15aeead919b  $lab/apply_actor_context_qa.py" | sha256sum -c -
+          cp termux/desarrollo/qa/prepare_1177_actor_context_qa.py "$lab/"
+          echo "4da6f43c078ac81eefaab1826ff7f870c9bc699b9240fdecd0e079175adc74cb  $lab/prepare_1177_actor_context_qa.py" | sha256sum -c -
+          cp termux/desarrollo/qa/test_luna_actor_context_qa.py "$lab/"
+          echo "0a15b5b27d2ef88a39e5d84c545977e2daf4de2c826a112f13d6b382a36319fd  $lab/test_luna_actor_context_qa.py" | sha256sum -c -
+          sudo unshare --net -- /bin/bash -c '
+            set -e
+            /usr/sbin/ip link set lo up
+            test "$(/usr/sbin/ip -o link show | wc -l)" = 1
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" TMPDIR="$2/tmp" PATH="$2/bin:/usr/bin:/bin" LANG=C.UTF-8 /bin/bash -c "
+              set -e
+              cd \"$2/quietQA\"
+              cp ../test_luna_actor_context_qa.py .
+              patch -p1 < ../actor-context-1177-QA.patch
+            "
+          ' _ "$(id -un)" "$lab"
+      - name: Reconstruct and verify exact 1205 candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$LUNA_RUNIT_LAB"
+          cp termux/desarrollo/qa/document-anchor-1184-QA.patch termux/desarrollo/qa/anchor_public_smoke.py "$lab/"
+          echo "5437d4873836dada5072a4ff3111624c55ad434aa6e949b2af6c8d5a19eede67  $lab/document-anchor-1184-QA.patch" | sha256sum -c -
+          echo "0d0b3d29c0ec33268c82ac34d5bc191cc281eec7cf355f545094bc725cd38b75  $lab/anchor_public_smoke.py" | sha256sum -c -
+          cd "$lab/quietQA"
+          echo "3abe976c6a660eabbc52562f1d991cfadd7fc50bd1d2f67a3b31b5f67435125e  luna_texto_web.py" | sha256sum -c -
+          echo "b36aa756aaa0a1eb29fa9ed7813b56bbf3adecdd652583fce85dfafe719a613a  luna_web_real.py" | sha256sum -c -
+          patch -p1 < "$lab/document-anchor-1184-QA.patch"
+          echo "b9965b2f73e2671eda8bc408c4e6630b7af1e1f5188a2a7c8db17eb3b83d5fc5  luna_texto_web.py" | sha256sum -c -
+          echo "61e8dcadf03bd22afb3522c868ec4b52af249d7471a92886c65ffeca63af1c2a  luna_web_real.py" | sha256sum -c -
+          echo "0944a44e7ae69e01098615296c08490563b05c36d560825ac2b1c4d2d5280c1f  test_luna_definicion_anclada_qa.py" | sha256sum -c -
+          cp "$GITHUB_WORKSPACE/termux/desarrollo/qa/document-boundary-1191-QA.patch" "$GITHUB_WORKSPACE/termux/desarrollo/qa/public_document_boundary_qa.py" "$lab/"
+          echo "5c652dfec44131b7181d4931a5e4aa7c034e551ceeae0761e07b72eef12e1254  $lab/document-boundary-1191-QA.patch" | sha256sum -c -
+          echo "9eb9094334659c5c317d9bbd3b08bc03c0319b52a0092dacc5fd479e18f04909  $lab/public_document_boundary_qa.py" | sha256sum -c -
+          patch -p1 < "$lab/document-boundary-1191-QA.patch"
+          echo "3761dd7eaf1ec7706792bb43bca9b9c6e29ee406f176cde76720c13c09f674c2  luna_web_real.py" | sha256sum -c -
+          echo "5c71bd9931d1d030b5a5ca18c1a3f21d04e2216cc183815d8b98c2218cf31396  test_luna_limite_respuesta_documental_qa.py" | sha256sum -c -
+          cp "$GITHUB_WORKSPACE/termux/desarrollo/qa/saved-reference-1198-QA.patch" "$GITHUB_WORKSPACE/termux/desarrollo/qa/public_saved_reference_qa.py" "$lab/"
+          echo "880525fd5f1d8891eca548f42d32091eaa245f98a490827aa182b9a4dcc6c424  $lab/saved-reference-1198-QA.patch" | sha256sum -c -
+          echo "a95504b4d9f9ac65f048efd5efcb1bd70fc17c33b9cdcfdff3739a65fb080da8  $lab/public_saved_reference_qa.py" | sha256sum -c -
+          echo "641acbc5377edc3e0ea3fa5d04dd7923adb8c3782f106c3b8c124f3aff177a66  luna_web_avanzada.py" | sha256sum -c -
+          echo "9ac95ae13fadf8b71bf0c49a500ee2835608873c00086f5bf5e4f4b638f964a1  luna_conocimiento.py" | sha256sum -c -
+          patch -p1 < "$lab/saved-reference-1198-QA.patch"
+          echo "21bcc54f57ca8bd758ce7d7a726c8102fa0a8b5028a94cfc83fe83995d3d6fab  luna_web_avanzada.py" | sha256sum -c -
+          echo "8d302b6761bf8b7bae22bf32c15c850c35ea62528070d367cd70849f89502456  luna_conocimiento.py" | sha256sum -c -
+          echo "9649c225c99546b8b69c29b4cc8305eeb8ecc6836e9d3abb203ae3760cfcf418  test_luna_referencia_guardada_qa.py" | sha256sum -c -
+          cp "$GITHUB_WORKSPACE/termux/desarrollo/qa/direct-reference-1205-QA.patch" "$GITHUB_WORKSPACE/termux/desarrollo/qa/public_direct_reference_qa.py" "$lab/"
+          echo "d3ffbfe1060a24500e7c1e9c98a202c82923dbe0e9a5e62de46ac7b58e7cd93e  $lab/direct-reference-1205-QA.patch" | sha256sum -c -
+          echo "24a57be63395653930294f4ba44860abd44a483ac234a0389f91ee73a7fcadb9  $lab/public_direct_reference_qa.py" | sha256sum -c -
+          echo "a887a74d57c03498059c9e198462bdc59c0d92ce89480de195f621bd3ef6bc1c  telegram_luna.py" | sha256sum -c -
+          patch -p1 < "$lab/direct-reference-1205-QA.patch"
+          echo "a38732d0de038243c4cbb799750858381b0cb3939591e5e004ca701408db2ef7  luna_web_avanzada.py" | sha256sum -c -
+          echo "259c048eff46beb45b2d9228265530af3e4d93aed3291d2b26438ab8dac7e33c  telegram_luna.py" | sha256sum -c -
+          echo "291a0d6dea421a67f847629246a7e20c53fe72c7b38bcfb3418265b378c909e3  test_luna_referencia_guardada_qa.py" | sha256sum -c -
+          echo "684d817c9eae8478c1ad3a1a73409135ba732616cab413326de853728627d089  test_luna_referencia_directa_qa.py" | sha256sum -c -
+          cp "$GITHUB_WORKSPACE/termux/desarrollo/qa/manual_1205_installed_maps.json" "$lab/"
+          echo "f22e1c67f30efb95ad436a08c955066a9d04ba05f50b8d98e208728e8b8016ad  $lab/manual_1205_installed_maps.json" | sha256sum -c -
+          /usr/bin/python3 - "$lab" <<'PY'
+          import hashlib,json,sys
+          from pathlib import Path
+          lab=Path(sys.argv[1])
+          m=json.loads((lab/"manual_1205_installed_maps.json").read_text())
+          def code(p):return {x.name:hashlib.sha256(x.read_bytes()).hexdigest() for x in p.glob("*.py")}
+          assert code(lab/"exact43")==m["old"] and code(lab/"quietQA")==m["new"]
+          print("OBJECT_UID_EXACT_1205_MAP_PASS")
+          PY
+      - name: Compose independently verified deltas and run complete offline host regression
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$LUNA_RUNIT_LAB"
+          base="https://raw.githubusercontent.com/alfonsmalci-byte/Alfons-Malci/058275980954e56075708a7e98f314dfdf002b17/termux/desarrollo/qa"
+          pin() {
+            local name="$1" sha="$2" src="termux/desarrollo/qa/$1"
+            if [[ -f "$src" ]] && printf '%s  %s\n' "$sha" "$src" | sha256sum -c --status; then
+              cp "$src" "$lab/$name"
+            else
+              curl -q --proto '=https' --proto-redir '=https' -fLsS --max-time 60 "$base/$name" > "$lab/$name"
+            fi
+            printf '%s  %s\n' "$sha" "$lab/$name" | sha256sum -c -
+          }
+          pin apply_comprobar_referencia_qa.py 6bfc687f2e924b728fae96920386af349c5731abfbd57c5c6a13f9550a5be6df
+          pin luna_comprobar_referencia.py d58ed61a015533836536366dc7e1dc34a44d13f4e22228a31633c56faa3de87b
+          pin test_luna_comprobar_referencia_qa.py 67b7c48259c61bc8ec8c161a3f1bc85dd5aae495f209d90fb57b7bc0d5a2e359
+          cp termux/desarrollo/qa/{sonda-cerrada-1205-QA.patch,apply_ref_and_sonda_1205_qa.py} "$lab/"
+          echo "bf4dee3d161afd8ca3c6fbaa4ddaa54d9969788550c1ba153c373f53156d7d87  $lab/sonda-cerrada-1205-QA.patch" | sha256sum -c -
+          sha256sum "$lab/apply_ref_and_sonda_1205_qa.py"
+          sudo unshare --net -- /bin/bash -c '
+            set -e
+            /usr/sbin/ip link set lo up
+            test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
+            if /usr/sbin/ip route get 192.0.2.1; then exit 1; fi
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" TMPDIR="$2/tmp" PATH="/usr/bin:/bin" LANG=C.UTF-8 /bin/bash -c "
+              set -euo pipefail
+              /usr/bin/python3 -B -I \"$2/apply_ref_and_sonda_1205_qa.py\" \"$2\"
+              cd \"$2/quietQA\"
+              /usr/bin/python3 -B -m unittest discover -v 2>&1 | tee \"$2/full-suite.log\"
+            "
+          ' _ "$(id -un)" "$lab"
+          /usr/bin/python3 - "$lab/full-suite.log" <<'PY'
+          import sys,re
+          from pathlib import Path
+          s=Path(sys.argv[1]).read_text()
+          match=re.search(r"Ran ([0-9]+) tests in ([0-9.]+)s",s)
+          ok=re.search(r"^OK(?: \(skipped=([0-9]+)\))?$",s,re.M)
+          assert match and int(match.group(1))==1215 and ok
+          skipped=int(ok.group(1) or "0")
+          assert skipped<=22
+          for name,count in (("test_luna_sonda_cerrada_qa",5),("test_luna_comprobar_referencia_qa",5),("test_luna_autoconfiguracion_842",6)):
+              actual=sum(1 for line in s.splitlines() if f"({name}." in line and line.endswith("... ok"))
+              assert actual==count,(name,actual,count)
+              print("LUNA_COMBINED_ENTRYPOINT_RESULTS",name,actual,flush=True)
+          print("LUNA_COMBINED_FULL_OFFLINE_REGRESSION",match.group(1),skipped,match.group(2),flush=True)
+          PY
+          echo LUNA_COMBINED_FULL_OFFLINE_REGRESSION_PASS
