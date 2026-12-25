@@ -55,9 +55,41 @@ def unique_document_row(name,timeout):
         time.sleep(.35)
     return None
 
+def bounds(node):
+    vals=re.findall(r"\d+",node.get("bounds",""))
+    if len(vals)!=4:return None
+    l,t,r,b=map(int,vals)
+    return (l,t,r,b) if r>l and b>t else None
+
+def force_list_view():
+    # Grid thumbnails have a separate image Preview hit target, sometimes
+    # overlapping the row bounds. Switch to the actual system list first.
+    switch=find(("List view",),DOCS,timeout=4)
+    if switch is not None:tap(switch)
+    need(("Grid view",),DOCS,timeout=10)
+    print("SAF_IMAGE_SYSTEM_LIST_VIEW",flush=True)
+
+def tap_document(name,node):
+    if not name.endswith(".png"):
+        tap(node);return
+    current=snapshot()
+    title={bounds(n):n for n in current if n.get("package") in DOCS and n.get("enabled")!="false" and n.get("text")==name and bounds(n)}
+    rect=bounds(next(iter(title.values()))) if len(title)==1 else bounds(node)
+    assert rect is not None,"No visible file row"
+    l,t,r,b=rect
+    # Target filename text if visible; otherwise middle of list row away
+    # from leading thumbnail and trailing preview control. Never click
+    # inside the independently labeled preview button's bounds.
+    x=(l+r)//2 if len(title)==1 else l+int((r-l)*.48);y=(t+b)//2
+    previews=[bounds(n) for n in current if n.get("package") in DOCS and label(n).strip()=="Preview the file "+name and bounds(n)]
+    if any(a<=x<c and z<=y<d for a,z,c,d in previews):raise AssertionError("File target overlaps preview action")
+    print("SAF_IMAGE_FILE_ROW_TAP",label(node),rect,(x,y),"preview_bounds",previews,flush=True)
+    adb("shell","input","tap",str(x),str(y))
+
 def select_folder(name):
+    if name.endswith(".png"):force_list_view()
     n=unique_document_row(name,5)
-    if n is not None:tap(n);return
+    if n is not None:tap_document(name,n);return
     folder=find((FOLDER,),DOCS,timeout=3)
     if folder is not None:tap(folder)
     else:
@@ -74,9 +106,10 @@ def select_folder(name):
                 root=need((product,'Internal storage','This device'),DOCS)
             tap(root);click(('Download','Downloads'),DOCS)
         click((FOLDER,),DOCS)
+    if name.endswith(".png"):force_list_view()
     n=unique_document_row(name,15)
     if n is None:raise AssertionError('Unique system document row not verified: '+name)
-    tap(n)
+    tap_document(name,n)
 
 def preview_pick(kind,name=None):
     guest();click(('Adjuntar',),{APP});click(('Leer sin añadir al chat',),{APP})
