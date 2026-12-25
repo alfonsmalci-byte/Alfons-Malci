@@ -23,7 +23,7 @@ def mapped():
     if not pid.isdecimal(): return False
     maps=qa_root("cat /proc/"+pid+"/maps")
     # The copied model file is mapped only in native model loading/decode.
-    return "qwen2.5-q4_k_m-74a4da8c.gguf" in maps and "libluna_gguf_jni.so" in maps
+    return "qwen2.5-q4_k_m-74a4da8c.gguf" in maps
 def main(apk):
     guest();offline()
     assert f"package:{APP}" not in adb("shell","pm","list","packages",APP)
@@ -63,9 +63,13 @@ def main(apk):
         assert read_history()==initial and protected_draft()==draft
         print("LUNA_ACTIVE_RESOURCE_INJECTED_THERMAL_CANCEL_PASS",round(time.monotonic()-injection,2),flush=True)
         thermal(0)
-        # Reopen actual app. Encrypted submitted draft untouched + DB exact.
-        restart(activity)
-        need((RETRY,),{APP},timeout=20)
+        # Reopen actual activity WITHOUT killing the process. The same LocalEngine
+        # must discard the previous guard state and allow only an explicit retry.
+        pid=adb("shell","pidof",APP).strip();assert pid.isdecimal()
+        adb("shell","input","keyevent","KEYCODE_HOME")
+        adb("shell","am","start","--activity-reorder-to-front","-n",activity)
+        need(("Enviar",),{APP},timeout=20)
+        assert adb("shell","pidof",APP).strip()==pid
         assert label(edit()).strip()==PROMPT and protected_draft()==draft and read_history()==initial
         print("LUNA_ACTIVE_RESOURCE_DRAFT_REOPEN_PASS",flush=True)
         # The user explicitly retries the existing draft, never automatic retry.
@@ -80,7 +84,7 @@ def main(apk):
             assert STOPPED not in labels(),"Old resource event leaked into next session"
             time.sleep(.4)
         else:raise AssertionError("Explicit retry did not persist one reply")
-        assert not mapped()
+        assert not mapped() and adb("shell","pidof",APP).strip()==pid
         restart(activity);assert read_history()==rows
         print("LUNA_ACTIVE_RESOURCE_EXPLICIT_RETRY_PERSISTENCE_ONLY_PASS",flush=True)
         final,reply=exercise("resource_after","calcula 17+35*2",False)
