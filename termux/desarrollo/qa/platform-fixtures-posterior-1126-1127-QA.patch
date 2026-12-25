@@ -1,0 +1,71 @@
+--- a/test_luna_historial_guard_qa.py
++++ b/test_luna_historial_guard_qa.py
+@@ -74,10 +74,16 @@
+         self.path.symlink_to(dest)
+         self.assertFalse(tl.MemoriaChat(self.path).agregar(42,"new","reply"))
+         self.assertTrue(self.path.is_symlink());self.assertEqual(dest.read_bytes(),b'{}')
+-        self.path.unlink();os.link(dest,self.path)
+-        self.assertFalse(tl.MemoriaChat(self.path).agregar(42,"new","reply"))
+-        self.assertEqual(dest.read_bytes(),b'{}')
+-        self.path.unlink();os.mkfifo(self.path,0o600)
++        self.path.unlink()
++        with self.subTest("hardlink"):
++            if not hasattr(os,"link"):
++                self.skipTest("API de enlaces duros ausente en este Python nativo")
++            os.link(dest,self.path)
++            self.assertFalse(tl.MemoriaChat(self.path).agregar(42,"new","reply"))
++            self.assertEqual(dest.read_bytes(),b'{}')
++            self.path.unlink()
++        # A platform without os.link must still exercise the FIFO guard.
++        os.mkfifo(self.path,0o600)
+         self.assertFalse(tl.MemoriaChat(self.path).agregar(42,"new","reply"))
+     def test_failed_fsync_before_replace_preserves_exact_bytes(self):
+         self.put(b'{"42":[]}')
+--- a/test_luna_recuerdos_ingreso_qa.py
++++ b/test_luna_recuerdos_ingreso_qa.py
+@@ -114,13 +114,17 @@
+     def test_symlink_fifo_hardlink_reject_without_touching_target(self):
+         target=self.root/"target";target.write_text('{"recuerdos":["antiguo"]}')
+         for kind in ("symlink","fifo","hardlink"):
+-            if kind=="symlink":self.path.symlink_to(target)
+-            elif kind=="fifo":os.mkfifo(self.path)
+-            else:os.link(target,self.path)
+-            self.send("Recuerda que prueba verde.")
+-            self.assertIn("No pude confirmar",self.reply())
+-            self.assertEqual(target.read_text(),'{"recuerdos":["antiguo"]}')
+-            self.path.unlink()
++            with self.subTest(kind=kind):
++                if kind=="symlink":self.path.symlink_to(target)
++                elif kind=="fifo":os.mkfifo(self.path)
++                else:
++                    if not hasattr(os,"link"):
++                        self.skipTest("API de enlaces duros ausente en este Python nativo")
++                    os.link(target,self.path)
++                self.send("Recuerda que prueba verde.")
++                self.assertIn("No pude confirmar",self.reply())
++                self.assertEqual(target.read_text(),'{"recuerdos":["antiguo"]}')
++                self.path.unlink()
+     def test_lock_same_path_fails_closed_and_old_writer_compatible(self):
+         lock=Path(str(self.path)+".lock");fd=os.open(lock,os.O_CREAT|os.O_RDWR,0o600)
+         try:
+--- a/test_luna_ocr_840.py
++++ b/test_luna_ocr_840.py
+@@ -20,12 +20,16 @@
+             with self.assertRaises(ValueError):o.ocr_imagen(b"x")
+             self.assertEqual(run.call_count,2)
+     def test_no_acepta_coincidencia_parcial(self):
+-        with patch("luna_ocr.ocr_imagen",return_value="[OCR]\nALUNA"):
++        with patch.object(a.shutil,"which",return_value="tesseract"),patch("luna_ocr.ocr_imagen",return_value="[OCR]\nALUNA"):
+             with self.assertRaisesRegex(AssertionError,"ALUNA"):a._ocr_prueba("auto")
+     def test_diagnostico_modo(self):
+-        with patch("luna_ocr.ocr_imagen",return_value="[OCR]\nLUNA") as fn:
++        with patch.object(a.shutil,"which",return_value="tesseract"),patch("luna_ocr.ocr_imagen",return_value="[OCR]\nLUNA") as fn:
+             self.assertIn("linea",a._ocr_prueba("linea"))
+             self.assertEqual(fn.call_args.kwargs["modo"],"linea")
++    def test_diagnostico_sin_motor_no_simula_exito(self):
++        with patch.object(a.shutil,"which",return_value=None),patch("luna_ocr.ocr_imagen") as fn:
++            with self.assertRaisesRegex(a.Pendiente,"falta Tesseract"):a._ocr_prueba("auto")
++            fn.assert_not_called()
+     def test_ciclo_posterior_visible_sin_reescribir_auditoria(self):
+         import json,tempfile
+         from pathlib import Path
