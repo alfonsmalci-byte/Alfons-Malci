@@ -1,0 +1,123 @@
+name: Luna · matched local-model dialogue QA Qwen2.5 vs Qwen3
+on:
+  push:
+    branches: [luna-redmi-frase-calculo-qa]
+    paths: ['.github/workflows/luna-local-model-matched-qa.yml']
+permissions:
+  contents: read
+jobs:
+  dialogue:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Pinned CPU models, synthetic matched continuations and novel holdout
+        shell: bash
+        run: |
+          set -euo pipefail
+          git show 08c3dee5d65b00265c44513f6598a6f189a941d9:android-cognitive-qa/qwen25_matched_dialogue_benchmark.py > "$RUNNER_TEMP/capability_dialogue.py"
+          python3 -m py_compile "$RUNNER_TEMP/capability_dialogue.py"
+          git checkout --detach 7f2cffc7aaa6f5dc2da1369fc2d13765d2624dda
+          app="$PWD/android-autonoma"
+          # Exact engine only; do not download the unused Qwen2.5 asset.
+          mkdir -p "$app/.luna-cognitive/llama"
+          tarball="$RUNNER_TEMP/llama-exact.tar.gz"
+          curl -q --proto '=https' --proto-redir '=https' -fLSs --retry 2 --connect-timeout 15 --max-time 120 --max-filesize 50000000 'https://codeload.github.com/ggml-org/llama.cpp/tar.gz/1579b02545274244eb159d204218d8dfab37baf0' -o "$tarball"
+          echo "4dbb399c78926173db017bf6305c2293193d6701def327ecb886790ec8016862  $tarball" | sha256sum -c -
+          tar -xzf "$tarball" --strip-components=1 --no-same-owner --no-same-permissions -C "$app/.luna-cognitive/llama"
+          echo "94f29bbed6a22c35b992c5c6ebf0e7c92f13b836b90f36f461c9cf2f0f1d010d  $app/.luna-cognitive/llama/LICENSE" | sha256sum -c -
+          lab="$RUNNER_TEMP/luna-qwen317b"
+          mkdir -p "$lab/cpp"
+          cp "$app/app/src/main/cpp/"{CMakeLists.txt,luna_gguf.hpp,luna_gguf.cpp,luna_gguf_smoke.cpp} "$lab/cpp/"
+          python3 - "$lab/cpp" <<'PY'
+          import pathlib,sys
+          root=pathlib.Path(sys.argv[1])
+          cpp=root/"luna_gguf.cpp"
+          s=cpp.read_text()
+          anchor='std::string wrap_qwen(const std::string &input) {\n'
+          assert s.count(anchor)==1
+          # A synthetic-only host seam, not a production protocol: an actual
+          # ChatML formatted fixture from our known prompts is passed verbatim.
+          s=s.replace(anchor,anchor+'''#ifndef __ANDROID__
+              const std::string tag = "QA_SYNTHETIC_ROLES_ONLY\\n";
+              if (input.compare(0, tag.size(), tag)==0) return input.substr(tag.size());
+          #endif
+          ''')
+          # Qwen3 non-thinking sampling settings (official upstream model card),
+          # bounded 160-token generated history; greedy control retains old penalty.
+          old="    const std::string prompt = wrap_qwen(user_text);"
+          assert s.count(old)==1
+          s=s.replace(old,r'''    unsigned qa_seed=0;
+              std::string qa_content=user_text;
+              const std::string grammar_tag="QA_GRAMMAR_ONLY\n";
+              const bool qa_grammar=qa_content.compare(0,grammar_tag.size(),grammar_tag)==0;
+              if (qa_grammar) qa_content.erase(0,grammar_tag.size());
+              const std::string prefix="QA_SAMPLE_";
+              if (qa_content.compare(0,prefix.size(),prefix)==0) {
+                  auto end=qa_content.find('\n');
+                  if (end==std::string::npos) throw std::runtime_error("Bad synthetic seed");
+                  qa_seed=static_cast<unsigned>(std::stoul(qa_content.substr(prefix.size(),end-prefix.size())));
+                  if (qa_seed!=7 && qa_seed!=31 && qa_seed!=53) throw std::runtime_error("Unexpected synthetic seed");
+                  qa_content.erase(0,end+1);
+              }
+              const std::string prompt=wrap_qwen(qa_content);''')
+          old="    llama_sampler_chain_add(sampler.get(), llama_sampler_init_penalties(llama_vocab_n_tokens(vocab), 48, 1.08f, 0.0f, 0.0f));"
+          assert s.count(old)==1
+          s=s.replace(old,"    llama_sampler_chain_add(sampler.get(), llama_sampler_init_penalties(llama_vocab_n_tokens(vocab), qa_seed ? 160 : 48, qa_seed ? 1.0f : 1.08f, 0.0f, qa_seed ? 1.5f : 0.0f));")
+          old="    llama_sampler_chain_add(sampler.get(), llama_sampler_init_greedy());"
+          assert s.count(old)==1
+          s=s.replace(old,r'''    if (qa_grammar) {
+                  auto *grammar=llama_sampler_init_grammar(vocab,"root ::= [ABCD]\n","root");
+                  if (!grammar) throw std::runtime_error("Invalid QA grammar");
+                  llama_sampler_chain_add(sampler.get(),grammar);
+              }
+              if (qa_seed) {
+                  llama_sampler_chain_add(sampler.get(), llama_sampler_init_top_k(20));
+                  llama_sampler_chain_add(sampler.get(), llama_sampler_init_top_p(0.8f,1));
+                  llama_sampler_chain_add(sampler.get(), llama_sampler_init_temp(0.7f));
+                  llama_sampler_chain_add(sampler.get(), llama_sampler_init_dist(qa_seed));
+              } else llama_sampler_chain_add(sampler.get(), llama_sampler_init_greedy());''')
+          cpp.write_text(s)
+          smoke=root/"luna_gguf_smoke.cpp"
+          s=smoke.read_text()
+          anchor='int main(int argc, char **argv) {'
+          assert s.count(anchor)==1
+          smoke.write_text('#include <iterator>\n'+s.split(anchor)[0]+r'''
+          int main(int argc,char **argv) {
+              if (argc != 2 || !no_network()) return 2;
+              if (socket(AF_INET, SOCK_STREAM, 0) != -1 || errno != EPERM) return 7;
+              const std::string prompt{std::istreambuf_iterator<char>(std::cin), std::istreambuf_iterator<char>()};
+              std::atomic_bool cancelled{false};
+              auto reply=luna_generate(argv[1],prompt,2,cancelled);
+              if (reply.empty()) return 5;
+              std::cout << reply;
+              struct rusage usage{};
+              if (getrusage(RUSAGE_SELF,&usage)) return 6;
+              std::cerr << "LUNA_HOST_PEAK_KIB " << usage.ru_maxrss << "\n";
+              return 0;
+          }
+          ''')
+          PY
+          cmake -S "$lab/cpp" -B "$lab/build" -DCMAKE_BUILD_TYPE=Release -DLUNA_LLAMA_SRC="$app/.luna-cognitive/llama"
+          cmake --build "$lab/build" --target luna_gguf_smoke --parallel 3
+          candidate="$lab/qwen3-17b-Q4_K_M.gguf"
+          curl -q --proto '=https' --proto-redir '=https' -fLSs --retry 2 --retry-max-time 240 \
+            --connect-timeout 15 --max-time 270 --max-filesize 1282439264 \
+            'https://huggingface.co/ggml-org/Qwen3-1.7B-GGUF/resolve/daeb8e2d528a760970442092f6bf1e55c3b659eb/Qwen3-1.7B-Q4_K_M.gguf' -o "$candidate"
+          printf '%s  %s\n' d2387ca2dbfee2ffabce7120d3770dadca0b293052bc2f0e138fdc940d9bc7b5 "$candidate" | sha256sum -c
+          test "$(wc -c <"$candidate")" -eq 1282439264
+          echo "LUNA_QWEN317B_CONTEXT_PIN_VERIFIED"
+          python3 -u "$RUNNER_TEMP/capability_dialogue.py" "$lab" "$candidate" qwen3 holdout
+          candidate25="$lab/qwen25-15b-Q4_K_M.gguf"
+          curl -q --proto '=https' --proto-redir '=https' -fLSs --retry 2 --retry-max-time 240 \
+            --connect-timeout 15 --max-time 270 --max-filesize 1117320736 \
+            'https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/dd26da440ef0330c47919d1ecae0966d24022222/qwen2.5-1.5b-instruct-q4_k_m.gguf' -o "$candidate25"
+          printf '%s  %s\n' 6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e "$candidate25" | sha256sum -c
+          test "$(wc -c <"$candidate25")" -eq 1117320736
+          echo "LUNA_QWEN25_15B_PIN_VERIFIED"
+          python3 -u "$RUNNER_TEMP/capability_dialogue.py" "$lab" "$candidate25" qwen25 capability
+          python3 -u "$RUNNER_TEMP/capability_dialogue.py" "$lab" "$candidate25" qwen25 holdout
