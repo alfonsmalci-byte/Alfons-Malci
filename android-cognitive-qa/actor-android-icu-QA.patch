@@ -1,0 +1,35 @@
+--- a/android-autonoma/app/src/main/java/org/luna/autonoma/ActorEvidence.java
++++ b/android-autonoma/app/src/main/java/org/luna/autonoma/ActorEvidence.java
+@@ -30,10 +30,10 @@
+     private static final Set<String> ARTICLES=Set.of("el","la","los","las","un","una","unos","unas");
+     private static final Set<String> STOP=Set.of("y","o","u","pero","porque","si","que","quien","quién","no","quizá","quizás","hoy","ayer","mañana","ahora","antes","despues","después","entonces","cuando","cuándo","como","cómo");
+     private static final Set<String> NOT_NAME=Set.of("alguien","nadie","ella","él","ellos","ellas","usted","ustedes","nosotros","nosotras","todos","todas","también","entonces","después","hoy","ayer","mañana","ahora","nunca","siempre","solo","solamente","finalmente","luego","mi","tu","el","la","un","una","sí","si","no","que","quien","quién","lunes","martes","miércoles","jueves","viernes","sábado","domingo");
+-    private static final Pattern QUESTION=Pattern.compile("(?iuU)¿?(?:(seg[uú]n lo que te (?:dije|cont[eé])),?\\s+)?(?:y\\s+)?qui[eé]n\\s+(\\S+)\\s+(.+)\\?");
+-    private static final Pattern UNCERTAIN=Pattern.compile("(?iuU)\\b(?:quiz[aá]s?|posiblemente|probablemente|supongo|creo|dicen|dijo|dice|según|segun|parece|tal vez|a lo mejor|si|sino|pero|excepto|salvo|supuestamente|imaginemos|hipótesis|hipotesis)\\b");
+-    private static final Pattern NEGATIVE=Pattern.compile("(?iuU)\\b(?:no|nunca|nadie|tampoco|sin)\\b");
+-    private static final Pattern TEACH=Pattern.compile("(?iuU)^anota que(?:\\s+|$)");
++    private static final Pattern QUESTION=Pattern.compile("(?iu)¿?(?:(seg[uú]n lo que te (?:dije|cont[eé])),?\\s+)?(?:y\\s+)?qui[eé]n\\s+(\\S+)\\s+(.+)\\?");
++    private static final Pattern UNCERTAIN=Pattern.compile("(?iu)(?<![\\p{L}\\p{M}\\p{N}_])(?:quiz[aá]s?|posiblemente|probablemente|supongo|creo|dicen|dijo|dice|según|segun|parece|tal vez|a lo mejor|si|sino|pero|excepto|salvo|supuestamente|imaginemos|hipótesis|hipotesis)(?![\\p{L}\\p{M}\\p{N}_])");
++    private static final Pattern NEGATIVE=Pattern.compile("(?iu)(?<![\\p{L}\\p{M}\\p{N}_])(?:no|nunca|nadie|tampoco|sin)(?![\\p{L}\\p{M}\\p{N}_])");
++    private static final Pattern TEACH=Pattern.compile("(?iu)^anota que(?:\\s+|$)");
+     private static final Pattern PROPER=Pattern.compile("[A-ZÁÉÍÓÚÑÜ][a-záéíóúñü]{1,23}");
+     private static final String NOTE=" Es un texto guardado enviado desde este móvil, no una prueba de autoría ni de que ocurrió; pueden faltar otros mensajes.";
+     record Intent(String verb,String object,boolean explicit){}
+@@ -58,7 +58,7 @@
+     private static String pattern(String v,List<String> forms){
+         return "(?:"+Pattern.quote(forms.get(0))+"|"+Pattern.quote(forms.get(1))+"|"+Pattern.quote(v)+")";
+     }
+-    private static Pattern full(String vpat){return Pattern.compile("(?iuU)^(?:(?:ayer|hoy|anoche)\\s+)?(.*?)\\s*\\b("+vpat+")\\s+(.+)$");}
++    private static Pattern full(String vpat){return Pattern.compile("(?iu)^(?:(?:ayer|hoy|anoche)\\s+)?(.*?)\\s*(?<![\\p{L}\\p{M}\\p{N}_])("+vpat+")\\s+(.+)$");}
+     private static String actor(String raw,String v,String found,List<String> forms){
+         String low=key(raw);
+         if(found.equals(forms.get(0))&&Set.of("","yo","te","yo te").contains(low))return "tú";
+@@ -84,7 +84,7 @@
+     }
+     static String reply(Intent q,List<String> texts){
+         List<String> forms=VERBS.get(q.verb());String vp=pattern(q.verb(),forms);
+-        Pattern target=Pattern.compile("(?iuU)\\b"+vp+"\\s+"+Pattern.quote(q.object())+"(?=\\W|$)");
++        Pattern target=Pattern.compile("(?iu)(?<![\\p{L}\\p{M}\\p{N}_])"+vp+"\\s+"+Pattern.quote(q.object())+"(?![\\p{L}\\p{M}\\p{N}_])");
+         Pattern full=full(vp);Set<Hit> hits=new LinkedHashSet<>();boolean uncertain=false;
+         for(int i=0;i<texts.size()&&i<200;i++){
+             String raw=texts.get(i);if(!safe(raw)||raw.length()>360)continue;
