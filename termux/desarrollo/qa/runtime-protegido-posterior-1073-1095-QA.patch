@@ -642,7 +642,7 @@
 +        self.exchange(response(b"Transfer-Encoding: chunked",chunk),False)
 --- a/test_luna_cerebro_runtime_qa.py
 +++ b/test_luna_cerebro_runtime_qa.py
-@@ -0,0 +1,99 @@
+@@ -0,0 +1,104 @@
 +"""Pure local tests of runtime manifest, environment and token budget."""
 +import hashlib,os,tempfile,unittest
 +from pathlib import Path
@@ -680,14 +680,19 @@
 +        dest.write_bytes(old);dest.chmod(0o700);f.unlink();f.symlink_to(dest)
 +        with self.assertRaises(rt.RuntimeErrorLocal):rt.verify()
 +        f.unlink()
-+        try:os.link(dest,f)
-+        except OSError as exc:
-+            import errno
-+            if exc.errno not in (errno.EPERM,errno.EACCES,errno.EOPNOTSUPP):raise
-+            self.assertFalse(f.exists())
++        if hasattr(os,"link"):
++            try:os.link(dest,f)
++            except OSError as exc:
++                import errno
++                if exc.errno not in (errno.EPERM,errno.EACCES,errno.EOPNOTSUPP):raise
++                self.assertFalse(f.exists())
++                print("RUNTIME_HARDLINK_CREATION_DENIED_BY_PLATFORM",flush=True)
++            else:
++                with self.assertRaises(rt.RuntimeErrorLocal):rt.verify()
++                f.unlink()
 +        else:
-+            with self.assertRaises(rt.RuntimeErrorLocal):rt.verify()
-+            f.unlink()
++            self.assertFalse(f.exists())
++            print("RUNTIME_HARDLINK_API_UNAVAILABLE_ON_PLATFORM",flush=True)
 +        f.write_bytes(old);f.chmod(0o722)
 +        with self.assertRaises(rt.RuntimeErrorLocal):rt.verify()
 +    def test_backend_extra_in_bin_or_lib_not_loaded(self):
