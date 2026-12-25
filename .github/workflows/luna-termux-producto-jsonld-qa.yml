@@ -1,4 +1,4 @@
-name: Luna Termux - public Product JSON-LD binding QA
+name: Luna Termux - cumulative public Product JSON-LD QA
 on:
   push:
     branches: [luna-termux-producto-jsonld-qa]
@@ -389,7 +389,7 @@ jobs:
             "
           ' _ "$(id -un)" "$lab"
           echo "4e75b239d345c615021fede0bbc06d502bf153abb80f54ba286c94942c1bc88a  $lab/quietQA/telegram_luna.py" | sha256sum -c -
-      - name: Reproduce unbound commerce, apply exact patch and run targeted real entry points without egress
+      - name: Reproduce unbound commerce, apply exact patch and run complete regression without egress
         shell: bash
         run: |
           set -euo pipefail
@@ -434,9 +434,22 @@ jobs:
               /usr/bin/python3 -B -c \"exec(open(\\\"../product_before.py\\\").read())\"
               patch --batch --forward --fuzz=0 -p1 < ../producto-jsonld-combined1215-QA.patch
               /usr/bin/python3 -B -c \"exec(open(\\\"../product_after.py\\\").read())\"
-              /usr/bin/python3 -B -m unittest -v test_luna_producto_jsonld_qa test_luna_navegacion_807.NavegacionTests.test_lectura_estructurada_sin_ejecucion test_luna_html_oculto_qa test_luna_web_real.WebTests.test_pagina_real_se_extrae test_luna_comprension_web_833.Comprension833.test_pagina_larga_conserva_prosa 2>&1 | tee \"$2/product-tests.log\"
+              /usr/bin/python3 -B -m unittest discover -v 2>&1 | tee \"$2/product-tests.log\"
             "
           ' _ "$(id -un)" "$lab"
-          grep -E '^Ran 21 tests in ' "$lab/product-tests.log"
-          grep -Fx OK "$lab/product-tests.log"
-          echo PRODUCT_JSONLD_TARGETED_21_PASS
+          /usr/bin/python3 - "$lab/product-tests.log" <<'PY'
+          import sys,re
+          from pathlib import Path
+          s=Path(sys.argv[1]).read_text()
+          match=re.search(r"Ran ([0-9]+) tests in ([0-9.]+)s",s)
+          ok=re.search(r"^OK(?: \(skipped=([0-9]+)\))?$",s,re.M)
+          assert match and int(match.group(1))==1224 and ok,(match,ok)
+          skipped=int(ok.group(1) or "0")
+          assert skipped==22,skipped
+          for name,count in (("test_luna_producto_jsonld_qa",9),("test_luna_sonda_cerrada_qa",5),("test_luna_comprobar_referencia_qa",5),("test_luna_autoconfiguracion_842",6)):
+              actual=sum(1 for line in s.splitlines() if f"({name}." in line and line.endswith("... ok"))
+              assert actual==count,(name,actual,count)
+              print("PRODUCT_COMBINED_ENTRYPOINT_RESULTS",name,actual,flush=True)
+          print("PRODUCT_COMBINED_FULL_OFFLINE_REGRESSION",match.group(1),skipped,match.group(2),flush=True)
+          PY
+          echo PRODUCT_COMBINED_FULL_OFFLINE_REGRESSION_PASS
