@@ -1,4 +1,4 @@
-name: Luna Termux - cumulative public Product JSON-LD QA
+name: Luna Termux - cumulative 1224 voice delta QA
 on:
   push:
     branches: [luna-termux-producto-jsonld-qa]
@@ -421,6 +421,50 @@ jobs:
           assert all(after[k]==v for k,v in changed.items())
           print("PRODUCT_EXACT_COMBINED1215_ONLY_TWO_CHANGED_TWO_ADDED",len(after))
           PY
+          cat >"$lab/apply_voice_fallback.py" <<'PY'
+          from pathlib import Path
+          import hashlib,sys
+          root=Path(sys.argv[1])
+          before={str(p.relative_to(root)):hashlib.sha256(p.read_bytes()).hexdigest() for p in (root/"quietQA").glob("*.py")}
+          f=root/"quietQA/luna_voz_local.py";raw=f.read_bytes()
+          assert hashlib.sha256(raw).hexdigest()=="170cb63ebf5d48be809c17f828c2710fc7ab7771cb9a4cd36ab478038370fd8e"
+          (root/"voice-baseline.py").write_bytes(raw)
+          s=raw.decode()
+          def replace(old,new):
+              global s
+              assert s.count(old)==1,old
+              s=s.replace(old,new,1)
+          replace("    if not ffmpeg:raise VozPendiente('Falta ffmpeg local; no se consultó la nube.')",
+                  "    opusenc=shutil.which('opusenc') if not ffmpeg else None\n    if not (ffmpeg or opusenc):raise VozPendiente('Falta ffmpeg u opusenc local; no se consultó la nube.')")
+          replace("        elif idioma=='en':","        elif idioma=='en' and ffmpeg:")
+          replace("            segundos=w.getnframes()/w.getframerate()",
+                  "            if opusenc and (w.getcomptype()!='NONE' or w.getnchannels()!=1 or w.getsampwidth()!=2 or not 8000<=w.getframerate()<=48000):\n                raise VozPendiente('Formato WAV no compatible con voz Opus local.')\n            segundos=w.getnframes()/w.getframerate()")
+          replace("        _ejecutar([ffmpeg,'-nostdin','-v','error','-i',str(wav),'-ac','1','-c:a','libopus','-b:a','32k','-y',str(ogg)],20)",
+                  "        if ffmpeg:\n            _ejecutar([ffmpeg,'-nostdin','-v','error','-i',str(wav),'-ac','1','-c:a','libopus','-b:a','32k','-y',str(ogg)],20)\n        else:\n            _ejecutar([opusenc,'--quiet','--bitrate','32',str(wav),str(ogg)],20)")
+          replace("        return datos,segundos",
+                  "        if opusenc:\n            cabecera=datos.find(b'OpusHead',0,128)\n            if cabecera<0 or len(datos)<cabecera+19 or datos[cabecera+8]!=1 or datos[cabecera+9]!=1:\n                raise VozPendiente('Audio Opus mono no válido.')\n        return datos,segundos")
+          compile(s,str(f),"exec");f.write_text(s,encoding="utf-8")
+          after={str(p.relative_to(root)):hashlib.sha256(p.read_bytes()).hexdigest() for p in (root/"quietQA").glob("*.py")}
+          assert set(before)==set(after) and [k for k in before if before[k]!=after[k]]==["quietQA/luna_voz_local.py"]
+          assert after["quietQA/luna_voz_local.py"]=="053bb788739c59097a4b16dda1798918e8b4a5b48a841142eb03cbc1edc34639"
+          print("VOICE_EXACT_SINGLE_FILE_DELTA_PASS",before["quietQA/luna_voz_local.py"],after["quietQA/luna_voz_local.py"])
+          PY
+          cat >"$lab/voice_host.py" <<'PY'
+          import hashlib,shutil,tempfile,subprocess
+          from pathlib import Path
+          import luna_voz_local as voz
+          from unittest.mock import patch
+          print("VOICE_HOST_TOOLS", {x:bool(shutil.which(x)) for x in ("ffmpeg","espeak","espeak-ng","opusenc","flite")},flush=True)
+          assert hashlib.sha256(Path(voz.__file__).read_bytes()).hexdigest()=="053bb788739c59097a4b16dda1798918e8b4a5b48a841142eb03cbc1edc34639"
+          if shutil.which("ffmpeg") and (shutil.which("espeak-ng") or shutil.which("espeak")):
+              audio,seconds=voz.sintetizar("Hola, soy Luna.")
+              assert audio.startswith(b"OggS") and b"OpusHead" in audio[:128] and 0.2<seconds<15
+              decoded=subprocess.run([shutil.which("ffmpeg"),"-nostdin","-v","error","-f","ogg","-i","pipe:0","-f","s16le","-ac","1","pipe:1"],input=audio,stdout=subprocess.PIPE,timeout=20,check=True)
+              assert len(decoded.stdout)>1000 and any(decoded.stdout)
+              print("VOICE_HOST_REAL_FFMPEG_SPANISH_PASS",len(audio),len(decoded.stdout),seconds,flush=True)
+          else:
+              print("VOICE_HOST_REAL_FFMPEG_SPANISH_NOT_AVAILABLE",flush=True)
+          PY
           sudo unshare --net -- /bin/bash -c '
             set -e
             /usr/sbin/ip link set lo up
@@ -434,6 +478,8 @@ jobs:
               /usr/bin/python3 -B -c \"exec(open(\\\"../product_before.py\\\").read())\"
               patch --batch --forward --fuzz=0 -p1 < ../producto-jsonld-combined1215-QA.patch
               /usr/bin/python3 -B -c \"exec(open(\\\"../product_after.py\\\").read())\"
+              /usr/bin/python3 -B -I \"$2/apply_voice_fallback.py\" \"$2\"
+              /usr/bin/python3 -B -c \"exec(open(\\\"../voice_host.py\\\").read())\"
               /usr/bin/python3 -B -m unittest discover -v 2>&1 | tee \"$2/product-tests.log\"
             "
           ' _ "$(id -un)" "$lab"
@@ -452,4 +498,4 @@ jobs:
               print("PRODUCT_COMBINED_ENTRYPOINT_RESULTS",name,actual,flush=True)
           print("PRODUCT_COMBINED_FULL_OFFLINE_REGRESSION",match.group(1),skipped,match.group(2),flush=True)
           PY
-          echo PRODUCT_COMBINED_FULL_OFFLINE_REGRESSION_PASS
+          echo VOICE_COMBINED_FULL_OFFLINE_REGRESSION_PASS
