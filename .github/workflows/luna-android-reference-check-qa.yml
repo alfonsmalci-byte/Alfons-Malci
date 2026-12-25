@@ -1,0 +1,360 @@
+name: Luna · Android explicit reference verification QA
+on:
+  push:
+    branches: [luna-redmi-frase-calculo-qa]
+    paths: ['.github/workflows/luna-android-reference-check-qa.yml']
+permissions:
+  contents: read
+jobs:
+  verify-real-quality:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+          cache-disabled: true
+          dependency-graph: disabled
+      - name: Locate and check the Android SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [[ ! -d "$sdk_root" ]]; then
+            echo "::error::Android SDK directory not found: $sdk_root"
+            exit 1
+          fi
+          sdk_bin=
+          for candidate in "$sdk_root/cmdline-tools/latest/bin" "$sdk_root"/cmdline-tools/*/bin; do
+            if [[ -x "$candidate/sdkmanager" && -x "$candidate/avdmanager" ]]; then
+              sdk_bin="$candidate"
+              break
+            fi
+          done
+          if [[ -z "$sdk_bin" ]]; then
+            echo "::error::No executable sdkmanager and avdmanager pair under $sdk_root/cmdline-tools"
+            ls -la "$sdk_root/cmdline-tools" || true
+            exit 1
+          fi
+          printf 'Android SDK: %s\nAndroid CLI: %s\n' "$sdk_root" "$sdk_bin"
+          printf 'ANDROID_HOME=%s\nANDROID_SDK_ROOT=%s\nLUNA_SDK_BIN=%s\n' "$sdk_root" "$sdk_root" "$sdk_bin" >> "$GITHUB_ENV"
+          printf '%s\n' "$sdk_bin" "$sdk_root/platform-tools" "$sdk_root/emulator" >> "$GITHUB_PATH"
+          "$sdk_bin/sdkmanager" --sdk_root="$sdk_root" --version
+      - name: Build and verify a non-debug real-model QA APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! -f "$ANDROID_HOME/platforms/android-35/android.jar" || ! -x "$ANDROID_HOME/build-tools/35.0.0/apksigner" || ! -x "$ANDROID_HOME/build-tools/35.0.0/aapt" ]]; then
+            echo 'Installing the Android 35 platform and build tools'
+            "$LUNA_SDK_BIN/sdkmanager" --sdk_root="$ANDROID_HOME" 'platforms;android-35' 'build-tools;35.0.0'
+          fi
+          cat >"$RUNNER_TEMP/luna-maven-repository.init.gradle" <<'GROOVY'
+          import org.gradle.api.artifacts.repositories.MavenArtifactRepository
+          gradle.settingsEvaluated { settings ->
+              [settings.pluginManagement.repositories, settings.dependencyResolutionManagement.repositories].each { repositories ->
+                  repositories.withType(MavenArtifactRepository).configureEach { repo ->
+                      if (repo.url.host in ['repo.maven.apache.org', 'repo1.maven.org']) {
+                          repo.setUrl('https://maven-central.storage-download.googleapis.com/maven2/')
+                      }
+                  }
+              }
+          }
+          GROOVY
+          f="$RUNNER_TEMP/comparison-fixture"
+          mkdir -m 700 "$f"
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          export QA_ONLY_PASS=$(openssl rand -hex 24)
+          keytool -genkeypair -keystore "$f/lab.p12" -storetype PKCS12 -storepass:env QA_ONLY_PASS \
+            -keyalg RSA -keysize 2048 -validity 2 -alias qa -dname 'CN=Luna comparison QA only'
+
+          # Verify the exact checked-in source before applying the QA-only patch.
+          src=android-autonoma/app/src/main/java/org/luna/autonoma
+          echo "8f1c7487b3bd612ec7d9b48cad8922521592f06cef9a82d6e98aa05b8871280b  $src/LocalStore.java" | sha256sum -c -
+          echo "0720e8a657ee69e8327b0200014b4b5e40378fda6505d6d62ba6c47ab50689a8  $src/MainActivity.java" | sha256sum -c -
+          echo "5b50dfa7535a2bab5bba0309b8d354cc44bd484bd1e0cf6d036e79e29665a867  $src/SQLitePreservation.java" | sha256sum -c -
+          echo "c42beffc3e91f93990ae84afc8ec48f71fc7ea90d1e59acc0bc078773bd76a97  android-cognitive-qa/provenance-android-QA.patch" | sha256sum -c -
+          echo "7e491244b16a03b5b39e57bc94f1aee95451380f670d8c74473e57ee0ea19434  android-cognitive-qa/ProvenanceStoreQa.java" | sha256sum -c -
+          echo "5b0016f8d2839b223ef77b03cc56b1c60a0f02f8b6e51ea185c5877764766044  android-cognitive-qa/ProvenanceLegacyQa.java" | sha256sum -c -
+          echo "1aa2012832dda78b99a3dcafc1d9f4b8e0f81c9058e414e2016d8c40e5708785  android-cognitive-qa/provenance_ui_qa.py" | sha256sum -c -
+          jar="$ANDROID_HOME/platforms/android-35/android.jar"
+          git show 5414947ffadd2860cd7c6e2128f12e4a698ec9a1:"$src/LocalStore.java" > "$f/LocalStore.java"
+          echo "8f1c7487b3bd612ec7d9b48cad8922521592f06cef9a82d6e98aa05b8871280b  $f/LocalStore.java" | sha256sum -c -
+          patch -p1 < android-cognitive-qa/provenance-android-QA.patch
+          echo "3ed1635b31947ba6ebb1b4b34fa7bf4b6d2ebf4f8df6d5a9762c8595ae6df11d  $src/LocalStore.java" | sha256sum -c -
+          echo "4a7d6415d939073686e51b8f9b5e98595f622e68ee95df66376634dcda35e0e4  $src/MainActivity.java" | sha256sum -c -
+          echo "4e9cdb1c6fd972d9e5cfb23fb3652e98d3ac80d2ef92dd9c6351fa4bacc6e0e5  $src/LiteralEvidence.java" | sha256sum -c -
+          echo "c9fbb850353457ca0c376c97e8b8d91511da2f230d382d9deb9c03a3a0bedf18  android-cognitive-qa/provenance-secret-markers-QA.patch" | sha256sum -c -
+          echo "d7f5702caaaac8d6aaf178846758d92ed894a486160d7032668125463e49f357  android-cognitive-qa/LiteralEvidenceSecretQa.java" | sha256sum -c -
+          echo "083e4cfbe8ed896d576bb1218e1b435c20d0fa28994b62efcfb86b6731a7b07f  android-cognitive-qa/provenance-secret-store-QA.patch" | sha256sum -c -
+          patch -p1 < android-cognitive-qa/provenance-secret-markers-QA.patch
+          patch -p1 < android-cognitive-qa/provenance-secret-store-QA.patch
+          echo "b0869d52935c14f46121df3a727f02e188b07b39c3431c4cfda86f2b523e6d55  $src/LiteralEvidence.java" | sha256sum -c -
+          echo "f02010b0175b565c59293655a2b128df7a32d32d810cd4e9521ed3b46ee6e916  android-cognitive-qa/ProvenanceStoreQa.java" | sha256sum -c -
+          echo "61a6d808970231766f049f3c5b1b3ba3c57f03c298ed36bbe778caf3106bddce  android-cognitive-qa/provenance-provider-markers-QA.patch" | sha256sum -c -
+          echo "6e5d447f00a369cc0326585a32479eef1060998f09cf1b725cd25b80cbaadacc  android-cognitive-qa/LiteralEvidenceProviderQa.java" | sha256sum -c -
+          patch -p1 < android-cognitive-qa/provenance-provider-markers-QA.patch
+          echo "943e1a54dabe458403997aaf84b6a42994e1e4295a3521100ffda00a6e8ac8e0  $src/LiteralEvidence.java" | sha256sum -c -
+          echo "042cf23d63023dd392ddff02448e38cb1bf172cd8970c0b57d5c2bdcd439cdd8  android-cognitive-qa/provenance-status-android-QA.patch" | sha256sum -c -
+          echo "3bedf7bbcb5440e99f590cbcf9b410f2006969d51f7fe0e063ba156f520aaaf2  android-cognitive-qa/LiteralEvidenceStatusQa.java" | sha256sum -c -
+          patch -p1 < android-cognitive-qa/provenance-status-android-QA.patch
+          echo "1566fc81789a009a2596914669b717a8e8be9af1700d71dd150e6c55a32cf1f9  $src/LocalStore.java" | sha256sum -c -
+          echo "1137d4cce7efaf615af0e19ac9a8178e8e43e8d1aa34f2fc27f32252988857f5  $src/MainActivity.java" | sha256sum -c -
+          echo "2b116f663578c78675434e3d63bbb97fd9bf2d09af3bdd888859496f92cbd413  $src/LiteralEvidence.java" | sha256sum -c -
+          echo "199da73ad2321d97fdd1062b4319c2a8aa5e34e9c54ae7f06ba2b37645614f64  android-cognitive-qa/ProvenanceStoreQa.java" | sha256sum -c -
+          echo "1ce390a99d9f3ffc4655e8cbb05830d1d83124289f140efd75079a39353f5f81  android-cognitive-qa/provenance_ui_qa.py" | sha256sum -c -
+          echo "4c494a733f5f98e515430911458984c6459f91fa9e6c9f84545fdd1c16a8228e  android-cognitive-qa/provenance-explicit-memory-QA.patch" | sha256sum -c -
+          echo "b5299ba69a300393fc713d682caf7b7430775da820e28327ed4ab929d19dd3ab  android-cognitive-qa/ExplicitMemoryQa.java" | sha256sum -c -
+          patch -p1 < android-cognitive-qa/provenance-explicit-memory-QA.patch
+          echo "a3c2f4f3549d1431a1ac065ebfeda52eab271c77e96923c108d26be91fd2f9c8  $src/LocalStore.java" | sha256sum -c -
+          echo "cb8ed9ca898234b4f60d0407c57cdf92770d71e54b14d4b4cc61d0accbc2d20d  $src/MainActivity.java" | sha256sum -c -
+          echo "b82d8fa9606601ef6f3e6b4ca7f8319b80f77b1e695765dfe948be5a12f81901  $src/LiteralEvidence.java" | sha256sum -c -
+          echo "4643156f0823eb1e3b45fb62b680c6359f1519c6762985c6562a8ce22fb79490  $src/ExplicitMemory.java" | sha256sum -c -
+          echo "236d206befb987cfc9062f319b90ca14910bfd9ef14dc1a5b149759aebd721ce  android-cognitive-qa/ProvenanceStoreQa.java" | sha256sum -c -
+          echo "8c76fc03f629cd94e01f694ec1b38a711eab06ab8a0b4c5565cd6a77e55cb6ae  android-cognitive-qa/provenance_ui_qa.py" | sha256sum -c -
+          echo "c43a80dc256cf21838bc082a2c5a8307af01e81d2e42cd3bb5f86e1c57c0ce94  android-cognitive-qa/provenance-durable-explicit-memory-QA.patch" | sha256sum -c -
+          patch -p1 < android-cognitive-qa/provenance-durable-explicit-memory-QA.patch
+          echo "943bb5aaf00022780fbc4de44e640848ffe88c5f8fee68ca13c057db30abb563  $src/LocalStore.java" | sha256sum -c -
+          echo "d08cc9553447de91d1ed53f78739ea7167a131662a647931b6dc362f7deca959  $src/MainActivity.java" | sha256sum -c -
+          echo "9031e3b6cdd29f7edffbb9bd31470de9ae362c48e148eed26eca6ac3e390e626  $src/ExplicitMemory.java" | sha256sum -c -
+          echo "a2c35f6145521bc5f26acb28190d0cee90980921dbd38b8e2fbbf1ab6900a9a4  android-cognitive-qa/ExplicitMemoryQa.java" | sha256sum -c -
+          echo "88aa6dfa235042c1bac1ff69761ac66a877dc11482d4d88a46da4a515f934e33  android-cognitive-qa/ProvenanceStoreQa.java" | sha256sum -c -
+          echo "6cc5b4b8c72806dbb9393656355b288e7e69ec766fb850138c4c2464a9f9adf7  android-cognitive-qa/ProvenanceLegacyQa.java" | sha256sum -c -
+          echo "c64127106abd0761a1ecfcdf4441242b93f2e0f5b3d1cc1a733d75803540deba  android-cognitive-qa/provenance-memory-archive-v2-QA.patch" | sha256sum -c -
+          patch -p1 < android-cognitive-qa/provenance-memory-archive-v2-QA.patch
+          echo "79e1d56f86a75c191ebe59f08079206ffc72e576de4fb7820fd0571da063dce8  $src/LocalStore.java" | sha256sum -c -
+          echo "8824f35348a906bc1bcf3eb076d37a2cfca92c6e6f5e313839a54b58fc310186  $src/MainActivity.java" | sha256sum -c -
+          echo "3b7dd4dda2e26a34a2dfdc1d5f14b94fc2fb72600c5be01191029ec9a124ca55  $src/ExplicitMemory.java" | sha256sum -c -
+          echo "20b7d3609aa71dd179a6547f88e053a8e86b5461c66900dbaeec0a86db59bf2b  android-cognitive-qa/ProvenanceStoreQa.java" | sha256sum -c -
+          echo "ca7e020a5da679474eacaac6775e3f9c54da3c62e4933d44c547bd8267dede67  android-cognitive-qa/ProvenanceLegacyQa.java" | sha256sum -c -
+          echo "81e02c9ede9663260d45023a5fa0092c35a76e0d0773cdd0c23cd9ee1871d6f0  android-cognitive-qa/actor-android-QA.patch" | sha256sum -c -
+          echo "5fd04f67c25dee19b1cefe7c6f9fea392589f9cb1422036c56daad77dc119ca8  android-cognitive-qa/ActorEvidenceQa.java" | sha256sum -c -
+          echo "4ea434aabcdd30e175f0faf9cdba061d1baf94dd073be2af1350b0ea9ab68720  android-cognitive-qa/actor_ui_qa.py" | sha256sum -c -
+          patch -p1 < android-cognitive-qa/actor-android-QA.patch
+          echo "a4c8745fb3a8f27e25e82ae8a10c1daded904bc823efde3d423eedc33810b198  $src/MainActivity.java" | sha256sum -c -
+          echo "710d23dc440a0ab182ead1de165b759a1dd41f8a8e750185ead22fbe14e7887e  $src/LocalStore.java" | sha256sum -c -
+          echo "e675b4bb5a0e2523a1afd1b2319984e7e46dfb12049cbc244fdcf8235e5bc310  $src/LiteralEvidence.java" | sha256sum -c -
+          echo "93228c1076b19b213955f94815b3ac601030b66c33d668c2f5885030c294905d  $src/ActorEvidence.java" | sha256sum -c -
+          echo "c8914e9ab3f77a05dba1aaa5a326f7abaaec023d8906b6cd003193fee316266b  android-cognitive-qa/actor-android-icu-QA.patch" | sha256sum -c -
+          patch -p1 < android-cognitive-qa/actor-android-icu-QA.patch
+          echo "350d92e5e5a0ec281c821e3f1c6c60f9978c065c9faaab286a27215df6429f58  $src/ActorEvidence.java" | sha256sum -c -
+          echo "7b9f7d8654828a1054bb8115b0ba837b92df8b99ab4008cf13e18fbab7473219  android-cognitive-qa/actor-android-accent-QA.patch" | sha256sum -c -
+          patch -p1 < android-cognitive-qa/actor-android-accent-QA.patch
+          echo "e6a0296cf0085911a158d5e850e7705c70294491e08c9c1f663610cb33b33d8d  $src/ActorEvidence.java" | sha256sum -c -
+          echo "b83c526daa483896efe381d3c9f3a1b40fe293397c3f212ddef4f2bfa66b6026  android-cognitive-qa/capability-dialogue-android-QA.patch" | sha256sum -c -
+          echo "ef763ac165eaa7a1559a5dde12814d11dbc5f5a9ca906015d635284f386b8a52  android-cognitive-qa/CapabilityDialogueQa.java" | sha256sum -c -
+          echo "7de2c799c7a360c57fce423825c68b8a3b14f8e7e370a38e103683359ced184a  android-cognitive-qa/capability_dialogue_ui_qa.py" | sha256sum -c -
+          patch -p1 < android-cognitive-qa/capability-dialogue-android-QA.patch
+          echo "bcd3fd39edf28f67f4aa8d517ed03c722568aecdb91a4d26352c974ece1694f5  $src/MainActivity.java" | sha256sum -c -
+          echo "fab5ab11a797850a5677034fbef720474190b176e403145d698fb098acf73031  $src/LocalStore.java" | sha256sum -c -
+          echo "b15e4fdb83cfae0884ebe8c9dbb9fbf74f4e1d62bd78824a267d4b2100d425b2  $src/CapabilityDialogue.java" | sha256sum -c -
+          echo "d8f8a1a95c9297753721d5c1cec685010d7a9ba0ce697500c7cf8d9c9e241e5d  android-cognitive-qa/historical-scope-android-QA.patch" | sha256sum -c -
+          echo "8eb4de489abe7ea1e658b6ec6fcfb13c2e2e5e9eda3ad29fc700b1fe2d637fc4  android-cognitive-qa/HistoricalScopeQa.java" | sha256sum -c -
+          echo "a4bd7f89966cd97a59a38c7d6ea22a1731ddf03fd65256b7669435f6d0100d8b  android-cognitive-qa/scope_note_ui_qa.py" | sha256sum -c -
+          patch -p1 < android-cognitive-qa/historical-scope-android-QA.patch
+          echo "86e930d5568ac1a12992c73fee3aaf03b0a3be2cd3338da08753f93b982b3c3d  $src/MainActivity.java" | sha256sum -c -
+          echo "f10f9cae66770d9085042bd211adfd98cb328bd5621ab0ea204861a33940eb6f  $src/LocalStore.java" | sha256sum -c -
+          echo "44312da184815f41f86088f95bc5be510a3a88199f9c81c32fe6cf994b55f09b  $src/LiteralEvidence.java" | sha256sum -c -
+          echo "b96258a91ca72ccf141b9670c7f5c6e492beec3fbb5c6e47d097365b07d8cd8d  $src/HistoricalScope.java" | sha256sum -c -
+          echo "7e14523b02e96854598e1b1d7cbe9809283847a6cdd8f1d31fff67a033110c75  android-cognitive-qa/budget-dialogue-android-QA.patch" | sha256sum -c -
+          echo "a18a9a8e30aaf808da1e8647d7f8ad9fc66a4903267fa9fdbc6daae017e6580a  android-cognitive-qa/BudgetDialogueQa.java" | sha256sum -c -
+          echo "78d4b4880f245c9b8ab98afffc10564eebf6c04849ec25c40a882a67bd4b75b6  android-cognitive-qa/budget_dialogue_ui_qa.py" | sha256sum -c -
+          patch -p1 < android-cognitive-qa/budget-dialogue-android-QA.patch
+          echo "117029474acdef3d5df14ef46b9c248baa8a218df5d0990ed02f1cdc357a97dd  $src/LocalStore.java" | sha256sum -c -
+          echo "d5242bbbe421103cb09e49b1926180178997c7406eb6ba1d35a8eac53ad1abb1  $src/MainActivity.java" | sha256sum -c -
+          echo "aa196bdf77cd72abd9ac13e134a8c899c366bc254f2eb546448874af4ef31443  $src/BudgetDialogue.java" | sha256sum -c -
+          echo "6e56044ad2bd998fcf911ef2f932c442784ed506d9d3f830630a5c091edfda53  android-cognitive-qa/actor-context-android-QA.patch" | sha256sum -c -
+          echo "2cd79e4f2613cfbf7bb4e4df3b0984a2d584c270b18168c045f52f60a107f178  android-cognitive-qa/ActorContextQa.java" | sha256sum -c -
+          echo "24ae26c380c04b0b578b7770ae261f652a64f7bd25854ae5b9226fd62081797b  android-cognitive-qa/actor_context_ui_qa.py" | sha256sum -c -
+          echo "c4c5fd60bb4374716920a330c25506b4bd594b7a9dbea6b606b6666957f0827f  android-cognitive-qa/UnicodeInput.java" | sha256sum -c -
+          echo "58bef0b7bcafc9f7a7a103fda4e04178b936dcd9805cdf0538c5b8275b123190  android-cognitive-qa/unicode_input_manifest.xml" | sha256sum -c -
+          patch -p1 < android-cognitive-qa/actor-context-android-QA.patch
+          echo "14b8824ac84ef4de17149464203aa5fb5a5c27c8f1ae8c7a60b5938ced3dc277  $src/LocalStore.java" | sha256sum -c -
+          echo "4f15c167e39ff04d9a212ddcdd6e0cd66d0965152e53855f3ece52b5cbe9c8b9  $src/MainActivity.java" | sha256sum -c -
+          echo "00706fb73513fa8f43501ff225dce8289f22dbbfb6d5e203205a485b1bb374b3  $src/ActorEvidence.java" | sha256sum -c -
+          echo "7863f367814c43436d91b7fbd726d84a05e9b955137fb6540982c81794fc14eb  $src/LocalMedia.java" | sha256sum -c -
+          echo "6fd9adbb5238cf3ab9fd5721e224dc0e1ad5080ff7a356af517eadd0c13a4d2b  android-cognitive-qa/local-reader-preview-android-QA.patch" | sha256sum -c -
+          echo "07b830d621316a4c5d7bf0ccc2128769efd497d5849fb9b10313a97f8307797e  android-cognitive-qa/quality_candidate_ui_qa.py" | sha256sum -c -
+          echo "b7647bb681a73915b81fae1151f63a324ba54801302cb0e863555d4a3b73efb0  android-cognitive-qa/quality_context_ab_qa.py" | sha256sum -c -
+          echo "a63a581f16b0ec140d78962fe128539f3579c459e96e36d7db5632abd4896b17  android-cognitive-qa/preview-ocr.png.b64" | sha256sum -c -
+          patch -p1 < android-cognitive-qa/local-reader-preview-android-QA.patch
+          echo "8aff2d07c484d58b42baeac82035687d21e8a8b704ddcba921f6b8be25f83d46  $src/MainActivity.java" | sha256sum -c -
+          echo "d3eedfaad06ce37f3b341c4a59bba9a246f4131b25f3ddb9a7f14c3384573779  $src/LocalMedia.java" | sha256sum -c -
+          # Exact current product source and targeted local-only topic filter.
+          echo "f624f24d663d50d359884795804a2c5e6a3171baed6112dd4c37e3abaa33d2db  $src/LunaContext.java" | sha256sum -c -
+          echo "b1ffc489409b73ec9127c308201672f5e989a1f20468013253abfd55d0f673cb  $src/LunaBrain.java" | sha256sum -c -
+          echo "fb9b8abc16c4a5b18c8fcb3237baf72bb0ebdef15eef320e4a960357532125ce  android-autonoma/tests/LunaBrainTest.java" | sha256sum -c -
+          echo "0f1227d21a3ca0c37dc720b940da224c6b29161c8374cf429616c5b5da80586f  android-cognitive-qa/topic-relevance-android-QA.patch" | sha256sum -c -
+          echo "14a0c1563b811d607699144f9768cd109887b9f2ba5151fe37d69dfb50f4bb89  android-cognitive-qa/ContextRelevanceQa.java" | sha256sum -c -
+          echo "e019481a2a445d882c61742f2f963edd4a4d31d72075a65694cb6db53bbb0d08  android-cognitive-qa/quality_context_relevance_qa.py" | sha256sum -c -
+          test "$(git hash-object android-cognitive-qa/quality_evidence_contrast_qa.py)" = 'fda821256c41deabdf54df38d39661375c46f9e2'
+          patch -p1 < android-cognitive-qa/topic-relevance-android-QA.patch
+          echo "84d1944b38b571255eb584a8ed3c46cf0be82cf0f492eac0384bd7de2d10a745  $src/LunaContext.java" | sha256sum -c -
+          echo "792cc9d75a5c6932e81f8e0c365c2ab8112cb316c33b41418b9de4dd23189854  $src/LunaBrain.java" | sha256sum -c -
+          echo "93556c09df1201122cb0138bac5567d5b0412bbf6b98f822588a618c5f92b10e  android-autonoma/tests/LunaBrainTest.java" | sha256sum -c -
+          echo "5b30edc6b75a71e97528082d008f164f7dd0b45f7ba14679ec83765ce9b54893  android-autonoma/tests/LunaContextTest.java" | sha256sum -c -
+          echo "8a132cddae7c408ffa3faf9c9168d99b5e61cd6f0230a8c8c38e8f40b7fe5e75  android-cognitive-qa/reference-check-android-QA.patch" | sha256sum -c -
+          echo "cc57633b5f7cb29ea84306a9de555478d400a01e5870c052bdd6b2f35cf213e8  android-cognitive-qa/ReferenceCheckQa.java" | sha256sum -c -
+          echo "c8d8a111fd0a1a813f5c563872f6e1e2bfe872280c22002a185f70dca85d3949  android-cognitive-qa/reference_check_ui_qa.py" | sha256sum -c -
+          patch -p1 < android-cognitive-qa/reference-check-android-QA.patch
+          echo "25942302ecff9704c28626e3a416e9126af26d682ecd191abbe10531e0c26f3e  $src/LunaBrain.java" | sha256sum -c -
+          echo "8e80bdafee4026f2d7c49968995cca46d86fb0be3bb5661b8bf2188be66040e0  $src/ReferenceCheck.java" | sha256sum -c -
+          mkdir -p "$f/context-host"
+          javac --release 17 -encoding UTF-8 -d "$f/context-host" "$src/"{LunaContext,LunaBrain,LocalTools,GroundedComparison,LunaPlanShape,ReferenceCheck}.java android-autonoma/tests/{LunaContextTest,LunaBrainTest}.java android-cognitive-qa/ContextRelevanceQa.java android-cognitive-qa/ReferenceCheckQa.java
+          java -cp "$f/context-host" org.luna.autonoma.LunaContextTest
+          java -cp "$f/context-host" org.luna.autonoma.LunaBrainTest
+          java -cp "$f/context-host" org.luna.autonoma.ContextRelevanceQa | tee "$f/context-host.out"
+          grep -Fx LUNA_CONTEXT_RELEVANCE_HOST_PASS "$f/context-host.out"
+          java -cp "$f/context-host" org.luna.autonoma.ReferenceCheckQa | tee "$f/reference-host.out"
+          grep -Fx LUNA_REFERENCE_CHECK_HOST_21_PASS "$f/reference-host.out"
+          mkdir -p "$f/host"
+          javac --release 17 -encoding UTF-8 -d "$f/host" "$src/"{LiteralEvidence,ExplicitMemory,ActorEvidence,CapabilityDialogue,HistoricalScope,BudgetDialogue}.java android-cognitive-qa/ExplicitMemoryQa.java android-cognitive-qa/ActorEvidenceQa.java android-cognitive-qa/CapabilityDialogueQa.java android-cognitive-qa/HistoricalScopeQa.java android-cognitive-qa/BudgetDialogueQa.java android-cognitive-qa/ActorContextQa.java
+          java -cp "$f/host" org.luna.autonoma.ExplicitMemoryQa | tee "$f/host.out"
+          grep -Fx LUNA_EXPLICIT_MEMORY_21_CHECKS_PASS "$f/host.out"
+          java -cp "$f/host" org.luna.autonoma.ActorEvidenceQa | tee "$f/actor-host.out"
+          grep -Fx LUNA_ACTOR_EVIDENCE_JAVA_PASS "$f/actor-host.out"
+          java -cp "$f/host" org.luna.autonoma.CapabilityDialogueQa | tee "$f/cap-host.out"
+          grep -Fx LUNA_CAPABILITY_DIALOGUE_JAVA_PASS "$f/cap-host.out"
+          java -cp "$f/host" org.luna.autonoma.HistoricalScopeQa | tee "$f/scope-host.out"
+          grep -Fx LUNA_HISTORICAL_SCOPE_JAVA_PASS "$f/scope-host.out"
+          java -cp "$f/host" org.luna.autonoma.BudgetDialogueQa | tee "$f/budget-host.out"
+          grep -Fx LUNA_BUDGET_DIALOGUE_JAVA_PASS "$f/budget-host.out"
+          java -cp "$f/host" org.luna.autonoma.ActorContextQa | tee "$f/actor-context-host.out"
+          grep -Fx LUNA_ACTOR_CONTEXT_JAVA_PASS "$f/actor-context-host.out"
+          project=android-autonoma
+          echo "3d64ff107e0b767ab98d8a131e6f159deaa0c31fecf7f550bfba38c19b33e205  $project/release/prepare-cognitive-engine.sh" | sha256sum -c -
+          echo "5ca7fa457f9eed4cda6e90fe92f05494de40a084a16af724bd3c9a30440c88db  $project/app/build.gradle" | sha256sum -c -
+          "$LUNA_SDK_BIN/sdkmanager" --sdk_root="$ANDROID_HOME" 'ndk;28.2.13676358' 'cmake;3.22.1'
+          bash "$project/release/prepare-cognitive-engine.sh"
+          gradle -I "$RUNNER_TEMP/luna-maven-repository.init.gradle" --no-daemon --no-build-cache --max-workers=2 -p "$project" -PlunaCognitive=true -PlunaCognitiveQaAbi=x86_64 :app:assembleRelease
+          "$bt/apksigner" sign --ks "$f/lab.p12" --ks-key-alias qa --ks-pass env:QA_ONLY_PASS \
+            --out "$f/comparison.apk" "$project/app/build/outputs/apk/release/app-release-unsigned.apk"
+          "$bt/apksigner" verify --min-sdk-version 35 --max-sdk-version 35 "$f/comparison.apk"
+          "$bt/aapt" dump badging "$f/comparison.apk" > "$f/badge"
+          grep -F "package: name='org.luna.autonoma'" "$f/badge"
+          if grep -Fq 'application-debuggable' "$f/badge"; then exit 1; fi
+          unzip -Z1 "$f/comparison.apk" >"$f/entries"
+          test "$(grep -Ec '\.(gguf|litertlm)$' "$f/entries")" -eq 1
+          grep -Fx 'assets/luna-cognitive/qwen2.5-0.5b-instruct-q4_k_m.gguf' "$f/entries"
+          grep -Fx 'lib/x86_64/libluna_gguf_jni.so' "$f/entries"
+          unzip -p "$f/comparison.apk" assets/luna-cognitive/qwen2.5-0.5b-instruct-q4_k_m.gguf | sha256sum | grep -Fx '74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db  -'
+          sha256sum "$f/comparison.apk"
+      - name: Boot a clean Android 15 emulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          IMAGE='system-images;android-35;google_apis;x86_64'
+          "$LUNA_SDK_BIN/sdkmanager" --sdk_root="$ANDROID_HOME" "$IMAGE" 'platform-tools' emulator
+          export ANDROID_USER_HOME="$RUNNER_TEMP/luna-android-user"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          printf 'no\n' | "$LUNA_SDK_BIN/avdmanager" create avd --name luna-qa --package "$IMAGE" --path "$ANDROID_AVD_HOME/luna-qa.avd" --force
+          test -f "$ANDROID_AVD_HOME/luna-qa.ini"
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx luna-qa
+          # Download tooling before isolation; no physical, veth, or bridge interface
+          # is added to the namespace where emulator and its adb server run.
+          sudo ip netns add luna-qa
+          sudo ip -n luna-qa link set lo up
+          sudo ip -n luna-qa -brief link show
+          test "$(sudo ip -n luna-qa -o link show | wc -l)" = 1
+          if sudo ip -n luna-qa route get 192.0.2.1; then exit 1; fi
+          if sudo ip -n luna-qa -6 route get 2001:db8::1; then exit 1; fi
+          echo 'luna_host_netns_no_egress=PASS'
+          mkdir -p "$RUNNER_TEMP/luna-netns-bin"
+          cat >"$RUNNER_TEMP/luna-netns-bin/adb" <<'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          exec sudo nsenter --net=/run/netns/luna-qa --setgid "$(id -g)" --setuid "$(id -u)" -- \
+            /usr/bin/env HOME="$HOME" "$ANDROID_HOME/platform-tools/adb" "$@"
+          SH
+          chmod +x "$RUNNER_TEMP/luna-netns-bin/adb"
+          echo "$RUNNER_TEMP/luna-netns-bin" >> "$GITHUB_PATH"
+          export PATH="$RUNNER_TEMP/luna-netns-bin:$PATH"
+          nohup sudo nsenter --net=/run/netns/luna-qa --setgid "$(id -g)" --setuid "$(id -u)" -- \
+            /usr/bin/env HOME="$HOME" ANDROID_USER_HOME="$ANDROID_USER_HOME" ANDROID_EMULATOR_HOME="$ANDROID_EMULATOR_HOME" ANDROID_AVD_HOME="$ANDROID_AVD_HOME" \
+            "$ANDROID_HOME/emulator/emulator" -avd luna-qa -partition-size 4096 -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -memory 4096 > "$RUNNER_TEMP/emulator.log" 2>&1 < /dev/null &
+          timeout 240 adb wait-for-device || { tail -80 "$RUNNER_TEMP/emulator.log"; exit 1; }
+          for i in $(seq 1 90); do
+            if [[ $(adb shell getprop sys.boot_completed | tr -d '\r') == 1 ]]; then
+              adb shell getprop ro.build.version.sdk
+              adb shell getprop ro.product.cpu.abilist
+              exit 0
+            fi
+            sleep 3
+          done
+          tail -80 "$RUNNER_TEMP/emulator.log"
+          exit 1
+      - name: Actual Android reference verification without model invocation
+        shell: bash
+        run: |
+          set -euo pipefail
+          # adb must never consume the loop's remaining interface rows via its stdin.
+          shell() { timeout 12 adb shell -n "$@" </dev/null; }
+          test "$(shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+          test "$(shell getprop ro.build.version.sdk | tr -d '\r')" = 35
+          guest_links() { shell su 0 ip -o link show "$@" | tr -d '\r'; }
+          only_loopback_up() {
+            local links
+            links=$(guest_links up) || return 1
+            printf 'Up guest interfaces:\n%s\n' "$links"
+            [[ "$links" =~ ^[0-9]+:[[:space:]]lo:[[:space:]] && "$links" != *$'\n'* ]]
+          }
+          isolate_guest() {
+            local links iface line
+            shell cmd connectivity airplane-mode enable || return 1
+            shell svc wifi disable || return 1
+            shell svc data disable || return 1
+            links=$(guest_links up) || return 1
+            printf 'Guest interfaces before shutdown:\n%s\n' "$links"
+            [[ -n "$links" ]] || return 1
+            while IFS= read -r line; do
+              if [[ "$line" =~ ^[0-9]+:[[:space:]]([a-zA-Z0-9._-]+)(@[^[:space:]]+)?:[[:space:]] ]]; then
+                iface=${BASH_REMATCH[1]}
+              else
+                printf 'Unrecognized interface row: %s\n' "$line" >&2; return 1
+              fi
+              [[ "$iface" == lo ]] && continue
+              printf 'Bringing down %s\n' "$iface"
+              shell su 0 ip link set dev "$iface" down || return 1
+            done <<<"$links"
+            only_loopback_up
+          }
+          offline=0
+          for attempt in 1 2 3; do
+            printf 'Guest isolation attempt %s/3\n' "$attempt"
+            if isolate_guest && { sleep 2; only_loopback_up; }; then offline=1; break; fi
+            sleep 2
+          done
+          test "$offline" = 1
+          echo 'luna_guest_only_loopback_up=PASS'
+          f="$RUNNER_TEMP/comparison-fixture"
+          timeout 1600 python3 -u android-cognitive-qa/reference_check_ui_qa.py "$f/comparison.apk" | tee "$f/quality-ab.out"
+          grep -Fx LUNA_REFERENCE_CHECK_UI_9_PASS "$f/quality-ab.out"
+          python3 - "$f/quality-ab.out" <<'PY'
+          import json,sys
+          text=open(sys.argv[1]).read().splitlines()
+          turns=[json.loads(line.split("LUNA_ACTUAL_QUALITY_TURN ",1)[1]) for line in text if line.startswith("LUNA_ACTUAL_QUALITY_TURN ")]
+          assert len(turns)==9 and all(not row["observed_neural"] for row in turns), turns
+          assert not any(line.startswith("LUNA_ACTUAL_QUALITY_REJECTION ") for line in text)
+          print("LUNA_REFERENCE_CHECK_NO_NEURAL_9_PASS")
+          PY
+      - name: Stop isolated emulator
+        if: always()
+        shell: bash
+        run: |
+          if sudo ip netns list | grep -q '^luna-qa\b'; then
+            "$RUNNER_TEMP/luna-netns-bin/adb" emu kill || true
+            "$RUNNER_TEMP/luna-netns-bin/adb" kill-server || true
+            sudo ip netns delete luna-qa
+          fi
