@@ -1,0 +1,148 @@
+--- a/luna_evidencia_chat.py
++++ b/luna_evidencia_chat.py
+@@ -242,6 +242,7 @@
+     "hizo":("hice","hiciste"), "limpió":("limpié","limpiaste"),
+     "movió":("moví","moviste"), "reparó":("reparé","reparaste"),
+     "pagó":("pagué","pagaste"), "buscó":("busqué","buscaste"),
++    "encargó":("encargué","encargaste"), "pidió":("pedí","pediste"),
+ }
+ # Accentless third-person forms are accepted only in the interrogative
+ # or with an explicit grammatical third-person subject. "yo cambio" is
+@@ -291,6 +292,12 @@
+     if verb==forms[1] and low in ("tú","tu","tú me","tu me","me"):return "Luna"
+     if verb not in (forms[2],_actor_unaccented(forms[2])):return None
+     if low.startswith("mi ") and low[3:] in _ACTOR_KIN:return "tu "+low[3:]
++    # Explicit relationship followed by one valid proper name, not a
++    # guess that a named third person is the owner.
++    parts=raw.split(" ",2)
++    if (len(parts)==3 and parts[0].casefold()=="mi" and parts[1].casefold() in _ACTOR_KIN
++            and _ACTOR_PROPER.fullmatch(parts[2]) and parts[2].casefold() not in _ACTOR_NOT_NAME):
++        return "tu "+parts[1].casefold()+" "+parts[2]
+     if low.startswith("tu ") and low[3:] in _ACTOR_KIN:return None # relative of Luna is not a grounded referent
+     if low in _ACTOR_TITLES:return low
+     if _ACTOR_PROPER.fullmatch(raw) and low not in _ACTOR_NOT_NAME:return "Luna" if low=="luna" else raw
+@@ -313,12 +320,22 @@
+             return True
+     return False
+ 
++_ACTOR_ARTICLES={"el":"un","un":"el","la":"una","una":"la","los":"unos","unos":"los","las":"unas","unas":"las"}
++def _actor_lookup_object(obj):
++    article,body=obj.split(" ",1)
++    return r"(?:"+re.escape(article)+"|"+re.escape(_ACTOR_ARTICLES[article])+r") "+re.escape(body)
++def _actor_same_object(actual,wanted):
++    if actual is None:return False
++    article,body=actual.split(" ",1);query_article,query_body=wanted.split(" ",1)
++    return (article in (query_article,_ACTOR_ARTICLES[query_article]) and
++            (body==query_body or body.startswith((query_body+" del ",query_body+" de "))))
++
+ def actor_reply(rows,query,redact,*,unanswered=()):
+     verb,obj,explicit=query
+     first,second=_ACTOR_VERBS[verb]
+     forms=(first,second,verb)
+     vpat=_actor_verb_pattern(forms)
+-    target=re.compile(r"(?iu)\b"+vpat+r"\s+"+re.escape(obj)+r"(?=\W|$)")
++    target=re.compile(r"(?iu)\b"+vpat+r"\s+"+_actor_lookup_object(obj)+r"(?=\W|$)")
+     # A query can refer to an explicitly qualified object in the source;
+     # if multiple different objects match, abstain even if actor is the same.
+     full=re.compile(r"(?iu)^(?:(?:ayer|hoy|anoche)\s+)?(.*?)\s*\b("+vpat+r")\s+(.+)$")
+@@ -348,7 +365,7 @@
+                     uncertain=True;continue
+                 subject=_actor_subject(match[1].strip(),match[2].casefold(),forms)
+                 object_full=_actor_object(match[3])
+-                if subject is None or object_full is None or (object_full!=obj and not object_full.startswith((obj+" del ",obj+" de "))):
++                if subject is None or not _actor_same_object(object_full,obj):
+                     uncertain=True;continue
+                 hits.add((subject,object_full))
+                 from_unanswered|=failed
+@@ -362,6 +379,60 @@
+     elif actor=="Luna":reply=f"En {source} atribuiste esa acción a Luna ({thing}); esto no acredita una ejecución mía."
+     else:reply=f"Según {source}, atribuiste esa acción a {actor} ({thing})."
+     return reply+_ACTOR_NOTE
++
++# Personal action question: a past first-person verb plus explicit "yo".
++# An accentless first-person form can be present/subjunctive. Do not
++# assume that an ambiguous request refers to the past.
++_ACTOR_SELF_QUESTIONS={first:v for v,(first,second) in _ACTOR_VERBS.items() if v!="hizo"}
++_ACTOR_SELF_AMBIGUOUS={_actor_unaccented(first) for first in _ACTOR_SELF_QUESTIONS
++                       if _actor_unaccented(first)!=first}
++def _actor_self_form(text):
++    if not isinstance(text,str) or len(text)>160:return None
++    t=unicodedata.normalize("NFC",text.strip()).casefold()
++    m=re.fullmatch(r"¿?(?:(?:seg[uú]n lo que te (?:dije|cont[eé])),?\s+)?(?:y\s+)?qu[eé]\s+(\S+)\s+yo\?",t)
++    return m[1] if m else None
++def actor_self_question(text):
++    return _ACTOR_SELF_QUESTIONS.get(_actor_self_form(text))
++def actor_self_ambiguous(text):
++    return _actor_self_form(text) in _ACTOR_SELF_AMBIGUOUS
++
++def actor_self_reply(rows,verb,redact,*,unanswered=()):
++    first,second=_ACTOR_VERBS[verb]
++    forms=(first,second,verb)
++    vpat=re.escape(first);alias=re.escape(_actor_unaccented(first))
++    target=re.compile(r"(?iu)\b(?:"+vpat+"|"+alias+r")\b")
++    full=re.compile(r"(?iu)^(?:(?:ayer|hoy|anoche)\s+)?(.*?)\s*\b("+vpat+r")\s+(.+)$")
++    hits=set();uncertain=False;from_unanswered=False
++    for source,failed in ((rows,False),(unanswered,True)):
++        for row in source:
++            if not isinstance(row,dict) or row.get("role")!="user" or row.get("origin")!="owner_text":continue
++            txt=row.get("content")
++            if not plain_evidence(txt,redact) or len(txt)>360:continue
++            text=unicodedata.normalize("NFC",txt.strip())
++            teaching=actor_teaching(text)
++            if teaching is not None:
++                if teaching is not True:continue
++                text=re.sub(r"(?iu)^anota que\s+","",text,count=1)
++            if not target.search(text) or actor_question(text) is not None or actor_self_question(text) is not None:continue
++            if _ACTOR_UNCERTAIN.search(text) or re.search(r"(?iu)\b(?:no|nunca|nadie|tampoco|sin)\b",text) or "?" in text or "¡" in text or ":" in text:
++                uncertain=True;continue
++            for clause in re.split(r"[.;]",text):
++                clause=clause.strip()
++                if not target.search(clause):continue
++                m=full.fullmatch(clause)
++                if not m or _actor_subject(m[1].strip(),m[2].casefold(),forms)!="tú":
++                    uncertain=True;continue
++                obj=_actor_object(m[3])
++                if obj is None:uncertain=True;continue
++                hits.add(obj);from_unanswered|=failed
++    if uncertain:
++        return "Encontré textos ambiguos sobre lo que hiciste tú. No puedo atribuirte esa acción con seguridad."+_ACTOR_NOTE
++    if not hits:
++        return "No encontré un texto directo guardado que diga qué hiciste tú en esa acción. Eso no significa que no hicieras nada."+_ACTOR_NOTE
++    if len(hits)>4:
++        return "Encontré varios objetos atribuidos a esa acción. Dime de qué objeto o momento hablas; no voy a elegir uno arbitrariamente."+_ACTOR_NOTE
++    prefix="En tus textos directos" if not from_unanswered else "En tus textos directos (incluido un intento de respuesta que no terminó)"
++    return prefix+" dijiste que tú realizaste esa acción con: "+", ".join(sorted(hits))+"."+_ACTOR_NOTE
+ 
+ # Historical scope only: show explicit, attributed clauses about a finite
+ # action vocabulary. Never infer current permission, override an owner
+--- a/telegram_luna.py
++++ b/telegram_luna.py
+@@ -2571,8 +2571,14 @@
+                     if guardado is not True:salida+=" No pude confirmar conservar esta respuesta en el historial."
+                     self.telegram.enviar(chat_id,salida)
+                     return
++            if evidencia_chat.actor_self_ambiguous(texto_comando) and isinstance(self.memoria_chat,MemoriaChat):
++                if _derivado or not evidencia_chat.direct_owner_text(original_mensaje,chat_id,texto_comando,proteger_secretos):
++                    self.telegram.enviar(chat_id,"No pude comprobar que la consulta llegara directamente de tu cuenta.")
++                else:self.telegram.enviar(chat_id,"¿Te refieres a lo que hiciste en el pasado, o a lo que deberías hacer ahora? No asumiré una acción ni la ejecutaré.")
++                return
+             consulta_actor=evidencia_chat.actor_question(texto_comando)
+-            if consulta_actor is not None and isinstance(self.memoria_chat,MemoriaChat):
++            consulta_actor_self=evidencia_chat.actor_self_question(texto_comando)
++            if (consulta_actor is not None or consulta_actor_self is not None) and isinstance(self.memoria_chat,MemoriaChat):
+                 if _derivado or not evidencia_chat.direct_owner_text(original_mensaje,chat_id,texto_comando,proteger_secretos):
+                     self.telegram.enviar(chat_id,"No pude comprobar que la consulta llegara directamente de tu cuenta.")
+                     return
+@@ -2581,8 +2587,10 @@
+                     filas=historial_guard.evidence_rows(self.memoria_chat.ruta,chat_id)
+                     vault=self._ingresos_no_contestados()
+                     pendientes=vault.read(chat_id) if vault.configured() else None
+-                    salida=evidencia_chat.actor_reply(filas,consulta_actor,proteger_secretos,
+-                        unanswered=evidencia_chat.unanswered_rows(pendientes or ()))
++                    sin_respuesta=evidencia_chat.unanswered_rows(pendientes or ())
++                    salida=(evidencia_chat.actor_self_reply(filas,consulta_actor_self,proteger_secretos,unanswered=sin_respuesta)
++                            if consulta_actor_self is not None else
++                            evidencia_chat.actor_reply(filas,consulta_actor,proteger_secretos,unanswered=sin_respuesta))
+                 except (OSError,ReceiptError,MemoriaError,historial_guard.HistorialError):
+                     salida="No pude comprobar el historial y su procedencia. No atribuiré esa acción ni modificaré recuerdos."
+                 if salida is not None:
