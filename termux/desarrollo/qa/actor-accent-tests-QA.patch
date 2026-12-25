@@ -1,0 +1,33 @@
+--- a/test_luna_actor_evidence_qa.py
++++ b/test_luna_actor_evidence_qa.py
+@@ -145,6 +145,30 @@
+         self.send("Anota que Alicia arregló la lámpara.")
+         self.assertIn("No pude confirmar",self.reply())
+         self.assertEqual(self.state(),before);self.assertFalse(self.motor.mock_calls)
++    def test_unaccented_third_person_explicit_note_and_query(self):
++        self.motor.responder.side_effect=tl.LunaError("motor no disponible")
++        self.send("Anota que mi hermano cambio la rueda.")
++        self.assertIn("Anoté tu mensaje",self.reply())
++        self.send("Anota que mi madre pago la factura.")
++        self.assertIn("Anoté tu mensaje",self.reply());self.assertFalse(self.motor.mock_calls)
++        self.reopen()
++        self.assertIn("tu hermano",self.ask("Quien cambio la rueda?"))
++        self.assertIn("tu madre",self.ask("Quien pago la factura?"))
++    def test_present_and_uncertain_first_person_not_past(self):
++        self.seed("Yo cambio la rueda.","Yo arreglo la puerta.")
++        for q in ("Quien cambio la rueda?","Quien arreglo la puerta?"):
++            r=self.ask(q);self.assertIn("ambiguos",r)
++            self.assertNotIn("atribuiste esa acción a Yo",r)
++        before=self.state();self.reopen()
++        for t in ("Anota que Yo cambio la rueda.","Anota que yo cambio la rueda.","Anota que te envie la nota.","Anota que yo envie la nota."):
++            self.send(t);self.assertIn("No anoté",self.reply());self.assertEqual(self.state(),before)
++        self.assertFalse(self.motor.mock_calls)
++    def test_accent_aliases_do_not_introduce_object_or_tense_guess(self):
++        self.seed("Anota que Alicia arreglo la lampara.")
++        self.assertIn("Alicia",self.ask("Quien arreglo la lampara?"))
++        self.assertIn("No encontré",self.ask("Segun lo que te dije, quien arreglo la lámpara?"))
++        for q in ("Quien cambia la rueda?","Quien cambiara la rueda?","Cambia la rueda","Quien cambio la rueda"):
++            self.assertIsNone(ev.actor_question(q))
+     def test_no_relative_of_luna_inferred(self):
+         self.seed("Tu hermano cambió la rueda.")
+         self.assertIn("ambiguos o incompatibles",self.ask("¿Quién cambió la rueda?"))
