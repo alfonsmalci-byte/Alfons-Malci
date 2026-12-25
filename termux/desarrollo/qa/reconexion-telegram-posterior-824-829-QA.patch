@@ -1,0 +1,112 @@
+--- a/telegram_luna.py
++++ b/telegram_luna.py
+@@ -1479,11 +1479,38 @@
+         self.llamar("deleteWebhook", {"drop_pending_updates": False})
+         self.sincronizar_menu_breve()
+ 
++    def preparar_long_polling_con_reintento(self, dormir=time.sleep) -> None:
++        # El llamador ya posee el lock del único consumidor. Si Internet
++        # falta al arrancar, no lanzar otro vigilante ni trabajador ni
++        # reiniciar continuamente todo el servicio.
++        espera=2
++        while True:
++            try:
++                self.preparar_long_polling()
++                return
++            except HttpJsonError as error:
++                if error.status in (401,403,409):
++                    raise LunaError("Telegram no autorizó el arranque; autenticación o consumidor en conflicto.") from None
++                print(f"⚠️ Telegram inicial HTTP {error.status}; reintento en {espera}s",file=sys.stderr)
++            except LunaError:
++                print(f"⚠️ Telegram inicial no disponible; reintento en {espera}s",file=sys.stderr)
++            dormir(espera)
++            espera=min(espera*2,30)
++
+     def actualizaciones(self, offset: int | None) -> list[dict]:
+         cuerpo: dict = {"timeout": 45, "allowed_updates": ["message"]}
+         if offset is not None:
+             cuerpo["offset"] = offset
+-        return self.llamar("getUpdates", cuerpo, timeout=55).get("result", [])
++        resultado=self.llamar("getUpdates", cuerpo, timeout=55).get("result")
++        if not isinstance(resultado,list):
++            raise LunaError("Telegram no confirmó un lote de mensajes válido.")
++        ids=set()
++        for item in resultado:
++            i=item.get("update_id") if isinstance(item,dict) else None
++            if type(i) is not int or i<0 or i in ids:
++                raise LunaError("Telegram devolvió identificadores de mensajes no válidos.")
++            ids.add(i)
++        return resultado
+ 
+     def escribiendo(self, chat_id: int) -> None:
+         try:
+@@ -3053,7 +3080,11 @@
+         return 0
+ 
+     bloqueo = adquirir_bloqueo()
+-    telegram.preparar_long_polling()
++    try:
++        telegram.preparar_long_polling_con_reintento()
++    except BaseException:
++        bloqueo.close()
++        raise
+     aplicacion = Aplicacion(telegram, motor)
+     try:
+         intervalo = int(entorno.get("LUNA_HEALTH_INTERVAL", "1200"))
+--- /dev/null
++++ b/test_luna_telegram_reconexion_qa.py
+@@ -0,0 +1,54 @@
++"""Prueba del contrato de reconexión del transporte Telegram, sin red."""
++import unittest
++from unittest.mock import Mock,patch
++import telegram_luna as tl
++
++class ReconexionTests(unittest.TestCase):
++    def bot(self,fn):
++        return tl.TelegramBot("123:synthetic",solicitante=fn)
++    def test_batch_result_malformed_is_not_recovery(self):
++        for result in (None,False,{},[None],[{"message":{"text":"synthetic"}}],
++                       [{"update_id":True}],[{"update_id":-1}],
++                       [{"update_id":9},{"update_id":9}]):
++            with self.subTest(result=result),self.assertRaises(tl.LunaError):
++                self.bot(lambda *_a,**_k:{"ok":True,"result":result}).actualizaciones(8)
++    def test_empty_valid_batch_and_offset_are_preserved(self):
++        calls=[]
++        def fake(url,**kw):
++            calls.append(kw["cuerpo"])
++            return {"ok":True,"result":[]}
++        self.assertEqual(self.bot(fake).actualizaciones(12),[])
++        self.assertEqual(calls[0]["offset"],12)
++        self.assertEqual(calls[0]["allowed_updates"],["message"])
++    def test_network_failure_at_start_recovers_one_consumer_setup(self):
++        calls=[];sleeps=[]
++        def fake(url,**kw):
++            name=url.split("/")[-1];calls.append(name)
++            if name=="deleteWebhook" and calls.count(name)<=2:
++                raise tl.LunaError("network temporary")
++            if name=="getMyCommands":return {"ok":True,"result":[{"command":"estado","description":"Estado de Luna"},{"command":"ayuda","description":"Ayuda breve"}]}
++            return {"ok":True,"result":True}
++        self.bot(fake).preparar_long_polling_con_reintento(dormir=sleeps.append)
++        self.assertEqual(sleeps,[2,4])
++        self.assertEqual(calls,["deleteWebhook","deleteWebhook","deleteWebhook","getMyCommands"])
++    def test_authentication_or_conflict_does_not_retry_startup_blindly(self):
++        for status in (401,403,409):
++            calls=[];sleep=Mock()
++            def fake(url,**kw):
++                calls.append(url)
++                raise tl.HttpJsonError(status,"synthetic")
++            with self.subTest(status=status),self.assertRaises(tl.LunaError):
++                self.bot(fake).preparar_long_polling_con_reintento(dormir=sleep)
++            self.assertEqual(len(calls),1)
++            sleep.assert_not_called()
++    def test_startup_backoff_capped_no_model_no_commands(self):
++        calls=[];sleeps=[]
++        def fake(url,**kw):
++            name=url.split("/")[-1];calls.append(name)
++            if name=="deleteWebhook" and calls.count(name)<=7:
++                raise tl.HttpJsonError(503,"synthetic")
++            if name=="getMyCommands":return {"ok":True,"result":[{"command":"estado","description":"Estado de Luna"},{"command":"ayuda","description":"Ayuda breve"}]}
++            return {"ok":True,"result":True}
++        self.bot(fake).preparar_long_polling_con_reintento(dormir=sleeps.append)
++        self.assertEqual(sleeps,[2,4,8,16,30,30,30])
++        self.assertEqual(calls.count("getMyCommands"),1)

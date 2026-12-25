@@ -1,0 +1,207 @@
+--- a/luna_entrega_telegram.py
++++ b/luna_entrega_telegram.py
+@@ -22,6 +22,14 @@
+ class EntregaError(RuntimeError):pass
+ class EpocaNoComprobable(EntregaError):pass
+ 
++def _unique_pairs(pairs):
++    result={}
++    for key,value in pairs:
++        if key in result:
++            raise EntregaError("clave repetida en registro de entrega")
++        result[key]=value
++    return result
++
+ def _int(v,*,allow_none=False):
+     if allow_none and v is None:return True
+     return type(v) is int and 0<=v<=MAX_ID+1
+@@ -82,6 +90,8 @@
+             raise EntregaError("incidencia de entrega no válida")
+         if d["cursor"] is None or last["id"]>=d["cursor"] or last["aviso_intentado"]!=(last["owner"] is None):
+             raise EntregaError("aviso de entrega no válido")
++    if active is not None and last is not None and last["id"]>=active["id"]:
++        raise EntregaError("incidencia y reserva activa incoherentes")
+     if bool(d["incidencias"])!=(last is not None):raise EntregaError("contador de entrega no válido")
+     return d
+ 
+@@ -165,7 +175,7 @@
+         self.path=self.root/ARCHIVO;self.offset_path=self.root/offset_name
+         self.raw=_read(self.path);self.offset_raw=_read(self.offset_path)
+         try:
+-            raw=_fresh() if self.raw is None else json.loads(self.raw)
++            raw=_fresh() if self.raw is None else json.loads(self.raw,object_pairs_hook=_unique_pairs)
+             self.d=_migrate(raw) if isinstance(raw,dict) and raw.get("schema")==1 else _validate(raw)
+         except (ValueError,TypeError,KeyError,UnicodeError) as e:
+             raise EntregaError("registro de entrega no válido") from e
+@@ -186,7 +196,15 @@
+         if self.d["epoca"] and offset is not None and offset!=cursor and not (
+                 active is not None and offset<cursor):
+             raise EntregaError("desacuerdo de cursor tras cambio de época; no se reescribe")
+-        if active is not None:self.finalizar(False)
++        if active is not None:
++            # Both durable reservation and epoch validation already succeeded.
++            # Repair the legacy offset before clearing the active witness;
++            # another death at either write then remains recoverable.
++            # Never lower a greater legacy offset (epoch 0 compatibility).
++            if offset is None or offset<cursor:
++                self._write_offset()
++                offset=cursor
++            self.finalizar(False)
+         self.offset=max((v for v in (offset,cursor) if v is not None),default=None)
+         if self.offset!=cursor:
+             # An old build may have advanced the legacy cursor. Invalidate
+--- /dev/null
++++ b/test_luna_entrega_recovery_qa.py
+@@ -0,0 +1,152 @@
++"""Actual module, synthetic private records and process death; no network."""
++import json,os,subprocess,sys,tempfile,unittest
++from pathlib import Path
++import luna_entrega_telegram as e
++
++OWNER=42
++BOT=7
++DATE=1800000000
++def update(i, date=DATE):
++    return {"update_id":i,"message":{"chat":{"id":OWNER},"message_id":i+1,"date":date}}
++def private(path, data):
++    path.write_bytes(data);path.chmod(0o600)
++def snapshot(root):
++    return {p.name:p.read_bytes() for p in root.iterdir() if p.is_file()}
++def make_active(root, *, epoch=True, missing=False):
++    r=e.RegistroEntrega(root,bot_id=BOT)
++    u=update(100)
++    f,date=e.identidad(u);r.reservar(100,OWNER,f,date);r.finalizar(True)
++    if epoch:
++        r.confirmar_sondeo(101,[])
++        u=update(5,DATE+e.GAP)
++        assert r.planificar([u])==[u]
++    else:
++        u=update(104)
++    f,date=e.identidad(u)
++    # First actual process death immediately after durable reservation
++    # (before the legacy write); no mock potentially bypasses real fsync.
++    proc=subprocess.run([sys.executable,"-c",RESERVE_CHILD,str(root),
++        str(u["update_id"]),f,str(date)],cwd=Path(e.__file__).parent,
++        capture_output=True,timeout=10)
++    if proc.returncode!=78:raise AssertionError(proc.stderr.decode())
++    d=json.loads((root/e.ARCHIVO).read_bytes())
++    if d["active"]["id"]!=u["update_id"]:raise AssertionError("reservation not written")
++    if missing:r.offset_path.unlink()
++    return u
++
++RESERVE_CHILD=r"""
++import os,sys
++from pathlib import Path
++import luna_entrega_telegram as e
++r=e.RegistroEntrega(Path(sys.argv[1]),bot_id=7)
++def die():
++    os._exit(78)
++r._write_offset=die
++r.reservar(int(sys.argv[2]),42,sys.argv[3],int(sys.argv[4]))
++raise SystemExit(90)
++"""
++CHILD=r"""
++import os,sys
++from pathlib import Path
++import luna_entrega_telegram as e
++method=sys.argv[2]
++orig=getattr(e.RegistroEntrega,method)
++def breakpoint(self,*args,**kwargs):
++    orig(self,*args,**kwargs)
++    os._exit(79)
++setattr(e.RegistroEntrega,method,breakpoint)
++e.RegistroEntrega(Path(sys.argv[1]),bot_id=7)
++raise SystemExit(90)
++"""
++class RecoveryTests(unittest.TestCase):
++    def setUp(self):
++        self.temp=tempfile.TemporaryDirectory()
++        self.addCleanup(self.temp.cleanup)
++        self.root=Path(self.temp.name)
++    def kill(self,method):
++        proc=subprocess.run([sys.executable,"-c",CHILD,str(self.root),method],
++           cwd=Path(e.__file__).parent,capture_output=True,timeout=10)
++        self.assertEqual(proc.returncode,79,proc.stderr.decode())
++    def check_recovered(self,u):
++        r=e.RegistroEntrega(self.root,bot_id=BOT)
++        self.assertEqual(r.offset,u["update_id"]+1)
++        self.assertEqual(r.offset_path.read_text(),str(r.offset))
++        self.assertIsNone(r.d["active"])
++        self.assertEqual(r.d["incidencias"],1)
++        self.assertEqual(r.d["ultima"]["id"],u["update_id"])
++        self.assertEqual(r.planificar([u]),[])
++        self.assertTrue(r.tomar_aviso(OWNER))
++        r=e.RegistroEntrega(self.root,bot_id=BOT)
++        self.assertFalse(r.tomar_aviso(OWNER))
++        self.assertEqual(r.d["incidencias"],1)
++    def test_death_after_finalize_new_epoch(self):
++        u=make_active(self.root)
++        self.kill("finalizar")
++        self.check_recovered(u)
++    def test_death_after_offset_before_finalize(self):
++        u=make_active(self.root)
++        self.kill("_write_offset")
++        d=json.loads((self.root/e.ARCHIVO).read_bytes())
++        self.assertEqual(d["active"]["id"],u["update_id"])
++        self.assertEqual(d["incidencias"],0)
++        self.check_recovered(u)
++    def test_missing_offset_and_death_after_finalize(self):
++        u=make_active(self.root,missing=True)
++        self.kill("finalizar")
++        self.check_recovered(u)
++    def test_epoch_zero_death_after_finalize(self):
++        u=make_active(self.root,epoch=False)
++        self.kill("finalizar")
++        self.check_recovered(u)
++    def test_higher_foreign_offset_still_refused_after_epoch(self):
++        make_active(self.root)
++        private(self.root/"memoria_telegram_offset.json",b"901")
++        before=snapshot(self.root)
++        with self.assertRaises(e.EntregaError):e.RegistroEntrega(self.root,bot_id=BOT)
++        self.assertEqual(snapshot(self.root),before)
++    def test_epoch_zero_greater_legacy_never_lowered(self):
++        make_active(self.root,epoch=False)
++        private(self.root/"memoria_telegram_offset.json",b"901")
++        r=e.RegistroEntrega(self.root,bot_id=BOT)
++        self.assertEqual(r.offset,901)
++        self.assertEqual(r.offset_path.read_text(),"901")
++        self.assertEqual(r.d["incidencias"],1)
++        self.assertIsNone(r.d["active"])
++    def reject_raw(self,raw,offset=None):
++        private(self.root/e.ARCHIVO,raw)
++        if offset is not None:private(self.root/"memoria_telegram_offset.json",offset)
++        before=snapshot(self.root)
++        with self.assertRaises(e.EntregaError):e.RegistroEntrega(self.root,bot_id=BOT)
++        self.assertEqual(snapshot(self.root),before)
++    def test_duplicate_cursor_v1_missing_legacy(self):
++        self.reject_raw(b'{"schema":1,"cursor":101,"cursor":11,"active":null,"incidencias":0,"ultima":null}')
++    def test_duplicate_nested_v1_owner(self):
++        self.reject_raw(b'{"schema":1,"cursor":101,"active":{"id":100,"owner":42,"owner":43},"incidencias":0,"ultima":null}',b"100")
++    def test_duplicate_v2_epoch(self):
++        self.reject_raw(json.dumps(e._fresh()).replace('"epoca": 0','"epoca": 1, "epoca": 0').encode())
++    def test_duplicate_v2_pending_fingerprint(self):
++        make_active(self.root)
++        raw=(self.root/e.ARCHIVO).read_text()
++        raw=raw.replace('"firma":','"firma":null,"firma":',1).encode()
++        self.reject_raw(raw)
++    def test_active_same_as_incident_v1(self):
++        self.reject_raw(b'{"schema":1,"cursor":101,"active":{"id":100,"owner":42},"incidencias":1,"ultima":{"id":100,"owner":null,"at":123,"aviso_intentado":true}}',b"100")
++    def test_active_same_as_incident_v2_same_epoch(self):
++        u=make_active(self.root)
++        d=json.loads((self.root/e.ARCHIVO).read_bytes())
++        d["incidencias"]=1
++        d["ultima"]={"id":u["update_id"],"owner":None,"at":123,"aviso_intentado":True,"epoca":d["epoca"]}
++        self.reject_raw(json.dumps(d).encode())
++    def test_incident_higher_in_previous_epoch_is_valid(self):
++        r=e.RegistroEntrega(self.root,bot_id=BOT)
++        u=update(100);f,t=e.identidad(u);r.reservar(100,OWNER,f,t);r.finalizar(False)
++        r.confirmar_sondeo(101,[])
++        u=update(5,DATE+e.GAP);self.assertEqual(r.planificar([u]),[u])
++        f,t=e.identidad(u);r.reservar(5,OWNER,f,t)
++        self.assertEqual(r.d["ultima"]["id"],100)
++        self.assertEqual(r.d["ultima"]["epoca"],0)
++        r.finalizar(True)
++        r=e.RegistroEntrega(self.root,bot_id=BOT)
++        self.assertEqual(r.offset,6)
++        self.assertEqual(r.d["incidencias"],1)
++if __name__=="__main__":unittest.main()

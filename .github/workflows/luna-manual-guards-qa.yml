@@ -1,0 +1,85 @@
+name: Luna manual guards - known service template, boot hold and parent death
+on:
+  push:
+    branches: [luna-termux-navigator-qa]
+    paths: ['.github/workflows/luna-manual-guards-qa.yml']
+permissions:
+  contents: read
+jobs:
+  guard:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Pin and exercise real public asset transfers
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$RUNNER_TEMP/luna-manual-guard"
+          mkdir -m 700 "$lab" "$lab/home" "$lab/deb" "$lab/bin" "$lab/assets"
+          for f in runit_identity_qa.py runit_identity_strict_qa.py run_script_env_gate_qa.py run_script_env_gate_tests.py run_script_real_runit_env_qa.py boot_hold_guard_qa.py boot_hold_guard_tests.py old_boot_qa.sh provision_parent_guard_qa.py provision_parent_guard_tests.py; do
+            cp "termux/desarrollo/qa/$f" "$lab/"
+          done
+          cd "$lab"
+          sha256sum -c <<'HASHES'
+          e88fee3d591a3c5706b07f9d1b30381cd5b0e83761cc4f3620436b527e201b22  runit_identity_qa.py
+          65e952606fe555630ad6e9d114c786d2f72ba7f891bf36de1cbd43246d1b807b  runit_identity_strict_qa.py
+          de9813fd6881e89b07d90e362c7bc6c9c54b228782b44eefd6d4cee2253fc5d9  run_script_env_gate_qa.py
+          1a77b2147d598d6272407a511b71d3eed412c3b46e2dece75e34d8238ee47151  run_script_env_gate_tests.py
+          6681df0cd0a171b20f627c90298a0790ece09bd58f37102a5048966ed7f05c3a  run_script_real_runit_env_qa.py
+          96380634b297190783f1e35542d9c5dac2398af25b126b94a8efa1611c2bb879  boot_hold_guard_qa.py
+          f450ee23066cfda4f8bb5aacc6559925f77ee17974656e66a96efe8c52a822bc  boot_hold_guard_tests.py
+          e090c492ad4f80113a18d70bb0b52e5d02f712adc2fb8ea63239d95971298611  old_boot_qa.sh
+          826cce64d25cd2db5bf2d25c9ea6d89d7674d95ea46743090cc5877648bc7ed8  provision_parent_guard_qa.py
+          bc349fcfae0d98021d9e9d335182e18f9eb355813baa422c59bdf183c5eac345  provision_parent_guard_tests.py
+          HASHES
+          curl -q --proto '=https' --proto-redir '=https' -fLsS --retry 2 --max-time 40 --max-filesize 30000 'https://raw.githubusercontent.com/alfonsmalci-byte/Alfons-Malci/7c367d124d1b0a4ca7e6d4a9fedcdec2833c144e/termux/desarrollo/qa/objeto_worker_encoded_arm64_qa.b64' | base64 -d > worker
+          echo "e37c1e0e08dba0a1b0507ce0c49e87fd4f77368b595b64b9d515d0e2e2336e29  worker" | sha256sum -c -
+          env -i HOME="$lab/home" PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 -I -c '
+          import sys, pathlib
+          sys.path.insert(0,sys.argv[1])
+          from provision_parent_guard_qa import provision,verify_directory,TARGET
+          root=pathlib.Path(sys.argv[1])/"assets"
+          worker=(pathlib.Path(sys.argv[1])/"worker").read_bytes()
+          assert provision(root,worker)=="prepared_verified"
+          assert verify_directory(root/TARGET)
+          assert provision(root,worker)=="already_verified"
+          print("REAL_PUBLIC_TRANSFER_WITH_PARENT_BIND_PASS",flush=True)
+          ' "$lab"
+          cd "$lab/deb"
+          arch="$(dpkg --print-architecture)"
+          version="$(LC_ALL=C apt-cache policy "runit:$arch" | awk '/Candidate:/ {print $2; exit}')"
+          expected="$(apt-cache show "runit:$arch=$version" | awk '/^SHA256:/ {print $2; exit}')"
+          test "$arch" = amd64 && [[ "$expected" =~ ^[0-9a-f]{64}$ ]]
+          apt-get download "runit:$arch=$version"
+          shopt -s nullglob
+          debs=(runit_*.deb)
+          test "${#debs[@]}" -eq 1
+          printf '%s  %s\n' "$expected" "${debs[0]}" | sha256sum -c -
+          dpkg-deb -x "${debs[0]}" unpacked
+          for n in sv runsv; do
+            mapfile -t binaries < <(find unpacked -type f -name "$n" | while read -r p; do if LC_ALL=C readelf -h "$p" 2>/dev/null | grep -qE 'Machine:.*(X86-64|x86-64)'; then echo "$p"; fi; done)
+            test "${#binaries[@]}" -eq 1
+            install -m 700 "${binaries[0]}" "$lab/bin/$n"
+          done
+      - name: Isolated real runit and interruption tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$RUNNER_TEMP/luna-manual-guard"
+          sudo unshare --net -- /bin/bash -c '
+            set -e
+            /usr/sbin/ip link set lo up
+            test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" PATH=/usr/bin:/bin LANG=C.UTF-8 /bin/bash -c "
+              set -e
+              cd \"$2\"
+              /usr/bin/python3 run_script_env_gate_tests.py
+              /usr/bin/python3 boot_hold_guard_tests.py
+              /usr/bin/python3 provision_parent_guard_tests.py
+              /usr/bin/python3 run_script_real_runit_env_qa.py \"$2/bin/runsv\" \"$2/bin/sv\"
+            "
+          ' _ "$(id -un)" "$lab"

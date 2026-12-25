@@ -1,0 +1,254 @@
+name: Luna Termux - Android WebView JS isolation feasibility
+on:
+  push:
+    branches: [luna-termux-navigator-qa]
+    paths: ['.github/workflows/luna-termux-webview-proof.yml']
+permissions:
+  contents: read
+jobs:
+  webview-proof:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Boot a clean Android 15 emulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -c /dev/kvm
+          # P2 runs 51454695738 and 51465036365 booted with this exact launcher,
+          # explicit AVD home and isolated host namespace. Reuse them without
+          # altering the host's Android installation or exposing the guest.
+          sdk="${ANDROID_HOME:?}"
+          export LUNA_SDK_BIN="$sdk/cmdline-tools/latest/bin"
+          "$LUNA_SDK_BIN/sdkmanager" --sdk_root="$ANDROID_HOME" 'platforms;android-35' 'build-tools;35.0.0'
+          if ! ldconfig -p | grep 'libpulse.so.0' >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends libpulse0
+          fi
+          sudo chmod a+rw /dev/kvm
+          IMAGE='system-images;android-35;google_apis;x86_64'
+          "$LUNA_SDK_BIN/sdkmanager" --sdk_root="$ANDROID_HOME" "$IMAGE" 'platform-tools' emulator
+          export ANDROID_USER_HOME="$RUNNER_TEMP/luna-android-user"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          printf 'no\n' | "$LUNA_SDK_BIN/avdmanager" create avd --name luna-qa --package "$IMAGE" --path "$ANDROID_AVD_HOME/luna-qa.avd" --force
+          test -f "$ANDROID_AVD_HOME/luna-qa.ini"
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx luna-qa
+          # Download tooling before isolation; no physical, veth, or bridge interface
+          # is added to the namespace where emulator and its adb server run.
+          sudo ip netns add luna-qa
+          sudo ip -n luna-qa link set lo up
+          sudo ip -n luna-qa -brief link show
+          test "$(sudo ip -n luna-qa -o link show | wc -l)" = 1
+          if sudo ip -n luna-qa route get 192.0.2.1; then exit 1; fi
+          if sudo ip -n luna-qa -6 route get 2001:db8::1; then exit 1; fi
+          echo 'luna_host_netns_no_egress=PASS'
+          mkdir -p "$RUNNER_TEMP/luna-netns-bin"
+          cat >"$RUNNER_TEMP/luna-netns-bin/adb" <<'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          exec sudo nsenter --net=/run/netns/luna-qa --setgid "$(id -g)" --setuid "$(id -u)" -- \
+            /usr/bin/env HOME="$HOME" "$ANDROID_HOME/platform-tools/adb" "$@"
+          SH
+          chmod +x "$RUNNER_TEMP/luna-netns-bin/adb"
+          echo "$RUNNER_TEMP/luna-netns-bin" >> "$GITHUB_PATH"
+          export PATH="$RUNNER_TEMP/luna-netns-bin:$PATH"
+          nohup sudo nsenter --net=/run/netns/luna-qa --setgid "$(id -g)" --setuid "$(id -u)" -- \
+            /usr/bin/env HOME="$HOME" ANDROID_USER_HOME="$ANDROID_USER_HOME" ANDROID_EMULATOR_HOME="$ANDROID_EMULATOR_HOME" ANDROID_AVD_HOME="$ANDROID_AVD_HOME" \
+            "$ANDROID_HOME/emulator/emulator" -avd luna-qa -partition-size 4096 -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -memory 4096 > "$RUNNER_TEMP/emulator.log" 2>&1 < /dev/null &
+          timeout 240 adb wait-for-device || { tail -80 "$RUNNER_TEMP/emulator.log"; exit 1; }
+          for i in $(seq 1 90); do
+            if [[ $(adb shell getprop sys.boot_completed | tr -d '\r') == 1 ]]; then
+              adb shell getprop ro.build.version.sdk
+              adb shell getprop ro.product.cpu.abilist
+              exit 0
+            fi
+            sleep 3
+          done
+          tail -80 "$RUNNER_TEMP/emulator.log"
+          exit 1
+      - name: Verify guest isolation before running WebView fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          # adb must never consume the loop's remaining interface rows via its stdin.
+          shell() { timeout 12 adb shell -n "$@" </dev/null; }
+          test "$(shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+          test "$(shell getprop ro.build.version.sdk | tr -d '\r')" = 35
+          guest_abi=$(shell getprop ro.product.cpu.abi | tr -d '\r')
+          test "$guest_abi" = x86_64
+          echo 'LUNA_WEBVIEW_GUEST=x86_64; synthetic Android fixture only'
+          guest_links() { shell su 0 ip -o link show "$@" | tr -d '\r'; }
+          only_loopback_up() {
+            local links
+            links=$(guest_links up) || return 1
+            printf 'Up guest interfaces:\n%s\n' "$links"
+            [[ "$links" =~ ^[0-9]+:[[:space:]]lo:[[:space:]] && "$links" != *$'\n'* ]]
+          }
+          isolate_guest() {
+            local links iface line
+            shell cmd connectivity airplane-mode enable || return 1
+            shell svc wifi disable || return 1
+            shell svc data disable || return 1
+            links=$(guest_links up) || return 1
+            printf 'Guest interfaces before shutdown:\n%s\n' "$links"
+            [[ -n "$links" ]] || return 1
+            while IFS= read -r line; do
+              if [[ "$line" =~ ^[0-9]+:[[:space:]]([a-zA-Z0-9._-]+)(@[^[:space:]]+)?:[[:space:]] ]]; then
+                iface=${BASH_REMATCH[1]}
+              else
+                printf 'Unrecognized interface row: %s\n' "$line" >&2; return 1
+              fi
+              [[ "$iface" == lo ]] && continue
+              printf 'Bringing down %s\n' "$iface"
+              shell su 0 ip link set dev "$iface" down || return 1
+            done <<<"$links"
+            only_loopback_up
+          }
+          offline=0
+          for attempt in 1 2 3; do
+            printf 'Guest isolation attempt %s/3\n' "$attempt"
+            if isolate_guest && { sleep 2; only_loopback_up; }; then offline=1; break; fi
+            sleep 2
+          done
+          test "$offline" = 1
+          echo 'luna_guest_only_loopback_up=PASS'
+          test "$(shell getenforce | tr -d '\r')" = Enforcing
+          echo 'LUNA_WEBVIEW_FRESH_ISOLATED_GUEST_READY'
+      - name: Build a synthetic WebView fixture without INTERNET permission
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$RUNNER_TEMP/luna-webview-proof"
+          mkdir -p "$lab/classes" "$lab/dex"
+          sdk="${ANDROID_HOME:?}"
+          bt="$sdk/build-tools/35.0.0"
+          jar="$sdk/platforms/android-35/android.jar"
+          cd "$lab"
+          cat > AndroidManifest.xml <<'XML'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.luna.qa.webview">
+              <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="35"/>
+              <application android:label="Luna QA WebView fixture" android:allowBackup="false" android:usesCleartextTraffic="false">
+                  <activity android:name=".ProofActivity" android:exported="true"/>
+              </application>
+          </manifest>
+          XML
+          cat > ProofActivity.java <<'JAVA'
+          package org.luna.qa.webview;
+          import android.app.Activity;
+          import android.os.Bundle;
+          import android.os.Handler;
+          import android.os.Looper;
+          import android.util.Log;
+          import android.util.Base64;
+          import android.webkit.*;
+          import android.widget.FrameLayout;
+          import android.Manifest;
+          import android.content.pm.PackageManager;
+          import org.json.JSONObject;
+          import java.nio.charset.StandardCharsets;
+          import java.io.ByteArrayInputStream;
+          import java.util.Collections;
+          public class ProofActivity extends Activity {
+              private static final String TAG="LUNA_WEBVIEW_QA";
+              private boolean tested=false;
+              private WebView web;
+              private void fail(String why) { Log.e(TAG,"LUNA_WEBVIEW_FAIL "+why); }
+              @Override public void onCreate(Bundle b) {
+                  super.onCreate(b);
+                  if (checkSelfPermission(Manifest.permission.INTERNET)==PackageManager.PERMISSION_GRANTED) { fail("unexpected INTERNET permission"); return; }
+                  CookieManager.getInstance().setAcceptCookie(false);
+                  ServiceWorkerWebSettings sw=ServiceWorkerController.getInstance().getServiceWorkerWebSettings();
+                  sw.setBlockNetworkLoads(true); sw.setAllowFileAccess(false); sw.setAllowContentAccess(false);
+                  web=new WebView(this);
+                  WebSettings s=web.getSettings();
+                  s.setAllowFileAccess(false); s.setAllowContentAccess(false);
+                  s.setBlockNetworkLoads(true); s.setJavaScriptEnabled(true);
+                  s.setDomStorageEnabled(false); s.setJavaScriptCanOpenWindowsAutomatically(false);
+                  s.setSupportMultipleWindows(false);
+                  CookieManager.getInstance().setAcceptThirdPartyCookies(web,false);
+                  if (!s.getBlockNetworkLoads() || s.getAllowFileAccess() || s.getAllowContentAccess()) { fail("settings"); return; }
+                  setContentView(web);
+                  web.setWebViewClient(new WebViewClient() {
+                      @Override public boolean shouldOverrideUrlLoading(WebView w,WebResourceRequest r){ return true; }
+                      @Override public WebResourceResponse shouldInterceptRequest(WebView w,WebResourceRequest r) {
+                        if ("data".equals(r.getUrl().getScheme())) return null;
+                        return new WebResourceResponse("text/plain","utf-8",403,"Blocked",Collections.emptyMap(),new ByteArrayInputStream(new byte[0]));
+                      }
+                      @Override public void onPageFinished(WebView w,String url) {
+                          if (tested) return;
+                          if (!url.startsWith("data:")) { fail("origin"); return; }
+                          tested=true; new Handler(Looper.getMainLooper()).postDelayed(()->verify(),1200);
+                      }
+                  });
+                  String html="<!doctype html><meta charset=utf-8><title>LUNA fixture</title>"
+                    +"<div id=state>initial</div><div id=net>pending</div><button id=ok type=button>Ver detalles</button><form><button>Enviar</button></form>"
+                    +"<script>document.getElementById('state').textContent='JS:'+6*7;"
+                    +"document.getElementById('ok').onclick=()=>document.getElementById('state').textContent='CLICK:'+6*7;"
+                    +"fetch('https://example.com/luna-synthetic').then(r=>document.getElementById('net').textContent=r.ok?'open':'blocked').catch(()=>document.getElementById('net').textContent='blocked');</script>";
+                  web.loadData(Base64.encodeToString(html.getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP),"text/html","base64");
+              }
+              private void verify() {
+                  // Only the fixture's visible non-form button can be clicked. No native JS interface.
+                  String js="(()=>{let before=document.getElementById('state').textContent;"
+                    +"let b=[...document.querySelectorAll('button')].filter(x=>x.innerText.trim()==='Ver detalles'&&!x.form&&!x.disabled&&x.getClientRects().length);"
+                    +"let form=[...document.querySelectorAll('button')].filter(x=>x.innerText.trim()==='Enviar'&&!x.form);"
+                    +"if(b.length===1)b[0].click();return {before:before,after:document.getElementById('state').textContent,net:document.getElementById('net').textContent,forms:form.length,origin:location.protocol}})()";
+                  web.evaluateJavascript(js,result->{
+                      try {
+                          JSONObject v=new JSONObject(result);
+                          if (!"JS:42".equals(v.getString("before")) || !"CLICK:42".equals(v.getString("after"))
+                              || !"blocked".equals(v.getString("net")) || v.getInt("forms")!=0 || !"data:".equals(v.getString("origin"))) { fail("fixture "+result); return; }
+                          Log.i(TAG,"LUNA_WEBVIEW_JS_OK "+result+" no-INTERNET-permission");
+                      } catch(Exception e) { fail(e.getClass().getSimpleName()); }
+                  });
+              }
+          }
+          JAVA
+          "$bt/aapt2" link -I "$jar" --manifest AndroidManifest.xml -o unsigned.apk
+          javac -source 8 -target 8 -classpath "$jar" -d classes ProofActivity.java
+          "$bt/d8" --min-api 28 --lib "$jar" --output dex $(find classes -type f -name '*.class')
+          zip -q -j unsigned.apk dex/classes.dex
+          "$bt/zipalign" -f 4 unsigned.apk aligned.apk
+          keytool -genkeypair -keystore qa.jks -storepass labonly -keypass labonly -alias lab -keyalg RSA -keysize 2048 -validity 2 -dname "CN=Luna QA ephemeral"
+          "$bt/apksigner" sign --ks qa.jks --ks-pass pass:labonly --key-pass pass:labonly --out proof.apk aligned.apk
+          "$bt/apksigner" verify proof.apk
+          # Refuse any network permission in the finished test APK.
+          permissions=$("$bt/aapt" dump permissions proof.apk)
+          if grep -Fq 'android.permission.INTERNET' <<< "$permissions"; then exit 1; fi
+      - name: Exercise actual Android WebView with synthetic content only
+        shell: bash
+        run: |
+          set -euo pipefail
+          adb shell input keyevent 82
+          adb install "$RUNNER_TEMP/luna-webview-proof/proof.apk"
+          adb shell dumpsys webviewupdate | sed -n '1,15p'
+          adb logcat -c
+          adb shell am start -n org.luna.qa.webview/.ProofActivity
+          for i in $(seq 1 30); do
+            log="$(adb logcat -d -s LUNA_WEBVIEW_QA:I)"
+            if grep -q LUNA_WEBVIEW_FAIL <<< "$log"; then printf '%s\n' "$log"; exit 1; fi
+            if grep -q LUNA_WEBVIEW_JS_OK <<< "$log"; then
+              links=$(adb shell -n su 0 ip -o link show up </dev/null | tr -d '\r')
+              [[ "$links" =~ ^[0-9]+:[[:space:]]lo:[[:space:]] && "$links" != *$'\n'* ]]
+              test "$(sudo ip -n luna-qa -o link show | wc -l)" = 1
+              printf '%s\n' "$log"
+              echo 'LUNA_WEBVIEW_ISOLATED_HOST_GUEST_PASS'
+              exit 0
+            fi
+            sleep 2
+          done
+          adb logcat -d -s LUNA_WEBVIEW_QA:I AndroidRuntime:E
+          exit 1
+      - name: Stop isolated emulator
+        if: always()
+        shell: bash
+        run: |
+          if [ -f "$RUNNER_TEMP/emulator.log" ]; then tail -80 "$RUNNER_TEMP/emulator.log"; fi
+          if sudo ip netns list | grep -q '^luna-qa\b'; then
+            "$RUNNER_TEMP/luna-netns-bin/adb" emu kill || true
+            "$RUNNER_TEMP/luna-netns-bin/adb" kill-server || true
+            sudo ip netns delete luna-qa
+          fi

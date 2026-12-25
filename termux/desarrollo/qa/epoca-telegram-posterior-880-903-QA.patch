@@ -1,0 +1,719 @@
+--- a/automejora_luna.py
++++ b/automejora_luna.py
+@@ -80,7 +80,8 @@
+ JSON_PRIVATE_FILES = (
+     "memoria_privada.json",
+     "memoria_telegram.json",
+-    "memoria_telegram_offset.json",
++    # El cursor y el recibo se copian para recuperación inspeccionada,
++    # nunca restaurar uno de una época anterior por separado.
+     "rendimiento_proveedores.json",
+     "estado_busquedas.json",
+ )
+--- a/luna_entrega_telegram.py
++++ b/luna_entrega_telegram.py
+@@ -8,12 +8,19 @@
+ receipt/cursor from backups automatically.
+ """
+ from pathlib import Path
+-import os,json,re,stat,tempfile,time
++import os,json,re,stat,tempfile,time,hashlib
+ ARCHIVO="estado_entrega_telegram.json"
+ MAX_ID=2**63-2
+-LIMIT=8192
++LIMIT=32768
++MAX_PENDING=200
++# Telegram retains updates for at most 24 h; the next ID may be random
++# after at least a week. Use a conservative eight-day server message-date
++# gap if no acknowledged empty queue is available.
++GAP=8*86400
++ACK_WINDOW=180
+ 
+ class EntregaError(RuntimeError):pass
++class EpocaNoComprobable(EntregaError):pass
+ 
+ def _int(v,*,allow_none=False):
+     if allow_none and v is None:return True
+@@ -59,10 +66,10 @@
+ def _owner(v):
+     return v is None or (type(v) is int and 0<v<=MAX_ID)
+ 
+-def _fresh():
++def _fresh_v1():
+     return {"schema":1,"cursor":None,"active":None,"incidencias":0,"ultima":None}
+ 
+-def _validate(d):
++def _validate_v1(d):
+     if not isinstance(d,dict) or set(d)!={"schema","cursor","active","incidencias","ultima"} or type(d["schema"]) is not int or d["schema"]!=1:
+         raise EntregaError("registro de entrega no válido")
+     if not _int(d["cursor"],allow_none=True) or not _int(d["incidencias"]):raise EntregaError("cursor o incidencia no válido")
+@@ -78,22 +85,118 @@
+     if bool(d["incidencias"])!=(last is not None):raise EntregaError("contador de entrega no válido")
+     return d
+ 
++def _fecha(value):
++    # Telegram's message.date is the sending Unix timestamp, not a local
++    # device clock or forwarded-message origin date.
++    return type(value) is int and 946684800<=value<=4102444800
++
++def identidad(actualizacion):
++    """Fingerprint only server identity fields, never message text."""
++    m=actualizacion.get("message")
++    if not isinstance(m,dict):return None,None
++    chat=m.get("chat")
++    cid=chat.get("id") if isinstance(chat,dict) else None
++    mid=m.get("message_id");date=m.get("date")
++    if (type(cid) is not int or not -MAX_ID<=cid<=MAX_ID or cid==0
++            or type(mid) is not int or not 0<mid<=MAX_ID or not _fecha(date)):
++        return None,None
++    fixed=[actualizacion["update_id"],cid,mid,date]
++    return hashlib.sha256(json.dumps(fixed,separators=(",",":")).encode()).hexdigest(),date
++
++def _fresh():
++    return dict(_fresh_v1(),schema=2,epoca=0,bot=None,cola_vacia=False,
++                fecha=None,pendientes=[],reiniciando=None)
++
++def _migrate(d):
++    _validate_v1(d)
++    n=_fresh()
++    for key in ("cursor","active","incidencias","ultima"):n[key]=d[key]
++    if n["ultima"] is not None:n["ultima"]=dict(n["ultima"],epoca=0)
++    if n["active"] is not None:
++        n["pendientes"]=[{"id":n["active"]["id"],"firma":None}]
++    return n
++
++def _firma(v):
++    return v is None or (isinstance(v,str) and re.fullmatch(r"[a-f0-9]{64}",v) is not None)
++
++def _validate(d):
++    if (not isinstance(d,dict) or set(d)!=set(_fresh()) or type(d["schema"]) is not int
++            or d["schema"]!=2 or not _int(d["epoca"]) or not _owner(d["bot"])
++            or type(d["cola_vacia"]) is not bool
++            or (d["fecha"] is not None and not _fecha(d["fecha"]))):
++        raise EntregaError("registro de época no válido")
++    base={k:d[k] for k in _fresh_v1()};base["schema"]=1
++    last=d["ultima"]
++    if last is not None:
++        if (not isinstance(last,dict) or set(last)!={"id","owner","at","aviso_intentado","epoca"}
++                or not _int(last["epoca"]) or last["epoca"]>d["epoca"]):
++            raise EntregaError("época de incidencia no válida")
++        base["ultima"]={k:v for k,v in last.items() if k!="epoca"}
++        if last["epoca"]<d["epoca"]:
++            # Validate an old incident without imposing this epoch's ordering.
++            check=dict(base,cursor=MAX_ID+1,active=None)
++            _validate_v1(check)
++            base["ultima"]=None;base["incidencias"]=0
++    _validate_v1(base)
++    pending=d["pendientes"]
++    if not isinstance(pending,list) or len(pending)>MAX_PENDING:
++        raise EntregaError("cola de reservas no válida")
++    ids=set()
++    for p in pending:
++        if (not isinstance(p,dict) or set(p)!={"id","firma"} or not _int(p["id"])
++                or p["id"]>MAX_ID or d["cursor"] is None or p["id"]>=d["cursor"]
++                or p["id"] in ids or not _firma(p["firma"])):
++            raise EntregaError("reserva de sondeo no válida")
++        ids.add(p["id"])
++    if d["active"] is not None and d["active"]["id"] not in ids:
++        raise EntregaError("reserva activa sin recibo")
++    if d["cola_vacia"] and (pending or d["active"] is not None):
++        raise EntregaError("prueba de cola vacía incoherente")
++    old=d["reiniciando"]
++    if old is not None and (not _int(old) or d["cursor"] is None or old<=d["cursor"]
++                            or pending or d["active"] is not None or not d["epoca"]
++                            or d["cola_vacia"] or d["fecha"] is not None):
++        raise EntregaError("transición de época no válida")
++    return d
++
+ class RegistroEntrega:
+-    def __init__(self,root,offset_name="memoria_telegram_offset.json"):
++    def __init__(self,root,offset_name="memoria_telegram_offset.json",bot_id=None):
+         self.root=Path(root)
+         self.path=self.root/ARCHIVO;self.offset_path=self.root/offset_name
+         self.raw=_read(self.path);self.offset_raw=_read(self.offset_path)
+-        try:self.d=_fresh() if self.raw is None else _validate(json.loads(self.raw))
+-        except (ValueError,TypeError,KeyError,UnicodeError) as e:raise EntregaError("registro de entrega no válido") from e
+-        offset=_offset(self.offset_raw)
+-        cursor=self.d["cursor"]
+-        # The older build may have moved the cursor forward during a
+-        # rollback. Never rewind or replay acknowledged updates.
++        try:
++            raw=_fresh() if self.raw is None else json.loads(self.raw)
++            self.d=_migrate(raw) if isinstance(raw,dict) and raw.get("schema")==1 else _validate(raw)
++        except (ValueError,TypeError,KeyError,UnicodeError) as e:
++            raise EntregaError("registro de entrega no válido") from e
++        if bot_id is not None and (not _owner(bot_id) or self.d["bot"] not in (None,bot_id)):
++            raise EntregaError("identidad del bot distinta; no se cambia el cursor")
++        offset=_offset(self.offset_raw);cursor=self.d["cursor"]
++        self.offset=cursor
++        # A reset is journaled before lowering the legacy cursor. Recover
++        # only its exact two endpoints; no generic max() across epochs.
++        old=self.d["reiniciando"]
++        if old is not None:
++            if offset not in (old,cursor,None):
++                raise EntregaError("transición de época y cursor no coinciden")
++            if offset!=cursor:self._write_offset()
++            self.d["reiniciando"]=None;self._save()
++            offset=cursor
++        active=self.d["active"]
++        if self.d["epoca"] and offset is not None and offset!=cursor and not (
++                active is not None and offset<cursor):
++            raise EntregaError("desacuerdo de cursor tras cambio de época; no se reescribe")
++        if active is not None:self.finalizar(False)
+         self.offset=max((v for v in (offset,cursor) if v is not None),default=None)
+-        if self.d["active"] is not None:self.finalizar(False)
+-        if self.d["cursor"]!=self.offset and self.offset is not None:
+-            self.d["cursor"]=self.offset;self._save()
++        if self.offset!=cursor:
++            # An old build may have advanced the legacy cursor. Invalidate
++            # any empty-queue proof or chronology from before that change.
++            self.d.update(cursor=self.offset,cola_vacia=False,fecha=None,pendientes=[])
++            self._save()
+         if self.offset!=offset:self._write_offset()
++        if bot_id is not None and self.d["bot"] is None:
++            self.d["bot"]=bot_id;self._save()
++        elif self.raw is not None and raw.get("schema")==1:self._save()
+     def _save(self):
+         _validate(self.d)
+         data=json.dumps(self.d,sort_keys=True,separators=(",",":")).encode()
+@@ -102,13 +205,67 @@
+         if self.offset is None:raise EntregaError("cursor no reservado")
+         data=str(self.offset).encode()
+         _atomic(self.offset_path,data,self.offset_raw);self.offset_raw=data
+-    def reservar(self,uid,owner):
+-        if self.d["active"] is not None or not _int(uid) or uid>MAX_ID or not _owner(owner) or (self.offset is not None and uid<self.offset):
++    def _reset(self,uid):
++        old=self.offset
++        if old is None or not _int(uid) or uid>=old or self.d["active"] is not None or self.d["epoca"]>=MAX_ID:
++            raise EntregaError("cambio de época no comprobable")
++        self.offset=uid
++        self.d.update(cursor=uid,epoca=self.d["epoca"]+1,cola_vacia=False,
++                      fecha=None,pendientes=[],reiniciando=old)
++        self._save();self._write_offset()
++        self.d["reiniciando"]=None;self._save()
++    def confirmar_sondeo(self,offset,lote):
++        """Only after a valid response to the actual request. No offsets
++        are sent just from persisted state; a fresh observed batch is required."""
++        if self.d["active"] is not None:raise EntregaError("reserva activa")
++        if offset is not None and (not _int(offset) or self.offset is None or offset>self.offset):
++            raise EntregaError("confirmación de cursor no válida")
++        pending=self.d["pendientes"]
++        nuevo=[] if not lote else (pending if offset is None else [p for p in pending if p["id"]>=offset])
++        cambios={"pendientes":nuevo,"cola_vacia":not lote}
++        # A nonempty response must leave the *previous* empty proof for the
++        # classifier. Reserve() consumes it before the first effect.
++        if lote:cambios.pop("cola_vacia")
++        if any(self.d[k]!=v for k,v in cambios.items()):
++            self.d.update(cambios);self._save()
++    def planificar(self,lote):
++        ids=[a["update_id"] for a in lote]
++        if (len(ids)>100 or any(type(i) is not int or not 0<=i<=MAX_ID for i in ids)
++                or ids!=sorted(set(ids))):
++            raise EntregaError("lote de entrega no válido")
++        if not lote:return []
++        pending={p["id"]:p["firma"] for p in self.d["pendientes"]}
++        nuevos=[];inciertos=[];duplicados=0
++        for a in lote:
++            i=a["update_id"]
++            if self.offset is None or i>=self.offset:nuevos.append(a);continue
++            f,_=identidad(a)
++            if f is not None and pending.get(i)==f:duplicados+=1
++            else:inciertos.append(a)
++        if inciertos:
++            fechas=[identidad(a)[1] for a in lote]
++            last=self.d["fecha"]
++            lejano=(last is not None and all(f is not None for f in fechas)
++                     and min(fechas)-last>=GAP and not duplicados)
++            if not self.d["cola_vacia"] and not lejano:
++                # Unknown lower IDs may be a fresh epoch OR old updates
++                # from before migration. Never acknowledge or replay either.
++                raise EpocaNoComprobable("Telegram devolvió IDs antiguos sin prueba de nueva época; cola conservada")
++            self._reset(ids[0]);nuevos=lote
++        if len(self.d["pendientes"])+len(nuevos)>MAX_PENDING:
++            raise EpocaNoComprobable("Demasiadas reservas sin confirmación; cola conservada")
++        return nuevos
++    def reservar(self,uid,owner,firma=None,fecha=None):
++        if (self.d["active"] is not None or not _int(uid) or uid>MAX_ID or not _owner(owner)
++                or not _firma(firma) or (fecha is not None and not _fecha(fecha))
++                or (self.offset is not None and uid<self.offset) or len(self.d["pendientes"])>=MAX_PENDING):
+             raise EntregaError("actualización fuera de orden")
+-        # A previous failure notice must be attempted or abandoned before
+-        # replacing the last incident. No text or message persisted.
+         self.d["active"]={"id":uid,"owner":owner}
+         self.offset=uid+1;self.d["cursor"]=self.offset
++        self.d["pendientes"].append({"id":uid,"firma":firma})
++        anterior=self.d["fecha"]
++        self.d["cola_vacia"]=False
++        self.d["fecha"]=(max(anterior,fecha) if anterior is not None and fecha is not None else fecha)
+         self._save();self._write_offset()
+         return self.offset
+     def finalizar(self,ok):
+@@ -117,14 +274,12 @@
+         if not ok:
+             self.d["incidencias"]=min(MAX_ID,self.d["incidencias"]+1)
+             owner=active["owner"]
+-            self.d["ultima"]={"id":active["id"],"owner":owner,"at":int(time.time()),"aviso_intentado":owner is None}
++            self.d["ultima"]={"id":active["id"],"owner":owner,"at":int(time.time()),"aviso_intentado":owner is None,"epoca":self.d["epoca"]}
+         self.d["active"]=None
+         self._save()
+     def tomar_aviso(self,actual):
+         last=self.d["ultima"]
+         if last is None or last["aviso_intentado"]:return False
+-        # Reserve one notice before the non-idempotent send; never retry
+-        # automatically if delivery was ambiguous. Drop the personal ID.
+         same=_owner(actual) and actual is not None and last["owner"]==actual
+         last["aviso_intentado"]=True;last["owner"]=None;self._save()
+         return same
+@@ -132,3 +287,33 @@
+         n=self.d["incidencias"]
+         return (f"⚠️ Entregas con resultado no confirmado desde activar el registro: {n}. "
+                 "No se repiten automáticamente acciones." if n else "Entrega: sin incidencias registradas desde activar el registro.")
++
++def reloj_presente():
++    # CLOCK_BOOTTIME, unlike CLOCK_MONOTONIC, counts device suspension.
++    # No wall time or unsafe fallback; without it probe without offset.
++    try:return time.clock_gettime(time.CLOCK_BOOTTIME)
++    except (AttributeError,OSError):return None
++
++class CicloSondeo:
++    """A positive offset may only follow a freshly observed nonempty batch.
++    Clear on each attempt, so restart, timeout or prolonged suspension always
++    starts with a non-acknowledging probe (offset absent)."""
++    def __init__(self,reloj=reloj_presente):
++        self.reloj=reloj;self._pendiente=None;self._visto=None;self._inicio=None
++    def tomar(self):
++        value=self._pendiente;seen=self._visto;now=self.reloj()
++        self._pendiente=None;self._visto=None;self._inicio=now
++        if (value is not None and seen is not None and now is not None
++                and 0<=now-seen<=ACK_WINDOW):return value
++        return None
++    def observar(self,lote):
++        self._pendiente=None;now=self.reloj();inicio=self._inicio;self._inicio=None
++        self._visto=None
++        if inicio is None or now is None or not 0<=now-inicio<=ACK_WINDOW:
++            # The phone may have suspended while the HTTP request was in
++            # flight: do not use even an empty or successful stale reply.
++            raise EpocaNoComprobable("Sondeo antiguo o reloj no comprobable; cola conservada")
++        self._visto=inicio
++        if lote:self._pendiente=lote[-1]["update_id"]+1
++    def cancelar(self):
++        self._pendiente=None;self._visto=None;self._inicio=None
+--- a/telegram_luna.py
++++ b/telegram_luna.py
+@@ -86,7 +86,8 @@
+ from luna_fotos_chat import ContextoFotos, contiene_foto, normalizar as normalizar_frase
+ from luna_fotos_chat import solicita_objetos, remitente_foto_verificado
+ from luna_objetos_local import detectar_instalado
+-from luna_entrega_telegram import RegistroEntrega, EntregaError, MAX_ID
++from luna_entrega_telegram import (RegistroEntrega, EntregaError, EpocaNoComprobable, MAX_ID,
++                                   CicloSondeo, identidad)
+ from luna_aprendizaje import ensenar_natural, separar, presentar, preparar_ultima, confirmar
+ from luna_verificador import revisar_evidencia, accion_no_registrada, verificar_calculo
+ from nube_luna import comprobar_nube, formatear_estado_nube
+@@ -1514,7 +1515,8 @@
+         if offset is not None:
+             if type(offset) is not int or not 0<=offset<=MAX_ID+1:raise LunaError("Cursor de Telegram no válido.")
+             cuerpo["offset"] = offset
+-        resultado=self.llamar("getUpdates", cuerpo, timeout=55).get("result")
++            cuerpo["timeout"] = 0  # confirm observed batch, not a long idle poll
++        resultado=self.llamar("getUpdates", cuerpo, timeout=15 if offset is not None else 55).get("result")
+         if not isinstance(resultado,list) or len(resultado)>100:
+             raise LunaError("Telegram no confirmó un lote de mensajes válido.")
+         ids=set()
+@@ -3113,14 +3115,15 @@
+         except LunaError:pass  # delivery ambiguous: do not repeat notice
+ 
+ def procesar_lote(registro,aplicacion,telegram,actualizaciones):
+-    for actualizacion in actualizaciones:
++    for actualizacion in registro.planificar(actualizaciones):
+         uid=actualizacion["update_id"];mensaje=actualizacion.get("message")
+         chat=mensaje.get("chat") if isinstance(mensaje,dict) else None
+         chat_id=chat.get("id") if isinstance(chat,dict) else None
+         owner=chat_id if type(chat_id) is int and chat_id>0 and chat.get("type")=="private" and chat_id==aplicacion.propietario.chat_id else None
+         # The numeric receipt and legacy cursor are both durable before
+         # invoking any effect, including inserts and Telegram sends.
+-        registro.reservar(uid,owner)
++        firma,fecha=identidad(actualizacion)
++        registro.reservar(uid,owner,firma,fecha)
+         try:
+             if isinstance(mensaje,dict):aplicacion.manejar(mensaje)
+         except Exception as error:
+@@ -3200,7 +3203,7 @@
+     bloqueo = adquirir_bloqueo()
+     try:
+         esperar_transaccion(ROOT)
+-        registro=RegistroEntrega(ROOT,OFFSET_FILE.name)
++        registro=RegistroEntrega(ROOT,OFFSET_FILE.name,bot_id=info["id"])
+         telegram.preparar_long_polling_con_reintento()
+         aplicacion = Aplicacion(telegram, motor)
+         aplicacion.registro_entrega=registro
+@@ -3224,13 +3227,18 @@
+     print("✅ Luna Telegram iniciada")
+     print("📩 Esperando mensajes... Pulsa CTRL+C para cerrar.")
+ 
+-    offset = registro.offset
++    ciclo=CicloSondeo()
+     espera = 2
+     fallo_telegram_desde: float | None = None
+     try:
+         while True:
+             try:
++                offset=ciclo.tomar()
+                 actualizaciones = telegram.actualizaciones(offset)
++                # Reject stale HTTP results (including empty) after device
++                # suspension. Record BEFORE a possibly slow handler.
++                ciclo.observar(actualizaciones)
++                registro.confirmar_sondeo(offset,actualizaciones)
+                 espera = 2
+                 if fallo_telegram_desde is not None:
+                     minutos = max(1, round((time.monotonic() - fallo_telegram_desde) / 60))
+@@ -3243,8 +3251,15 @@
+                         except LunaError:
+                             pass
+                     fallo_telegram_desde = None
+-                offset=procesar_lote(registro,aplicacion,telegram,actualizaciones)
++                procesar_lote(registro,aplicacion,telegram,actualizaciones)
++            except EpocaNoComprobable as error:
++                ciclo.cancelar()
++                # A non-acknowledging probe is safe; no retry with the old
++                # positive offset and no notification to other chats.
++                print(f"⚠️ {error}; sondeo sin confirmación en 30s",file=sys.stderr)
++                time.sleep(30)
+             except HttpJsonError as error:
++                ciclo.cancelar()
+                 if error.status == 409:
+                     raise LunaError(
+                         "Telegram detectó otra copia del bot en ejecución (HTTP 409)"
+@@ -3258,6 +3273,7 @@
+                 time.sleep(espera)
+                 espera = min(espera * 2, 30)
+             except LunaError as error:
++                ciclo.cancelar()
+                 if fallo_telegram_desde is None:
+                     fallo_telegram_desde = time.monotonic()
+                 print(f"⚠️ {error}; reintento en {espera}s", file=sys.stderr)
+--- /dev/null
++++ b/test_luna_entrega_epoca_qa.py
+@@ -0,0 +1,296 @@
++"""Non-acknowledging probes, observed queue, restart and random-ID epochs."""
++import json, tempfile, subprocess, sys, unittest
++from pathlib import Path
++from unittest.mock import Mock,patch
++import telegram_luna as tl
++from luna_entrega_telegram import (RegistroEntrega,CicloSondeo,identidad,
++    EntregaError,EpocaNoComprobable,ARCHIVO,GAP,MAX_PENDING)
++SRC=Path(__file__).resolve().parent
++DATE=1790000000
++def update(i,date=DATE,mid=None,chat=42,text="synthetic confidential"):
++    return {"update_id":i,"message":{"message_id":i+1 if mid is None else mid,
++            "date":date,"chat":{"type":"private","id":chat},"text":text}}
++class Test(unittest.TestCase):
++    def setUp(self):
++        self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup)
++        self.root=Path(self.temp.name)
++        self.app=Mock();self.app.propietario.chat_id=42;self.bot=Mock()
++    def registry(self):return RegistroEntrega(self.root,bot_id=123)
++    def batch(self,r,items,off=None):
++        r.confirmar_sondeo(off,items)
++        return tl.procesar_lote(r,self.app,self.bot,items)
++    def test_idle_empty_then_lower_even_without_clock(self):
++        r=self.registry();self.batch(r,[update(900)])
++        self.batch(r,[],901)
++        self.assertTrue(r.d["cola_vacia"])
++        r=self.registry();self.assertEqual(r.offset,901)
++        self.batch(r,[update(12,DATE+GAP)])
++        self.assertEqual((r.offset,r.d["epoca"],self.app.manejar.call_count),(13,1,2))
++        self.assertEqual(self.registry().offset,13)
++        self.assertEqual(tl.cargar_offset(self.root/"memoria_telegram_offset.json"),13)
++    def test_offline_unacknowledged_old_date_then_random_lower(self):
++        r=self.registry();self.batch(r,[update(900)])
++        r=self.registry()
++        self.batch(r,[update(9,DATE+GAP)])
++        self.assertEqual((r.offset,r.d["epoca"],self.app.manejar.call_count),(10,1,2))
++        self.assertNotIn("synthetic confidential",(self.root/ARCHIVO).read_text())
++    def test_short_gap_lower_fails_before_any_effect_or_cursor(self):
++        r=self.registry();self.batch(r,[update(900)])
++        before=(self.root/ARCHIVO).read_bytes()
++        with self.assertRaises(EpocaNoComprobable):
++            self.batch(r,[update(8,DATE+3),update(901,DATE+3)])
++        self.assertEqual((self.root/ARCHIVO).read_bytes(),before)
++        self.assertEqual((r.offset,self.app.manejar.call_count),(901,1))
++    def test_duplicate_after_ack_timeout_and_restart(self):
++        r=self.registry();self.batch(r,[update(900),update(901,DATE+1)])
++        r=self.registry()
++        # Even if the server response to acknowledgement was lost, retry
++        # only with offset omitted. Replay of exact identities has no effects.
++        self.batch(r,[update(900),update(901,DATE+1)])
++        self.assertEqual(self.app.manejar.call_count,2)
++        self.batch(r,[update(902,DATE+2)],902)
++        self.assertEqual(self.app.manejar.call_count,3)
++        self.assertEqual([x["id"] for x in r.d["pendientes"]],[902])
++        self.batch(r,[],903)
++        self.assertEqual(r.d["pendientes"],[])
++    def test_same_id_other_message_not_a_duplicate(self):
++        r=self.registry();self.batch(r,[update(900)])
++        with self.assertRaises(EpocaNoComprobable):self.batch(r,[update(900,DATE,mid=777)])
++        self.assertEqual(self.app.manejar.call_count,1)
++    def test_missing_identity_lower_never_replayed(self):
++        r=self.registry();r.reservar(900,42);r.finalizar(True)
++        with self.assertRaises(EpocaNoComprobable):self.batch(r,[{"update_id":900}])
++        self.assertEqual(r.offset,901);self.app.manejar.assert_not_called()
++    def test_no_empty_proof_on_legacy_migration(self):
++        tl.guardar_offset(901,self.root/"memoria_telegram_offset.json")
++        r=self.registry()
++        with self.assertRaises(EpocaNoComprobable):self.batch(r,[update(9,DATE+GAP)])
++        self.assertEqual(r.offset,901)
++        self.batch(r,[])
++        self.batch(r,[update(9,DATE+GAP)])
++        self.assertEqual(r.offset,10)
++    def test_receipt_v1_migration_and_incident_survives_reset(self):
++        data={"schema":1,"cursor":901,"active":None,"incidencias":1,
++              "ultima":{"id":900,"owner":None,"at":DATE,"aviso_intentado":True}}
++        path=self.root/ARCHIVO;path.write_text(json.dumps(data));path.chmod(0o600)
++        tl.guardar_offset(901,self.root/"memoria_telegram_offset.json")
++        r=self.registry();self.assertEqual(r.d["schema"],2)
++        self.batch(r,[]);self.batch(r,[update(9)])
++        self.assertEqual((r.d["epoca"],r.d["incidencias"],r.d["ultima"]["id"]),(1,1,900))
++        r=self.registry();self.assertEqual(r.d["ultima"]["epoca"],0)
++    def test_reset_interrupt_before_legacy_write(self):
++        r=self.registry();self.batch(r,[update(900)]);self.batch(r,[],901)
++        code="""import os,sys
++from pathlib import Path
++sys.path.insert(0,sys.argv[1])
++from luna_entrega_telegram import RegistroEntrega
++r=RegistroEntrega(Path(sys.argv[2]),bot_id=123)
++r._write_offset=lambda:os._exit(79)
++r.planificar([{'update_id':5}])
++raise AssertionError('unreachable effect')
++"""
++        p=subprocess.run([sys.executable,"-I","-c",code,str(SRC),str(self.root)],timeout=10)
++        self.assertEqual(p.returncode,79)
++        self.assertEqual(tl.cargar_offset(self.root/"memoria_telegram_offset.json"),901)
++        r=self.registry()
++        self.assertEqual((r.offset,r.d["epoca"],r.d["reiniciando"]),(5,1,None))
++        self.assertEqual(tl.cargar_offset(self.root/"memoria_telegram_offset.json"),5)
++        self.batch(r,[update(5)])
++        self.assertEqual(r.offset,6)
++    def test_reset_interrupt_after_legacy_write(self):
++        r=self.registry();self.batch(r,[update(900)]);self.batch(r,[],901)
++        code="""import os,sys
++from pathlib import Path
++sys.path.insert(0,sys.argv[1])
++from luna_entrega_telegram import RegistroEntrega
++r=RegistroEntrega(Path(sys.argv[2]),bot_id=123)
++save=r._save
++def crash():
++    if r.d['reiniciando'] is None:os._exit(79)
++    save()
++r._save=crash
++r.planificar([{'update_id':5}])
++raise AssertionError('unreachable effect')
++"""
++        p=subprocess.run([sys.executable,"-I","-c",code,str(SRC),str(self.root)],timeout=10)
++        self.assertEqual(p.returncode,79)
++        self.assertEqual(tl.cargar_offset(self.root/"memoria_telegram_offset.json"),5)
++        r=self.registry();self.assertEqual((r.offset,r.d["reiniciando"]),(5,None))
++        self.batch(r,[update(5)]);self.assertEqual(r.offset,6)
++    def test_cross_epoch_legacy_mismatch_not_max(self):
++        r=self.registry();self.batch(r,[update(900)]);self.batch(r,[],901)
++        self.batch(r,[update(5)])
++        tl.guardar_offset(901,self.root/"memoria_telegram_offset.json")
++        before=(self.root/ARCHIVO).read_bytes()
++        with self.assertRaises(EntregaError):self.registry()
++        self.assertEqual((self.root/ARCHIVO).read_bytes(),before)
++    def test_active_interrupt_after_reset_restores_only_current_epoch(self):
++        r=self.registry();self.batch(r,[update(900)]);self.batch(r,[],901)
++        r.planificar([update(5)])
++        f,d=identidad(update(5))
++        r.reservar(5,42,f,d)
++        tl.guardar_offset(5,self.root/"memoria_telegram_offset.json")
++        r=self.registry()
++        self.assertEqual((r.offset,r.d["incidencias"]),(6,1))
++        self.batch(r,[update(5)]);self.assertEqual(self.app.manejar.call_count,1)
++    def test_prior_build_forward_invalidates_old_empty_proof(self):
++        r=self.registry();self.batch(r,[update(900)]);self.batch(r,[],901)
++        tl.guardar_offset(1000,self.root/"memoria_telegram_offset.json")
++        r=self.registry();self.assertFalse(r.d["cola_vacia"]);self.assertIsNone(r.d["fecha"])
++        with self.assertRaises(EpocaNoComprobable):self.batch(r,[update(5)])
++    def test_bot_identity_not_rebound(self):
++        self.registry();before=(self.root/ARCHIVO).read_bytes()
++        with self.assertRaises(EntregaError):RegistroEntrega(self.root,bot_id=456)
++        self.assertEqual((self.root/ARCHIVO).read_bytes(),before)
++    def test_physical_clock_never_ack_after_suspension_or_timeout(self):
++        now=[1.0];c=CicloSondeo(reloj=lambda:now[0])
++        self.assertIsNone(c.tomar())
++        c.observar([update(900)]);now[0]+=7*86400
++        self.assertIsNone(c.tomar())
++        c.observar([update(5)]);now[0]+=1
++        self.assertEqual(c.tomar(),6)
++        # Consumed once; failure or restart cannot repeat it.
++        self.assertIsNone(c.tomar())
++        c.observar([]);self.assertIsNone(c.tomar())
++        c.observar([update(6)]);c.cancelar();self.assertIsNone(c.tomar())
++        now[0]+=7*86400
++        with self.assertRaises(EpocaNoComprobable):c.observar([])
++        self.assertIsNone(c.tomar())
++    def test_no_resume_clock_no_effect_permission(self):
++        c=CicloSondeo(reloj=lambda:None);c.tomar()
++        with self.assertRaises(EpocaNoComprobable):c.observar([update(9)])
++        self.assertIsNone(c.tomar())
++    def test_partial_ack_never_exceeds_observed_batch(self):
++        r=self.registry();self.batch(r,[update(100),update(101),update(102)])
++        r=self.registry();c=CicloSondeo(reloj=lambda:1.)
++        self.batch(r,[update(100)]);c.tomar();c.observar([update(100)])
++        self.assertEqual(c.tomar(),101)
++        self.batch(r,[update(101),update(102)],101)
++        self.assertEqual(self.app.manejar.call_count,3)
++    def test_stale_backup_cursor_not_restored(self):
++        from automejora_luna import SistemaAutomejora,JSON_PRIVATE_FILES
++        r=self.registry();self.batch(r,[update(900)]);self.batch(r,[],901)
++        self.batch(r,[update(5)])
++        name="memoria_telegram_offset.json"
++        self.assertNotIn(name,JSON_PRIVATE_FILES)
++        (self.root/name).write_text("corrupt");before=(self.root/name).read_bytes()
++        self.assertFalse(SistemaAutomejora(self.root)._restaurar_memoria(name)[0])
++        self.assertEqual((self.root/name).read_bytes(),before)
++    def test_batch_is_bounded_even_when_server_ack_is_ambiguous(self):
++        r=self.registry()
++        for start in (100,200):
++            self.batch(r,[update(i) for i in range(start,start+100)])
++        self.assertEqual(len(r.d["pendientes"]),MAX_PENDING)
++        self.assertLess((self.root/ARCHIVO).stat().st_size,32768)
++        with self.assertRaises(EpocaNoComprobable):self.batch(r,[update(300)])
++        self.assertEqual(self.app.manejar.call_count,200)
++        self.batch(r,[update(300)],300);self.assertEqual(self.app.manejar.call_count,201)
++
++# Use the actual Telegram entry and actual application handlers against a
++# deterministic synthetic server. The seam blocks every external socket.
++ACTUAL=r"""
++import sys,io,json,os,socket,time
++from pathlib import Path
++root=Path(sys.argv[1]);sys.path.insert(0,str(root))
++import telegram_luna as tl
++from luna_entrega_telegram import CicloSondeo,GAP
++mode=sys.argv[2];polls=0;sends=0
++def blocked(*a,**k):raise AssertionError("unexpected external socket")
++socket.socket.connect=blocked;socket.socket.connect_ex=blocked
++socket.getaddrinfo=blocked;socket.create_connection=blocked
++sleep=time.sleep
++def sleeper(seconds):
++    if mode in ("unknown","stale") and seconds==30:raise KeyboardInterrupt
++    return sleep(seconds)
++tl.time.sleep=sleeper
++if mode=="stale":
++    real_clock=time.clock_gettime(time.CLOCK_BOOTTIME)
++    samples=iter([real_clock,real_clock+GAP])
++    tl.CicloSondeo=lambda:CicloSondeo(reloj=lambda:next(samples))
++def item(i,date,text):
++    return {"update_id":i,"message":{"message_id":i+1,"date":date,
++            "chat":{"id":42,"type":"private"},"text":text}}
++def fake(req,timeout):
++    global polls,sends
++    prefix="https://api.telegram.org/bot123:synthetic/"
++    assert req.full_url.startswith(prefix),"unexpected external transport"
++    method=req.full_url[len(prefix):];payload=json.loads(req.data or b"{}")
++    if method=="getMe":result={"id":123,"is_bot":True,"username":"qa_bot"}
++    elif method=="deleteWebhook":result=True
++    elif method=="getMyCommands":result=[{"command":"estado","description":"Estado de Luna"},{"command":"ayuda","description":"Ayuda breve"}]
++    elif method=="getUpdates":
++        polls+=1
++        with (root/"polls").open("a") as out:out.write(str(payload.get("offset"))+"\n")
++        if "offset" in payload:assert payload["timeout"]==0 and timeout==15
++        else:assert payload["timeout"]==45 and timeout==55
++        if mode in ("unknown","stale"):
++            assert polls==1 and "offset" not in payload
++            result=[item(5,1790000000+GAP,"17+35×2")]
++        elif polls==1:
++            assert "offset" not in payload
++            result=[item(900,1790000000,"/version")]
++        elif polls==2:
++            assert payload["offset"]==901
++            # Server has acknowledged the previous update, but response
++            # may be lost. Retry must not send the 901 offset again.
++            if mode=="lost_ack":raise TimeoutError("synthetic response lost")
++            result=[]
++        elif polls==3:
++            assert "offset" not in payload
++            result=[item(5,1790000000+GAP,"17+35×2")]
++        elif polls==4:
++            assert payload["offset"]==6
++            result=[]
++        else:
++            assert "offset" not in payload
++            raise KeyboardInterrupt
++    elif method=="sendMessage":
++        assert payload["chat_id"]==42
++        sends+=1
++        assert mode not in ("unknown","stale")
++        if sends==2:assert "87" in payload["text"]
++        with (root/"sends").open("a") as out:out.write(str(sends)+"\n")
++        result={"message_id":sends,"chat":{"id":42}}
++    elif method=="sendChatAction":result=True
++    else:raise AssertionError("unexpected method "+method)
++    return io.BytesIO(json.dumps({"ok":True,"result":result}).encode())
++tl._abrir_api=fake
++try:tl.ejecutar()
++except KeyboardInterrupt:pass
++"""
++class ActualEpoch(unittest.TestCase):
++    def execute(self,mode):
++        import shutil,os
++        temp=tempfile.TemporaryDirectory();self.addCleanup(temp.cleanup)
++        root=Path(temp.name)/"luna";root.mkdir()
++        for f in SRC.glob("*.py"):shutil.copy2(f,root/f.name)
++        (root/".env").write_text("TELEGRAM_TOKEN=123:synthetic\n")
++        (root/".telegram_owner").write_text("42")
++        if mode=="unknown":tl.guardar_offset(901,root/"memoria_telegram_offset.json")
++        env={"HOME":temp.name,"TMPDIR":temp.name,"PATH":os.environ.get("PATH","/usr/bin:/bin"),"LANG":"C.UTF-8","PYTHONDONTWRITEBYTECODE":"1"}
++        p=subprocess.run([sys.executable,"-I","-c",ACTUAL,str(root),mode],env=env,cwd=root,capture_output=True,text=True,timeout=25)
++        self.assertEqual(p.returncode,0,p.stdout+p.stderr)
++        state=json.loads((root/ARCHIVO).read_text())
++        return root,state
++    def test_idle_then_new_epoch_real_handler(self):
++        root,state=self.execute("epoch")
++        self.assertEqual((root/"polls").read_text().splitlines(),["None","901","None","6","None"])
++        self.assertEqual((root/"sends").read_text().splitlines(),["1","2"])
++        self.assertEqual((state["cursor"],state["epoca"],state["cola_vacia"]),(6,1,True))
++    def test_ack_accepted_but_timeout_then_lower_real_handler(self):
++        root,state=self.execute("lost_ack")
++        self.assertEqual((root/"polls").read_text().splitlines(),["None","901","None","6","None"])
++        self.assertEqual((root/"sends").read_text().splitlines(),["1","2"])
++        self.assertEqual((state["cursor"],state["epoca"]),(6,1))
++    def test_unknown_legacy_lower_real_entry_never_ack(self):
++        root,state=self.execute("unknown")
++        self.assertEqual((root/"polls").read_text().splitlines(),["None"])
++        self.assertFalse((root/"sends").exists())
++        self.assertEqual(state["cursor"],901)
++    def test_stale_http_reply_no_effect_or_ack(self):
++        root,state=self.execute("stale")
++        self.assertEqual((root/"polls").read_text().splitlines(),["None"])
++        self.assertFalse((root/"sends").exists())
++        self.assertIsNone(state["cursor"]);self.assertFalse(state["cola_vacia"])
++
++if __name__=="__main__":unittest.main(verbosity=2)
+--- a/test_luna_entrega_telegram_qa.py
++++ b/test_luna_entrega_telegram_qa.py
+@@ -117,6 +117,7 @@
+         self.assertEqual((dest/ARCHIVO).stat().st_mode&0o777,0o600)
+         self.assertEqual(backup.ensayar(self.root),(2,0,0))
+         self.assertNotIn(ARCHIVO,JSON_PRIVATE_FILES)
++        self.assertNotIn("memoria_telegram_offset.json",JSON_PRIVATE_FILES)
+         before=(self.root/ARCHIVO).read_bytes()
+         self.assertFalse(SistemaAutomejora(self.root)._restaurar_memoria(ARCHIVO)[0])
+         self.assertEqual((self.root/ARCHIVO).read_bytes(),before)
+@@ -168,12 +169,10 @@
+     elif method=="getMyCommands":result=[{"command":"estado","description":"Estado de Luna"},{"command":"ayuda","description":"Ayuda breve"}]
+     elif method=="getUpdates":
+         polls+=1
+-        if mode=="restart":
+-            assert payload["offset"]==102
+-            raise KeyboardInterrupt
+         if polls==1:
+-            result=[{"update_id":100,"message":{"message_id":100,"chat":{"id":42,"type":"private"},"text":"/version"}},
+-                    {"update_id":101,"message":{"message_id":101,"chat":{"id":42,"type":"private"},"text":"17+35×2"}}]
++            assert "offset" not in payload
++            result=[{"update_id":100,"message":{"message_id":100,"date":1790000000,"chat":{"id":42,"type":"private"},"text":"/version"}},
++                    {"update_id":101,"message":{"message_id":101,"date":1790000001,"chat":{"id":42,"type":"private"},"text":"17+35×2"}}]
+         else:
+             assert payload["offset"]==102
+             raise KeyboardInterrupt

@@ -1,0 +1,14 @@
+--- a/manual_integrated_941_runit_fixture.py
++++ b/manual_integrated_941_runit_fixture.py
+@@ -336,6 +336,11 @@
+     def ask(_):
+         probe_channel(c);assert b.inspect()[0]=="legacy";return "INSTALAR"
+     result,screen=invoke(c,ask,vision_selected=False)
++    if result!="installed":
++        # All files in this isolated disposable case are synthetic. Publish
++        # only bounded failure diagnostics from the actual original QA.
++        for log in sorted((c.home/".luna_instalador_logs_qa").glob("*.log")):
++            print("SYNTHETIC_INSTALLER_DIAGNOSTIC",log.name,log.read_text(errors="replace")[-18000:],flush=True)
+     assert result=="installed",(result,screen)
+     assert "comprueba /version una sola vez" in screen
+     assert b.inspect()[0]=="guarded" and not (c.root/ASSET_DIR).exists()

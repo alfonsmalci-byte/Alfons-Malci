@@ -1,0 +1,198 @@
+--- a/luna_texto_web.py
++++ b/luna_texto_web.py
+@@ -129,3 +129,81 @@
+         elegidos.append(i);total+=len(b)+2
+         if total>=tope-2:break
+     return "\n\n".join(bloques[i] for i in sorted(elegidos))
++
++
++def definicion_anclada(raw, ancla):
++    """Recover only a complete visible <dt id=...>/<dd> pair, never guess a section.
++
++    Return None for missing, ambiguous, unsupported, or malformed definitions.
++    Nested definition lists are not attached to an outer term. No DOM/JS execution.
++    """
++    if not isinstance(ancla,str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_.:-]{1,140}",ancla):
++        return None
++    class Definicion(HTMLParser):
++        def __init__(self):
++            super().__init__(convert_charrefs=True)
++            self.filtro=FiltroHTML();self.frames=[];self.matches=0;self.answers=[]
++            self.p=None;self.parts=[];self.chars=0;self.size=0;self.invalid=False
++        def flush(self):
++            if self.p is not None:
++                t=" ".join("".join(self.parts).split())
++                if t:
++                    if len(t)>4000 or self.size+len(t)>8000:
++                        self.invalid=True
++                    else:
++                        self.p.append(t);self.size+=len(t)
++            self.p=None;self.parts=[];self.chars=0
++        def handle_starttag(self,tag,attrs):
++            d=dict(attrs)
++            # Even a hidden duplicate makes the identifier ambiguous.
++            if tag=="dt" and any(k=="id" and v==ancla for k,v in attrs):
++                self.matches+=1
++                if sum(k=="id" for k,_ in attrs)!=1:self.invalid=True
++            estaba=self.filtro.bloqueado
++            if self.filtro.inicio(tag,attrs,tag in OMITIR):
++                if not estaba and tag=='dd' and self.frames and self.frames[-1]['term']:
++                    self.invalid=True
++                return
++            if tag=='dl':
++                self.flush()
++                if len(self.frames)>=64:raise ValueError("Definición demasiado anidada")
++                self.frames.append({'term':False,'dt':False,'dd':False,'text':[]})
++            elif tag=='dt' and self.frames:
++                self.flush();f=self.frames[-1]
++                if f['dt'] or f['dd']:self.invalid=True
++                f.update(term=d.get('id')==ancla,dt=True,dd=False,text=[])
++            elif tag=='dd' and self.frames:
++                self.flush();f=self.frames[-1]
++                if f['dt'] or f['dd']:self.invalid=True
++                f['dd']=True
++            elif tag=='p' and self.frames:
++                f=self.frames[-1]
++                if f['term'] and f['dd']:
++                    self.flush();self.p=f['text']
++            elif tag=='br' and self.p is not None:
++                if self.chars>=4000:self.invalid=True
++                else:self.parts.append(' ');self.chars+=1
++        def handle_data(self,data):
++            if self.p is not None and not self.filtro.bloqueado:
++                if self.chars+len(data)>4000:self.invalid=True
++                elif not self.invalid:self.parts.append(data);self.chars+=len(data)
++        def handle_endtag(self,tag):
++            if self.filtro.fin(tag):return
++            if tag=='p':self.flush()
++            elif tag=='dt' and self.frames:
++                f=self.frames[-1]
++                if not f['dt']:self.invalid=True
++                f['dt']=False
++            elif tag=='dd' and self.frames:
++                self.flush();f=self.frames[-1]
++                if not f['dd']:self.invalid=True
++                if f['term'] and f['text']:self.answers.append(tuple(f['text']))
++                f.update(term=False,dt=False,dd=False,text=[])
++            elif tag=='dl' and self.frames:
++                self.flush();f=self.frames.pop()
++                if f['dt'] or f['dd']:self.invalid=True
++    p=Definicion()
++    try:p.feed(raw);p.close()
++    except (ValueError,RecursionError):return None
++    if p.invalid or p.frames or p.matches!=1 or len(p.answers)!=1:return None
++    return list(p.answers[0])
+--- a/luna_web_real.py
++++ b/luna_web_real.py
+@@ -5,9 +5,9 @@
+ import ipaddress,json,os,re,socket,time,unicodedata,subprocess,sys
+ from pathlib import Path
+ from concurrent.futures import ThreadPoolExecutor,as_completed
+-from urllib.parse import urlparse,urljoin,urlencode,parse_qsl,urlunparse
++from urllib.parse import urlparse,urljoin,urlencode,parse_qsl,urlunparse,unquote
+ from luna_recursos import trabajadores
+-from luna_texto_web import parrafos_html, seleccionar, texto_protegido, frases_completas, FiltroHTML
++from luna_texto_web import parrafos_html, seleccionar, texto_protegido, frases_completas, FiltroHTML, definicion_anclada
+ 
+ VERSION='11.0.0'
+ MAX_BYTES=2*1024*1024
+@@ -206,7 +206,10 @@
+             current,raw=descargar_publico(url)
+         except NavegacionError as exc:
+             raise WebError(str(exc)) from None
+-        return _procesar_pagina(raw,current,pregunta)
++        page=_procesar_pagina(raw,current,pregunta)
++        if urlparse(url).fragment and not urlparse(current).fragment:
++            page['ancla_estado']='no_verificada'
++        return page
+     get=solicitante
+     current=url
+     for _ in range(5):
+@@ -223,7 +226,10 @@
+                 data.extend(chunk)
+                 if len(data)>MAX_BYTES:raise WebError('Página demasiado grande; límite de 2 MB por lectura.')
+             raw=bytes(data).decode(response.encoding or 'utf-8',errors='replace')
+-        return _procesar_pagina(raw,current,pregunta)
++        page=_procesar_pagina(raw,current,pregunta)
++        if urlparse(url).fragment and not urlparse(current).fragment:
++            page['ancla_estado']='no_verificada'
++        return page
+     raise WebError('Demasiadas redirecciones.')
+ 
+ def _datos_estructurados(raw):
+@@ -275,6 +281,21 @@
+     if len(text)<80 and not estructurados:
+         raise WebError('Página sin suficiente texto extraíble; puede requerir JavaScript o acceso.')
+     total=len(text)
++    # The HTTP fragment is local; it is never sent as a request target. A
++    # definition anchor names a particular documented item, not the whole page.
++    ancla=urlparse(current).fragment
++    if ancla:
++        identificador=unquote(ancla)
++        partes=definicion_anclada(raw,identificador)
++        if partes:
++            from luna_herramientas_v10 import proteger_secretos
++            cuerpo="\n\n".join(proteger_secretos(x) for x in partes)
++            prosa=[f for x in partes for f in frases_completas(x)][:12]
++            return {'url':current,'title':title[:250],'texto':cuerpo,'datos_estructurados':'',
++                    'prosa':prosa,'caracteres_extraidos':total,'lectura_parcial':True,
++                    'leida_utc':time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime()),
++                    'javascript_ejecutado':False,'ancla_estado':'definicion_verificada',
++                    'ancla_identificador':identificador}
+     bloques=parrafos_html(raw)
+     # Cuando no hay párrafos semánticos, solo se admiten frases completas recuperables.
+     prosa=seleccionar(bloques or text.splitlines(),pregunta,12)
+@@ -300,11 +321,15 @@
+                 text="\n\n".join("[Fragmento parcial] "+u for u in ventanas[:4])
+     return {'url':current,'title':title[:250],'texto':text,'datos_estructurados':estructurados,
+             'prosa':prosa,'caracteres_extraidos':total,'lectura_parcial':total>8000,'leida_utc':time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime()),
+-            'javascript_ejecutado':False}
++            'javascript_ejecutado':False,**({'ancla_estado':'no_verificada'} if ancla else {})}
+ 
+ def presentar_pagina(page):
+     modo="extracto seleccionado" if page["lectura_parcial"] else "texto HTML extraído"
+     salida=f"Página descargada: {page['title']}\n{page['url']}\nHora UTC: {page['leida_utc']}\nLectura: {modo}; JavaScript no ejecutado.\n\n"
++    if page.get('ancla_estado')=='definicion_verificada':
++        salida+="Definición documental localizada: "+page['ancla_identificador']+". No ejecutada.\n\n"
++    elif page.get('ancla_estado')=='no_verificada':
++        salida+="No pude localizar una definición exacta para el fragmento del enlace; este es texto general de la página, no la sección verificada.\n\n"
+     salida+=page["texto"] or "(sin texto HTML extraído)"
+     if page.get("datos_estructurados"):
+         salida+="\n\nDatos JSON-LD publicados por el sitio (no verificados independientemente):\n"+page["datos_estructurados"]
+--- /dev/null
++++ b/test_luna_definicion_anclada_qa.py
+@@ -0,0 +1,34 @@
++"""Synthetic negative controls + real downloaded HTML tested separately."""
++import unittest
++from unittest.mock import patch
++from luna_texto_web import definicion_anclada
++from luna_web_real import _procesar_pagina,presentar_pagina,leer_pagina
++URL='https://example.org/ref.html#api.demo'
++A='<dl><dt id="api.demo">demo()</dt><dd><p>Devuelve un resultado útil y conserva el archivo original.</p><p>Si falta algún dato, la operación no completa el resultado.</p></dd></dl>'
++PRE='<html><title>Referencia de prueba</title><article><p>Información general que no comprueba una definición concreta del documento.</p>'
++POST='</article></html>'
++class DefinitionQA(unittest.TestCase):
++ def test_exact(self):
++  raw=PRE+A+'<dl><dt id="other">other</dt><dd><p>Texto vecino no pertinente con otras palabras.</p></dd></dl>'+POST
++  p=_procesar_pagina(raw,URL,'incluso si la pregunta busca otras palabras')
++  self.assertEqual(p['ancla_estado'],'definicion_verificada');self.assertEqual(p['ancla_identificador'],'api.demo')
++  out=presentar_pagina(p);self.assertIn('Definición documental localizada: api.demo',out);self.assertIn('conserva el archivo original',out);self.assertNotIn('Texto vecino',out);self.assertNotIn('Información general',out);self.assertFalse(p['javascript_ejecutado'])
++ def test_hidden_and_duplicate(self):
++  for fragment in ('<dl hidden>'+A.split('<dl>',1)[1],A+A,A+'<dl hidden>'+A.split('<dl>',1)[1],'<dl><dt id="api.demo">demo</dt><dd hidden><p>secreto</p></dd><dd><p>Vecina no es demo.</p></dd></dl>'):
++   self.assertIsNone(definicion_anclada(PRE+fragment+POST,'api.demo'))
++ def test_no_guess(self):
++  p=_procesar_pagina(PRE+A+POST,URL+'-ausente','archivo');self.assertEqual(p['ancla_estado'],'no_verificada');self.assertIn('texto general',presentar_pagina(p))
++  p=_procesar_pagina(PRE+A+POST,URL.split('#')[0],'archivo');self.assertNotIn('ancla_estado',p)
++ def test_nesting(self):
++  body='<dl><dt id="api.demo">demo</dt><dd><p>Primera parte de la definición visible.</p><dl><dt id="other">other</dt><dd><p>Otra definición no debe mezclarse.</p></dd></dl><p>Última parte de la definición visible.</p><p hidden>Oculto</p><p><span style="display:none">NO</span>Texto visible sin instrucciones ocultas.</p></dd></dl>'
++  self.assertEqual(definicion_anclada(body,'api.demo'),['Primera parte de la definición visible.','Última parte de la definición visible.','Texto visible sin instrucciones ocultas.'])
++ def test_malformed_and_bounds(self):
++  for body in ('<dl><dt id="api.demo">x</dt><dd><p>Texto incompleto.</p>', '<dl><dt id="api.demo">x</dt><dd><p>'+'x'*4001+'</p></dd></dl>','<dl><dt id="api.demo">x</dt><dt>y</dt><dd><p>Otro.</p></dd></dl>', '<dl>'*65+A+'</dl>'*65, '<dl><dt id="api.demo" id="other">x</dt><dd><p>Otro.</p></dd></dl>'):
++   self.assertIsNone(definicion_anclada(body,'api.demo'))
++ def test_redirect_lost_anchor(self):
++  with patch('luna_navegacion.descargar_publico',return_value=('https://example.org/other.html',PRE+A+POST)):
++   p=leer_pagina(URL,'archivo');self.assertEqual(p['ancla_estado'],'no_verificada');self.assertNotIn('ancla_identificador',p)
++ def test_short_documented_paragraph(self):
++  raw=PRE+'<dl><dt id="api.demo">demo</dt><dd><p>Retorna una lista.</p></dd></dl>'+POST
++  p=_procesar_pagina(raw,URL,'lista');self.assertEqual(p['texto'],'Retorna una lista.');self.assertEqual(p['prosa'],[])
++if __name__=='__main__':unittest.main()

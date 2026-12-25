@@ -1,0 +1,94 @@
+--- a/telegram_luna.py
++++ b/telegram_luna.py
+@@ -1966,6 +1966,34 @@
+     mime_imagen: str = ""
+ 
+ 
++# Intención acotada: recuperar texto previamente guardado, no resolver
++# cualquier pregunta que mencione memoria, ni crear un recuerdo nuevo.
++PREGUNTAS_ULTIMO_TEXTO = frozenset({
++    "que te acabo de contar", "que te acabo de decir",
++    "que te dije en mi mensaje anterior", "que te conte en mi mensaje anterior",
++    "que fue lo ultimo que te dije", "cual fue mi ultimo mensaje",
++    "cual es mi ultimo mensaje guardado", "repite mi ultimo mensaje",
++    "repite mi ultimo mensaje guardado",
++})
++
++def recuerdo_literal_ultimo(texto, historial):
++    if not isinstance(texto,str) or len(texto)>200 or normalizar_frase(texto) not in PREGUNTAS_ULTIMO_TEXTO:
++        return None
++    # Historial no exhaustivo: no confundir último texto guardado con
++    # último mensaje recibido. Conserva el texto y su autor, no genera
++    # nada ni reenvía historial al motor.
++    for fila in reversed(historial):
++        if not isinstance(fila,dict) or fila.get("role")!="user":continue
++        contenido=fila.get("content")
++        if not isinstance(contenido,str) or not contenido.strip():continue
++        if proteger_secretos(contenido)!=contenido or re.search(r"(?i)\b(?:contrase[nñ]a|password|pin|c[oó]digo de recuperaci[oó]n)\b\s*(?:es|:|=)\s*\S+",contenido):
++            return "El último texto guardado podría contener un secreto. No lo reproduzco."
++        recorte=contenido[:1500]
++        if len(contenido)>1500:recorte+="\n[Texto guardado abreviado]"
++        return "Último texto tuyo guardado en mi historial (puede no incluir mensajes que no se guardaron):\n"+recorte
++    return "No encuentro un texto tuyo guardado en este historial. No voy a inventarlo."
++
++
+ class Aplicacion:
+     def __init__(self, telegram: TelegramBot, motor: MotorIA):
+         self.telegram = telegram
+@@ -2325,6 +2353,13 @@
+         )
+         argumento = texto_comando.split(maxsplit=1)[1] if len(texto_comando.split(maxsplit=1)) == 2 else ""
+         if not tiene_adjunto and len(texto_comando) <= MAX_USER_CHARS:
++            # Después de comprobar propietario y antes de herramientas
++            # web/modelo. No modifica historial al limitarse a consultarlo.
++            if len(texto_comando)<=200 and normalizar_frase(texto_comando) in PREGUNTAS_ULTIMO_TEXTO:
++                ultimo=recuerdo_literal_ultimo(texto_comando,self.memoria_chat.obtener(chat_id))
++                if ultimo is not None:
++                    self.telegram.enviar(chat_id,ultimo)
++                    return
+             lectura = ruta_lectura(texto_comando)
+             if pregunta_capacidad(texto_comando):
+                 self.telegram.enviar(chat_id, capacidad_navegador())
+--- /dev/null
++++ b/test_luna_recuerdo_literal_qa.py
+@@ -0,0 +1,40 @@
++import os,unittest,tempfile
++from pathlib import Path
++from unittest.mock import Mock,patch
++import telegram_luna as tl
++class Test(unittest.TestCase):
++    def setUp(self):
++        self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup)
++        self.root=Path(self.tmp.name)
++        self.mem=tl.MemoriaChat(self.root/"memoria_telegram.json")
++        self.mem.agregar(42,"Planté albahaca junto a la ventana.","Entiendo.")
++        self.mem.agregar(43,"otro chat sintético","no debe salir")
++    def test_explicit_and_owner_context(self):
++        for pregunta in ("¿Qué te acabo de contar?","Cual fue mi ultimo mensaje","Repite mi último mensaje"):
++            salida=tl.recuerdo_literal_ultimo(pregunta,self.mem.obtener(42))
++            self.assertIn("Planté albahaca",salida);self.assertIn("guardado",salida);self.assertNotIn("otro chat",salida)
++    def test_no_intercept_ambiguous(self):
++        for pregunta in ("qué sabes de mí","qué recuerdas sobre albahaca","qué fue lo último que te dije de Juan","busca qué te acabo de contar","repite tu último mensaje","qué te dije"):
++            self.assertIsNone(tl.recuerdo_literal_ultimo(pregunta,self.mem.obtener(42)))
++    def test_empty_and_secret(self):
++        self.assertIn("No encuentro",tl.recuerdo_literal_ultimo("qué te acabo de decir",[]))
++        for contenido in ("API_KEY=example-secret","mi contraseña es secreta","PIN: 1234"):
++            self.assertIn("secreto",tl.recuerdo_literal_ultimo("qué te acabo de decir",[{"role":"user","content":contenido}]))
++            self.assertNotIn(contenido,tl.recuerdo_literal_ultimo("qué te acabo de decir",[{"role":"user","content":contenido}]))
++    def test_actual_handler_after_reopen_no_model_or_network(self):
++        owner=self.root/"owner";owner.write_text("42")
++        bot=Mock();motor=Mock()
++        with patch.object(tl,"ROOT",self.root):
++            app=tl.Aplicacion(bot,motor)
++        app.propietario=tl.Propietario(owner)
++        before=(self.root/"memoria_telegram.json").read_bytes()
++        app.manejar({"chat":{"id":42,"type":"private"},"text":"¿Qué te acabo de contar?"})
++        self.assertIn("Planté albahaca",bot.enviar.call_args.args[1])
++        self.assertEqual(bot.enviar.call_args.args[0],42)
++        self.assertEqual(before,(self.root/"memoria_telegram.json").read_bytes())
++        self.assertFalse(motor.mock_calls)
++        self.assertFalse(bot.escribiendo.called)
++        bot.reset_mock()
++        app.manejar({"chat":{"id":43,"type":"private"},"text":"¿Qué te acabo de contar?"})
++        bot.enviar.assert_called_once_with(43,"Este es un bot privado.")
++if __name__=="__main__":unittest.main(verbosity=2)

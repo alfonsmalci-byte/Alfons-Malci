@@ -1,0 +1,133 @@
+name: Luna Termux - key watcher lifecycle under real runit QA
+on:
+  push:
+    branches: [luna-termux-navigator-qa]
+    paths: ['.github/workflows/luna-key-watcher-runit-lifecycle-qa.yml']
+permissions:
+  contents: read
+jobs:
+  watcher-lifecycle:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify pinned public source and isolated runit
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$RUNNER_TEMP/luna-runit-key-lifecycle"
+          mkdir -m 700 "$lab" "$lab/home" "$lab/tmp" "$lab/bin" "$lab/deb"
+          base="https://raw.githubusercontent.com/alfonsmalci-byte/Alfons-Malci"
+          curl -fLsS --max-time 60 "$base/62f345abfeb1166fadd3c4086d295d0123ad745a/termux/desarrollo/fuente-8.0.42.tar.gz.b64" > "$lab/42.b64"
+          base64 -d "$lab/42.b64" > "$lab/42.tgz"
+          echo "b62da4952801c0d47422ecef8ad194cbd394a9415c966b022fcb53d5acf0a124  $lab/42.tgz" | sha256sum -c -
+          curl -fLsS --max-time 60 "$base/fb65eb92b4b5958866a6586e88602157533fa416/termux/desarrollo/qa/instalar-843-verificacion-local.py" > "$lab/43.py"
+          echo "fbfee71efbcc6c60b33a67fc7d2d3b0ae9348bc227b6b84652ce4824b7732fc8  $lab/43.py" | sha256sum -c -
+          curl -fLsS --max-time 60 "$base/5e21cfc0d67f7964219e815176d3faf8535b3b28/termux/LUNA-Actualizacion-8.0.44.txt" > "$lab/788.txt"
+          echo "5e9a695bd3f34e3aee5f9dc6bc14e696ccfbf3ac48b72dcaf075696d16718dec  $lab/788.txt" | sha256sum -c -
+          curl -fLsS --max-time 60 "$base/f317d4674fed6d3d998f3a65571b53b5211a8a58/termux/desarrollo/qa/vigilante-silencioso-posterior-805-808-QA.patch" > "$lab/808.patch"
+          echo "ebe0f00cc2326aa8efdd024e54f9162abdd18f0ba5895f9c296f57bee8fa4ba0  $lab/808.patch" | sha256sum -c -
+          curl -fLsS --max-time 60 "$base/c13f94d08e9bed3f2a94cc25e3d5b1195675af10/termux/desarrollo/qa/watcher-runit-lifecycle-qa.py" > "$lab/check.py"
+          echo "1bd6bcbb6e5eeb3390761a20a96a4dc8d86625c6866aac626611b8944668a48e  $lab/check.py" | sha256sum -c -
+          cd "$lab/deb"
+          arch="$(dpkg --print-architecture)"
+          test "$arch" = amd64 && test "$(uname -m)" = x86_64
+          version="$(LC_ALL=C apt-cache policy "runit:$arch" | awk '/Candidate:/ {print $2; exit}')"
+          test -n "$version" && test "$version" != '(none)'
+          expected="$(apt-cache show "runit:$arch=$version" | awk '/^SHA256:/ {print $2; exit}')"
+          [[ "$expected" =~ ^[0-9a-f]{64}$ ]]
+          apt-get download "runit:$arch=$version"
+          shopt -s nullglob
+          debs=(runit_*.deb)
+          test "${#debs[@]}" -eq 1
+          deb="${debs[0]}"
+          printf '%s  %s\n' "$expected" "$deb" | sha256sum -c -
+          actual_arch="$(dpkg-deb -f "$deb" Architecture)"
+          actual_version="$(dpkg-deb -f "$deb" Version)"
+          printf "Runit package: %s %s\n" "$actual_arch" "$actual_version"
+          test "$actual_arch" = "$arch"
+          test "$actual_version" = "$version"
+          dpkg-deb -x "$deb" unpacked
+          for name in sv runsv; do
+            paths=()
+            while IFS= read -r -d '' candidate; do
+              file -- "$candidate"
+              if LC_ALL=C readelf -h "$candidate" 2>/dev/null | grep -E 'Machine:.*(X86-64|x86-64)'; then
+                paths+=("$candidate")
+              fi
+            done < <(find unpacked -type f -name "$name" -print0)
+            if (( ${#paths[@]} != 1 )); then
+              printf 'Expected one x86-64 ELF for %s; found %s\n' "$name" "${#paths[@]}" >&2
+              exit 1
+            fi
+            f="${paths[0]}"
+            install -m 700 -- "$f" "$lab/bin/$name"
+            cmp -- "$f" "$lab/bin/$name"
+          done
+          # Each CLI must actually start, exit normally and emit its own usage.
+          for name in sv runsv; do
+            set +e
+            output="$(env -i PATH=/usr/bin:/bin LC_ALL=C "$lab/bin/$name" 2>&1)"
+            rc=$?
+            set -e
+            printf "Runit CLI %s returned %s: %s\n" "$name" "$rc" "$output"
+            if [[ "$name" == sv ]]; then
+              test "$rc" -eq 100
+              [[ "$output" == "usage: sv "* ]]
+            else
+              test "$rc" -eq 1
+              [[ "$output" == "usage: $lab/bin/runsv dir" ]]
+            fi
+          done
+          echo "QA_RUNIT_ELF_AND_CLI_PREFLIGHT_PASS"
+      - name: Reconstruct exact watcher sources and exercise real runit
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$RUNNER_TEMP/luna-runit-key-lifecycle"
+          cd "$lab"
+          cat >"$lab/reconstruct.py" <<'PY'
+          import ast,sys,hashlib,shutil,tarfile,re
+          from pathlib import Path
+          src=Path("exact42")
+          src.mkdir()
+          with tarfile.open("42.tgz","r:gz") as archive:
+              members=archive.getmembers()
+              assert len(members)==109
+              for m in members:
+                  assert m.isfile() and re.fullmatch(r"[A-Za-z0-9_]+\.py",m.name)
+                  with (src/m.name).open("xb") as f:f.write(archive.extractfile(m).read())
+          sys.path.insert(0,str(src.resolve()))
+          import luna_actualizador_motor as motor
+          def get_assignment(s,n):
+              return next(ast.literal_eval(x.value) for x in ast.parse(s).body if isinstance(x,ast.Assign) and len(x.targets)==1 and isinstance(x.targets[0],ast.Name) and x.targets[0].id==n)
+          def prep(srcdir,dest,package):
+              shutil.copytree(srcdir,dest)
+              motor.BASES=get_assignment(package,"BASES")
+              changes=motor.preparar(Path(dest))
+              for n,v in changes.items():(Path(dest)/n).write_text(v,encoding="utf-8")
+              print(dest,len(changes),len(list(Path(dest).glob("*.py"))))
+          package=get_assignment(Path("43.py").read_text(),"PACKAGE")
+          assert hashlib.sha256(package.encode()).hexdigest()=="16d285105c5d95346efc58d2e042ad60463c28e0756e03e45bf6a1462477bd20"
+          prep("exact42","exact43",package)
+          prep("exact43","quietQA",Path("788.txt").read_text())
+          PY
+          # Everything below, including reconstruction and watcher children,
+          # runs network-isolated and with a disposable HOME.
+          sudo unshare --net -- /bin/bash -c '
+            set -e
+            /usr/sbin/ip link set lo up
+            test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" TMPDIR="$2/tmp" PATH="$2/bin:/usr/bin:/bin" LANG=C.UTF-8 /bin/bash -c "
+              set -e
+              cd \"$2\"
+              /usr/bin/python3 -I reconstruct.py
+              cd quietQA
+              patch -p1 < ../808.patch
+              cd ..
+              /usr/bin/python3 -I check.py \"$2\"
+            "
+          ' _ "$(id -un)" "$lab"

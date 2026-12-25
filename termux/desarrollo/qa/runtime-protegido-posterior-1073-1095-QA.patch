@@ -1,0 +1,749 @@
+--- a/luna_cerebro_local.py
++++ b/luna_cerebro_local.py
+@@ -12,6 +12,7 @@
+ import fcntl
+ import stat
+ import luna_cerebro_socket as local_socket
++import luna_cerebro_runtime as local_runtime
+ 
+ HOST="127.0.0.1"
+ PUERTO=8089
+@@ -102,8 +103,10 @@
+     d=carpeta()
+     nombre=nombre or seleccion()
+     m=d/MODELOS[nombre]
++    try:binario=(local_runtime.prefix()/"bin/llama-server").is_file()
++    except (local_runtime.RuntimeErrorLocal,OSError):binario=False
+     info={"modo":modo(),"seleccion":nombre,"modelo_archivo":m.is_file() and not m.is_symlink(),
+-          "binario":bool(shutil.which("llama-server") or shutil.which("llama")),"servidor":False}
++          "binario":binario,"servidor":False}
+     # Un servidor TCP que anuncie un alias no demuestra identidad. No
+     # enviamos la llave ni una pregunta para diagnosticarlo.
+     return info
+@@ -112,31 +115,72 @@
+     s=estado()
+     return (f"Motor seleccionado: {s['modo']}\n"
+             f"Modelo local seleccionado: {MODELOS[s['seleccion']]}\n"
+-            f"Binario llama.cpp: {'detectado' if s['binario'] else 'no detectado'}\n"
++            f"Binario llama.cpp de Termux: {'detectado; pendiente de verificar huellas' if s['binario'] else 'no detectado'}\n"
+             f"Archivo GGUF: {'presente' if s['modelo_archivo'] else 'ausente'}\n"
+             f"Servidor local protegido: se verifica al iniciar cada petición\n"
+             "Modo protegido: el motor se inicia y libera bajo demanda si hay RAM suficiente.\n"
+             "La generación se comprueba mediante /probar_local.")
+ 
+-def responder(mensajes,max_tokens=350,*,nombre=None,peticion=None):
++def _validar_mensajes(mensajes,nombre=None):
+     if not isinstance(mensajes,list) or not mensajes:
+         raise CerebroError("Falta la pregunta.")
+-    if any(not isinstance(m,dict) or not isinstance(m.get("content"),str) or m.get("role") not in {"system","user","assistant"} for m in mensajes):
+-        raise CerebroError("El motor local solo admite texto.")
+-    if sum(len(m["content"]) for m in mensajes)>limite_contexto(nombre):
+-        raise CerebroError("Contexto excesivo para el motor pequeño; usa /local con una pregunta breve.")
++    if len(mensajes)>64 or any(not isinstance(m,dict) or set(m)!={"role","content"} or not isinstance(m.get("content"),str) or m.get("role") not in {"system","user","assistant"} for m in mensajes):
++        raise CerebroError("El motor local solo admite turnos de texto acotados.")
++    try:
++        # Keep the existing character limits, reject invalid Unicode before
++        # starting any process, and bound total UTF-8 bytes separately.
++        n=sum(len(m["content"]) for m in mensajes)
++        if n>limite_contexto(nombre) or sum(len(m["content"].encode("utf-8")) for m in mensajes)>40000:
++            raise CerebroError("Contexto excesivo para el motor pequeño; reduce la pregunta.")
++    except UnicodeError as exc:raise CerebroError("Texto local no comprobable.") from None
++
++def capacidad_protegida(nombre):
++    return 1024 if nombre=="4b" else 2048
++
++def _tokens_salida(max_tokens):
++    try:return min(128,max(32,int(max_tokens)))
++    except (TypeError,ValueError,OverflowError) as exc:raise CerebroError("Límite de generación local no comprobable.") from None
++
++def _comprobar_contexto(mensajes,nombre,max_tokens,peticion):
++    # Use the pinned server's real chat template and tokenizer, not a
++    # characters-per-token estimate. Keep a margin for template/special
++    # token differences. Neither endpoint generates or writes history.
++    template=peticion("/apply-template",{"messages":mensajes},timeout=5).get("prompt")
++    if not isinstance(template,str) or not template or len(template.encode("utf-8"))>65536:
++        raise CerebroError("Plantilla local no comprobable; no iniciaré generación.")
++    result=peticion("/tokenize",{"content":template,"add_special":True,"parse_special":True,"with_pieces":False},timeout=5)
++    tokens=result.get("tokens")
++    if not isinstance(tokens,list) or not tokens or any(type(t) is not int or t<0 for t in tokens):
++        raise CerebroError("Tokenización local no comprobable; no iniciaré generación.")
++    if len(tokens)+_tokens_salida(max_tokens)+32>capacidad_protegida(nombre):
++        raise CerebroError("Contexto local insuficiente para conservar los turnos completos. Reduce la conversación; no recorté mensajes ni inicié generación.")
++    return len(tokens)
++
++def responder(mensajes,max_tokens=350,*,nombre=None,peticion=None,presupuesto=None):
++    _validar_mensajes(mensajes,nombre)
+     if peticion is None:raise CerebroError("Se necesita una conexión privada al proceso propio.")
+     datos=peticion("/v1/chat/completions",{"model":alias_activo(nombre),"messages":mensajes,
+                     "max_tokens":min(512,max(32,int(max_tokens))),"temperature":0.2,"stream":False},timeout=240 if (nombre or seleccion())=="4b" else 150)
+     opciones=datos.get("choices")
+-    if not isinstance(opciones,list) or not opciones or not isinstance(opciones[0],dict):
++    if not isinstance(opciones,list) or len(opciones)!=1 or not isinstance(opciones[0],dict):
+         raise CerebroError("El motor local no devolvió una respuesta.")
+     opcion=opciones[0]
+     mensaje=opcion.get("message") or {}
+     texto=mensaje.get("content") if isinstance(mensaje,dict) else None
+     motivo=str(opcion.get("finish_reason","")).lower()
+-    if motivo in {"content_filter","safety","blocked","tool_calls","function_call"}:
+-        raise CerebroError("El motor local no completó la generación.")
++    if motivo not in {"stop","length","max_tokens"}:
++        raise CerebroError("El motor local no confirmó el final de generación.")
++    if isinstance(mensaje,dict) and mensaje.get("role","assistant")!="assistant":
++        raise CerebroError("Origen de respuesta local no comprobable.")
++    if presupuesto is not None:
++        contexto,limite_salida=presupuesto
++        uso=datos.get("usage")
++        campos=("prompt_tokens","completion_tokens","total_tokens")
++        if not isinstance(uso,dict) or any(type(uso.get(k)) is not int or uso[k]<0 for k in campos):
++            raise CerebroError("El motor local no confirmó el uso de contexto.")
++        if (uso["prompt_tokens"]<=0 or uso["completion_tokens"]>limite_salida
++                or uso["total_tokens"]!=uso["prompt_tokens"]+uso["completion_tokens"] or uso["total_tokens"]>contexto):
++            raise CerebroError("El motor local excedió el presupuesto de contexto; no guardaré esta respuesta.")
+     if not isinstance(texto,str) or not texto.strip():
+         raise CerebroError("El motor local no produjo texto.")
+     return texto.strip()+("\n\n"+AVISO_CORTE_LOCAL if motivo in {"length","max_tokens"} else "")
+@@ -183,7 +227,9 @@
+     modelo=d/MODELOS[elegido]
+     if not modelo.is_file() or modelo.is_symlink():
+         raise CerebroError("Falta el modelo GGUF de Luna.")
+-    if sum(len(str(m.get("content",""))) for m in mensajes)>2000 and elegido=="4b":
++    _validar_mensajes(mensajes,elegido)
++    salida_max=_tokens_salida(max_tokens)
++    if sum(len(m["content"]) for m in mensajes)>2000 and elegido=="4b":
+         raise CerebroError("Modo protegido: pregunta demasiado larga para el contexto reducido.")
+     lock_path=d/"generacion.lock"
+     fd=os.open(lock_path,os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
+@@ -205,9 +251,10 @@
+         # Fresh private path, ephemeral key and peer PID before any HTTP.
+         # If native UNIX support is absent, fail closed; never fall back to TCP.
+         try:
++            local_runtime.verify()
++            env=local_runtime.environment()
++            env.update(LUNA_LOCAL_ECO="1",LUNA_LOCAL_THREADS="2")
+             with local_socket.Session(d) as session:
+-                env={k:os.environ[k] for k in ("PATH","PREFIX","HOME","TMPDIR","LANG","LC_ALL","LD_LIBRARY_PATH") if k in os.environ}
+-                env.update(LUNA_LOCAL_ECO="1",LUNA_LOCAL_THREADS="2")
+                 args=[sys.executable,str(Path(__file__).resolve()),"--servir","--modelo",elegido,
+                       "--sin-seleccionar","--session",str(session.root),"--parent",str(os.getpid())]
+                 proceso=subprocess.Popen(args,env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,start_new_session=True)
+@@ -239,7 +286,8 @@
+                         if fin.wait(1):break
+                     else:raise CerebroError("El motor tardó demasiado al confirmar su conexión privada.")
+                     try:
+-                        salida=responder(mensajes,min(128,max_tokens),nombre=elegido,peticion=peticion)
++                        _comprobar_contexto(mensajes,elegido,salida_max,peticion)
++                        salida=responder(mensajes,salida_max,nombre=elegido,peticion=peticion,presupuesto=(capacidad_protegida(elegido),salida_max))
+                     except CerebroError:
+                         if alarma.is_set():raise CerebroError("Motor detenido por falta de RAM.") from None
+                         raise
+@@ -249,7 +297,7 @@
+                     fin.set()
+                     monitor.join(timeout=3)
+                     _detener_propio(proceso)
+-        except local_socket.LocalSocketError as exc:
++        except (local_socket.LocalSocketError,local_runtime.RuntimeErrorLocal) as exc:
+             raise CerebroError(str(exc)) from None
+ 
+ def probar_protegido():
+@@ -296,23 +344,34 @@
+     if not modelo.is_file() or modelo.is_symlink():raise CerebroError("Falta el modelo GGUF de Luna.")
+     with modelo.open("rb") as f:
+         if f.read(4)!=b"GGUF":raise CerebroError("El archivo no es un GGUF válido.")
+-    if sesion is None:_clave(crear=True)
+-    binario=shutil.which("llama-server")
+-    if binario:
++    if sesion is not None:
++        try:
++            binario=str(local_runtime.verify())
++            env=local_runtime.environment(home=root)
++            local_runtime._scan_backends(root,set())
++        except (local_runtime.RuntimeErrorLocal,OSError) as exc:
++            raise CerebroError("Runtime local no autenticado; no iniciaré otro ejecutable.") from None
+         args=[binario]
++        ayuda=subprocess.run(args+["--help"],capture_output=True,text=True,timeout=20,env=env,cwd=root)
+     else:
+-        binario=shutil.which("llama")
+-        if not binario:raise CerebroError("Instala el paquete llama-cpp de Termux.")
+-        args=[binario,"serve"]
+-    ayuda=subprocess.run(args+["--help"],capture_output=True,text=True,timeout=20)
++        _clave(crear=True)
++        binario=shutil.which("llama-server")
++        if binario:args=[binario]
++        else:
++            binario=shutil.which("llama")
++            if not binario:raise CerebroError("Instala el paquete llama-cpp de Termux.")
++            args=[binario,"serve"]
++        ayuda=subprocess.run(args+["--help"],capture_output=True,text=True,timeout=20)
+     texto=ayuda.stdout+ayuda.stderr
+-    if "--api-key-file" not in texto or "--alias" not in texto:
++    if ayuda.returncode not in (0,None) or "--api-key-file" not in texto or "--alias" not in texto:
+         raise CerebroError("El binario no anuncia las opciones necesarias de autenticación y modelo.")
+     alias=ALIAS if nombre=="0.5b" else ALIAS+"-4b"
+     if sesion is not None:
+-        if ".sock" not in texto or "--offline" not in texto:
+-            raise CerebroError("El binario no confirma socket Unix y modo sin red; no usaré TCP.")
+-        args+=["-m",str(modelo),"--host",str(sock),"--alias",alias,"--api-key-file",str(keyfile),"--offline"]
++        if not all(opt in texto for opt in (".sock","--offline","--device","--n-gpu-layers","--no-context-shift")):
++            raise CerebroError("El binario no confirma socket Unix, CPU, contexto y modo sin red; no usaré TCP.")
++        args+=["-m",str(modelo),"--host",str(sock),"--alias",alias,"--api-key-file",str(keyfile),
++               "--offline","--device","none","--n-gpu-layers","0","--no-context-shift"]
++        if "--no-ui" in texto:args.append("--no-ui")
+     else:
+         # Legacy explicit manual launcher; no protected application request
+         # can use this listener or send it the persistent key.
+@@ -320,12 +379,15 @@
+     args+=["-c","4096" if nombre=="0.5b" else "2048","-t",str(hilos_locales()),"--parallel","1"]
+     if "--threads-batch" in texto:args+=["-tb",str(hilos_locales())]
+     if "--log-disable" in texto:args+=["--log-disable"]
+-    if os.getenv("LUNA_LOCAL_ECO")=="1":
+-        args[args.index("-c")+1]="1024" if nombre=="4b" else "2048"
++    if sesion is not None or os.getenv("LUNA_LOCAL_ECO")=="1":
++        args[args.index("-c")+1]=str(capacidad_protegida(nombre))
+         try: os.nice(10)
+         except OSError:pass
+     if persistir and sesion is None:_seleccionar(nombre)
+-    os.execv(args[0],args)
++    if sesion is not None:
++        os.chdir(root)
++        os.execve(args[0],args,env)
++    else:os.execv(args[0],args)
+ 
+ if __name__=="__main__":
+     parser=argparse.ArgumentParser()
+--- a/luna_cerebro_socket.py
++++ b/luna_cerebro_socket.py
+@@ -75,8 +75,55 @@
+         except BaseException:
+             s.close();raise
+ 
++def _pairs(pairs):
++    out={}
++    for key,value in pairs:
++        if key in out:raise LocalSocketError("Respuesta local con claves repetidas.")
++        out[key]=value
++    return out
++
++def _reject_constant(_):
++    raise LocalSocketError("Respuesta local no finita.")
++
++def read_json_response(r):
++    """Validate HTTP framing before accepting an authenticated JSON body."""
++    if r.status!=200:raise LocalSocketError("El motor local no confirmó la solicitud.")
++    lengths=r.headers.get_all("Content-Length") or []
++    transfers=r.headers.get_all("Transfer-Encoding") or []
++    if len(lengths)>1 or len(transfers)>1 or (lengths and transfers):
++        raise LocalSocketError("Encuadre de respuesta local ambiguo.")
++    expected=r.length  # capture before HTTPResponse.read mutates remaining length
++    if lengths:
++        text=lengths[0].strip()
++        if not text or len(text)>12 or not text.isascii() or not text.isdecimal():
++            raise LocalSocketError("Longitud de respuesta local no comprobable.")
++        if expected!=int(text) or r.chunked:
++            raise LocalSocketError("Longitud de respuesta local no comprobable.")
++    elif transfers:
++        if transfers[0].strip().lower()!="chunked" or not r.chunked or expected is not None:
++            raise LocalSocketError("Transferencia de respuesta local no comprobable.")
++    elif expected is not None or not r.will_close:
++        raise LocalSocketError("Encuadre de respuesta local no comprobable.")
++    if expected is not None and (expected<0 or expected>MAX_BYTES):
++        raise LocalSocketError("Respuesta local demasiado grande.")
++    data=r.read(MAX_BYTES+1)
++    if len(data)>MAX_BYTES:raise LocalSocketError("Respuesta local demasiado grande.")
++    # Sized reads in http.client can return partial bytes at EOF without
++    # IncompleteRead, even if the remaining prefix is valid JSON.
++    if expected is not None and len(data)!=expected:
++        raise LocalSocketError("Respuesta local incompleta.")
++    try:
++        obj=json.loads(data,object_pairs_hook=_pairs,parse_constant=_reject_constant)
++        if not isinstance(obj,dict):raise LocalSocketError("Formato local inválido.")
++        # Exclude non-finite exponent overflow and isolated Unicode surrogates.
++        json.dumps(obj,ensure_ascii=False,allow_nan=False).encode("utf-8")
++        return obj
++    except (ValueError,TypeError,UnicodeError,RecursionError) as exc:
++        if isinstance(exc,LocalSocketError):raise
++        raise LocalSocketError("Formato local inválido.") from None
++
+ def request(path,pid,key,route,body=None,timeout=5):
+-    if route not in ("/v1/models","/v1/chat/completions") or (route=="/v1/models")!=(body is None):
++    if route not in ("/v1/models","/v1/chat/completions","/apply-template","/tokenize") or (route=="/v1/models")!=(body is None):
+         raise LocalSocketError("Ruta local no permitida.")
+     if not isinstance(key,str) or len(key)!=64 or any(c not in "0123456789abcdef" for c in key):
+         raise LocalSocketError("Clave de sesión local no comprobable.")
+@@ -88,13 +135,7 @@
+         conn.request("GET" if body is None else "POST",route,
+                      body=None if body is None else json.dumps(body,ensure_ascii=False,allow_nan=False).encode(),
+                      headers={"Authorization":"Bearer "+key,"Content-Type":"application/json","Connection":"close"})
+-        r=conn.getresponse()
+-        if r.status!=200:raise LocalSocketError("El motor local no confirmó la solicitud.")
+-        data=r.read(MAX_BYTES+1)
+-        if len(data)>MAX_BYTES:raise LocalSocketError("Respuesta local demasiado grande.")
+-        obj=json.loads(data)
+-        if not isinstance(obj,dict):raise LocalSocketError("Formato local inválido.")
+-        return obj
++        return read_json_response(conn.getresponse())
+     except (OSError,http.client.HTTPException,ValueError,UnicodeError,RecursionError) as exc:
+         if isinstance(exc,LocalSocketError):raise
+         raise LocalSocketError("No confirmé respuesta del proceso local.") from None
+--- a/test_luna_cerebro_protegido_unix_qa.py
++++ b/test_luna_cerebro_protegido_unix_qa.py
+@@ -16,13 +16,19 @@
+         self.p=Mock(pid=321);self.p.poll.return_value=None
+         self.sock=Mock();self.sock.__enter__=Mock(return_value=self.sock);self.sock.__exit__=Mock(return_value=False)
+         self.sock.connect_ex.return_value=111
++        p=patch.object(c.local_runtime,"prefix",return_value=self.root);p.start();self.addCleanup(p.stop)
++        p=patch.object(c.local_runtime,"verify",return_value=self.root/"bin/llama-server");p.start();self.addCleanup(p.stop)
+     def test_only_verified_session_receives_prompt_and_no_inherited_secret(self):
+         def request(path,pid,key,route,body=None,timeout=5):
+             self.assertEqual(pid,321);self.assertEqual(path.parent.parent,self.root)
+             self.assertEqual(path.name,"luna.sock");self.assertEqual(len(key),64)
+             if route=="/v1/models":return {"data":[{"id":"luna-local"}]}
++            if route=="/apply-template":
++                self.assertEqual(body["messages"],MSG);return {"prompt":"fixture local"}
++            if route=="/tokenize":
++                self.assertEqual(body["content"],"fixture local");return {"tokens":[1,2,3]}
+             self.assertEqual(body["messages"],MSG);self.assertEqual(body["max_tokens"],128)
+-            return {"choices":[{"message":{"content":"fixture"}}]}
++            return {"choices":[{"finish_reason":"stop","message":{"content":"fixture"}}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}
+         with patch.dict(os.environ,{"GROQ_API_KEY":"synthetic-not-child","OPENAI_API_KEY":"synthetic-not-child"}),patch("socket.socket",return_value=self.sock),patch.object(c,"memoria_disponible_kb",return_value=4000000),patch.object(c.subprocess,"Popen",return_value=self.p) as start,patch.object(c.local_socket,"request",side_effect=request) as transport:
+             self.assertEqual(c.responder_protegido(MSG,500),"fixture")
+         env=start.call_args.kwargs["env"];self.assertNotIn("GROQ_API_KEY",env);self.assertNotIn("OPENAI_API_KEY",env)
+@@ -30,7 +36,7 @@
+         self.assertIn("--session",args);self.assertEqual(int(args[args.index("--parent")+1]),os.getpid())
+         self.assertFalse(Path(args[args.index("--session")+1]).exists())
+         self.assertFalse((self.root/"api_key").exists())
+-        self.assertEqual([x.args[3] for x in transport.call_args_list],["/v1/models","/v1/chat/completions"])
++        self.assertEqual([x.args[3] for x in transport.call_args_list],["/v1/models","/apply-template","/tokenize","/v1/chat/completions"])
+         self.p.terminate.assert_called_once()
+     def test_manual_tcp_listener_refuses_without_prompt_or_auth(self):
+         self.sock.connect_ex.return_value=0
+@@ -44,14 +50,33 @@
+         self.assertEqual([x.args[3] for x in transport.call_args_list],["/v1/models"]);self.p.terminate.assert_called_once()
+     def test_protected_child_no_tcp_and_requires_unix_offline_capabilities(self):
+         with Session(self.root) as session:
+-            with patch("socket.socket",return_value=self.sock),patch.object(c.local_socket,"arm_parent_death") as arm,patch.object(c.shutil,"which",return_value="/fake/llama-server"),patch.object(c.subprocess,"run",return_value=Mock(stdout="--alias --api-key-file --host UNIX .sock --offline",stderr="")),patch.object(c.os,"execv") as launch:
++            with patch("socket.socket",return_value=self.sock),patch.object(c.local_socket,"arm_parent_death") as arm,patch.object(c.subprocess,"run",return_value=Mock(stdout="--alias --api-key-file --host UNIX .sock --offline --device --n-gpu-layers --no-context-shift",stderr="",returncode=0)),patch.object(c.os,"chdir"),patch.object(c.os,"execve") as launch:
+                 c.servir("0.5b",sesion=str(session.root),parent=os.getpid())
+                 args=launch.call_args.args[1]
+                 self.assertEqual(args[args.index("--host")+1],str(session.socket))
+                 self.assertEqual(args[args.index("--api-key-file")+1],str(session.keyfile))
+                 self.assertIn("--offline",args);self.assertNotIn("--port",args);self.assertNotIn("127.0.0.1",args)
++                self.assertEqual(args[0],str(self.root/"bin/llama-server"))
++                self.assertEqual(args[args.index("--device")+1],"none")
++                self.assertEqual(args[args.index("--n-gpu-layers")+1],"0")
++                self.assertIn("--no-context-shift",args)
++                self.assertEqual(launch.call_args.args[2]["HOME"],str(session.root))
+                 arm.assert_called_once_with(os.getpid())
+-            with patch("socket.socket",return_value=self.sock),patch.object(c.local_socket,"arm_parent_death"),patch.object(c.shutil,"which",return_value="/fake/llama-server"),patch.object(c.subprocess,"run",return_value=Mock(stdout="--alias --api-key-file --host",stderr="")),patch.object(c.os,"execv") as launch:
++            with patch("socket.socket",return_value=self.sock),patch.object(c.local_socket,"arm_parent_death"),patch.object(c.subprocess,"run",return_value=Mock(stdout="--alias --api-key-file --host",stderr="",returncode=0)),patch.object(c.os,"execve") as launch:
+                 with self.assertRaisesRegex(c.CerebroError,"no usaré TCP"):c.servir("0.5b",sesion=str(session.root),parent=os.getpid())
+                 launch.assert_not_called()
+         self.assertFalse((self.root/"api_key").exists())
++    def test_unverified_runtime_refuses_before_launch(self):
++        with patch("socket.socket",return_value=self.sock),patch.object(c,"memoria_disponible_kb",return_value=4000000),patch.object(c.local_runtime,"verify",side_effect=c.local_runtime.RuntimeErrorLocal("Revisión del motor no autenticada")),patch.object(c.subprocess,"Popen") as start,patch.object(c.local_socket,"request") as transport:
++            with self.assertRaisesRegex(c.CerebroError,"no autenticada"):c.responder_protegido(MSG)
++        start.assert_not_called();transport.assert_not_called()
++    def test_over_budget_real_token_count_never_sends_generation(self):
++        def request(path,pid,key,route,body=None,timeout=5):
++            if route=="/v1/models":return {"data":[{"id":"luna-local"}]}
++            if route=="/apply-template":return {"prompt":"fixture local"}
++            if route=="/tokenize":return {"tokens":[1]*1900}
++            raise AssertionError("Generation must not be sent")
++        with patch("socket.socket",return_value=self.sock),patch.object(c,"memoria_disponible_kb",return_value=4000000),patch.object(c.subprocess,"Popen",return_value=self.p),patch.object(c.local_socket,"request",side_effect=request) as transport:
++            with self.assertRaisesRegex(c.CerebroError,"Contexto local insuficiente"):c.responder_protegido(MSG,128)
++        self.assertEqual([x.args[3] for x in transport.call_args_list],["/v1/models","/apply-template","/tokenize"])
++        self.p.terminate.assert_called_once()
+--- a/test_luna_eco_811.py
++++ b/test_luna_eco_811.py
+@@ -11,6 +11,9 @@
+         self.d=Path(self.temp.name)
+         p=patch.object(c,"carpeta",return_value=self.d)
+         p.start();self.addCleanup(p.stop)
++        for name,value in (("prefix",self.d),("verify",self.d/"bin/llama-server")):
++            p=patch.object(c.local_runtime,name,return_value=value);p.start();self.addCleanup(p.stop)
++        p=patch.object(c,"_comprobar_contexto",return_value=3);p.start();self.addCleanup(p.stop)
+         c._seleccionar("4b")
+         (self.d/c.MODELOS["4b"]).write_bytes(b"GGUF")
+         sock=Mock();sock.__enter__=Mock(return_value=sock);sock.__exit__=Mock(return_value=False)
+--- a/test_luna_ocr_841.py
++++ b/test_luna_ocr_841.py
+@@ -46,7 +46,7 @@
+             fn.assert_not_called()
+     def test_arranque_override_no_persiste_seleccion(self):
+         import luna_cerebro_local as c
+-        with tempfile.TemporaryDirectory() as t,patch.object(c,'carpeta',return_value=Path(t)),patch.object(c,'memoria_disponible_kb',return_value=2000*1024),patch('socket.socket') as sock,patch.object(c.subprocess,'Popen') as popen,patch.object(c.local_socket,'request',return_value={'data':[{'id':'luna-local'}]}) as estado,patch.object(c,'responder',return_value='7') as responder:
++        with tempfile.TemporaryDirectory() as t,patch.object(c,'carpeta',return_value=Path(t)),patch.object(c.local_runtime,'prefix',return_value=Path(t)),patch.object(c.local_runtime,'verify',return_value=Path(t)/'bin/llama-server'),patch.object(c,'_comprobar_contexto',return_value=3),patch.object(c,'memoria_disponible_kb',return_value=2000*1024),patch('socket.socket') as sock,patch.object(c.subprocess,'Popen') as popen,patch.object(c.local_socket,'request',return_value={'data':[{'id':'luna-local'}]}) as estado,patch.object(c,'responder',return_value='7') as responder:
+             c._seleccionar('4b');(Path(t)/c.MODELOS['0.5b']).write_bytes(b'GGUF')
+             sock.return_value.__enter__.return_value.connect_ex.return_value=111
+             popen.return_value.poll.return_value=None
+--- a/test_luna_modelos_809.py
++++ b/test_luna_modelos_809.py
+@@ -25,7 +25,7 @@
+         self.assertEqual((self.d/c.MODELOS["4b"]).read_bytes(),b"GGUFgrande")
+     def test_peticion_modelo_activo(self):
+         c._seleccionar("4b")
+-        pet=Mock(return_value={"choices":[{"message":{"content":"hola"}}]})
++        pet=Mock(return_value={"choices":[{"finish_reason":"stop","message":{"content":"hola"}}]})
+         self.assertEqual(c.responder([{"role":"user","content":"hola"}],peticion=pet),"hola")
+         self.assertEqual(pet.call_args.args[1]["model"],"luna-local-4b")
+         self.assertEqual(pet.call_args.kwargs["timeout"],240)
+@@ -45,7 +45,7 @@
+         (self.d/c.MODELOS["4b"]).write_bytes(b"GGUF")
+         sock=Mock();sock.__enter__=Mock(return_value=sock);sock.__exit__=Mock(return_value=False)
+         sock.connect_ex.return_value=111
+-        with patch("socket.socket",return_value=sock),patch("luna_cerebro_local.shutil.which",return_value="/bin/llama-server"),patch("luna_cerebro_local.subprocess.run",return_value=Mock(stdout="--api-key-file --alias",stderr="")),patch("luna_cerebro_local.os.execv") as ejecutar:
++        with patch("socket.socket",return_value=sock),patch("luna_cerebro_local.shutil.which",return_value="/bin/llama-server"),patch("luna_cerebro_local.subprocess.run",return_value=Mock(stdout="--api-key-file --alias",stderr="",returncode=0)),patch("luna_cerebro_local.os.execv") as ejecutar:
+             c.servir("4b")
+         args=ejecutar.call_args.args[1]
+         self.assertEqual(args[args.index("-c")+1],"2048")
+--- a/luna_cerebro_runtime.py
++++ b/luna_cerebro_runtime.py
+@@ -0,0 +1,146 @@
++"""Authenticated native CPU runtime for the protected local route.
++Exact file hashes derived from the signed Termux stable index 25 Dec 2026
++01:11:44 UTC (llama-cpp 1.2.0, libandroid-spawn 0.3, libc++ 30, openssl 1:4.1.1).
++Includes the server's direct package ELF closure and CPU variants, not Android
++system libraries, all optional libraries, or protection against a compromised UID.
++Unknown package versions fail closed; never download/install during a chat.
++"""
++import hashlib,os,platform,stat
++from pathlib import Path
++class RuntimeErrorLocal(ValueError):pass
++PINS = {'aarch64': {'bin/llama-server': (4136, '9701e3bedb96945b57a2042a77cefa38dbb66c8cf89293ece3edbcab75352f91'),
++             'lib/libandroid-spawn.so': (39792,
++                                         'a119e73710fd6dc3bb85dc58df48a9262fa5cb3318c153b9b75c1c3b23fc0e10'),
++             'lib/libc++_shared.so': (1423696,
++                                      '05bef9d3901910c3ff8ab450b03bc8b28383d363a2290f2f7b9aed7331ea6ff7'),
++             'lib/libcrypto.so.4': (5263800,
++                                    '27a9916ac89b8dc5c1971d77a79675089571c3376db468f99c031b55d0293c69'),
++             'lib/libggml-base.so': (819752,
++                                     'b186e2d5ad73e3a73ce8326899204015375b883d40ef72e174bbfe314255a3d4'),
++             'lib/libggml-cpu-android_armv8.0_1.so': (1161384,
++                                                      'eefeeb76c08a2b47412bc1664549065ee97fedb518dae9474f96a523227b4070'),
++             'lib/libggml-cpu-android_armv8.2_1.so': (1192824,
++                                                      '0341b8272d780f249a785f2524f9e74bb372868e37908cb2959b85157a96f1ca'),
++             'lib/libggml-cpu-android_armv8.2_2.so': (1195960,
++                                                      '6ff1183909f09a692f0228d9158b07822b0cff53bff693dce510581b7ae62f32'),
++             'lib/libggml-cpu-android_armv8.6_1.so': (1208416,
++                                                      'e320dd1a8406066168ee9310720820262b7007ca0639da3bc1ef545bf217e2ed'),
++             'lib/libggml-cpu-android_armv9.0_1.so': (1217664,
++                                                      '578e997557a30adfdbdb1f87cf7b6a2123cf2c5b61c431ee3043413a134fcf55'),
++             'lib/libggml-cpu-android_armv9.2_1.so': (1217664,
++                                                      'aba8741bcf1104aef6df48f98ec96974b69fe1ca1bc407ec53151f29a8758242'),
++             'lib/libggml-cpu-android_armv9.2_2.so': (1217680,
++                                                      '8abc5eb31eebd09bdbfdc63c5e989552fcfeac7f2a41da83d8c30bdc836b6cfd'),
++             'lib/libggml.so': (60736, '9033f107bdb9d4fbbab18e10fde68e96e8b22f71e151a02dfdd000ddca16cf45'),
++             'lib/libllama-common.so': (5144184,
++                                        'a3261ae37e59dcab2a8e6aa3da8fdbb99ea66d4a26bf5100b6701088472d5b86'),
++             'lib/libllama-server-impl.so': (6890024,
++                                             'ee4031c1be79038a94acf09d2506882ee9a2d5d394615ce5bd03be3e9922347b'),
++             'lib/libllama.so': (4623216, '01bb9e5fb8ad00c5be1213dd15c5fda23618df1df569cb6672e870819af6d53e'),
++             'lib/libmtmd.so': (2705016, '3c67fb00976735022709fc6644e3ef9f110070adc8047d3db007cb775a29a4bf'),
++             'lib/libssl.so.4': (991656, 'a0ec81f7b318a2713c9fc6ea90e23e58e1d18c79423a6a9f70cfc0f1eacb2c7a')},
++ 'x86_64': {'bin/llama-server': (4040, '1b304153a60504baa140f36fa85b069ed2a89ec8b624ebeec2f693e00a8ebc7c'),
++            'lib/libandroid-spawn.so': (40056,
++                                        '509b7c2f924a64d2019d729c948ee572e55dada86e1df5ba884a1e3a0406abd6'),
++            'lib/libc++_shared.so': (1390752,
++                                     '39faf2d59346e65a18980f207794fab2f1faff8a8de3f087b8319a181fa16fbd'),
++            'lib/libcrypto.so.4': (5623616,
++                                   '4fb3d724a5dcf06757fdc9e5e97dc29e305aae78d904d0aada80fcdcea81d250'),
++            'lib/libggml-base.so': (873168,
++                                    'feff79233835f15256fd7412265296afb7aba2d8f4b72bb5d0d298b428c8ee36'),
++            'lib/libggml-cpu.so': (1159712,
++                                   'afdd4c27363c0883bbc8ab61e896f5cff02f2cb2a3ebc8d367a07ac33d945f9a'),
++            'lib/libggml.so': (58488, '745db4032a27359bb1ec7ebde9fff6aad90b92b8f0e6e55263329f8e5bff3e4a'),
++            'lib/libllama-common.so': (5466352,
++                                       'c4622cd1c7ce8c45b86fa7ee80ae44671f88ca40f813eb3088e57108aff9b002'),
++            'lib/libllama-server-impl.so': (7201584,
++                                            '29aad7488b21a417e6cf2d52c9a3264abb5693e56ff547e8dd83aa87f0651e92'),
++            'lib/libllama.so': (5014256, '27678db65ebc028372a015dc22808e2d55871d20341150c3e8dddf8f59cc9fe8'),
++            'lib/libmtmd.so': (2959632, 'e07593c57a8b0c6f68dc93efaf5b36b7c4a251cf412e8ad5acfa432da94f92b0'),
++            'lib/libssl.so.4': (1014960, '094f9673f8770790d6e4dc95354943b2556d79e5a7a7f325fd7efdbfe4fedefa')}}
++
++def _directory(path):
++    try:s=path.lstat()
++    except OSError as exc:raise RuntimeErrorLocal("Directorio del motor no comprobable.") from exc
++    if not stat.S_ISDIR(s.st_mode) or s.st_uid!=os.getuid() or s.st_mode&0o022:
++        raise RuntimeErrorLocal("Directorio del motor no comprobable.")
++    return s
++
++def prefix():
++    raw=os.environ.get("PREFIX")
++    if not isinstance(raw,str) or not raw or any(ord(c)<32 or ord(c)==127 for c in raw):
++        raise RuntimeErrorLocal("Ruta Termux no comprobable.")
++    p=Path(raw)
++    if not p.is_absolute():raise RuntimeErrorLocal("Ruta Termux no comprobable.")
++    _directory(p)
++    p=p.resolve(strict=True)
++    for d in (p,p/"bin",p/"lib"):_directory(d)
++    return p
++
++def _identity(s):
++    return s.st_dev,s.st_ino,s.st_size,s.st_mtime_ns,s.st_ctime_ns
++
++def _verify(path,size,expected,*,executable=False):
++    # Reject symlinks, pipes, shared hard links and writable-by-other files.
++    # A same-UID attacker can still modify the filesystem after verification.
++    fd=None
++    try:
++        fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
++        s=os.fstat(fd)
++        if (not stat.S_ISREG(s.st_mode) or s.st_uid!=os.getuid() or s.st_mode&0o022
++                or s.st_nlink!=1 or s.st_size!=size or (executable and not s.st_mode&0o100)):
++            raise RuntimeErrorLocal("Archivo del motor no comprobable.")
++        h=hashlib.sha256();total=0
++        while True:
++            b=os.read(fd,256*1024)
++            if not b:break
++            total+=len(b)
++            if total>size:raise RuntimeErrorLocal("Archivo del motor cambió.")
++            h.update(b)
++        if (total!=size or h.hexdigest()!=expected or _identity(os.fstat(fd))!=_identity(s)
++                or _identity(path.lstat())!=_identity(s)):
++            raise RuntimeErrorLocal("Revisión del motor no autenticada; no iniciaré otra.")
++    except OSError as exc:raise RuntimeErrorLocal("Archivo del motor no comprobable.") from exc
++    finally:
++        if fd is not None:os.close(fd)
++
++def _scan_backends(d,allowed):
++    # llama.cpp v1.2.0 also searches its compiled backend directory, executable
++    # directory and cwd. CPU variants in the signed package are the only
++    # dynamic ggml libraries allowed here; do not load optional GPU backends.
++    try:
++        for p in d.iterdir():
++            n=p.name
++            if (n.startswith("libggml-") or n=="libggml.so") and ".so" in n and n not in allowed:
++                raise RuntimeErrorLocal("Backend adicional no verificado; no lo cargaré.")
++    except OSError as exc:raise RuntimeErrorLocal("Directorio de backends no comprobable.") from exc
++
++def verify():
++    p=prefix();arch=platform.machine();table=PINS.get(arch)
++    if table is None:raise RuntimeErrorLocal("Arquitectura de motor no comprobada.")
++    for name,(size,sha) in table.items():_verify(p/name,size,sha,executable=name.startswith("bin/"))
++    lib=p/"lib";allowed={Path(n).name for n in table if n.startswith("lib/libggml")}
++    _scan_backends(lib,allowed)
++    _scan_backends(p/"bin",set())
++    # In production the compiled default resolves to the same prefix/lib.
++    # A staged/test runtime must not silently load another package from the
++    # app's default prefix. Nonexistent directory is harmless, other failure
++    # is not permission to load whatever happens to be there.
++    compiled=Path("/data/data/com.termux/files/usr/lib")
++    try:
++        compiled.lstat()
++    except FileNotFoundError:pass
++    except OSError as exc:raise RuntimeErrorLocal("Ruta compilada de backends no comprobable.") from exc
++    else:
++        if compiled.resolve(strict=True)!=lib:
++            _directory(compiled.resolve(strict=True));_scan_backends(compiled.resolve(strict=True),set())
++    return p/"bin/llama-server"
++
++def environment(*,home=None):
++    """No provider/LLAMA/GGML/loader override, no arbitrary PATH entries."""
++    p=prefix()
++    env={k:os.environ[k] for k in ("HOME","TMPDIR","LANG","LC_ALL") if k in os.environ}
++    env.update(PREFIX=str(p),PATH=str(p/"bin")+":/system/bin",LD_LIBRARY_PATH=str(p/"lib"))
++    if home is not None:
++        env.update(HOME=str(home),TMPDIR=str(home),XDG_CACHE_HOME=str(home))
++    return env
+--- a/test_luna_cerebro_framing_qa.py
++++ b/test_luna_cerebro_framing_qa.py
+@@ -0,0 +1,93 @@
++"""Authenticated local response framing; pure HTTP parser plus real AF_UNIX."""
++import http.client,io,os,pathlib,socket,subprocess,sys,tempfile,time,unittest
++import luna_cerebro_socket as m
++from test_luna_cerebro_socket_qa import UNIX_OK
++
++def response(headers,body):
++    return b"HTTP/1.1 200 OK\r\n"+headers+b"\r\n\r\n"+body
++
++class BufferSocket:
++    def __init__(self,wire):self.wire=wire
++    def makefile(self,*args,**kwargs):return io.BytesIO(self.wire)
++
++def decode(headers,body):
++    r=http.client.HTTPResponse(BufferSocket(response(headers,body)))
++    try:r.begin();return m.read_json_response(r)
++    finally:r.close()
++
++GOOD=b'{"fixture":"ok"}'
++CL=lambda n:b"Content-Length: "+str(n).encode()+b"\r\nConnection: close"
++class Framing(unittest.TestCase):
++    def test_exact_content_length(self):
++        self.assertEqual(decode(CL(len(GOOD)),GOOD),{"fixture":"ok"})
++    def test_truncated_valid_json_never_passes(self):
++        for extra in (1,12,10000000):
++            with self.subTest(extra=extra):
++                with self.assertRaises(m.LocalSocketError):decode(CL(len(GOOD)+extra),GOOD)
++    def test_oversized_length_rejected_before_body_read(self):
++        r=http.client.HTTPResponse(BufferSocket(response(CL(m.MAX_BYTES+5),GOOD)))
++        r.begin()
++        try:
++            from unittest.mock import patch
++            with patch.object(r,"read",side_effect=AssertionError("Must not read oversized body")):
++                with self.assertRaises(m.LocalSocketError):m.read_json_response(r)
++        finally:r.close()
++    def test_duplicate_or_conflicting_length(self):
++        for header in (CL(len(GOOD))+b"\r\nContent-Length: 17",CL(len(GOOD))+b"\r\nContent-Length: "+str(len(GOOD)).encode(),CL("-1"),CL("4,4")):
++            with self.subTest(header=header):
++                with self.assertRaises(m.LocalSocketError):decode(header,GOOD)
++    def test_valid_chunked_and_close_delimited(self):
++        chunk=("%x\r\n"%len(GOOD)).encode()+GOOD+b"\r\n0\r\n\r\n"
++        self.assertEqual(decode(b"Transfer-Encoding: chunked",chunk),{"fixture":"ok"})
++        self.assertEqual(decode(b"Connection: close",GOOD),{"fixture":"ok"})
++    def test_chunked_incomplete_or_ambiguous(self):
++        chunk=("%x\r\n"%len(GOOD)).encode()+GOOD+b"\r\n"
++        with self.assertRaises(http.client.IncompleteRead):decode(b"Transfer-Encoding: chunked",chunk)
++        with self.assertRaises(m.LocalSocketError):decode(b"Transfer-Encoding: chunked\r\n"+CL(len(GOOD)),chunk+b"0\r\n\r\n")
++        with self.assertRaises(m.LocalSocketError):decode(b"Transfer-Encoding: gzip\r\nConnection: close",GOOD)
++    def test_invalid_or_nonfinite_or_duplicate_json_not_accepted(self):
++        for body in (b'{"x":',b'{"x":1,"x":2}',b'{"x":NaN}',b'{"x":1e999}',b'{"x":"\\ud800"}',b'[]'):
++            with self.subTest(body=body):
++                with self.assertRaises(m.LocalSocketError):decode(CL(len(body)),body)
++    def test_multilingual_and_nested_valid_json(self):
++        body='{"x":{"text":"Alfons, español 👩‍💻, shqip","n":1.25}}'.encode()
++        self.assertEqual(decode(CL(len(body)),body)["x"]["n"],1.25)
++
++FIXTURE=r"""
++import pathlib,socket,sys
++p=pathlib.Path(sys.argv[1]);wire=bytes.fromhex(sys.argv[2])
++s=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM);s.bind(str(p));s.listen(1)
++s.settimeout(8);c,_=s.accept();c.settimeout(2)
++data=bytearray()
++try:
++    while b'\r\n\r\n' not in data:
++        chunk=c.recv(4096)
++        if not chunk:break
++        data.extend(chunk)
++    c.sendall(wire)
++finally:c.close();s.close()
++"""
++@unittest.skipUnless(UNIX_OK,"AF_UNIX intentionally blocked in host preflight")
++class Actual(unittest.TestCase):
++    def setUp(self):
++        tmp=tempfile.TemporaryDirectory();self.addCleanup(tmp.cleanup);self.root=pathlib.Path(tmp.name)
++    def exchange(self,wire,good):
++        with m.Session(self.root) as s:
++            p=subprocess.Popen([sys.executable,"-I","-c",FIXTURE,str(s.socket),wire.hex()])
++            try:
++                until=time.monotonic()+5
++                while not s.socket.exists() and p.poll() is None and time.monotonic()<until:time.sleep(.02)
++                self.assertTrue(s.socket.exists())
++                if good:self.assertEqual(m.request(s.socket,p.pid,s.key,"/v1/models"),{"fixture":"ok"})
++                else:
++                    with self.assertRaises(m.LocalSocketError):m.request(s.socket,p.pid,s.key,"/v1/models")
++                self.assertEqual(p.wait(timeout=5),0)
++            finally:
++                if p.poll() is None:p.kill();p.wait(timeout=5)
++    def test_actual_peer_truncated_valid_json_and_exact_control(self):
++        self.exchange(response(CL(len(GOOD)+12),GOOD),False)
++        self.exchange(response(CL(len(GOOD)),GOOD),True)
++    def test_actual_peer_chunked_complete_and_truncated(self):
++        chunk=("%x\r\n"%len(GOOD)).encode()+GOOD+b"\r\n"
++        self.exchange(response(b"Transfer-Encoding: chunked",chunk+b"0\r\n\r\n"),True)
++        self.exchange(response(b"Transfer-Encoding: chunked",chunk),False)
+--- a/test_luna_cerebro_runtime_qa.py
++++ b/test_luna_cerebro_runtime_qa.py
+@@ -0,0 +1,104 @@
++"""Pure local tests of runtime manifest, environment and token budget."""
++import hashlib,os,tempfile,unittest
++from pathlib import Path
++from unittest.mock import patch,Mock
++import luna_cerebro_runtime as rt
++import luna_cerebro_local as c
++MSG=[{"role":"user","content":"Prueba sintética 🧪"}]
++
++class RuntimeFixture(unittest.TestCase):
++    def setUp(self):
++        tmp=tempfile.TemporaryDirectory();self.addCleanup(tmp.cleanup);self.root=Path(tmp.name)
++        (self.root/"bin").mkdir();(self.root/"lib").mkdir()
++        table={}
++        for n,b in {"bin/llama-server":b"synthetic executable", "lib/libggml-cpu.so":b"synthetic cpu", "lib/libllama.so":b"synthetic lib"}.items():
++            f=self.root/n;f.write_bytes(b);f.chmod(0o700 if n.startswith("bin/") else 0o600)
++            table[n]=(len(b),hashlib.sha256(b).hexdigest())
++        p=patch.object(rt,"PINS",{"fixture":table});p.start();self.addCleanup(p.stop)
++        p=patch.object(rt.platform,"machine",return_value="fixture");p.start();self.addCleanup(p.stop)
++        p=patch.dict(os.environ,{"PREFIX":str(self.root)});p.start();self.addCleanup(p.stop)
++    def test_exact_runtime_pass_and_absolute_server(self):
++        self.assertEqual(rt.verify(),self.root/"bin/llama-server")
++    def test_modified_binary_or_library_fail_even_same_size(self):
++        for n in ("bin/llama-server","lib/libllama.so"):
++            f=self.root/n;old=f.read_bytes();f.write_bytes(b"x"*len(old))
++            with self.assertRaisesRegex(rt.RuntimeErrorLocal,"no autenticada"):rt.verify()
++            f.write_bytes(old)
++        self.assertEqual(rt.verify(),self.root/"bin/llama-server")
++    def test_missing_file_and_wrong_arch_fail(self):
++        f=self.root/"lib/libllama.so";f.unlink()
++        with self.assertRaises(rt.RuntimeErrorLocal):rt.verify()
++        with patch.object(rt.platform,"machine",return_value="not-pinned"):
++            with self.assertRaisesRegex(rt.RuntimeErrorLocal,"Arquitectura"):rt.verify()
++    def test_runtime_symlink_hardlink_and_shared_writable_fail(self):
++        f=self.root/"bin/llama-server";old=f.read_bytes();dest=self.root/"other"
++        dest.write_bytes(old);dest.chmod(0o700);f.unlink();f.symlink_to(dest)
++        with self.assertRaises(rt.RuntimeErrorLocal):rt.verify()
++        f.unlink()
++        if hasattr(os,"link"):
++            try:os.link(dest,f)
++            except OSError as exc:
++                import errno
++                if exc.errno not in (errno.EPERM,errno.EACCES,errno.EOPNOTSUPP):raise
++                self.assertFalse(f.exists())
++                print("RUNTIME_HARDLINK_CREATION_DENIED_BY_PLATFORM",flush=True)
++            else:
++                with self.assertRaises(rt.RuntimeErrorLocal):rt.verify()
++                f.unlink()
++        else:
++            self.assertFalse(f.exists())
++            print("RUNTIME_HARDLINK_API_UNAVAILABLE_ON_PLATFORM",flush=True)
++        f.write_bytes(old);f.chmod(0o722)
++        with self.assertRaises(rt.RuntimeErrorLocal):rt.verify()
++    def test_backend_extra_in_bin_or_lib_not_loaded(self):
++        for d in ("bin","lib"):
++            f=self.root/d/"libggml-vulkan.so";f.write_bytes(b"fixture")
++            with self.assertRaisesRegex(rt.RuntimeErrorLocal,"Backend adicional"):rt.verify()
++            f.unlink()
++        self.assertEqual(rt.verify(),self.root/"bin/llama-server")
++    def test_env_blocks_path_ld_and_ggml_provider_overrides(self):
++        with patch.dict(os.environ,{"PATH":"/bad","LD_LIBRARY_PATH":"/bad","LD_PRELOAD":"fake",
++                "GGML_BACKEND_PATH":"/bad","LLAMA_ARG_DEVICE":"gpu","GROQ_API_KEY":"fixture","OPENSSL_CONF":"/bad"}):
++            e=rt.environment(home=self.root/"session")
++        self.assertEqual(e["PREFIX"],str(self.root));self.assertEqual(e["PATH"],str(self.root/"bin")+":/system/bin")
++        self.assertEqual(e["LD_LIBRARY_PATH"],str(self.root/"lib"))
++        self.assertEqual(e["HOME"],str(self.root/"session"))
++        for k in ("GGML_BACKEND_PATH","LLAMA_ARG_DEVICE","GROQ_API_KEY","LD_PRELOAD","OPENSSL_CONF"):
++            self.assertNotIn(k,e)
++
++class Budget(unittest.TestCase):
++    def pet(self,count):
++        def request(route,body=None,timeout=5):
++            if route=="/apply-template":
++                self.assertEqual(body["messages"],MSG);return {"prompt":"formatted 🧪"}
++            self.assertEqual(route,"/tokenize");self.assertEqual(body["content"],"formatted 🧪")
++            self.assertTrue(body["add_special"]);self.assertTrue(body["parse_special"])
++            return {"tokens":[0]*count}
++        return Mock(side_effect=request)
++    def test_exact_budget_preserves_margin(self):
++        p=self.pet(1888)
++        self.assertEqual(c._comprobar_contexto(MSG,"0.5b",128,p),1888)
++        self.assertEqual([x.args[0] for x in p.call_args_list],["/apply-template","/tokenize"])
++        with self.assertRaisesRegex(c.CerebroError,"Contexto local insuficiente"):c._comprobar_contexto(MSG,"0.5b",128,self.pet(1889))
++        # The 4B eco window is smaller, and cannot use the 0.5B budget.
++        with self.assertRaisesRegex(c.CerebroError,"Contexto local insuficiente"):c._comprobar_contexto(MSG,"4b",128,self.pet(900))
++    def test_malformed_template_or_token_count_refuses(self):
++        for value in (None,"",{"bad":1},"x"*65537):
++            with self.subTest(value=type(value).__name__):
++                p=Mock(return_value={"prompt":value})
++                with self.assertRaises(c.CerebroError):c._comprobar_contexto(MSG,"0.5b",32,p)
++                self.assertEqual(p.call_count,1)
++        for tokens in ([],None,[True],[1,-1],[{}],{"x":1}):
++            p=Mock(side_effect=[{"prompt":"x"},{"tokens":tokens}])
++            with self.assertRaises(c.CerebroError):c._comprobar_contexto(MSG,"0.5b",32,p)
++    def test_invalid_unicode_or_turn_shape_refused_before_process(self):
++        for msgs in ([{"role":"user","content":"\ud800"}],[{"role":"user","content":"x","tools":[]}],[1]):
++            with self.assertRaises(c.CerebroError):c._validar_mensajes(msgs,"0.5b")
++    def test_completion_and_usage_are_required_and_bounded(self):
++        def answer(reason="stop",usage=None):
++            return {"choices":[{"finish_reason":reason,"message":{"role":"assistant","content":"texto sintético"}}],"usage":usage}
++        good={"prompt_tokens":50,"completion_tokens":8,"total_tokens":58}
++        self.assertEqual(c.responder(MSG,32,peticion=Mock(return_value=answer(usage=good)),presupuesto=(2048,32)),"texto sintético")
++        for reason,usage in ((None,good),("unknown",good),("stop",None),("stop",{"prompt_tokens":True,"completion_tokens":8,"total_tokens":9}),("stop",{"prompt_tokens":50,"completion_tokens":33,"total_tokens":83}),("stop",{"prompt_tokens":2040,"completion_tokens":9,"total_tokens":2049}),("stop",{"prompt_tokens":50,"completion_tokens":8,"total_tokens":57})):
++            with self.assertRaises(c.CerebroError):c.responder(MSG,32,peticion=Mock(return_value=answer(reason,usage)),presupuesto=(2048,32))
++        self.assertIn(c.AVISO_CORTE_LOCAL,c.responder(MSG,32,peticion=Mock(return_value=answer("length",good)),presupuesto=(2048,32)))

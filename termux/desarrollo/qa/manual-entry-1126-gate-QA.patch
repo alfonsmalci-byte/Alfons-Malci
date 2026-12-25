@@ -1,0 +1,40 @@
+--- a/manual_integrated_941_qa.py
++++ b/manual_integrated_941_qa.py
+@@ -88,7 +88,7 @@
+         p=root/name
+         if os.path.lexists(p) and not verify_tree(p):raise RuntimeError("sello actual no comprobable")
+ 
+-def integrated(root,home,motor,resources,package,old,new,supervisor,*,boot_original,vision_selected=False,worker=None,fetch=None,ask=input,screen=None,checkpoint=lambda _:None):
++def integrated(root,home,motor,resources,package,old,new,supervisor,*,boot_original,vision_selected=False,worker=None,fetch=None,ask=input,screen=None,checkpoint=lambda _:None,entry_guard=None):
+     """The original channel lock is held from initial check through final
+     inspection, including explicit confirmation. No auto-channel action.
+     The immutable code manifest is a caller pin, not a local seal alone.
+@@ -104,6 +104,7 @@
+         if hashlib.sha256(package.encode()).hexdigest()!=EXPECTED:raise RuntimeError("delta no coincide")
+         lifecycle=Lifecycle(motor,root,package,supervisor,checkpoint)
+         original_states=None
++        if entry_guard is not None:entry_guard("entry")
+         boot_initial=boot.inspect()
+         boot_changed=False
+         def state():
+@@ -145,6 +146,7 @@
+             return state()=="old"
+         def install():
+             gate()
++            if entry_guard is not None:entry_guard("install")
+             if state()!="old":raise RuntimeError("Luna cambió antes de instalar")
+             if boot.inspect()!=boot_initial:raise RuntimeError("arranque cambió antes de instalar")
+             result=(provision_assets(root,worker,**({"fetch":fetch} if fetch is not None else {})) if vision_selected else "not_requested")
+@@ -156,10 +158,12 @@
+             boot_changed=(boot_initial[0]=="legacy" and b=="guarded")
+             if boot.inspect()[0] not in ("guarded","absent"):raise RuntimeError("arranque no protegido")
+             gate()
++            if entry_guard is not None:entry_guard("install")
+             return lifecycle.apply(TARGET)
+         def recover():
+             nonlocal original_states
+             gate(recover=True)
++            if entry_guard is not None:entry_guard("recover")
+             lifecycle.load()
+             original_states=lifecycle.j["services"]
+             if boot.inspect()[0] not in ("guarded","absent"):raise RuntimeError("arranque pendiente no protegido")

@@ -1,0 +1,169 @@
+--- a/luna_cognicion.py
++++ b/luna_cognicion.py
+@@ -26,6 +26,9 @@
+ _FECHA_CALCULO = re.compile(r"(?:[0-9]{1,2}|[0-9]{4})[-/][0-9]{1,2}(?:[-/][0-9]{1,4})?")
+ _AMBIGUO_CALCULO = ("No pude calcular: número ambiguo. Escribe los miles sin separador (1200) o, para "
+                      "un decimal de tres cifras, usa una fracción (1234/1000).")
++_FACTORIAL_AMBIGUO = "No pude calcular: aclara si ! significa factorial o exclamación."
++_FACTORIAL_NO_ADMITIDO = "No pude calcular: signo ! no admitido (factorial o desigualdad)."
++
+ 
+ def _separador_ambiguo(texto):
+     for valor in re.findall(r"[0-9.,]+",texto):
+@@ -35,10 +38,27 @@
+             return True
+     return False
+ 
++def aviso_factorial_en_expresion(bruto):
++    """Solo aplicar a una expresión/patrón matemático completo."""
++    if re.search(r"[0-9)xX][ \t]*!+[?!¡¿]*$",bruto):
++        return _FACTORIAL_AMBIGUO
++    if re.search(r"[0-9)xX][ \t]*!+",bruto):
++        return _FACTORIAL_NO_ADMITIDO
++    return None
++
+ def calculo_natural(texto, ciclos=None):
+     """Solo interpreta patrones inequívocos; lo demás conserva la ruta tradicional."""
+-    t=texto.strip().strip("¿?¡!").strip()
+-    if not t or len(t)>240 or "\n" in t or "\r" in t:return None
++    bruto=texto.strip()
++    if not bruto or len(bruto)>240 or "\n" in bruto or "\r" in bruto:return None
++    t=bruto.strip("¿?¡!").strip()
++    if not t:return None
++    # El signo final puede ser puntuación o factorial. Mantener el sentido,
++    # no eliminarlo para ejecutar otra operación ni consultar un modelo.
++    sin_factorial=re.sub(r"(?<=[0-9)xX])[ \t]*!+","",t)
++    aviso_factorial=aviso_factorial_en_expresion(bruto)
++    # Solo se utiliza el texto sin operador para reconocer un patrón
++    # matemático completo; jamás llega al solver cuando existe el aviso.
++    t=sin_factorial
+     prefijo=_PREFIJO_CALCULO.match(t)
+     cuerpo=t[prefijo.end():].strip() if prefijo else t
+     # Una fecha sin verbo aritmético no es una orden de cálculo.
+@@ -46,6 +66,7 @@
+     numero=r"[+-]?[0-9]{1,12}(?:[.,][0-9]{1,12})?"
+     m=re.fullmatch(rf"({numero})[ \t]*(?:%|por ciento)[ \t]+de[ \t]+({numero})",cuerpo,re.I)
+     if m:
++        if aviso_factorial:return aviso_factorial
+         if _separador_ambiguo(cuerpo):return _AMBIGUO_CALCULO
+         a,b=(x.replace(",",".") for x in m.groups())
+         expr=f"({a})*({b})/100"
+@@ -54,8 +75,12 @@
+         if ciclos and previo is None:ciclos.proponer(expr,"Resultado local: "+salida)
+         return f"Resultado local: {salida}\nComprobación: {a} × {b} ÷ 100."
+     m=re.fullmatch(r"(?:resuelve|resolver|soluciona)(?:\s+la ecuaci[oó]n)?\s+([0-9xX.,()+*/=\s-]+)",t,re.I)
+-    if m and "=" in m[1] and "x" in m[1].lower():return razonar_local("ecuacion "+m[1])
++    if m and "=" in m[1] and "x" in m[1].lower():
++        if aviso_factorial:return aviso_factorial
++        if _separador_ambiguo(m[1]):return _AMBIGUO_CALCULO
++        return razonar_local("ecuacion "+m[1])
+     m=re.fullmatch(r"([0-9.,()+*/ \t×÷−-]+)",cuerpo)
++    if m and aviso_factorial:return aviso_factorial
+     if m and re.search(r"[+*/×÷−-]",m[1]):
+         if _separador_ambiguo(m[1]):return _AMBIGUO_CALCULO
+         expr=m[1].replace("×","*").replace("÷","/").replace("−","-")
+@@ -66,6 +91,7 @@
+         return salida
+     m=re.fullmatch(r"(?:verifica|comprueba)(?:[ \t]+si)?[ \t]+([0-9.,()+*/= \t×÷−-]+)",t,re.I)
+     if m and "=" in m[1]:
++        if aviso_factorial:return aviso_factorial
+         if _separador_ambiguo(m[1]):return _AMBIGUO_CALCULO
+         return verificar_calculo(m[1].replace("×","*").replace("÷","/").replace("−","-"))
+     return None
+--- a/luna_resolver.py
++++ b/luna_resolver.py
+@@ -8,7 +8,7 @@
+ from luna_verificador import verificar_calculo
+ from luna_herramientas_v10 import calcular, proteger_secretos
+ from luna_agente import razonar_local
+-from luna_cognicion import calculo_natural
++from luna_cognicion import calculo_natural, aviso_factorial_en_expresion, _separador_ambiguo, _AMBIGUO_CALCULO
+ from luna_experiencia import Experiencia
+ from luna_ciclos import Ciclos
+ from memoria_avanzada_luna import Recuerdos
+@@ -105,7 +105,13 @@
+         try:exigir_ram(256,"resolución integrada")
+         except ValueError as exc:
+             estado="aplazado";return str(exc)
+-        if cadena:return _cadena(*cadena.groups())
++        if cadena:
++            aviso=aviso_factorial_en_expresion(original)
++            if aviso:
++                estado="sin_resultado";return aviso
++            if _separador_ambiguo(cadena[1]) or _separador_ambiguo(cadena[3]):
++                estado="sin_resultado";return _AMBIGUO_CALCULO
++            return _cadena(*cadena.groups())
+         if presupuesto:return _presupuesto(*presupuesto.groups())
+         if comparar:return _comparar(*comparar.groups())
+         if memoria:
+@@ -121,10 +127,15 @@
+             # Objetivo en borrador: no inicia tareas ni búsquedas.
+             return Objetivos(raiz).crear(plan[1])
+         if ecuacion:
++            aviso=aviso_factorial_en_expresion(original)
++            if aviso:
++                estado="sin_resultado";return aviso
++            if _separador_ambiguo(t):
++                estado="sin_resultado";return _AMBIGUO_CALCULO
+             r=razonar_local("ecuacion "+t.split(maxsplit=1)[-1] if t.lower().startswith(("ecuacion ","ecuación ")) else "ecuacion "+re.sub(r"^resuelve\s+(?:ecuaci[oó]n\s+)?","",t,flags=re.I))
+         elif deduccion:r=razonar_local(t)
+         else:
+-            r=calculo_natural(t,Ciclos(raiz))
++            r=calculo_natural(original,Ciclos(raiz))
+             if r is None:
+                 estado="sin_resultado"
+                 return ("No pude resolver este problema con reglas locales. Para una consulta general, envíala como mensaje normal (según el modo de conversación). "
+--- a/test_luna_calculo_coloquial_qa.py
++++ b/test_luna_calculo_coloquial_qa.py
+@@ -68,3 +68,51 @@
+     def test_aclaracion_no_cuenta_como_calculo_correcto(self):
+         from luna_integracion import estado_ruta
+         self.assertNotEqual(estado_ruta(self.enviar("1.200+2")),"ok")
++
++    def test_equation_thousands_ambiguity_no_solver_or_cloud(self):
++        for text in ("resuelve 1.200*x=2400","resolver 1,200*x=2400",
++                     "soluciona la ecuación x+2.000=3","resuelve x+1,000=2"):
++            with self.subTest(text=text):
++                self.assertIn("ambigu",self.enviar(text).lower())
++        self.motor.responder.assert_not_called()
++        self.motor.responder_imagen.assert_not_called()
++    def test_unambiguous_equations_still_exact(self):
++        self.assertIn("x = 2",self.enviar("resuelve 1200*x=2400"))
++        self.assertIn("x = 2000",self.enviar("resuelve 1.2*x=2400"))
++        self.assertIn("x = 1",self.enviar("resuelve x+2=3"))
++        self.motor.responder.assert_not_called()
++    def test_factorial_terminal_does_not_change_requested_math(self):
++        for text in ("calcula 2+3!","2+3!!","Quanto fa 2+3!?","calcula 2+(3+1)!",
++                     "¡calcula 2+3!","calcula 2+3 !","5!","calcula 5!",
++                     "verifica 2+3=5!","15% de 200!","resuelve 2*x=4!"):
++            with self.subTest(text=text):
++                self.assertIn("factorial o exclamación",self.enviar(text).lower())
++        self.motor.responder.assert_not_called()
++    def test_interior_factorial_is_not_silently_removed_or_sent_to_cloud(self):
++        for text in ("calcula 3!+2","verifica 2!+3=5","resuelve x+3!=9"):
++            with self.subTest(text=text):
++                self.assertIn("factorial",self.enviar(text).lower())
++                self.assertIn("no",self.app.telegram.enviados[-1][1].lower())
++        self.motor.responder.assert_not_called()
++    def test_factorial_ambiguity_no_cache_no_solver(self):
++        cache=Mock();cache.recuperar.return_value=None
++        with patch("luna_cognicion.razonar_local",side_effect=AssertionError("solver")) as solver:
++            self.assertIn("factorial",calculo_natural("calcula 2+3!",cache))
++            self.assertIn("ambigu",calculo_natural("resuelve 1.200*x=2400",cache))
++        solver.assert_not_called();cache.recuperar.assert_not_called();cache.proponer.assert_not_called()
++    def test_exclamations_and_dates_are_not_math(self):
++        for text in ("Hola!","¡Qué bien!","Necesito vuelo 3!","25/12!",
++                     "Escribe el número de la cita 17!","https://example.invalid/5!"):
++            with self.subTest(text=text):
++                self.assertIsNone(calculo_natural(text))
++        self.assertIn("5",self.enviar("calcula 2+3"))
++        self.motor.responder.assert_not_called()
++    def test_explicit_integrated_resolver_does_not_strip_operator_or_guess_miles(self):
++        for text,expected in (("/resolver ecuacion 1.200*x=2400","ambigu"),
++                              ("/resolver ecuacion 2*x=4!","factorial o exclamación"),
++                              ("/resolver calcula 2+3!","factorial o exclamación"),
++                              ("calcula 2+3 y después suma 5!","factorial o exclamación"),
++                              ("calcula 2+3 y después suma 1.200","ambigu")):
++            with self.subTest(text=text):
++                self.assertIn(expected,self.enviar(text).lower())
++        self.motor.responder.assert_not_called()

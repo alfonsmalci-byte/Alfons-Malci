@@ -1,0 +1,71 @@
+--- a/luna_evidencia_chat.py
++++ b/luna_evidencia_chat.py
+@@ -240,12 +240,30 @@
+     "movió":("moví","moviste"), "reparó":("reparé","reparaste"),
+     "pagó":("pagué","pagaste"), "buscó":("busqué","buscaste"),
+ }
++# Accentless third-person forms are accepted only in the interrogative
++# or with an explicit grammatical third-person subject. "yo cambio" is
++# present tense and "te envie" could be subjunctive; neither is a past fact.
++def _actor_unaccented(v):
++    return "".join(c for c in unicodedata.normalize("NFD",v) if unicodedata.category(c)!="Mn")
++
++_ACTOR_QUESTION_VERBS={}
++for _v in _ACTOR_VERBS:
++    for _alias in (_v,_actor_unaccented(_v)):
++        if _alias in _ACTOR_QUESTION_VERBS and _ACTOR_QUESTION_VERBS[_alias]!=_v:
++            raise RuntimeError("colisión de forma verbal")
++        _ACTOR_QUESTION_VERBS[_alias]=_v
++
++def _actor_verb_pattern(forms):
++    third=_actor_unaccented(forms[2])
++    alternatives=tuple(dict.fromkeys((*forms,third)))
++    return "(?:"+"|".join(re.escape(x) for x in alternatives)+")"
++
+ _ACTOR_KIN=frozenset("hermano hermana prima primo vecino vecina amigo amiga padre madre hijo hija compañero compañera abuelo abuela tío tía pareja".split())
+ _ACTOR_TITLES=frozenset(("el técnico","la técnica","el vendedor","la vendedora","el conductor","la conductora","el mecánico","la mecánica"))
+ _ACTOR_OBJ_STOP=frozenset("y o u pero porque si que quien quién no quizá quizás hoy ayer mañana ahora antes despues después entonces cuando cuándo como cómo".split())
+ _ACTOR_UNCERTAIN=re.compile(r"(?iu)\b(?:quiz[aá]s?|posiblemente|probablemente|supongo|creo|dicen|dijo|dice|según|segun|parece|tal vez|a lo mejor|si|sino|pero|excepto|salvo|supuestamente|imaginemos|hipótesis|hipotesis)\b")
+ _ACTOR_PROPER=re.compile(r"[A-ZÁÉÍÓÚÑÜ][a-záéíóúñü]{1,23}")
+-_ACTOR_NOT_NAME=frozenset("alguien nadie ella él ellos ellas usted ustedes nosotros nosotras todos todas también entonces después hoy ayer mañana ahora nunca siempre solo solamente finalmente luego mi tu el la un una sí si no que quien quién lunes martes miércoles jueves viernes sábado domingo".split())
++_ACTOR_NOT_NAME=frozenset("alguien nadie yo tú tu me te ella él ellos ellas usted ustedes nosotros nosotras todos todas también entonces después hoy ayer mañana ahora nunca siempre solo solamente finalmente luego mi tu el la un una sí si no que quien quién lunes martes miércoles jueves viernes sábado domingo".split())
+ _ACTOR_NOTE=" Es lo que figura en mensajes directos guardados, no una prueba de que ocurrió; pueden faltar otros mensajes."
+ 
+ def _actor_object(t):
+@@ -260,15 +278,15 @@
+     if not isinstance(text,str) or len(text)>200:return None
+     t=unicodedata.normalize("NFC",text.strip()).casefold()
+     m=re.fullmatch(r"¿?(?:(seg[uú]n lo que te (?:dije|cont[eé])),?\s+)?(?:y\s+)?qui[eé]n\s+(\S+)\s+(.+)\?",t)
+-    if not m or m[2] not in _ACTOR_VERBS:return None
++    if not m or m[2] not in _ACTOR_QUESTION_VERBS:return None
+     obj=_actor_object(m[3])
+-    return (m[2],obj,bool(m[1])) if obj else None
++    return (_ACTOR_QUESTION_VERBS[m[2]],obj,bool(m[1])) if obj else None
+ 
+ def _actor_subject(raw,verb,forms):
+     low=raw.casefold()
+     if verb==forms[0] and low in ("","yo","te","yo te"):return "tú"
+     if verb==forms[1] and low in ("tú","tu","tú me","tu me","me"):return "Luna"
+-    if verb!=forms[2]:return None
++    if verb not in (forms[2],_actor_unaccented(forms[2])):return None
+     if low.startswith("mi ") and low[3:] in _ACTOR_KIN:return "tu "+low[3:]
+     if low.startswith("tu ") and low[3:] in _ACTOR_KIN:return None # relative of Luna is not a grounded referent
+     if low in _ACTOR_TITLES:return low
+@@ -286,7 +304,7 @@
+         return False
+     for v,(first,second) in _ACTOR_VERBS.items():
+         forms=(first,second,v)
+-        vpat="(?:"+"|".join(re.escape(x) for x in forms)+")"
++        vpat=_actor_verb_pattern(forms)
+         m=re.fullmatch(r"(?iu)(?:(?:ayer|hoy|anoche)\s+)?(.*?)\s*\b("+vpat+r")\s+(.+)",statement)
+         if m and _actor_subject(m[1].strip(),m[2].casefold(),forms) is not None and _actor_object(m[3]) is not None:
+             return True
+@@ -296,7 +314,7 @@
+     verb,obj,explicit=query
+     first,second=_ACTOR_VERBS[verb]
+     forms=(first,second,verb)
+-    vpat="(?:"+"|".join(re.escape(x) for x in forms)+")"
++    vpat=_actor_verb_pattern(forms)
+     target=re.compile(r"(?iu)\b"+vpat+r"\s+"+re.escape(obj)+r"(?=\W|$)")
+     # A query can refer to an explicitly qualified object in the source;
+     # if multiple different objects match, abstain even if actor is the same.

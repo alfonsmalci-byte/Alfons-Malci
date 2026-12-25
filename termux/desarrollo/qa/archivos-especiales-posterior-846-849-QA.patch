@@ -1,0 +1,68 @@
+--- a/luna_objetos_local.py
++++ b/luna_objetos_local.py
+@@ -70,17 +70,23 @@
+     if not re.fullmatch(r"[a-f0-9]{64}",digest):
+         return False
+     try:
+-        fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW)
++        # A FIFO without a writer blocks in open() before fstat(). Never
++        # wait on an unexpected special file or read unbounded growing data.
++        fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+         with os.fdopen(fd,"rb") as f:
+             s=os.fstat(f.fileno())
+             if not stat.S_ISREG(s.st_mode) or s.st_uid!=os.getuid() or s.st_mode&0o022 or not 0<s.st_size<=size_max:
+                 return False
+             if size_exact is not None and s.st_size!=size_exact:
+                 return False
+-            h=hashlib.sha256()
+-            for chunk in iter(lambda:f.read(65536),b""):
++            h=hashlib.sha256();n=0
++            while True:
++                chunk=f.read(min(65536,s.st_size+1-n))
++                if not chunk:break
++                n+=len(chunk)
++                if n>s.st_size:return False
+                 h.update(chunk)
+-            return h.hexdigest()==digest
++            return n==s.st_size and h.hexdigest()==digest
+     except (OSError,ValueError):
+         return False
+ 
+@@ -92,7 +98,7 @@
+         s=root.stat()
+         if not stat.S_ISDIR(s.st_mode) or s.st_uid!=os.getuid() or s.st_mode&0o077:
+             return False
+-    except OSError:
++    except (OSError,RuntimeError):
+         return False
+     if assets.runtime_name not in ("libonnxruntime.so","libonnxruntime.so.1"):
+         return False
+@@ -213,5 +219,5 @@
+         # only the known parent, not a symlink introduced for the assets dir.
+         d=Path(root).resolve(strict=True)/".luna_vision_local"
+         if d.is_symlink():return Result("unavailable")
+-    except OSError:return Result("unavailable")
++    except (OSError,RuntimeError):return Result("unavailable")
+     return detectar(data,Assets(d,ARM_WORKER_SHA,ARM_RUNTIME_SHA,encoded=True))
+--- a/test_luna_objetos_naturales_qa.py
++++ b/test_luna_objetos_naturales_qa.py
+@@ -104,3 +104,19 @@
+         with patch.object(objetos.subprocess,"Popen") as proc:
+             r=objetos.detectar(b"x"*(objetos.MAX_IMAGE_BYTES+1),a)
+         self.assertEqual(r.state,"invalid");proc.assert_not_called()
++    def test_fifo_asset_rejected_without_waiting(self):
++        import hashlib,subprocess,sys
++        fifo=self.root/"fifo";os.mkfifo(fifo,0o600)
++        script="from pathlib import Path; import sys; import luna_objetos_local as o; assert not o._pinned(Path(sys.argv[1]),sys.argv[2],100)"
++        q=subprocess.run([sys.executable,"-c",script,str(fifo),hashlib.sha256(b"abc").hexdigest()],capture_output=True,timeout=3)
++        self.assertEqual(q.returncode,0,q.stderr[-300:])
++    def test_cyclic_directory_refused(self):
++        a=self.root/"a";b=self.root/"b"
++        a.symlink_to(b,target_is_directory=True);b.symlink_to(a,target_is_directory=True)
++        self.assertFalse(objetos._validated(objetos.Assets(a,"0"*64,"0"*64)))
++    def test_regular_asset_still_verified(self):
++        import hashlib
++        f=self.root/"regular";f.write_bytes(b"abc");f.chmod(0o600)
++        h=hashlib.sha256(b"abc").hexdigest()
++        self.assertTrue(objetos._pinned(f,h,100,3))
++        self.assertFalse(objetos._pinned(f,h,100,4))

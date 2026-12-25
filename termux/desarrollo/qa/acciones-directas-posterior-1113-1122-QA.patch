@@ -1,0 +1,293 @@
+--- /dev/null
++++ b/luna_accion_local.py
+@@ -0,0 +1,107 @@
++"""Explicit work-request grammar; consent is checked in Telegram before dispatch.
++
++No model interpretation, inherited permission, external action or duplicate
++planner. All requests use the established PlanesLocales/Objetivos/Herramientas.
++"""
++from __future__ import annotations
++from dataclasses import dataclass
++import ast,re,sqlite3
++from luna_cognicion import PlanesLocales,_separador_ambiguo
++from luna_objetivos import Objetivos
++from luna_herramientas_v10 import Herramientas,proteger_secretos
++
++COMMANDS=frozenset({"/plan","/ejecutar_plan","/objetivo","/autorizar_objetivo","/pausar_objetivo","/reanudar_objetivo","/cancelar_objetivo","/avance_objetivo","/autonomia","/tarea","/hecho"})
++_NUMBER=r"[1-9][0-9]{0,8}"
++_HEAD=re.compile(r"^(/(?:"+"|".join(re.escape(x[1:]) for x in sorted(COMMANDS,key=len,reverse=True))+r"))(?=@|\s|$)",re.I)
++_ID_COMMANDS=COMMANDS-{"/plan","/objetivo","/tarea","/autonomia"}
++@dataclass(frozen=True)
++class Request:
++    command:str
++    argument:str
++    slash:bool
++    error:str|None=None
++
++def _validate(cmd,arg,slash):
++    bad=None
++    if cmd in _ID_COMMANDS and not re.fullmatch(_NUMBER,arg):
++        bad="Indica un número entero válido. No ejecuté ni cambié nada."
++    elif cmd in ("/plan","/objetivo","/tarea") and not arg:
++        bad="Indica el contenido de la solicitud. No guardé ni ejecuté nada."
++    elif len(arg)>{"/plan":2000,"/objetivo":2600,"/tarea":500}.get(cmd,100):
++        bad="La solicitud supera el límite local. No guardé ni ejecuté nada."
++    return Request(cmd,arg,slash,bad)
++
++def _math_draft(expr):
++    e=expr.strip().removesuffix("?").strip().replace("×","*").replace("÷","/").replace("−","-")
++    # Validate syntax only. Do not solve, execute or create a record here.
++    if not e or len(e)>120 or not re.fullmatch(r"[0-9.,()+*/ \t-]+",e) or _separador_ambiguo(e):
++        return Request("/objetivo","",False,"Escribe un cálculo inequívoco con números y + - * /. No creé ni ejecuté el objetivo.")
++    try:
++        tree=ast.parse(e.replace(",","."),mode="eval")
++        nodes=list(ast.walk(tree))
++        allowed=(ast.Expression,ast.Constant,ast.UnaryOp,ast.UAdd,ast.USub,ast.BinOp,ast.Add,ast.Sub,ast.Mult,ast.Div)
++        if len(nodes)>70 or any(not isinstance(n,allowed) or isinstance(n,ast.Constant) and type(n.value) not in (int,float) for n in nodes):raise ValueError()
++    except (ValueError,SyntaxError,RecursionError):
++        return Request("/objetivo","",False,"La expresión no es un cálculo local admitido. No creé ni ejecuté el objetivo.")
++    return _validate("/objetivo","calcular "+e,False)
++
++def intent(text):
++    if not isinstance(text,str) or not text.strip():return None
++    t=text.strip()
++    m=_HEAD.match(t)
++    if m:
++        cmd=m[1].lower();parts=t.split(maxsplit=1);arg=parts[1].strip() if len(parts)==2 else ""
++        if cmd=="/autonomia" and arg not in {"pausa","reanudar"}:return None # read-only status route
++        return _validate(cmd,arg,True)
++    # Explicit verbs only. Never transform a mention, question, quote or model
++    # response into a request. Arguments preserve their original spelling.
++    m=re.fullmatch(r"(?:crea|a[ñn]ade|agrega|guarda) (?:una )?tarea\s*:\s*(.*)",t,re.I)
++    if m:return _validate("/tarea",m[1],False)
++    m=re.fullmatch(r"(?:crea|prepara) (?:un )?plan(?: local)?\s*:\s*(.*)",t,re.I)
++    if m:return _validate("/plan",m[1],False)
++    m=re.fullmatch(r"(?:crea|prepara) (?:un )?objetivo\s*:\s*(.*)",t,re.I)
++    if m:return _validate("/objetivo",m[1],False)
++    m=re.fullmatch(r"(?:crea|prepara) (?:un )?objetivo (?:para )?calcular\s*:?[ \t]*(.*)",t,re.I)
++    if m:return _math_draft(m[1])
++    m=re.fullmatch(r"marca (?:como )?(?:hecha|terminada) (?:la )?tarea(?:\s+(.*))?",t,re.I)
++    if m:return _validate("/hecho",(m[1] or "").removeprefix("#").removesuffix(".").strip(),False)
++    m=re.fullmatch(r"ejecuta (?:el |mi )?plan(?:\s+(.*))?",t,re.I)
++    if m:return _validate("/ejecutar_plan",(m[1] or "").removeprefix("#").removesuffix(".").strip(),False)
++    m=re.fullmatch(r"(autoriza|pausa|reanuda|cancela|avanza) (?:el |mi )?objetivo(?:\s+(.*))?",t,re.I)
++    if m:
++        cmd={"autoriza":"/autorizar_objetivo","pausa":"/pausar_objetivo","reanuda":"/reanudar_objetivo","cancela":"/cancelar_objetivo","avanza":"/avance_objetivo"}[m[1].lower()]
++        return _validate(cmd,(m[2] or "").removeprefix("#").removesuffix(".").strip(),False)
++    m=re.fullmatch(r"(pausa|reanuda) (?:la )?autonom[ií]a\.?",t,re.I)
++    if m:return Request("/autonomia","pausa" if m[1].lower()=="pausa" else "reanudar",False)
++    return None
++
++def execute(root,request):
++    """Call only after an exact direct request from the verified owner."""
++    if request.error:return request.error
++    cmd,arg=request.command,request.argument
++    try:
++        if cmd in ("/plan","/ejecutar_plan"):
++            plans=PlanesLocales(root)
++            result=plans.crear(arg) if cmd=="/plan" else plans.ejecutar(arg)
++            if cmd=="/plan" and not request.slash:
++                result=re.sub(r"Usa /ejecutar_plan ([0-9]+)",r"Di «Ejecuta el plan \1»",result,count=1)
++            return result
++        if cmd in ("/tarea","/hecho"):
++            result=Herramientas(root).comando(cmd,arg)
++            return result.replace("consulta /tareas","pregunta «¿Qué tareas tengo pendientes?»",1) if cmd=="/tarea" and not request.slash else result
++        if cmd in COMMANDS:
++            objectives=Objetivos(root)
++            if cmd=="/objetivo":
++                result=objectives.crear(arg)
++                if not request.slash:result=re.sub(r"Autoriza con /autorizar_objetivo ([0-9]+)",r"Autoriza diciendo «Autoriza el objetivo \1»",result,count=1)
++                return result
++            if cmd=="/avance_objetivo":return objectives.avanzar(arg)
++            if cmd=="/autonomia":
++                if arg not in ("pausa","reanudar"):return "No cambié la autonomía."
++                return objectives.control("pausa_global" if arg=="pausa" else "reanudar_global")
++            return objectives.control(cmd[1:].split("_")[0],arg)
++    except ValueError as exc:
++        return "No pude completar la solicitud local: "+proteger_secretos(str(exc))[:200]
++    except (OSError,sqlite3.Error):
++        return "No pude comprobar el resultado del trabajo local. No afirmo que haya terminado."
++    return "Solicitud local no reconocida. No ejecuté nada."
+--- a/telegram_luna.py
++++ b/telegram_luna.py
+@@ -88,6 +88,7 @@
+ from luna_objetos_local import detectar_instalado
+ import luna_evidencia_chat as evidencia_chat
+ import luna_estado_local as estado_local
++import luna_accion_local as accion_local
+ import luna_historial_guard as historial_guard
+ from luna_entrega_telegram import (RegistroEntrega, EntregaError, EpocaNoComprobable, MAX_ID,
+                                    CicloSondeo, identidad)
+@@ -2370,6 +2371,19 @@
+                 return
+             self.telegram.enviar(chat_id,estado_local.reply(ROOT,kind,num))
+             return
++        solicitud_local=accion_local.intent(query)
++        if solicitud_local is not None:
++            direct=False
++            if not _derivado and isinstance(query,str):
++                if solicitud_local.slash:
++                    direct=evidencia_chat.direct_owner_command(original_mensaje,chat_id,query.strip(),solicitud_local.command,proteger_secretos,getattr(self.telegram,"verified_username",None))
++                else:
++                    direct=evidencia_chat.direct_owner_text(original_mensaje,chat_id,query.strip(),proteger_secretos)
++            if not direct:
++                self.telegram.enviar(chat_id,"No ejecuté ni cambié nada: necesito una orden directa de tu cuenta, sin reenvíos, citas ni adjuntos.")
++                return
++            self.telegram.enviar(chat_id,accion_local.execute(ROOT,solicitud_local))
++            return
+         contexto=getattr(self,"contexto_fotos",None)
+         if contexto is None:
+             contexto=ContextoFotos()
+@@ -2617,17 +2631,8 @@
+             if comando in {"/objetivos","/estado_objetivo","/planes","/estado_plan","/tareas"}:
+                 self.telegram.enviar(chat_id,"No pude comprobar la consulta de estado original; no leí el registro local.")
+                 return
+-            if comando in {"/objetivo","/autorizar_objetivo","/pausar_objetivo","/reanudar_objetivo","/cancelar_objetivo","/avance_objetivo","/autonomia"}:
+-                objetivos=Objetivos(ROOT)
+-                try:
+-                    if comando=="/objetivo":salida=objetivos.crear(argumento)
+-                    elif comando=="/avance_objetivo":salida=objetivos.avanzar(argumento)
+-                    elif comando=="/autonomia":
+-                        if argumento.strip() not in {"pausa","reanudar"}:salida="No pude comprobar la consulta de estado original; no leí el registro local."
+-                        else:salida=objetivos.control("pausa_global" if argumento.strip()=="pausa" else "reanudar_global")
+-                    else:salida=objetivos.control(comando[1:].split("_")[0],argumento)
+-                except (ValueError,OSError,sqlite3.Error) as exc:salida="Objetivo no completado: "+proteger_secretos(str(exc))[:200]
+-                self.telegram.enviar(chat_id,salida)
++            if comando in accion_local.COMMANDS:
++                self.telegram.enviar(chat_id,"No pude comprobar la orden original; no ejecuté ni cambié nada.")
+                 return
+             if comando in {"/curiosidad","/conocimiento","/investigar_cola"}:
+                 curiosidad=Curiosidad(ROOT)
+@@ -2666,15 +2671,6 @@
+                 return
+             if comando == "/experiencias":
+                 self.telegram.enviar(chat_id, Experiencia(ROOT).resumen())
+-                return
+-            if comando in {"/plan","/ejecutar_plan"}:
+-                planes=PlanesLocales(ROOT)
+-                try:
+-                    if comando=="/plan": salida=planes.crear(argumento)
+-                    else: salida=planes.ejecutar(argumento)
+-                except (ValueError,sqlite3.Error,OSError) as exc:
+-                    salida="No pude completar el plan: "+proteger_secretos(str(exc))[:200]
+-                self.telegram.enviar(chat_id,salida)
+                 return
+             if comando in {"/corregir","/variante","/aprender_ultima","/confirmar_aprendizaje","/cancelar_aprendizaje"}:
+                 recuerdos=Recuerdos(ROOT/"recuerdos_luna.json")
+@@ -2803,7 +2799,7 @@
+             if comando == "/sistema":
+                 self.telegram.enviar(chat_id, resumen_sistema(ROOT, getattr(self.motor, "entorno", {})))
+                 return
+-            if comando in {"/calcular", "/tarea", "/hecho", "/archivos", "/buscar_archivo", "/salud_local"}:
++            if comando in {"/calcular", "/archivos", "/buscar_archivo", "/salud_local"}:
+                 inicio=time.monotonic()
+                 ciclos=Ciclos(ROOT)
+                 salida=ciclos.recuperar(argumento) if comando=="/calcular" else None
+--- /dev/null
++++ b/test_luna_accion_local_qa.py
+@@ -0,0 +1,90 @@
++"""Explicit natural requests through Telegram, real local state, no model/network."""
++import pathlib,tempfile,sqlite3,unittest
++from contextlib import closing
++from unittest.mock import patch,Mock
++import luna_accion_local as a
++from luna_objetivos import Objetivos
++from luna_cognicion import PlanesLocales
++from luna_herramientas_v10 import Herramientas
++from test_telegram_luna import _aplicacion_falsa
++
++class AccionLocal(unittest.TestCase):
++    def setUp(self):
++        tmp=tempfile.TemporaryDirectory();self.addCleanup(tmp.cleanup);self.root=pathlib.Path(tmp.name)
++        self.app=_aplicacion_falsa(Mock());self.app.memoria_chat=Mock()
++    def state(self):
++        return {p.name:(p.read_bytes(),p.stat().st_mode,p.stat().st_mtime_ns) for p in self.root.iterdir() if p.is_file()}
++    def msg(self,text,**extra):return {"chat":{"id":1,"type":"private"},"from":{"id":1,"is_bot":False},"text":text,**extra}
++    def send(self,text,**extra):
++        with patch("telegram_luna.ROOT",self.root):
++            self.app.manejar(self.msg(text,**extra))
++        self.app.motor.responder.assert_not_called();self.assertFalse(self.app.memoria_chat.mock_calls)
++        return self.app.telegram.enviados[-1][1]
++    def test_explicit_intents_only(self):
++        cases=(("Crea un objetivo para calcular 17+35×2","/objetivo","calcular 17+35*2"),("Ejecuta el plan #2.","/ejecutar_plan","2"),("Marca como hecha la tarea 5","/hecho","5"),("Autoriza el objetivo 1","/autorizar_objetivo","1"),("Pausa la autonomía","/autonomia","pausa"),("Añade una tarea: revisar copia","/tarea","revisar copia"))
++        for t,cmd,arg in cases:
++            r=a.intent(t);self.assertEqual((r.command,r.argument,r.slash,r.error),(cmd,arg,False,None))
++        for t in ("¿Cómo van mis planes?","¿Puedo ejecutar el plan 1?","dijo ejecuta el plan 1","completa tarea 1","quiero que hagas todo","/autonomia","¿Qué tareas tengo pendientes?"):
++            self.assertIsNone(a.intent(t),t)
++    def test_natural_objective_draft_authorize_advance_and_verify_real(self):
++        s=self.send("Prepara un objetivo para calcular 17+35×2")
++        self.assertIn("borrador",s);self.assertIn("Nada ejecutado",s);self.assertIn("Autoriza el objetivo 1",s)
++        with closing(sqlite3.connect(self.root/"objetivos_luna.sqlite3")) as db:
++            self.assertEqual(db.execute("SELECT estado FROM objetivos").fetchone(),("borrador",))
++            self.assertEqual(db.execute("SELECT estado,resultado FROM pasos ORDER BY orden").fetchall(),[("pendiente",None),("pendiente",None)])
++        with patch("luna_objetivos.mantenimiento_disponible",return_value=(True,"")),patch("luna_cognicion.exigir_ram"):
++            self.assertIn("No hay pasos autorizados",self.send("Avanza el objetivo 1"))
++            self.assertIn("activo",self.send("Autoriza el objetivo 1"))
++            self.assertIn("87",self.send("Avanza el objetivo 1"))
++            self.assertIn("1/2 marcados completados",self.send("¿Cómo va el objetivo 1?"))
++            self.assertIn("Correcto.",self.send("Avanza el objetivo 1"))
++        self.assertIn("2/2 marcados completados",self.send("¿Cómo va el objetivo 1?"))
++    def test_create_natural_plan_does_not_execute_until_explicit(self):
++        s=self.send("Crea un plan: Ensayo | calcular 4*6 | verificar 4*6=24")
++        self.assertIn("Nada ejecutado",s);self.assertIn("Ejecuta el plan 1",s)
++        self.assertIn("0/2",self.send("¿Cómo va el plan 1?"))
++        with patch("luna_cognicion.exigir_ram"):
++            self.assertIn("24",self.send("Ejecuta el plan 1"))
++        self.assertIn("2/2",self.send("¿Cómo va el plan 1?"))
++    def test_tasks_are_local_and_mark_only_explicitly(self):
++        s=self.send("Añade una tarea: comprobar copia")
++        self.assertIn("Tarea 1 guardada",s);self.assertIn("¿Qué tareas tengo pendientes?",s)
++        self.assertIn("1 pendientes",self.send("¿Qué tareas tengo pendientes?"))
++        self.assertIn("marcada como hecha",self.send("Marca como hecha la tarea 1"))
++        self.assertIn("0 pendientes, 1 marcadas hechas",self.send("¿Qué tareas tengo pendientes?"))
++    def test_forwarded_or_quoted_action_never_dispatches(self):
++        cases=(self.msg("Autoriza el objetivo 1",forward_origin={}),self.msg("/ejecutar_plan 1",reply_to_message={}),self.msg("Marca como hecha la tarea 1",entities=[{"type":"blockquote","offset":0,"length":5}]),self.msg("Reanuda la autonomía",photo=[{}]),self.msg("/objetivo calcular 5*8",**{"from":{"id":2,"is_bot":False}}),self.msg("Ejecuta el plan 1",**{"chat":{"id":1,"type":"group"}}))
++        with patch("telegram_luna.ROOT",self.root),patch("luna_accion_local.execute",side_effect=AssertionError("not direct")) as action:
++            for m in cases:
++                self.app.manejar(m);self.assertIn("No ejecuté ni cambié nada",self.app.telegram.enviados[-1][1])
++            self.app.manejar(self.msg("Autoriza el objetivo 1"),_derivado=True)
++            self.assertIn("No ejecuté ni cambié nada",self.app.telegram.enviados[-1][1]);action.assert_not_called()
++        self.assertEqual(list(self.root.iterdir()),[]);self.app.motor.responder.assert_not_called()
++    def test_existing_forwarded_mutation_preserves_real_records(self):
++        PlanesLocales(self.root).crear("Ensayo | calcular 2+3")
++        Objetivos(self.root).crear("calcular 2*4")
++        Herramientas(self.root).comando("/tarea","dato");before=self.state()
++        for text in ("/ejecutar_plan 1","/autorizar_objetivo 1","/hecho 1","/autonomia reanudar","Ejecuta el plan 1","Autoriza el objetivo 1"):
++            self.assertIn("No ejecuté ni cambié nada",self.send(text,forward_origin={"type":"user"}))
++            self.assertEqual(self.state(),before)
++    def test_ambiguous_math_invalid_action_no_draft_or_mutation(self):
++        for text in ("Prepara un objetivo para calcular 1.200+3","Prepara un objetivo para calcular 2**8","Prepara un objetivo para calcular 17+3..","Prepara un objetivo para calcular 7 y compra algo","Ejecuta el plan","Ejecuta el plan 0","Autoriza el objetivo 1 y ejecuta todos"):
++            s=self.send(text)
++            self.assertTrue("No creé ni ejecuté" in s or "No ejecuté ni cambié" in s,s)
++            self.assertEqual(list(self.root.iterdir()),[])
++    def test_slash_bot_entity_verified_and_secret_refused(self):
++        self.app.telegram.verified_username="LunaBot";cmd="/tarea@LunaBot"
++        self.assertIn("Tarea 1 guardada",self.send(cmd+" dato",entities=[{"type":"bot_command","offset":0,"length":len(cmd)}]))
++        before=self.state();other="/hecho@OtroBot"
++        self.assertIn("No ejecuté ni cambié",self.send(other+" 1",entities=[{"type":"bot_command","offset":0,"length":len(other)}]))
++        self.assertIn("No ejecuté ni cambié",self.send("Añade una tarea: token de prueba"))
++        self.assertEqual(before,self.state())
++    def test_natural_pause_resume_cancel_preserve_state(self):
++        self.send("Prepara un objetivo para calcular 2+3")
++        self.send("Autoriza el objetivo 1")
++        self.assertIn("pausado",self.send("Pausa el objetivo 1"))
++        self.assertIn("activo",self.send("Reanuda el objetivo 1"))
++        self.assertIn("cancelado",self.send("Cancela el objetivo 1"))
++        self.assertIn("estado guardado cancelado",self.send("¿Cómo va el objetivo 1?"))
++        self.assertIn("pausada",self.send("Pausa la autonomía"))
++        self.assertIn("reanudada",self.send("Reanuda la autonomía"))
+--- a/test_luna_cognicion_813.py
++++ b/test_luna_cognicion_813.py
+@@ -57,10 +57,10 @@
+     def test_plan_telegram_no_llama_modelo(self):
+         motor=Mock();app=_aplicacion_falsa(motor)
+         with patch("telegram_luna.ROOT",self.root):
+-            app.manejar({"chat":{"id":1,"type":"private"},"text":"/plan Compra | calcular 25*18"})
++            app.manejar({"chat":{"id":1,"type":"private"},"from":{"id":1,"is_bot":False},"text":"/plan Compra | calcular 25*18"})
+             self.assertIn("Nada ejecutado",app.telegram.enviados[-1][1])
+             with patch("luna_cognicion.exigir_ram"):
+-                app.manejar({"chat":{"id":1,"type":"private"},"text":"/ejecutar_plan 1"})
++                app.manejar({"chat":{"id":1,"type":"private"},"from":{"id":1,"is_bot":False},"text":"/ejecutar_plan 1"})
+             self.assertIn("450",app.telegram.enviados[-1][1])
+         motor.responder.assert_not_called()
+     def test_fecha_no_es_calculo(self):

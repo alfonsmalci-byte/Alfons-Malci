@@ -1,0 +1,538 @@
+--- a/luna_aprendizaje.py
++++ b/luna_aprendizaje.py
+@@ -10,10 +10,25 @@
+         raise MemoriaError("Usa pregunta => respuesta.")
+     return pregunta.strip(),respuesta.strip()
+ 
++def solicitud_ensenanza(texto):
++    """Recognize only explicit requests to store a memory or teach Q=>A."""
++    if not isinstance(texto,str):return None
++    t=texto.strip()
++    m=re.match(r"^(?:recuerda que\b|recuerda\s*:|memoriza\s*:|guarda este recuerdo\s*:)",t,re.I)
++    if m:return ("recuerdo",t[m.end():].strip())
++    m=re.match(r"^(?:aprende|corrige|correcci[oó]n)\s*:",t,re.I)
++    if m:return ("aprendizaje",t[m.end():].strip())
++    return None
++
+ def ensenar_natural(texto,recuerdos):
+-    m=re.fullmatch(r"(?:aprende|corrige|correcci[oó]n)\s*:\s*(.+)",texto.strip(),re.I|re.S)
+-    if not m:return None
+-    pregunta,respuesta=separar(m[1])
++    solicitud=solicitud_ensenanza(texto)
++    if solicitud is None:return None
++    tipo,contenido=solicitud
++    if tipo=="recuerdo":
++        if not contenido:raise MemoriaError("Escribe qué quieres recordar.")
++        return ("Recuerdo guardado localmente." if recuerdos.recordar(contenido)
++                else "Ese recuerdo ya existe.")+" Enseñado por ti; no comprobado externamente."
++    pregunta,respuesta=separar(contenido)
+     return f"Aprendizaje local: {recuerdos.aprender(pregunta,respuesta)}. Origen: tú; no verificación externa."
+ 
+ def presentar(item,modo):
+--- a/luna_evidencia_chat.py
++++ b/luna_evidencia_chat.py
+@@ -45,13 +45,29 @@
+                         for k in UNTRUSTED_FIELDS)
+             and isinstance(txt,str) and txt.strip()==stored and plain_evidence(stored,redact))
+ 
++# Detect hidden delimiters and secret markers without modifying stored text.
++# ZWJ and other writing-system format marks may be legitimate; use a
++# stripped view only for detection. Explicit direction overrides/isolation
++# are unsuitable for our quoted presentation.
++BIDI_MARKS=frozenset(chr(n) for n in (0x061c,0x200e,0x200f,*range(0x202a,0x202f),*range(0x2066,0x206a)))
++SECRET_WORD=re.compile(r"(?i)\b(?:contrase[nñ]a|password|pin|c[oó]digo de recuperaci[oó]n|clave privada|private key|token)\b")
++
++def view_for_detection(txt):
++    return "".join(c for c in txt if unicodedata.category(c)!="Cf")
++
++def unsafe_presentation(txt,*,allow_linebreak=False):
++    return any(c in BIDI_MARKS or
++               (unicodedata.category(c) in ("Cc","Zl","Zp") and not (allow_linebreak and c in "\n\t"))
++               for c in txt)
++
+ def plain_evidence(txt,redact):
+-    return (isinstance(txt,str) and bool(txt.strip()) and len(txt)<=1800
+-            and not any(ord(c)<32 or ord(c)==127 for c in txt)
+-            and not re.search(r'["“”«»`]|(?:^|\s)(?:bot|luna|asistente|telegram|assistant|usuario|user|chatgpt)\s*:',txt,re.I)
+-            and not txt.startswith(("[","/","<",">"))
+-            and redact(txt)==txt
+-            and not re.search(r"(?i)\b(?:contrase[nñ]a|password|pin|c[oó]digo de recuperaci[oó]n|clave privada|private key|token)\b",txt))
++    if not isinstance(txt,str) or not txt.strip() or len(txt)>1800 or unsafe_presentation(txt):
++        return False
++    visible=view_for_detection(txt)
++    return (bool(visible.strip()) and not re.search(r'["“”«»`]|(?:^|\s)(?:bot|luna|asistente|telegram|assistant|usuario|user|chatgpt)\s*:',visible,re.I)
++            and not visible.startswith(("[","/","<",">"))
++            and redact(txt)==txt and redact(visible)==visible
++            and not SECRET_WORD.search(visible))
+ 
+ def literal_topic(text):
+     if not isinstance(text,str) or len(text)>240:return None
+@@ -64,6 +80,6 @@
+         return "No puedo recuperar esa consulta de forma segura."
+     matches=selected(rows,topic,redact)
+     if not matches:
+-        return "No encuentro mensajes directos tuyos guardados que coincidan con ese tema. No voy a inventar lo que dijiste."
+-    return ("Encontré estos textos guardados que llegaron directamente de tu cuenta (coincidencia de palabras, no verificación de hechos; pueden faltar mensajes no guardados):\n"+
++        return "No encuentro coincidencias entre los textos guardados cuya procedencia pude comprobar. Puede haber otros mensajes en tu historial que esta consulta no incluye."
++    return ("Encontré estos textos guardados que llegaron directamente de tu cuenta (coincidencia de palabras, no verificación de hechos; pueden faltar mensajes no guardados u otros textos guardados cuya procedencia no pude comprobar):\n"+
+             "\n".join("• «"+m["quote"]+"»" for m in matches))
+--- a/luna_recuperacion_datos.py
++++ b/luna_recuperacion_datos.py
+@@ -135,6 +135,9 @@
+         import luna_historial_guard as guard
+         try:guard.validate_reserve(raw)
+         except guard.HistorialError as exc:raise ValueError("reserva de historial no comprobable") from exc
++    elif n=="recuerdos_luna.json":
++        from memoria_avanzada_luna import Recuerdos
++        Recuerdos.validar(raw)
+     else:json.loads(raw)
+ 
+ def _identity(p,n):
+--- a/memoria_avanzada_luna.py
++++ b/memoria_avanzada_luna.py
+@@ -12,6 +12,8 @@
+ import os
+ import re
+ import tempfile
++import stat
++import luna_historial_guard as guard
+ import unicodedata
+ from luna_herramientas_v10 import proteger_secretos
+ from datetime import datetime, timezone
+@@ -69,15 +71,37 @@
+     @contextmanager
+     def _bloqueo(self):
+         self.ruta.parent.mkdir(parents=True, exist_ok=True)
+-        fd = os.open(str(self.ruta) + ".lock", os.O_CREAT | os.O_RDWR, 0o600)
+-        with os.fdopen(fd, "a+") as lock:
+-            fcntl.flock(lock, fcntl.LOCK_EX)
++        ruta=Path(str(self.ruta)+".lock")
++        fd=os.open(ruta,os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW|os.O_NONBLOCK,0o600)
++        try:
++            st=os.fstat(fd);p=ruta.lstat()
++            if (not stat.S_ISREG(st.st_mode) or st.st_uid!=os.getuid()
++                    or st.st_nlink!=1 or st.st_mode&0o077 or st.st_size!=0
++                    or (st.st_dev,st.st_ino)!=(p.st_dev,p.st_ino)):
++                raise MemoriaError("Bloqueo de recuerdos no comprobable.")
++            try:fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
++            except BlockingIOError as exc:raise MemoriaError("Recuerdos ocupados; intentalo de nuevo.") from exc
+             yield
+-
+-    def _datos(self):
+-        datos = _leer_privado(self.ruta, 1024 * 1024)
+-        if datos is None:
+-            return {"version": 1, "recuerdos": []}
++        finally:os.close(fd)
++
++    @staticmethod
++    def validar(raw):
++        if raw is None:return {"version":1,"recuerdos":[]}
++        try:
++            if len(raw)>1024*1024:raise MemoriaError("Recuerdos fuera de límite.")
++            def pairs(pares):
++                d={}
++                for k,v in pares:
++                    if k in d:raise MemoriaError("Claves repetidas en recuerdos.")
++                    d[k]=v
++                return d
++            datos=json.loads(raw.decode("utf-8"),object_pairs_hook=pairs)
++            json.dumps(datos,ensure_ascii=False,allow_nan=False).encode("utf-8")
++        except (ValueError,TypeError,UnicodeError,RecursionError) as exc:
++            raise MemoriaError("Recuerdos no comprobables; no los sobrescribí.") from exc
++        if not isinstance(datos,dict) or ("version" in datos and
++                (type(datos["version"]) is not int or datos["version"]!=1)):
++            raise MemoriaError("Formato de recuerdos no comprobable.")
+         if not isinstance(datos.get("recuerdos", []), list) or any(
+             not isinstance(item, str) for item in datos.get("recuerdos", [])
+         ):
+@@ -101,10 +125,20 @@
+                 raise MemoriaError("Metadatos de aprendizaje dañados; no los sobrescribí")
+         return datos
+ 
+-    def _guardar(self, datos):
+-        if len(json.dumps(datos, ensure_ascii=False, indent=2).encode("utf-8")) > 1024 * 1024:
+-            raise MemoriaError("Memoria llena; conservé los datos anteriores")
+-        _guardar_privado(self.ruta, datos)
++    def _datos(self,*,snapshot=False):
++        try:raw=guard.read(self.ruta,limit=1024*1024)
++        except (OSError,guard.HistorialError) as exc:
++            raise MemoriaError("Archivo de recuerdos no comprobable.") from exc
++        datos=self.validar(raw)
++        return (datos,raw) if snapshot else datos
++
++    def _guardar(self,datos,original):
++        try:
++            raw=json.dumps(datos,ensure_ascii=False,allow_nan=False,indent=2).encode("utf-8")
++            self.validar(raw)
++            guard.publish(self.ruta,raw,original,limit=1024*1024)
++        except (ValueError,TypeError,UnicodeError,RecursionError,OSError,guard.HistorialError) as exc:
++            raise MemoriaError("No confirmé el guardado de recuerdos.") from exc
+ 
+     @staticmethod
+     def _clave(texto):
+@@ -129,24 +163,24 @@
+     def recordar(self, texto: str) -> bool:
+         texto = self._validar(texto, MAX_RECUERDO_CHARS)
+         with self._bloqueo():
+-            datos = self._datos()
++            datos,original = self._datos(snapshot=True)
+             recuerdos = datos.setdefault("recuerdos", [])
+             if texto.casefold() in {item.casefold() for item in recuerdos}:
+                 return False
+             if len(recuerdos) >= MAX_RECUERDOS:
+                 raise MemoriaError("La memoria está llena; conservé los recuerdos")
+             recuerdos.append(texto)
+-            self._guardar(datos)
++            self._guardar(datos,original)
+         return True
+ 
+     def olvidar(self, numero: int) -> str:
+         with self._bloqueo():
+-            datos = self._datos()
++            datos,original = self._datos(snapshot=True)
+             recuerdos = datos.setdefault("recuerdos", [])
+             if not 1 <= numero <= len(recuerdos):
+                 raise MemoriaError("Número inexistente; consulta /recuerdos")
+             eliminado = recuerdos.pop(numero - 1)
+-            self._guardar(datos)
++            self._guardar(datos,original)
+             return eliminado
+ 
+     def aprender(self, pregunta: str, respuesta: str, origen="usuario") -> str:
+@@ -158,7 +192,7 @@
+         if origen not in {"usuario","respuesta_aprobada"}:raise MemoriaError("Origen de aprendizaje no autorizado")
+         fecha = datetime.now(timezone.utc).isoformat()
+         with self._bloqueo():
+-            datos = self._datos()
++            datos,original = self._datos(snapshot=True)
+             lista = datos.setdefault("aprendizajes", [])
+             coincidencias=[item for item in lista if clave==self._clave(item["pregunta"]) or clave in {self._clave(v) for v in item.get("variantes",[])}]
+             if len(coincidencias)>1:raise MemoriaError("Aprendizaje ambiguo; no se modificó nada.")
+@@ -170,12 +204,12 @@
+                         raise MemoriaError("Historial lleno; conservé todas las versiones")
+                     item["historial"].append({"respuesta": item["respuesta"], "fecha": item["fecha"], "origen":item.get("origen","usuario")})
+                     item.update(respuesta=respuesta, fecha=fecha, origen=origen)
+-                    self._guardar(datos)
++                    self._guardar(datos,original)
+                     return "corregido"
+             if len(lista) >= 300:
+                 raise MemoriaError("Memoria llena; conservé los aprendizajes")
+             lista.append({"pregunta": pregunta, "respuesta": respuesta, "fecha": fecha, "historial": [], "origen":origen, "variantes":[], "usos":0})
+-            self._guardar(datos)
++            self._guardar(datos,original)
+             return "guardado"
+ 
+     def consultar(self, pregunta):
+@@ -200,7 +234,7 @@
+         clave=self._clave(variante)
+         if not clave or variante.startswith("/"):raise MemoriaError("Variante inválida")
+         with self._bloqueo():
+-            datos=self._datos()
++            datos,original=self._datos(snapshot=True)
+             lista=datos.get("aprendizajes",[])
+             raiz=[a for a in lista if self._clave(a["pregunta"])==self._clave(pregunta)]
+             if len(raiz)!=1:raise MemoriaError("Indica la pregunta original exacta de un aprendizaje.")
+@@ -213,7 +247,7 @@
+             variantes=item.setdefault("variantes",[])
+             if len(variantes)>=12:raise MemoriaError("Límite de variantes; conservé las anteriores.")
+             variantes.append(variante)
+-            self._guardar(datos)
++            self._guardar(datos,original)
+         return "guardada"
+ 
+     def recuperar(self,pregunta,contar=False):
+@@ -235,12 +269,12 @@
+         previo=elegir(self._datos())
+         if not contar or previo is None:return previo
+         with self._bloqueo():
+-            datos=self._datos()
++            datos,original=self._datos(snapshot=True)
+             hallazgo=elegir(datos)
+             if hallazgo:
+                 item,_=hallazgo
+                 item["usos"]=min(1000000,item.get("usos",0)+1)
+-                try:self._guardar(datos)
++                try:self._guardar(datos,original)
+                 except (MemoriaError,OSError):pass  # responder no depende de la estadística
+             return hallazgo
+ 
+--- a/telegram_luna.py
++++ b/telegram_luna.py
+@@ -90,7 +90,7 @@
+ import luna_historial_guard as historial_guard
+ from luna_entrega_telegram import (RegistroEntrega, EntregaError, EpocaNoComprobable, MAX_ID,
+                                    CicloSondeo, identidad)
+-from luna_aprendizaje import ensenar_natural, separar, presentar, preparar_ultima, confirmar
++from luna_aprendizaje import ensenar_natural, solicitud_ensenanza, separar, presentar, preparar_ultima, confirmar
+ from luna_verificador import revisar_evidencia, accion_no_registrada, verificar_calculo
+ from nube_luna import comprobar_nube, formatear_estado_nube
+ import luna_ingresos_integracion as ingresos
+@@ -2007,12 +2007,16 @@
+         if not isinstance(fila,dict) or fila.get("role")!="user":continue
+         contenido=fila.get("content")
+         if not isinstance(contenido,str) or not contenido.strip():continue
+-        if proteger_secretos(contenido)!=contenido or re.search(r"(?i)\b(?:contrase[nñ]a|password|pin|c[oó]digo de recuperaci[oó]n)\b\s*(?:es|:|=)\s*\S+",contenido):
++        visible=evidencia_chat.view_for_detection(contenido)
++        if (proteger_secretos(contenido)!=contenido or proteger_secretos(visible)!=visible
++                or re.search(r"(?i)\b(?:contrase[nñ]a|password|pin|c[oó]digo de recuperaci[oó]n|token|clave privada|private key)\b\s*(?:es|:|=)\s*\S+",visible)):
+             return "El último texto guardado podría contener un secreto. No lo reproduzco."
++        if evidencia_chat.unsafe_presentation(contenido,allow_linebreak=True):
++            return "El último texto guardado contiene controles de presentación. Lo conservé, pero no lo reproduzco."
+         recorte=contenido[:1500]
+         if len(contenido)>1500:recorte+="\n[Texto guardado abreviado]"
+         etiqueta=("Último texto guardado recibido directamente de tu cuenta"
+-                  if fila.get("origin")=="owner_text" else
++                  if fila.get("origin")=="owner_text" and evidencia_chat.plain_evidence(contenido,proteger_secretos) else
+                   "Última entrada guardada en rol de usuario (procedencia no comprobada; puede incluir un adjunto o texto generado)")
+         return etiqueta+"; pueden faltar mensajes no guardados:\n"+recorte
+     return "No encuentro un texto tuyo guardado en este historial. No voy a inventarlo."
+@@ -2401,6 +2405,19 @@
+                     if unicodedata.category(c) != "Mn").strip("¿?¡!. ").split()
+         )
+         argumento = texto_comando.split(maxsplit=1)[1] if len(texto_comando.split(maxsplit=1)) == 2 else ""
++        if solicitud_ensenanza(texto_comando) is not None:
++            if (_derivado or tiene_adjunto or
++                    not evidencia_chat.direct_owner_text(original_mensaje,chat_id,texto_comando,proteger_secretos)):
++                self.telegram.enviar(chat_id,"No guardé el recuerdo: necesito una petición directa de tu cuenta, sin citas, adjuntos ni posibles secretos.")
++                return
++            try:
++                salida=ensenar_natural(texto_comando,Recuerdos(ROOT/"recuerdos_luna.json"))
++                try:Integracion(ROOT).registrar("aprendizaje","ok")
++                except (ValueError,OSError,sqlite3.Error):pass
++            except (MemoriaError,OSError):
++                salida="No pude confirmar el guardado del recuerdo. No sustituiré datos que no pueda comprobar."
++            self.telegram.enviar(chat_id,salida)
++            return
+         if not tiene_adjunto and len(texto_comando) <= MAX_USER_CHARS:
+             # Después de comprobar propietario y antes de herramientas
+             # web/modelo. No modifica historial al limitarse a consultarlo.
+--- a/test_luna_aprendizaje_814.py
++++ b/test_luna_aprendizaje_814.py
+@@ -52,7 +52,7 @@
+         motor=Mock();app=_aplicacion_falsa(motor)
+         with patch("telegram_luna.ROOT",self.root):
+             for msg in ("Aprende: color favorito => azul","/variante color favorito => tono preferido","Corrige: color favorito => verde","tono preferido","/aprendizajes"):
+-                app.manejar({"chat":{"id":1,"type":"private"},"text":msg})
++                app.manejar({"chat":{"id":1,"type":"private"},"from":{"id":1,"is_bot":False},"text":msg})
+         self.assertIn("verde",app.telegram.enviados[-2][1])
+         self.assertIn("Correcciones conservadas: 1",app.telegram.enviados[-1][1])
+         motor.responder.assert_not_called()
+--- a/test_luna_integracion_825.py
++++ b/test_luna_integracion_825.py
+@@ -60,6 +60,6 @@
+         app=_aplicacion_falsa(Mock())
+         with patch("telegram_luna.ROOT",self.root):
+             for cmd,exp in (("/memoria_semantica","Indica un tema"),("Aprende: precio coche => 100","guardado"),("precio coche","100"),("/integrar coste automóvil","100"),("/integracion","ruta_memoria")):
+-                app.manejar({"chat":{"id":1,"type":"private"},"text":cmd})
++                app.manejar({"chat":{"id":1,"type":"private"},"from":{"id":1,"is_bot":False},"text":cmd})
+                 self.assertIn(exp,app.telegram.enviados[-1][1])
+         app.motor.responder.assert_not_called()
+--- /dev/null
++++ b/test_luna_recuerdos_ingreso_qa.py
+@@ -0,0 +1,206 @@
++"""Actual handler, legacy-compatible explicit memories, and storage guard QA."""
++import fcntl,json,os,subprocess,sys,tempfile,unittest
++from pathlib import Path
++from unittest.mock import Mock,patch
++import telegram_luna as tl
++from memoria_avanzada_luna import Recuerdos,MemoriaError
++from luna_recuperacion_datos import _json_validado
++
++class Tests(unittest.TestCase):
++    def setUp(self):
++        temp=tempfile.TemporaryDirectory();self.addCleanup(temp.cleanup)
++        self.root=Path(temp.name);self.path=self.root/"recuerdos_luna.json"
++        self.owner=self.root/"owner";self.owner.write_text("42")
++        self.addCleanup(patch.stopall)
++        patch.object(tl,"ROOT",self.root).start()
++        patch.object(tl,"necesita_web",return_value=False).start()
++        self.reopen()
++    def reopen(self):
++        self.bot=Mock()
++        self.motor=Mock();self.motor.modo_motor="local"
++        self.motor.responder.return_value=("Respuesta de laboratorio.","local","fixture")
++        self.app=tl.Aplicacion(self.bot,self.motor)
++        self.app.propietario=tl.Propietario(self.owner)
++    def send(self,text,**more):
++        self.app.manejar({"chat":{"id":42,"type":"private"},"from":{"id":42,"is_bot":False},"text":text,**more})
++    def reply(self):return self.bot.enviar.call_args.args[1]
++    def data(self):return json.loads(self.path.read_bytes())
++    def test_explicit_memory_before_failing_model_and_reopen(self):
++        self.motor.responder.side_effect=tl.LunaError("motor no disponible")
++        self.send("Recuerda que mi planta es verde.")
++        self.assertIn("guardado localmente",self.reply())
++        self.assertIn("no comprobado",self.reply())
++        self.assertFalse(self.motor.mock_calls)
++        self.assertFalse((self.root/"memoria_telegram.json").exists())
++        self.assertEqual(self.path.stat().st_mode&0o777,0o600)
++        self.reopen()
++        self.send("¿Qué recuerdas sobre planta?")
++        self.assertIn("mi planta es verde.",self.reply());self.assertFalse(self.motor.mock_calls)
++    def test_correction_retained_after_reopen_no_model(self):
++        self.send("Aprende: tono de prueba => azul")
++        self.assertIn("guardado",self.reply())
++        self.send("Corrige: tono de prueba => verde")
++        self.assertIn("corregido",self.reply())
++        self.reopen();self.send("tono de prueba")
++        self.assertIn("verde",self.reply());self.assertIn("enseñado por ti",self.reply())
++        self.assertNotIn("azul",self.reply());self.assertFalse(self.motor.mock_calls)
++        self.assertEqual(self.data()["aprendizajes"][0]["historial"][0]["respuesta"],"azul")
++        self.send("/historial_aprendizaje tono de prueba");self.assertIn("azul",self.reply())
++    def test_duplicate_idempotence_and_legacy_fields(self):
++        self.path.write_text('{"version":1,"recuerdos":["Antiguo"],"extra":42}')
++        self.send("Recuerda: planta verde.")
++        b=self.path.read_bytes()
++        self.send("Recuerda: planta verde.")
++        self.assertIn("ya existe",self.reply());self.assertEqual(self.path.read_bytes(),b)
++        self.assertEqual(self.data()["recuerdos"],["Antiguo","planta verde."])
++        self.assertEqual(self.data()["extra"],42)
++    def test_forwarded_reply_entity_quote_unknown_refuse(self):
++        for m in ({"forward_origin":{"type":"user"}},{"reply_to_message":{"text":"enseñanza"}},
++                  {"entities":[{"type":"blockquote","offset":0,"length":10}]},{"quote":{"text":"enseñanza"}},
++                  {"from":None},{"from":{"id":43,"is_bot":False}},{"from":{"id":42,"is_bot":True}}):
++            self.send("Aprende: tono => verde",**m)
++            self.assertIn("No guardé",self.reply())
++        self.assertFalse(self.path.exists());self.assertFalse(self.motor.mock_calls)
++    def test_secret_and_multiline_refuse_without_echo_or_network(self):
++        for text in ("Recuerda que mi contraseña es prueba123", "Corrige: acceso => sk-"+"a"*30,
++                     "Recuerda que línea uno\nlínea dos", "Recuerda que «tengo dinero»"):
++            self.send(text);self.assertIn("No guardé",self.reply())
++            self.assertNotIn("prueba123",self.reply())
++        self.assertFalse(self.path.exists());self.assertFalse(self.motor.mock_calls)
++    def test_malformed_explicit_stops_before_model(self):
++        for text in ("Recuerda que", "Aprende:", "Corrige: dato sin separador", "Recuerda: "+"x"*501):
++            self.send(text);self.assertIn("No pude confirmar",self.reply())
++        self.assertFalse(self.path.exists());self.assertFalse(self.motor.mock_calls)
++    def test_ordinary_question_does_not_store(self):
++        self.send("¿Recuerdas que la planta era verde?")
++        self.assertFalse(self.path.exists())
++        self.assertTrue(self.motor.responder.called)
++    def test_derived_command_cannot_write(self):
++        self.app.manejar({"chat":{"id":42,"type":"private"},"from":{"id":42,"is_bot":False},"text":"Recuerda que la planta es verde."},_derivado=True)
++        self.assertIn("No guardé",self.reply());self.assertFalse(self.path.exists())
++    def test_legacy_slash_direct_still_works(self):
++        self.send("/recordar Nota de prueba")
++        self.send("/recuerdos");self.assertIn("Nota de prueba",self.reply())
++        self.assertFalse(self.motor.mock_calls)
++    def test_history_subset_real_handler_no_match_and_positive_caveat(self):
++        plain="El archivo de prueba está listo."
++        url="https://example.invalid/prueba"
++        linked=plain+" "+url
++        self.send(plain)
++        self.send(linked,entities=[{"type":"url","offset":len(plain)+1,"length":len(url)}])
++        multi=plain+"\nContiene albaranes."
++        self.send(multi)
++        quoted="Contiene facturas."
++        self.send(quoted,entities=[{"type":"blockquote","offset":0,"length":len(quoted)}])
++        path=self.root/"memoria_telegram.json"
++        stored=[r["content"] for r in json.loads(path.read_bytes())["42"] if r["role"]=="user"]
++        self.assertEqual(stored,[plain,linked,multi,quoted])
++        self.reopen()
++        self.send("¿Qué te dije sobre archivo?")
++        reply=self.reply();self.assertIn(plain,reply)
++        self.assertIn("otros textos guardados",reply);self.assertNotIn(url,reply);self.assertNotIn("albaranes",reply)
++        self.send("¿Qué te dije sobre albaranes?")
++        self.assertIn("otros mensajes en tu historial",self.reply());self.assertFalse(self.motor.mock_calls)
++        self.send("¿Qué te dije sobre facturas?")
++        self.assertIn("otros mensajes en tu historial",self.reply());self.assertFalse(self.motor.mock_calls)
++    def test_corruption_rejects_preserves_and_invalid_backup(self):
++        for bad in (b'{"recuerdos":["a"],"recuerdos":["b"]}',b'{"recuerdos":["\\ud800"]}',
++                    b'{"recuerdos":[],"extra":1e999}',b'{"recuerdos":[],"version":2}',b'{"recuerdos":12}',b'[]'):
++            self.path.write_bytes(bad)
++            self.send("Recuerda que prueba verde.")
++            self.assertIn("No pude confirmar",self.reply());self.assertEqual(self.path.read_bytes(),bad)
++            with self.assertRaises(MemoriaError):_json_validado(bad,self.path.name)
++        self.assertFalse(self.motor.mock_calls)
++    def test_symlink_fifo_hardlink_reject_without_touching_target(self):
++        target=self.root/"target";target.write_text('{"recuerdos":["antiguo"]}')
++        for kind in ("symlink","fifo","hardlink"):
++            if kind=="symlink":self.path.symlink_to(target)
++            elif kind=="fifo":os.mkfifo(self.path)
++            else:os.link(target,self.path)
++            self.send("Recuerda que prueba verde.")
++            self.assertIn("No pude confirmar",self.reply())
++            self.assertEqual(target.read_text(),'{"recuerdos":["antiguo"]}')
++            self.path.unlink()
++    def test_lock_same_path_fails_closed_and_old_writer_compatible(self):
++        lock=Path(str(self.path)+".lock");fd=os.open(lock,os.O_CREAT|os.O_RDWR,0o600)
++        try:
++            fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
++            self.send("Recuerda que la planta es verde.")
++            self.assertIn("No pude confirmar",self.reply());self.assertFalse(self.path.exists())
++        finally:os.close(fd)
++        self.send("Recuerda que la planta es verde.")
++        self.assertIn("guardado localmente",self.reply())
++        b=self.path.read_bytes()
++        lock.unlink();target=self.root/"target";target.write_text("no tocar")
++        lock.symlink_to(target)
++        self.send("Recuerda que es roja.")
++        self.assertIn("No pude confirmar",self.reply());self.assertEqual(self.path.read_bytes(),b);self.assertEqual(target.read_text(),"no tocar")
++    def test_changed_expected_bytes_not_overwritten(self):
++        store=Recuerdos(self.path);store.recordar("antiguo")
++        with store._bloqueo():
++            data,original=store._datos(snapshot=True)
++            data["recuerdos"].append("candidato")
++            self.path.write_text('{"recuerdos":["escritor antiguo"]}')
++            before=self.path.read_bytes()
++            with self.assertRaises(MemoriaError):store._guardar(data,original)
++        self.assertEqual(self.path.read_bytes(),before)
++    def test_process_death_before_replace_preserves_old_data(self):
++        store=Recuerdos(self.path);store.recordar("antiguo")
++        before=self.path.read_bytes()
++        cmd="import os,sys; from pathlib import Path; import luna_historial_guard as g; from memoria_avanzada_luna import Recuerdos; g.os.replace=lambda *a,**k:os._exit(79); Recuerdos(Path(sys.argv[1])).recordar('nuevo')"
++        p=subprocess.run([sys.executable,"-c",cmd,str(self.path)],cwd=Path(tl.__file__).parent,timeout=10)
++        self.assertEqual(p.returncode,79);self.assertEqual(self.path.read_bytes(),before)
++        self.assertTrue(Recuerdos(self.path).recordar("nuevo"));self.assertEqual(Recuerdos(self.path).listar(),["antiguo","nuevo"])
++    def test_actual_backup_recovers_valid_and_refuses_invalid(self):
++        from automejora_luna import SistemaAutomejora
++        from luna_recuperacion_datos import ensayar
++        self.send("Recuerda que planta verde.")
++        self.send("Aprende: tono de prueba => verde")
++        good=self.path.read_bytes()
++        a=SistemaAutomejora(self.root);state=a.snapshot_memoria()
++        dest=next(a.backups.glob("memoria-*"))
++        self.assertEqual((dest/self.path.name).read_bytes(),good)
++        self.assertEqual((dest/self.path.name).stat().st_mode&0o777,0o600)
++        n,errors,_=ensayar(self.root);self.assertGreaterEqual(n,1);self.assertEqual(errors,0)
++        self.path.write_bytes(b'{"recuerdos":[],"recuerdos":["corrupto"]}')
++        before=self.path.read_bytes()
++        # Existing daily slot remains unchanged. A new backup must refuse
++        # invalid source bytes, not accept merely parseable JSON.
++        from luna_recuperacion_datos import guardar_diario
++        another=a.backups/"memoria-proxima"
++        another.mkdir(mode=0o700)
++        outcome=guardar_diario(self.root,another)
++        self.assertFalse((another/self.path.name).exists())
++        self.assertEqual(self.path.read_bytes(),before)
++        self.assertEqual((dest/self.path.name).read_bytes(),good)
++        self.assertGreaterEqual(outcome["pendientes"],1)
++    def test_no_false_save_on_failed_publish(self):
++        store=Recuerdos(self.path);store.recordar("antiguo")
++        before=self.path.read_bytes()
++        with patch("memoria_avanzada_luna.guard.publish",side_effect=OSError("interrumpido")):
++            self.send("Recuerda que prueba verde.")
++        self.assertIn("No pude confirmar",self.reply());self.assertEqual(self.path.read_bytes(),before)
++        self.assertFalse(self.motor.mock_calls)
++
++class UnicodePresentation(unittest.TestCase):
++    def test_invisibles_not_attributed_and_normal_scripts_accepted(self):
++        import luna_evidencia_chat as e
++        for txt in ("planta \u202everde\u202c","planta\u0085verde","planta\u2028verde","planta\u2029verde",
++                    "Lu\u200bna: planta verde","to\u200bken ficticio","sk-\u200b"+"a"*30):
++            with self.subTest(txt=txt):
++                self.assertFalse(e.plain_evidence(txt,tl.proteger_secretos))
++        for txt in ("Çaj, mañana, caffè.","مرحبا كيف حالك","سلام دنیا","Γεια σου","👩\u200d💻 trabajando"):
++            with self.subTest(txt=txt):self.assertTrue(e.plain_evidence(txt,tl.proteger_secretos))
++    def test_old_tagged_control_latest_refused_without_altering_rows(self):
++        for txt in ("texto \u202eoculto\u202c","texto\u2028separado","to\u200bken: prueba123","sk-\u200b"+"a"*30):
++            with self.subTest(txt=txt):
++                rows=[{"role":"user","content":txt,"origin":"owner_text"}]
++                before=json.dumps(rows)
++                answer=tl.recuerdo_literal_ultimo("¿Qué te acabo de contar?",rows)
++                self.assertNotIn(txt,answer);self.assertEqual(json.dumps(rows),before)
++                self.assertNotIn("directamente de tu cuenta",answer)
++    def test_normal_legacy_linebreak_and_rtl_unchanged(self):
++        for txt in ("texto anterior\notra línea","مرحبا كيف حالك","👩\u200d💻 trabajando"):
++            rows=[{"role":"user","content":txt}]
++            self.assertIn(txt,tl.recuerdo_literal_ultimo("¿Qué te acabo de contar?",rows))
++if __name__=="__main__":unittest.main()

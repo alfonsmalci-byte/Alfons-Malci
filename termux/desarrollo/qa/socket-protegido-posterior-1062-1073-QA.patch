@@ -1,0 +1,698 @@
+--- a/luna_cerebro_local.py
++++ b/luna_cerebro_local.py
+@@ -1,6 +1,5 @@
+ """Conexión al cerebro local de la misma Luna. Sin proxies ni llamadas externas."""
+ import argparse
+-import http.client
+ import json
+ import os
+ from pathlib import Path
+@@ -11,6 +10,8 @@
+ import sys
+ import threading
+ import fcntl
++import stat
++import luna_cerebro_socket as local_socket
+ 
+ HOST="127.0.0.1"
+ PUERTO=8089
+@@ -97,37 +98,14 @@
+     finally:
+         if os.path.exists(tmp):os.unlink(tmp)
+ 
+-def _peticion(ruta,cuerpo=None,timeout=5):
+-    clave=_clave()
+-    conn=http.client.HTTPConnection(HOST,PUERTO,timeout=timeout)
+-    try:
+-        conn.request("GET" if cuerpo is None else "POST",ruta,
+-                     body=None if cuerpo is None else json.dumps(cuerpo,ensure_ascii=False).encode(),
+-                     headers={"Authorization":"Bearer "+clave,"Content-Type":"application/json","Connection":"close"})
+-        r=conn.getresponse()
+-        if r.status!=200:raise CerebroError(f"Servidor local HTTP {r.status}.")
+-        datos=r.read(MAX_BYTES+1)
+-        if len(datos)>MAX_BYTES:raise CerebroError("Respuesta local demasiado grande.")
+-        obj=json.loads(datos)
+-        if not isinstance(obj,dict):raise CerebroError("Formato local inválido.")
+-        return obj
+-    except (OSError,http.client.HTTPException,ValueError) as exc:
+-        if isinstance(exc,CerebroError):raise
+-        raise CerebroError("No obtuve respuesta del motor local: "+type(exc).__name__) from None
+-    finally:
+-        conn.close()
+-
+ def estado(nombre=None):
+     d=carpeta()
+     nombre=nombre or seleccion()
+     m=d/MODELOS[nombre]
+     info={"modo":modo(),"seleccion":nombre,"modelo_archivo":m.is_file() and not m.is_symlink(),
+           "binario":bool(shutil.which("llama-server") or shutil.which("llama")),"servidor":False}
+-    try:
+-        datos=_peticion("/v1/models")
+-        info["servidor"]=any(isinstance(x,dict) and x.get("id")==alias_activo(nombre) for x in datos.get("data",[]))
+-    except (CerebroError,OSError,TypeError):
+-        pass
++    # Un servidor TCP que anuncie un alias no demuestra identidad. No
++    # enviamos la llave ni una pregunta para diagnosticarlo.
+     return info
+ 
+ def resumen():
+@@ -136,18 +114,19 @@
+             f"Modelo local seleccionado: {MODELOS[s['seleccion']]}\n"
+             f"Binario llama.cpp: {'detectado' if s['binario'] else 'no detectado'}\n"
+             f"Archivo GGUF: {'presente' if s['modelo_archivo'] else 'ausente'}\n"
+-            f"Servidor local autenticado y modelo anunciado: {'sí' if s['servidor'] else 'no'}\n"
++            f"Servidor local protegido: se verifica al iniciar cada petición\n"
+             "Modo protegido: el motor se inicia y libera bajo demanda si hay RAM suficiente.\n"
+             "La generación se comprueba mediante /probar_local.")
+ 
+-def responder(mensajes,max_tokens=350,*,nombre=None):
++def responder(mensajes,max_tokens=350,*,nombre=None,peticion=None):
+     if not isinstance(mensajes,list) or not mensajes:
+         raise CerebroError("Falta la pregunta.")
+     if any(not isinstance(m,dict) or not isinstance(m.get("content"),str) or m.get("role") not in {"system","user","assistant"} for m in mensajes):
+         raise CerebroError("El motor local solo admite texto.")
+     if sum(len(m["content"]) for m in mensajes)>limite_contexto(nombre):
+         raise CerebroError("Contexto excesivo para el motor pequeño; usa /local con una pregunta breve.")
+-    datos=_peticion("/v1/chat/completions",{"model":alias_activo(nombre),"messages":mensajes,
++    if peticion is None:raise CerebroError("Se necesita una conexión privada al proceso propio.")
++    datos=peticion("/v1/chat/completions",{"model":alias_activo(nombre),"messages":mensajes,
+                     "max_tokens":min(512,max(32,int(max_tokens))),"temperature":0.2,"stream":False},timeout=240 if (nombre or seleccion())=="4b" else 150)
+     opciones=datos.get("choices")
+     if not isinstance(opciones,list) or not opciones or not isinstance(opciones[0],dict):
+@@ -163,7 +142,7 @@
+     return texto.strip()+("\n\n"+AVISO_CORTE_LOCAL if motivo in {"length","max_tokens"} else "")
+ 
+ def probar():
+-    return responder([{"role":"system","content":"Responde brevemente en español."},
++    return responder_protegido([{"role":"system","content":"Responde brevemente en español."},
+                       {"role":"user","content":"Escribe una frase corta de saludo."}],64)
+ 
+ def memoria_disponible_kb():
+@@ -209,6 +188,10 @@
+     lock_path=d/"generacion.lock"
+     fd=os.open(lock_path,os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
+     with os.fdopen(fd,"a+") as lock:
++        st=os.fstat(lock.fileno());pathst=lock_path.lstat()
++        if (not stat.S_ISREG(st.st_mode) or st.st_uid!=os.getuid() or st.st_mode&0o077
++                or st.st_nlink!=1 or (st.st_dev,st.st_ino)!=(pathst.st_dev,pathst.st_ino)):
++            raise CerebroError("Bloqueo de generación no comprobable.")
+         try: fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+         except BlockingIOError:
+             raise CerebroError("Motor local ocupado. Espera a que termine.") from None
+@@ -219,42 +202,55 @@
+             if prueba.connect_ex((HOST,PUERTO))==0:
+                 raise CerebroError("Hay un servidor local manual. Detenlo antes de usar el modo protegido.")
+         comprobar_margen(modelo)
+-        env=dict(os.environ,LUNA_LOCAL_ECO="1",LUNA_LOCAL_THREADS="2")
+-        args=[sys.executable,str(Path(__file__).resolve()),"--servir","--modelo",elegido]
+-        if nombre is not None:args.append("--sin-seleccionar")
+-        proceso=subprocess.Popen(args,
+-                                 env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,start_new_session=True)
+-        fin=threading.Event()
+-        alarma=threading.Event()
+-        def vigilar():
+-            while not fin.wait(1):
+-                try:
+-                    if memoria_disponible_kb()>=384*1024:continue
+-                except CerebroError:pass
+-                alarma.set()
+-                if proceso.poll() is None:proceso.terminate()
+-                return
+-        monitor=threading.Thread(target=vigilar,daemon=True)
+-        monitor.start()
++        # Fresh private path, ephemeral key and peer PID before any HTTP.
++        # If native UNIX support is absent, fail closed; never fall back to TCP.
+         try:
+-            limite=time.monotonic()+120
+-            while time.monotonic()<limite:
+-                if alarma.is_set():raise CerebroError("Motor detenido por falta de RAM.")
+-                if proceso.poll() is not None:raise CerebroError("El motor no pudo arrancar.")
+-                if (estado() if nombre is None else estado(nombre))["servidor"]:break
+-                if fin.wait(1):break
+-            else:raise CerebroError("El motor tardó demasiado al arrancar.")
+-            try:
+-                salida=(responder(mensajes,min(128,max_tokens)) if nombre is None else responder(mensajes,min(128,max_tokens),nombre=elegido))
+-            except CerebroError:
+-                if alarma.is_set():raise CerebroError("Motor detenido por falta de RAM.") from None
+-                raise
+-            if alarma.is_set():raise CerebroError("Motor detenido por falta de RAM.")
+-            return salida
+-        finally:
+-            fin.set()
+-            monitor.join(timeout=3)
+-            _detener_propio(proceso)
++            with local_socket.Session(d) as session:
++                env={k:os.environ[k] for k in ("PATH","PREFIX","HOME","TMPDIR","LANG","LC_ALL","LD_LIBRARY_PATH") if k in os.environ}
++                env.update(LUNA_LOCAL_ECO="1",LUNA_LOCAL_THREADS="2")
++                args=[sys.executable,str(Path(__file__).resolve()),"--servir","--modelo",elegido,
++                      "--sin-seleccionar","--session",str(session.root),"--parent",str(os.getpid())]
++                proceso=subprocess.Popen(args,env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,start_new_session=True)
++                fin=threading.Event()
++                alarma=threading.Event()
++                def vigilar():
++                    while not fin.wait(1):
++                        try:
++                            if memoria_disponible_kb()>=384*1024:continue
++                        except CerebroError:pass
++                        alarma.set()
++                        if proceso.poll() is None:proceso.terminate()
++                        return
++                monitor=threading.Thread(target=vigilar,daemon=True)
++                monitor.start()
++                def peticion(ruta,cuerpo=None,timeout=5):
++                    try:return local_socket.request(session.socket,proceso.pid,session.key,ruta,cuerpo,timeout)
++                    except local_socket.LocalSocketError as exc:raise CerebroError(str(exc)) from None
++                try:
++                    limite=time.monotonic()+120
++                    while time.monotonic()<limite:
++                        if alarma.is_set():raise CerebroError("Motor detenido por falta de RAM.")
++                        if proceso.poll() is not None:raise CerebroError("El motor no pudo arrancar con socket privado.")
++                        try:
++                            datos=peticion("/v1/models",timeout=1)
++                            models=datos.get("data",[])
++                            if isinstance(models,list) and any(isinstance(x,dict) and x.get("id")==alias_activo(elegido) for x in models):break
++                        except CerebroError:pass
++                        if fin.wait(1):break
++                    else:raise CerebroError("El motor tardó demasiado al confirmar su conexión privada.")
++                    try:
++                        salida=responder(mensajes,min(128,max_tokens),nombre=elegido,peticion=peticion)
++                    except CerebroError:
++                        if alarma.is_set():raise CerebroError("Motor detenido por falta de RAM.") from None
++                        raise
++                    if alarma.is_set():raise CerebroError("Motor detenido por falta de RAM.")
++                    return salida
++                finally:
++                    fin.set()
++                    monitor.join(timeout=3)
++                    _detener_propio(proceso)
++        except local_socket.LocalSocketError as exc:
++            raise CerebroError(str(exc)) from None
+ 
+ def probar_protegido():
+     return responder_protegido([{"role":"system","content":"Responde brevemente en español."},
+@@ -269,12 +265,29 @@
+     except ValueError: solicitados=maximo
+     return max(1,min(maximo,solicitados))
+ 
+-def servir(nombre=None,*,persistir=True):
++def servir(nombre=None,*,persistir=True,sesion=None,parent=None):
+     import socket
+     nombre=nombre or seleccion()
+     if nombre not in MODELOS:raise CerebroError("Modelo desconocido.")
+     d=_directorio()
+     modelo=d/MODELOS[nombre]
++    if sesion is not None:
++        import luna_historial_guard as guard
++        try:
++            local_socket.arm_parent_death(parent)
++            local_socket.private_dir(d)
++            root=Path(sesion)
++            if not root.is_absolute() or root.parent.resolve(strict=True)!=d.resolve(strict=True) or not root.name.startswith(".infer-"):
++                raise local_socket.LocalSocketError("Sesión local no comprobable.")
++            local_socket.private_dir(root)
++            sock=root/"luna.sock";keyfile=root/"api_key"
++            if os.path.lexists(sock):raise local_socket.LocalSocketError("Socket de sesión ya existe.")
++            raw=guard.read(keyfile,limit=80,private=True)
++            if raw is None or len(raw.strip())!=64 or any(c not in b"0123456789abcdef" for c in raw.strip()):
++                raise local_socket.LocalSocketError("Llave de sesión local no comprobable.")
++        except (local_socket.LocalSocketError,OSError,guard.HistorialError) as exc:
++            raise CerebroError("Sesión privada no comprobable.") from None
++    elif parent is not None:raise CerebroError("Sesión local incompleta.")
+     # No iniciar un segundo servidor ni modificar la selección si el puerto está ocupado.
+     with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as prueba:
+         prueba.settimeout(1)
+@@ -283,7 +296,7 @@
+     if not modelo.is_file() or modelo.is_symlink():raise CerebroError("Falta el modelo GGUF de Luna.")
+     with modelo.open("rb") as f:
+         if f.read(4)!=b"GGUF":raise CerebroError("El archivo no es un GGUF válido.")
+-    _clave(crear=True)
++    if sesion is None:_clave(crear=True)
+     binario=shutil.which("llama-server")
+     if binario:
+         args=[binario]
+@@ -296,15 +309,22 @@
+     if "--api-key-file" not in texto or "--alias" not in texto:
+         raise CerebroError("El binario no anuncia las opciones necesarias de autenticación y modelo.")
+     alias=ALIAS if nombre=="0.5b" else ALIAS+"-4b"
+-    args+=["-m",str(modelo),"--host",HOST,"--port",str(PUERTO),"--alias",alias,
+-           "--api-key-file",str(d/"api_key"),"-c","4096" if nombre=="0.5b" else "2048","-t",str(hilos_locales()),"--parallel","1"]
++    if sesion is not None:
++        if ".sock" not in texto or "--offline" not in texto:
++            raise CerebroError("El binario no confirma socket Unix y modo sin red; no usaré TCP.")
++        args+=["-m",str(modelo),"--host",str(sock),"--alias",alias,"--api-key-file",str(keyfile),"--offline"]
++    else:
++        # Legacy explicit manual launcher; no protected application request
++        # can use this listener or send it the persistent key.
++        args+=["-m",str(modelo),"--host",HOST,"--port",str(PUERTO),"--alias",alias,"--api-key-file",str(d/"api_key")]
++    args+=["-c","4096" if nombre=="0.5b" else "2048","-t",str(hilos_locales()),"--parallel","1"]
+     if "--threads-batch" in texto:args+=["-tb",str(hilos_locales())]
+     if "--log-disable" in texto:args+=["--log-disable"]
+     if os.getenv("LUNA_LOCAL_ECO")=="1":
+         args[args.index("-c")+1]="1024" if nombre=="4b" else "2048"
+         try: os.nice(10)
+         except OSError:pass
+-    if persistir:_seleccionar(nombre)
++    if persistir and sesion is None:_seleccionar(nombre)
+     os.execv(args[0],args)
+ 
+ if __name__=="__main__":
+@@ -313,9 +333,11 @@
+     parser.add_argument("--probar",action="store_true")
+     parser.add_argument("--sin-seleccionar",action="store_true")
+     parser.add_argument("--modelo",choices=tuple(MODELOS))
++    parser.add_argument("--session",help=argparse.SUPPRESS)
++    parser.add_argument("--parent",type=int,help=argparse.SUPPRESS)
+     args=parser.parse_args()
+     try:
+-        if args.servir:servir(args.modelo,persistir=not args.sin_seleccionar)
++        if args.servir:servir(args.modelo,persistir=not args.sin_seleccionar,sesion=args.session,parent=args.parent)
+         elif args.probar:
+             inicio=time.monotonic()
+             print("Generación local recibida:",probar_protegido())
+--- a/test_luna_cerebro_808.py
++++ b/test_luna_cerebro_808.py
+@@ -29,24 +29,19 @@
+         self.assertEqual(c._clave(),clave)
+         os.chmod(self.d/"api_key",0o644)
+         with self.assertRaises(c.CerebroError):c._clave()
+-    def test_http_solo_loopback(self):
++    def test_http_no_se_envia_a_tcp_sin_peer(self):
+         c._clave(crear=True)
+-        conn=Mock();r=conn.getresponse.return_value;r.status=200;r.read.return_value=b'{"data":[]}'
+-        with patch("luna_cerebro_local.http.client.HTTPConnection",return_value=conn) as http:
+-            self.assertEqual(c._peticion("/v1/models"),{"data":[]})
+-        http.assert_called_once_with("127.0.0.1",8089,timeout=5)
+-        self.assertIn("Bearer ",conn.request.call_args.kwargs["headers"]["Authorization"])
+-        conn.close.assert_called_once()
++        with patch("http.client.HTTPConnection",side_effect=AssertionError("TCP no autorizado")):
++            with self.assertRaisesRegex(c.CerebroError,"conexión privada"):c.responder(MSG)
++            self.assertFalse(c.estado()["servidor"])
+     def test_generacion_y_corte(self):
+-        with patch("luna_cerebro_local._peticion",return_value={"choices":[{"finish_reason":"length","message":{"content":"hola"}}]}) as pet:
+-            self.assertIn(c.AVISO_CORTE_LOCAL,c.responder(MSG))
++        pet=Mock(return_value={"choices":[{"finish_reason":"length","message":{"content":"hola"}}]})
++        self.assertIn(c.AVISO_CORTE_LOCAL,c.responder(MSG,peticion=pet))
+         self.assertEqual(pet.call_args.args[1]["messages"],MSG)
+         self.assertEqual(pet.call_args.args[1]["model"],"luna-local")
+     def test_estado_no_simula_generacion(self):
+-        with patch("luna_cerebro_local._peticion",return_value={"data":[{"id":"otro"}]}):
++        with patch.object(c.local_socket,"request",side_effect=AssertionError("No readiness without own child")):
+             self.assertFalse(c.estado()["servidor"])
+-        with patch("luna_cerebro_local._peticion",return_value={"data":[{"id":"luna-local"}]}):
+-            self.assertTrue(c.estado()["servidor"])
+     def test_local_no_consulta_cloud(self):
+         c.fijar_modo("local");m=self.motor()
+         with patch("luna_cerebro_local.responder_protegido",return_value="local"):
+@@ -91,5 +86,5 @@
+         buscar.assert_not_called()
+         self.assertIn("Modo local",app.telegram.enviados[-1][1])
+     def test_sin_texto_no_simula(self):
+-        with patch("luna_cerebro_local._peticion",return_value={"choices":[{"message":{"content":""}}]}):
+-            with self.assertRaises(c.CerebroError):c.responder(MSG)
++        pet=Mock(return_value={"choices":[{"message":{"content":""}}]})
++        with self.assertRaises(c.CerebroError):c.responder(MSG,peticion=pet)
+--- a/test_luna_modelos_809.py
++++ b/test_luna_modelos_809.py
+@@ -25,14 +25,14 @@
+         self.assertEqual((self.d/c.MODELOS["4b"]).read_bytes(),b"GGUFgrande")
+     def test_peticion_modelo_activo(self):
+         c._seleccionar("4b")
+-        with patch("luna_cerebro_local._peticion",return_value={"choices":[{"message":{"content":"hola"}}]}) as pet:
+-            self.assertEqual(c.responder([{"role":"user","content":"hola"}]),"hola")
++        pet=Mock(return_value={"choices":[{"message":{"content":"hola"}}]})
++        self.assertEqual(c.responder([{"role":"user","content":"hola"}],peticion=pet),"hola")
+         self.assertEqual(pet.call_args.args[1]["model"],"luna-local-4b")
+         self.assertEqual(pet.call_args.kwargs["timeout"],240)
+     def test_contexto_acotado(self):
+         c._seleccionar("4b")
+-        with patch("luna_cerebro_local._peticion") as pet:
+-            with self.assertRaises(c.CerebroError):c.responder([{"role":"user","content":"a"*4501}])
++        pet=Mock()
++        with self.assertRaises(c.CerebroError):c.responder([{"role":"user","content":"a"*4501}],peticion=pet)
+         pet.assert_not_called()
+     def test_puerto_ocupado_conserva_seleccion(self):
+         sock=Mock();sock.__enter__=Mock(return_value=sock);sock.__exit__=Mock(return_value=False)
+--- a/test_luna_eco_811.py
++++ b/test_luna_eco_811.py
+@@ -22,14 +22,16 @@
+         popen.assert_not_called()
+     def test_finaliza_propio_y_limita_tokens(self):
+         p=Mock();p.poll.return_value=None
+-        with patch.object(c,"memoria_disponible_kb",return_value=4000000),patch.object(c.subprocess,"Popen",return_value=p) as popen,patch.object(c,"estado",return_value={"servidor":True}),patch.object(c,"responder",return_value="hola") as responder:
++        with patch.object(c,"memoria_disponible_kb",return_value=4000000),patch.object(c.subprocess,"Popen",return_value=p) as popen,patch.object(c.local_socket,"request",return_value={"data":[{"id":"luna-local-4b"}]}),patch.object(c,"responder",return_value="hola") as responder:
+             self.assertEqual(c.responder_protegido(MSG,500),"hola")
+         self.assertEqual(popen.call_args.kwargs["env"]["LUNA_LOCAL_THREADS"],"2")
+-        responder.assert_called_once_with(MSG,128)
++        self.assertEqual(responder.call_args.args,(MSG,128))
++        self.assertEqual(responder.call_args.kwargs["nombre"],"4b")
++        self.assertTrue(callable(responder.call_args.kwargs["peticion"]))
+         p.terminate.assert_called_once()
+     def test_finaliza_ante_error(self):
+         p=Mock();p.poll.return_value=None
+-        with patch.object(c,"memoria_disponible_kb",return_value=4000000),patch.object(c.subprocess,"Popen",return_value=p),patch.object(c,"estado",return_value={"servidor":True}),patch.object(c,"responder",side_effect=c.CerebroError("error")):
++        with patch.object(c,"memoria_disponible_kb",return_value=4000000),patch.object(c.subprocess,"Popen",return_value=p),patch.object(c.local_socket,"request",return_value={"data":[{"id":"luna-local-4b"}]}),patch.object(c,"responder",side_effect=c.CerebroError("error")):
+             with self.assertRaisesRegex(c.CerebroError,"error"):c.responder_protegido(MSG)
+         p.terminate.assert_called_once()
+     def test_contexto_acotado_antes_de_arrancar(self):
+@@ -40,9 +42,9 @@
+         import threading
+         cortado=threading.Event()
+         p=Mock();p.poll.return_value=None;p.terminate.side_effect=cortado.set
+-        def generar(*a):
++        def generar(*a,**kw):
+             if not cortado.wait(4):raise AssertionError("El monitor no detuvo el proceso")
+             raise c.CerebroError("conexión cerrada")
+-        with patch.object(c,"memoria_disponible_kb",side_effect=[4000000,100]),patch.object(c.subprocess,"Popen",return_value=p),patch.object(c,"estado",return_value={"servidor":True}),patch.object(c,"responder",side_effect=generar):
++        with patch.object(c,"memoria_disponible_kb",side_effect=[4000000,100]),patch.object(c.subprocess,"Popen",return_value=p),patch.object(c.local_socket,"request",return_value={"data":[{"id":"luna-local-4b"}]}),patch.object(c,"responder",side_effect=generar):
+             with self.assertRaisesRegex(c.CerebroError,"falta de RAM"):c.responder_protegido(MSG)
+         self.assertTrue(cortado.is_set())
+--- a/test_luna_ocr_841.py
++++ b/test_luna_ocr_841.py
+@@ -46,11 +46,13 @@
+             fn.assert_not_called()
+     def test_arranque_override_no_persiste_seleccion(self):
+         import luna_cerebro_local as c
+-        with tempfile.TemporaryDirectory() as t,patch.object(c,'carpeta',return_value=Path(t)),patch.object(c,'memoria_disponible_kb',return_value=2000*1024),patch('socket.socket') as sock,patch.object(c.subprocess,'Popen') as popen,patch.object(c,'estado',return_value={'servidor':True}) as estado,patch.object(c,'responder',return_value='7') as responder:
++        with tempfile.TemporaryDirectory() as t,patch.object(c,'carpeta',return_value=Path(t)),patch.object(c,'memoria_disponible_kb',return_value=2000*1024),patch('socket.socket') as sock,patch.object(c.subprocess,'Popen') as popen,patch.object(c.local_socket,'request',return_value={'data':[{'id':'luna-local'}]}) as estado,patch.object(c,'responder',return_value='7') as responder:
+             c._seleccionar('4b');(Path(t)/c.MODELOS['0.5b']).write_bytes(b'GGUF')
+             sock.return_value.__enter__.return_value.connect_ex.return_value=111
+             popen.return_value.poll.return_value=None
+             self.assertEqual(c.responder_protegido([{'role':'user','content':'7'}],32,nombre='0.5b'),'7')
+-            self.assertEqual(popen.call_args.args[0][-3:],['--modelo','0.5b','--sin-seleccionar'])
+-            estado.assert_called_with('0.5b');self.assertEqual(responder.call_args.kwargs,{'nombre':'0.5b'})
++            args=popen.call_args.args[0]
++            self.assertEqual(args[args.index('--modelo')+1],'0.5b');self.assertIn('--sin-seleccionar',args)
++            self.assertIn('--session',args);self.assertEqual(estado.call_args.args[3],'/v1/models')
++            self.assertEqual(responder.call_args.kwargs['nombre'],'0.5b');self.assertTrue(callable(responder.call_args.kwargs['peticion']))
+             self.assertEqual(c.seleccion(),'4b');popen.return_value.terminate.assert_called_once()
+--- a/luna_cerebro_socket.py
++++ b/luna_cerebro_socket.py
+@@ -0,0 +1,113 @@
++"""Private AF_UNIX HTTP for a known local child, no TCP fallback.
++A private per-request directory plus SO_PEERCRED validation on the actual
++connected stream happens BEFORE the HTTP header or message is written.
++The same-UID threat is limited to different process IDs; a compromised UID
++or compromised inference binary is outside this boundary.
++"""
++from pathlib import Path
++import ctypes,http.client,json,os,secrets,signal,socket,stat,struct,tempfile
++
++class LocalSocketError(ValueError):pass
++MAX_BYTES=1024*1024
++
++def private_dir(path):
++    try:s=Path(path).lstat()
++    except OSError as exc:raise LocalSocketError("Directorio local no comprobable.") from exc
++    if not stat.S_ISDIR(s.st_mode) or s.st_uid!=os.getuid() or s.st_mode&0o077:
++        raise LocalSocketError("Directorio local no privado.")
++    return s
++
++class Session:
++    def __init__(self,parent):
++        private_dir(parent)
++        self.parent=Path(parent).resolve(strict=True)
++        private_dir(self.parent)
++    def __enter__(self):
++        self.tmp=tempfile.TemporaryDirectory(prefix=".infer-",dir=self.parent)
++        self.root=Path(self.tmp.name)
++        try:
++            private_dir(self.root)
++            self.socket=self.root/"luna.sock"
++            if len(os.fsencode(self.socket))>=104:raise LocalSocketError("Ruta de socket demasiado larga.")
++            self.keyfile=self.root/"api_key"
++            self.key=secrets.token_hex(32)
++            fd=os.open(self.keyfile,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
++            with os.fdopen(fd,"w",encoding="ascii") as f:f.write(self.key+"\n");f.flush();os.fsync(f.fileno())
++            return self
++        except BaseException:
++            self.tmp.cleanup();raise
++    def __exit__(self,typ,value,tb):
++        # Caller must have reaped its exclusively-owned child first.
++        self.tmp.cleanup()
++
++class LocalHTTP(http.client.HTTPConnection):
++    def __init__(self,path,pid,timeout):
++        if type(pid) is not int or pid<=0:raise LocalSocketError("Proceso local no comprobable.")
++        super().__init__("localhost",timeout=timeout)
++        self.path=Path(path)
++        if not self.path.is_absolute() or self.path.suffix!=".sock":raise LocalSocketError("Ruta de socket local no comprobable.")
++        self.pid=pid
++    def connect(self):
++        if self._tunnel_host is not None:raise LocalSocketError("No se permiten túneles.")
++        if not hasattr(socket,"AF_UNIX") or not hasattr(socket,"SO_PEERCRED"):
++            raise LocalSocketError("No puedo autenticar el proceso local.")
++        parent=private_dir(self.path.parent)
++        try:
++            entry=self.path.lstat()
++            if not stat.S_ISSOCK(entry.st_mode) or entry.st_uid!=os.getuid() or entry.st_nlink!=1:
++                raise LocalSocketError("Socket local no comprobable.")
++        except OSError as exc:raise LocalSocketError("Socket local no disponible.") from exc
++        s=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
++        try:
++            s.settimeout(self.timeout)
++            s.connect(os.fspath(self.path))
++            raw=s.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,struct.calcsize("3i"))
++            actual_pid,uid,_=struct.unpack("3i",raw)
++            if actual_pid!=self.pid or uid!=os.getuid():
++                raise LocalSocketError("El proceso conectado no es el que inicié.")
++            now=private_dir(self.path.parent)
++            current=self.path.lstat()
++            if (now.st_dev,now.st_ino)!=(parent.st_dev,parent.st_ino) or (current.st_dev,current.st_ino)!=(entry.st_dev,entry.st_ino):
++                raise LocalSocketError("La ruta local cambió.")
++            self.sock=s
++        except (OSError,ValueError,struct.error):
++            s.close();raise
++        except BaseException:
++            s.close();raise
++
++def request(path,pid,key,route,body=None,timeout=5):
++    if route not in ("/v1/models","/v1/chat/completions") or (route=="/v1/models")!=(body is None):
++        raise LocalSocketError("Ruta local no permitida.")
++    if not isinstance(key,str) or len(key)!=64 or any(c not in "0123456789abcdef" for c in key):
++        raise LocalSocketError("Clave de sesión local no comprobable.")
++    conn=LocalHTTP(path,pid,timeout)
++    try:
++        # Force the exact connection check first. No HTTP, auth or message
++        # bytes are sent to an unverified peer, including during readiness.
++        conn.connect()
++        conn.request("GET" if body is None else "POST",route,
++                     body=None if body is None else json.dumps(body,ensure_ascii=False,allow_nan=False).encode(),
++                     headers={"Authorization":"Bearer "+key,"Content-Type":"application/json","Connection":"close"})
++        r=conn.getresponse()
++        if r.status!=200:raise LocalSocketError("El motor local no confirmó la solicitud.")
++        data=r.read(MAX_BYTES+1)
++        if len(data)>MAX_BYTES:raise LocalSocketError("Respuesta local demasiado grande.")
++        obj=json.loads(data)
++        if not isinstance(obj,dict):raise LocalSocketError("Formato local inválido.")
++        return obj
++    except (OSError,http.client.HTTPException,ValueError,UnicodeError,RecursionError) as exc:
++        if isinstance(exc,LocalSocketError):raise
++        raise LocalSocketError("No confirmé respuesta del proceso local.") from None
++    finally:conn.close()
++
++def arm_parent_death(expected_parent):
++    """Call in child before exec, not via a threaded preexec_fn."""
++    if type(expected_parent) is not int or expected_parent<=1 or os.getppid()!=expected_parent:
++        raise LocalSocketError("El proceso propietario cambió.")
++    try:
++        fn=ctypes.CDLL(None,use_errno=True).prctl
++        fn.argtypes=(ctypes.c_int,ctypes.c_ulong,ctypes.c_ulong,ctypes.c_ulong,ctypes.c_ulong)
++        fn.restype=ctypes.c_int
++        if fn(1,signal.SIGTERM,0,0,0)!=0 or os.getppid()!=expected_parent:
++            raise LocalSocketError("No confirmé el cierre al perder al propietario.")
++    except (AttributeError,OSError) as exc:raise LocalSocketError("No confirmé el cierre al perder al propietario.") from exc
+--- a/test_luna_cerebro_socket_qa.py
++++ b/test_luna_cerebro_socket_qa.py
+@@ -0,0 +1,132 @@
++"""Actual AF_UNIX streams/peer creds and no private data beyond fixtures."""
++import http.server,os,pathlib,socket,subprocess,sys,tempfile,time,unittest
++from unittest.mock import patch
++import luna_cerebro_socket as m
++
++FIXTURE=r"""
++import json,socket,sys,pathlib
++p=pathlib.Path(sys.argv[1]);out=pathlib.Path(sys.argv[2])
++s=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM);s.bind(str(p));s.listen(1)
++s.settimeout(8);c,_=s.accept();c.settimeout(2);data=bytearray()
++try:
++    while b'\r\n\r\n' not in data:
++        chunk=c.recv(4096)
++        if not chunk:break
++        data.extend(chunk)
++    if b'\r\n\r\n' in data:
++        h,body=bytes(data).split(b'\r\n\r\n',1);n=0
++        for line in h.split(b'\r\n'):
++            if line.lower().startswith(b'content-length:'):n=int(line.split(b':',1)[1])
++        while len(body)<n:
++            chunk=c.recv(4096)
++            if not chunk:break
++            body+=chunk
++        data=bytearray(h+b'\r\n\r\n'+body)
++        response=b'{"fixture":"ok"}'
++        c.sendall(b'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: '+str(len(response)).encode()+b'\r\nConnection: close\r\n\r\n'+response)
++finally:
++    out.write_bytes(data);c.close();s.close()
++"""
++def unix_probe():
++    if not hasattr(socket,"AF_UNIX") or not hasattr(socket,"SO_PEERCRED"):return False
++    try:
++        # Never connect to TCP or an external endpoint.
++        with tempfile.TemporaryDirectory() as t:
++            p=str(pathlib.Path(t)/"p.sock")
++            with socket.socket(socket.AF_UNIX) as s,socket.socket(socket.AF_UNIX) as c:
++                s.bind(p);s.listen(1);c.connect(p)
++                conn,_=s.accept();conn.close()
++        return True
++    except OSError:return False
++UNIX_OK=unix_probe()
++
++class TestSession(unittest.TestCase):
++    def setUp(self):
++        tmp=tempfile.TemporaryDirectory();self.addCleanup(tmp.cleanup);self.root=pathlib.Path(tmp.name)
++    def test_ephemeral_private_key_and_path(self):
++        with m.Session(self.root) as s:
++            self.assertEqual(s.root.stat().st_mode&0o777,0o700)
++            self.assertEqual(s.keyfile.stat().st_mode&0o777,0o600)
++            self.assertEqual(s.keyfile.read_text().strip(),s.key)
++            self.assertEqual(len(s.key),64)
++            self.assertFalse(s.socket.exists());root=s.root
++        self.assertFalse(root.exists())
++    def test_no_shared_dir_and_strict_routes(self):
++        self.root.chmod(0o755)
++        with self.assertRaises(m.LocalSocketError):m.Session(self.root)
++        with patch.object(socket,"socket",side_effect=AssertionError("network not allowed")):
++            for route,body in (("http://fixture/",None),("/v1/models",{}),("/v1/chat/completions",None)):
++                with self.assertRaises(m.LocalSocketError):m.request(self.root/"x.sock",1,"a"*64,route,body)
++    def test_parent_mismatch_refused_without_arm(self):
++        with self.assertRaises(m.LocalSocketError):m.arm_parent_death(os.getpid())
++
++@unittest.skipUnless(UNIX_OK,"AF_UNIX unavailable or intentionally blocked in host update preflight")
++class TestActualPeer(unittest.TestCase):
++    def setUp(self):
++        tmp=tempfile.TemporaryDirectory();self.addCleanup(tmp.cleanup);self.root=pathlib.Path(tmp.name)
++    def start_fixture(self,s):
++        out=self.root/"observed"
++        proc=subprocess.Popen([sys.executable,"-I","-c",FIXTURE,str(s.socket),str(out)])
++        self.addCleanup(self.stop,proc)
++        until=time.monotonic()+5
++        while not s.socket.exists() and proc.poll() is None and time.monotonic()<until:time.sleep(.02)
++        self.assertTrue(s.socket.exists());return proc,out
++    @staticmethod
++    def stop(proc):
++        if proc.poll() is None:proc.kill();proc.wait(timeout=5)
++    def test_verified_peer_receives_one_message(self):
++        with m.Session(self.root) as s:
++            p,out=self.start_fixture(s)
++            self.assertEqual(m.request(s.socket,p.pid,s.key,"/v1/chat/completions",{"messages":[{"role":"user","content":"SYNTHETIC_LUNA_ONLY"}]}),{"fixture":"ok"})
++            self.assertEqual(p.wait(timeout=5),0)
++            raw=out.read_bytes()
++            self.assertIn(b"Authorization: Bearer "+s.key.encode(),raw)
++            self.assertIn(b"SYNTHETIC_LUNA_ONLY",raw)
++    def test_impostor_pid_receives_zero_bytes(self):
++        with m.Session(self.root) as s:
++            p,out=self.start_fixture(s)
++            with self.assertRaisesRegex(m.LocalSocketError,"proceso conectado"):
++                m.request(s.socket,os.getpid(),s.key,"/v1/chat/completions",{"messages":[{"role":"user","content":"SYNTHETIC_NOT_SENT"}]})
++            self.assertEqual(p.wait(timeout=5),0);self.assertEqual(out.read_bytes(),b"")
++    def test_regular_file_symlink_and_insecure_parent_denied(self):
++        with m.Session(self.root) as s:
++            s.socket.write_text("fixture")
++            with self.assertRaises(m.LocalSocketError):m.request(s.socket,os.getpid(),s.key,"/v1/models")
++            s.socket.unlink()
++            p,out=self.start_fixture(s)
++            link=s.root/"linked.sock";link.symlink_to(s.socket)
++            with self.assertRaises(m.LocalSocketError):m.request(link,p.pid,s.key,"/v1/models")
++            s.root.chmod(0o755)
++            try:
++                with self.assertRaises(m.LocalSocketError):m.request(s.socket,p.pid,s.key,"/v1/models")
++            finally:s.root.chmod(0o700)
++            self.assertEqual(m.request(s.socket,p.pid,s.key,"/v1/models"),{"fixture":"ok"})
++            self.assertEqual(p.wait(timeout=5),0)
++            self.assertNotIn(b"SYNTHETIC_NOT_SENT",out.read_bytes())
++    def test_parent_death_stops_actual_child(self):
++        ready=self.root/"ready";survive=self.root/"survived"
++        code=r"""
++import os,pathlib,subprocess,sys,time
++root=pathlib.Path(sys.argv[1]);source=sys.argv[2]
++child='''import os,pathlib,sys,time
++sys.path.insert(0,sys.argv[1]);import luna_cerebro_socket as m
++m.arm_parent_death(int(sys.argv[2]))
++pathlib.Path(sys.argv[3]).write_text(str(os.getpid()))
++time.sleep(2);pathlib.Path(sys.argv[4]).write_text("survived")
++'''
++p=subprocess.Popen([sys.executable,"-I","-c",child,source,str(os.getpid()),str(root/"ready"),str(root/"survived")])
++until=time.monotonic()+5
++while not (root/"ready").exists() and p.poll() is None and time.monotonic()<until:time.sleep(.02)
++if not (root/"ready").exists():p.kill();p.wait();raise SystemExit(2)
++os._exit(79)
++"""
++        p=subprocess.run([sys.executable,"-I","-c",code,str(self.root),str(pathlib.Path(__file__).parent)],timeout=9)
++        self.assertEqual(p.returncode,79);self.assertTrue(ready.is_file())
++        pid=int(ready.read_text())
++        time.sleep(2.4)
++        self.assertFalse(survive.exists(),"child ran after parent death")
++        proc=pathlib.Path(f"/proc/{pid}/stat")
++        try:
++            state=proc.read_text().rsplit(")",1)[1].split()[0]
++        except (FileNotFoundError,PermissionError):state=None
++        self.assertIn(state,(None,"Z","X"))
+--- a/test_luna_cerebro_protegido_unix_qa.py
++++ b/test_luna_cerebro_protegido_unix_qa.py
+@@ -0,0 +1,57 @@
++"""Actual protected-route orchestration with synthetic subprocess and transport.
++Native stream/peer and inference are separately tested; never send real data.
++"""
++import os,tempfile,unittest
++from pathlib import Path
++from unittest.mock import Mock,patch
++import luna_cerebro_local as c
++from luna_cerebro_socket import Session,LocalSocketError
++MSG=[{"role":"user","content":"SYNTHETIC_LUNA_ONLY"}]
++
++class Protected(unittest.TestCase):
++    def setUp(self):
++        tmp=tempfile.TemporaryDirectory();self.addCleanup(tmp.cleanup);self.root=Path(tmp.name)
++        p=patch.object(c,"carpeta",return_value=self.root);p.start();self.addCleanup(p.stop)
++        (self.root/c.MODELO).write_bytes(b"GGUF")
++        self.p=Mock(pid=321);self.p.poll.return_value=None
++        self.sock=Mock();self.sock.__enter__=Mock(return_value=self.sock);self.sock.__exit__=Mock(return_value=False)
++        self.sock.connect_ex.return_value=111
++    def test_only_verified_session_receives_prompt_and_no_inherited_secret(self):
++        def request(path,pid,key,route,body=None,timeout=5):
++            self.assertEqual(pid,321);self.assertEqual(path.parent.parent,self.root)
++            self.assertEqual(path.name,"luna.sock");self.assertEqual(len(key),64)
++            if route=="/v1/models":return {"data":[{"id":"luna-local"}]}
++            self.assertEqual(body["messages"],MSG);self.assertEqual(body["max_tokens"],128)
++            return {"choices":[{"message":{"content":"fixture"}}]}
++        with patch.dict(os.environ,{"GROQ_API_KEY":"synthetic-not-child","OPENAI_API_KEY":"synthetic-not-child"}),patch("socket.socket",return_value=self.sock),patch.object(c,"memoria_disponible_kb",return_value=4000000),patch.object(c.subprocess,"Popen",return_value=self.p) as start,patch.object(c.local_socket,"request",side_effect=request) as transport:
++            self.assertEqual(c.responder_protegido(MSG,500),"fixture")
++        env=start.call_args.kwargs["env"];self.assertNotIn("GROQ_API_KEY",env);self.assertNotIn("OPENAI_API_KEY",env)
++        args=start.call_args.args[0]
++        self.assertIn("--session",args);self.assertEqual(int(args[args.index("--parent")+1]),os.getpid())
++        self.assertFalse(Path(args[args.index("--session")+1]).exists())
++        self.assertFalse((self.root/"api_key").exists())
++        self.assertEqual([x.args[3] for x in transport.call_args_list],["/v1/models","/v1/chat/completions"])
++        self.p.terminate.assert_called_once()
++    def test_manual_tcp_listener_refuses_without_prompt_or_auth(self):
++        self.sock.connect_ex.return_value=0
++        with patch("socket.socket",return_value=self.sock),patch.object(c.subprocess,"Popen") as start,patch.object(c.local_socket,"request") as transport:
++            with self.assertRaisesRegex(c.CerebroError,"servidor local manual"):c.responder_protegido(MSG)
++        start.assert_not_called();transport.assert_not_called()
++        self.assertFalse((self.root/"api_key").exists())
++    def test_unverified_readiness_no_prompt_even_if_alias_returned_elsewhere(self):
++        with patch("socket.socket",return_value=self.sock),patch.object(c,"memoria_disponible_kb",return_value=4000000),patch.object(c.subprocess,"Popen",return_value=self.p),patch.object(c.time,"monotonic",side_effect=[0,0,121]),patch.object(c.local_socket,"request",side_effect=LocalSocketError("impostor")) as transport:
++            with self.assertRaisesRegex(c.CerebroError,"conexión privada"):c.responder_protegido(MSG)
++        self.assertEqual([x.args[3] for x in transport.call_args_list],["/v1/models"]);self.p.terminate.assert_called_once()
++    def test_protected_child_no_tcp_and_requires_unix_offline_capabilities(self):
++        with Session(self.root) as session:
++            with patch("socket.socket",return_value=self.sock),patch.object(c.local_socket,"arm_parent_death") as arm,patch.object(c.shutil,"which",return_value="/fake/llama-server"),patch.object(c.subprocess,"run",return_value=Mock(stdout="--alias --api-key-file --host UNIX .sock --offline",stderr="")),patch.object(c.os,"execv") as launch:
++                c.servir("0.5b",sesion=str(session.root),parent=os.getpid())
++                args=launch.call_args.args[1]
++                self.assertEqual(args[args.index("--host")+1],str(session.socket))
++                self.assertEqual(args[args.index("--api-key-file")+1],str(session.keyfile))
++                self.assertIn("--offline",args);self.assertNotIn("--port",args);self.assertNotIn("127.0.0.1",args)
++                arm.assert_called_once_with(os.getpid())
++            with patch("socket.socket",return_value=self.sock),patch.object(c.local_socket,"arm_parent_death"),patch.object(c.shutil,"which",return_value="/fake/llama-server"),patch.object(c.subprocess,"run",return_value=Mock(stdout="--alias --api-key-file --host",stderr="")),patch.object(c.os,"execv") as launch:
++                with self.assertRaisesRegex(c.CerebroError,"no usaré TCP"):c.servir("0.5b",sesion=str(session.root),parent=os.getpid())
++                launch.assert_not_called()
++        self.assertFalse((self.root/"api_key").exists())

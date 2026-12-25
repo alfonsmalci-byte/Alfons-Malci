@@ -1,0 +1,173 @@
+--- a/luna_ingreso_age.py
++++ b/luna_ingreso_age.py
+@@ -121,9 +121,12 @@
+         if len(mac)!=32 or d["recipient"]!=pub:raise AgeError("Llave local no coincide.")
+         kid=hashlib.sha256(pub.encode("ascii")+b"\x00"+mac).hexdigest()
+         return identity,pub,mac,kid
+-    except (UnicodeError,ValueError,TypeError,guard.HistorialError) as e:
++    except (UnicodeError,ValueError,TypeError,RecursionError,guard.HistorialError) as e:
+         raise AgeError("Llave local no comprobable.") from e
+ 
++def _hex_digest(v):
++    return isinstance(v,str) and re.fullmatch(r"[0-9a-f]{64}",v) is not None
++
+ def _tag(mac,kid,cipher):return hmac.new(mac,b"luna-age-receipt:v1:"+kid.encode()+b"\x00"+cipher,hashlib.sha256).hexdigest()
+ 
+ def validate(records):
+@@ -152,12 +155,12 @@
+     if not isinstance(env,dict) or set(env)!={"schema","backend","key_id","cipher","tag"} or type(env["schema"]) is not int or env["schema"]!=1 or env["backend"]!="age-pq-hmac-v1":
+         raise AgeError("Sobre desconocido; conservado.")
+     identity,_,mac,kid=bundle_parts(age,bundle)
+-    if not isinstance(env["key_id"],str) or not hmac.compare_digest(env["key_id"],kid):
++    if not _hex_digest(env["key_id"]) or not hmac.compare_digest(env["key_id"],kid):
+         raise AgeError("Llave distinta; conservé el cifrado.")
+     cipher=un64(env["cipher"])
+-    if not 1<=len(cipher)<=CIPHER_LIMIT or not isinstance(env["tag"],str) or not hmac.compare_digest(env["tag"],_tag(mac,kid,cipher)):
++    if not 1<=len(cipher)<=CIPHER_LIMIT or not _hex_digest(env["tag"]) or not hmac.compare_digest(env["tag"],_tag(mac,kid,cipher)):
+         raise AgeError("No autentiqué el registro; no lo sustituiré.")
+     raw=age.decrypt(identity,cipher)
+     try:return validate(json.loads(raw.decode("utf-8"),object_pairs_hook=guard._pairs,parse_constant=guard._nonfinite))
+-    except (UnicodeError,ValueError,TypeError,guard.HistorialError) as exc:raise AgeError("Cifrado no comprobable.") from exc
++    except (UnicodeError,ValueError,TypeError,RecursionError,guard.HistorialError) as exc:raise AgeError("Cifrado no comprobable.") from exc
+ 
+--- a/test_luna_ingreso_privado_qa.py
++++ b/test_luna_ingreso_privado_qa.py
+@@ -9,6 +9,7 @@
+ from luna_ingreso_privado import UnansweredVault,ReceiptError,FIELD,STATE,KEY,CAPSULE
+ from luna_ingreso_recuperacion import restore_missing_key,restore_missing_capsule
+ import luna_ingreso_privado as vaultmod
++import luna_ingreso_age as agemod
+ 
+ PREFIX=os.environ.get("PREFIX")
+ AGE_OK=bool(PREFIX and (Path(PREFIX)/"bin/age").is_file() and (Path(PREFIX)/"bin/age-keygen").is_file())
+@@ -27,6 +28,32 @@
+     def send(self,t,i=5,**more):
+         self.app.manejar({"chat":{"id":42,"type":"private"},"from":{"id":42,"is_bot":False},"message_id":i,"text":t,**more})
+         return self.bot.enviar.call_args.args[1]
++class StrictEnvelope(unittest.TestCase):
++    # Pure boundary checks; the native tests below use actual encryption.
++    def test_digest_syntax_rejected_before_decrypt(self):
++        age=Mock();kid="a"*64;mac=b"x"*32;cipher=b"fixture"
++        env={"schema":1,"backend":"age-pq-hmac-v1","cipher":agemod.b64(cipher),
++             "key_id":kid,"tag":agemod._tag(mac,kid,cipher)}
++        with patch.object(agemod,"bundle_parts",return_value=(b"identity","pub",mac,kid)):
++            for field in ("key_id","tag"):
++                for bad in ("é"*64,"\ud800","0"*63,"A"*64,"g"*64,None,True,["a"*64]):
++                    with self.subTest(field=field,bad=repr(bad)):
++                        with self.assertRaises(ReceiptError):agemod.unseal(age,{**env,field:bad},b"fixture")
++        age.decrypt.assert_not_called()
++    def test_deep_local_key_json_rejected(self):
++        age=Mock()
++        raw=b"["*1600+b"0"+b"]"*1600
++        with self.assertRaises(ReceiptError):agemod.bundle_parts(age,raw)
++        age.recipient.assert_not_called()
++    def test_deep_authenticated_record_json_rejected_at_boundary(self):
++        age=Mock();kid="a"*64;mac=b"x"*32;cipher=b"fixture"
++        age.decrypt.return_value=b"["*1600+b"0"+b"]"*1600
++        env={"schema":1,"backend":"age-pq-hmac-v1","cipher":agemod.b64(cipher),
++             "key_id":kid,"tag":agemod._tag(mac,kid,cipher)}
++        with patch.object(agemod,"bundle_parts",return_value=(b"identity","pub",mac,kid)):
++            with self.assertRaises(ReceiptError):agemod.unseal(age,env,b"fixture")
++        age.decrypt.assert_called_once_with(b"identity",cipher)
++
+ class Disabled(Fixture,unittest.TestCase):
+     def test_default_no_key_or_envelope_or_false_save(self):
+         reply=self.send("Nota de laboratorio")
+@@ -185,6 +212,97 @@
+         r.confirmar_sondeo(None,[u]);tl.procesar_lote(r,self.app,self.bot,[u])
+         self.assertFalse(self.motor.mock_calls);self.assertEqual(self.path.read_bytes(),before)
+         self.assertFalse((self.root/"memoria_telegram.json").exists())
++    def test_corrupt_envelope_query_and_delivery_preserve_everything(self):
++        self.activate();self.send("Nota de laboratorio",1)
++        original=self.path.read_bytes();key=self.v.key.read_bytes();caps=self.v.capsule.read_bytes()
++        record=tl.RegistroEntrega(self.root,bot_id=123)
++        for i,(field,bad) in enumerate((("key_id","é"*64),("tag","é"*64),("key_id","\ud800"),("tag","\ud800"),("key_id","0"*63),("tag","0"*63)),start=100):
++            with self.subTest(field=field,bad=repr(bad)):
++                d=json.loads(original);d[FIELD][field]=bad
++                broken=json.dumps(d,ensure_ascii=True).encode();self.path.write_bytes(broken)
++                self.motor.reset_mock()
++                reply=self.send("¿Qué te dije sobre nota?",i)
++                self.assertIn("No pude comprobar las entradas cifradas",reply)
++                self.assertNotIn("Nota de laboratorio",reply);self.assertFalse(self.motor.mock_calls)
++                u={"update_id":i,"message":{"chat":{"id":42,"type":"private"},"from":{"id":42,"is_bot":False},
++                      "message_id":i+1000,"date":1790000000,"text":"Nueva entrada de laboratorio"}}
++                record.confirmar_sondeo(None,[u])
++                self.assertEqual(tl.procesar_lote(record,self.app,self.bot,[u]),i+1)
++                self.assertIn("No confirmé conservar",self.bot.enviar.call_args.args[1])
++                self.assertEqual(self.motor.responder.call_count,1)
++                self.assertEqual(record.offset,i+1)
++                self.assertEqual(self.path.read_bytes(),broken)
++                self.assertEqual(self.v.key.read_bytes(),key);self.assertEqual(self.v.capsule.read_bytes(),caps)
++                self.assertFalse((self.root/"memoria_telegram.json").exists())
++        self.path.write_bytes(original)  # solely restore fixture, never application auto-repair
++        self.assertEqual(self.v.read(42)[0]["text"],"Nota de laboratorio")
++        self.assertIn("Conservé tu entrada",self.send("Otra nota",900))
++        self.assertEqual(len(self.v.read(42)),2)
++    def test_corrupt_envelope_refuses_missing_key_or_capsule_recovery(self):
++        self.activate();self.send("Nota de laboratorio",1)
++        original=self.path.read_bytes();key=self.v.key.read_bytes();caps=self.v.capsule.read_bytes()
++        for field in ("key_id","tag"):
++            d=json.loads(original);d[FIELD][field]="é"*64
++            broken=json.dumps(d).encode();self.path.write_bytes(broken)
++            self.v.key.unlink()
++            with self.assertRaises(ReceiptError):restore_missing_key(self.v,caps,self.recovery_identity)
++            self.assertFalse(self.v.key.exists());self.assertEqual(self.path.read_bytes(),broken)
++            self.path.write_bytes(original);self.assertTrue(restore_missing_key(self.v,caps,self.recovery_identity))
++            self.assertEqual(self.v.key.read_bytes(),key)
++            self.path.write_bytes(broken);self.v.capsule.unlink()
++            with self.assertRaises(ReceiptError):restore_missing_capsule(self.v,caps,self.recovery_identity)
++            self.assertFalse(self.v.capsule.exists());self.assertEqual(self.path.read_bytes(),broken)
++            self.path.write_bytes(original);self.assertTrue(restore_missing_capsule(self.v,caps,self.recovery_identity))
++            self.assertEqual(self.v.capsule.read_bytes(),caps)
++        self.assertEqual(self.v.read(42)[0]["text"],"Nota de laboratorio")
++    def test_deep_local_key_query_and_save_preserve_bytes(self):
++        self.activate();self.send("Nota de laboratorio",1)
++        key=self.v.key.read_bytes();caps=self.v.capsule.read_bytes();before=self.path.read_bytes()
++        broken=b"["*1600+b"0"+b"]"*1600
++        self.v.key.write_bytes(broken)
++        self.motor.reset_mock()
++        self.assertIn("No pude comprobar las entradas cifradas",self.send("¿Qué te dije sobre nota?",2))
++        self.assertFalse(self.motor.mock_calls)
++        self.assertIn("No confirmé conservar",self.send("Otra nota",3))
++        self.assertEqual(self.motor.responder.call_count,1)
++        self.assertEqual(self.v.key.read_bytes(),broken)
++        self.assertEqual(self.v.capsule.read_bytes(),caps);self.assertEqual(self.path.read_bytes(),before)
++        self.v.key.write_bytes(key)  # solely restore test fixture
++        self.assertEqual(self.v.read(42)[0]["text"],"Nota de laboratorio")
++    def test_capacity_refuses_without_discarding_old_records(self):
++        self.activate();key=self.v.key.read_bytes();caps=self.v.capsule.read_bytes()
++        with self.v.recuerdos._bloqueo():
++            data,original=self.v.recuerdos._datos(snapshot=True)
++            rows=[{"chat":42,"message":i+1,"text":"Nota de laboratorio "+str(i+1),
++                "kind":"model_failed","source":"direct_submission"} for i in range(agemod.MAX_RECORDS)]
++            data[FIELD]=agemod.seal(self.v._age(),rows,key)
++            self.v.recuerdos._guardar(data,original)
++        before=self.path.read_bytes()
++        self.assertIn("No confirmé conservar",self.send("Nueva nota de laboratorio",1000))
++        self.assertEqual(self.path.read_bytes(),before)
++        self.assertEqual(self.v.key.read_bytes(),key);self.assertEqual(self.v.capsule.read_bytes(),caps)
++        self.assertEqual(self.v.read(42),rows)
++        self.assertIn("Conservé tu entrada",self.send(rows[0]["text"],1))
++        self.assertEqual(self.path.read_bytes(),before)
++    def test_cipher_byte_bound_preserves_existing_records(self):
++        self.activate();key=self.v.key.read_bytes()
++        text="Nota de laboratorio "+("x"*1680)
++        rows=[{"chat":42,"message":i+1,"text":text,"kind":"model_failed",
++              "source":"direct_submission"} for i in range(35)]
++        raw=lambda rs:json.dumps(rs,ensure_ascii=False,allow_nan=False,separators=(",",":")).encode()
++        extra={**rows[0],"message":1000}
++        while len(raw(rows+[extra]))<=agemod.LIMIT:rows.append({**rows[0],"message":len(rows)+1})
++        self.assertLess(len(rows)+1,agemod.MAX_RECORDS)
++        self.assertLessEqual(len(raw(rows)),agemod.LIMIT)
++        with self.v.recuerdos._bloqueo():
++            data,original=self.v.recuerdos._datos(snapshot=True)
++            data[FIELD]=agemod.seal(self.v._age(),rows,key)
++            self.v.recuerdos._guardar(data,original)
++        before=self.path.read_bytes();caps=self.v.capsule.read_bytes()
++        self.assertIn("No confirmé conservar",self.send(text,1000))
++        self.assertEqual(self.path.read_bytes(),before)
++        self.assertEqual(self.v.key.read_bytes(),key);self.assertEqual(self.v.capsule.read_bytes(),caps)
++        self.assertEqual(self.v.read(42),rows)
+     def test_failed_query_forwarded_never_reproduces(self):
+         self.activate();self.send("No contrates nada.",1);self.motor.reset_mock()
+         r=self.send("¿Te autoricé a contratar?",2,forward_origin={"type":"user"})

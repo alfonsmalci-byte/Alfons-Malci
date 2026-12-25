@@ -1,0 +1,155 @@
+--- a/test_luna_cerebro_protegido_unix_qa.py
++++ b/test_luna_cerebro_protegido_unix_qa.py
+@@ -4,13 +4,14 @@
+ import os,tempfile,unittest
+ from pathlib import Path
+ from unittest.mock import Mock,patch
++from test_luna_socket_tmp_qa import short_socket_tmp
+ import luna_cerebro_local as c
+ from luna_cerebro_socket import Session,LocalSocketError
+ MSG=[{"role":"user","content":"SYNTHETIC_LUNA_ONLY"}]
+ 
+ class Protected(unittest.TestCase):
+     def setUp(self):
+-        tmp=tempfile.TemporaryDirectory();self.addCleanup(tmp.cleanup);self.root=Path(tmp.name)
++        tmp=short_socket_tmp();self.addCleanup(tmp.cleanup);self.root=Path(tmp.name)
+         p=patch.object(c,"carpeta",return_value=self.root);p.start();self.addCleanup(p.stop)
+         (self.root/c.MODELO).write_bytes(b"GGUF")
+         self.p=Mock(pid=321);self.p.poll.return_value=None
+--- a/test_luna_cerebro_socket_qa.py
++++ b/test_luna_cerebro_socket_qa.py
+@@ -1,6 +1,7 @@
+ """Actual AF_UNIX streams/peer creds and no private data beyond fixtures."""
+ import http.server,os,pathlib,socket,subprocess,sys,tempfile,time,unittest
+ from unittest.mock import patch
++from test_luna_socket_tmp_qa import short_socket_tmp
+ import luna_cerebro_socket as m
+ 
+ FIXTURE=r"""
+@@ -31,7 +32,7 @@
+     if not hasattr(socket,"AF_UNIX") or not hasattr(socket,"SO_PEERCRED"):return False
+     try:
+         # Never connect to TCP or an external endpoint.
+-        with tempfile.TemporaryDirectory() as t:
++        with short_socket_tmp() as t:
+             p=str(pathlib.Path(t)/"p.sock")
+             with socket.socket(socket.AF_UNIX) as s,socket.socket(socket.AF_UNIX) as c:
+                 s.bind(p);s.listen(1);c.connect(p)
+@@ -42,7 +43,7 @@
+ 
+ class TestSession(unittest.TestCase):
+     def setUp(self):
+-        tmp=tempfile.TemporaryDirectory();self.addCleanup(tmp.cleanup);self.root=pathlib.Path(tmp.name)
++        tmp=short_socket_tmp();self.addCleanup(tmp.cleanup);self.root=pathlib.Path(tmp.name)
+     def test_ephemeral_private_key_and_path(self):
+         with m.Session(self.root) as s:
+             self.assertEqual(s.root.stat().st_mode&0o777,0o700)
+@@ -63,7 +64,7 @@
+ @unittest.skipUnless(UNIX_OK,"AF_UNIX unavailable or intentionally blocked in host update preflight")
+ class TestActualPeer(unittest.TestCase):
+     def setUp(self):
+-        tmp=tempfile.TemporaryDirectory();self.addCleanup(tmp.cleanup);self.root=pathlib.Path(tmp.name)
++        tmp=short_socket_tmp();self.addCleanup(tmp.cleanup);self.root=pathlib.Path(tmp.name)
+     def start_fixture(self,s):
+         out=self.root/"observed"
+         proc=subprocess.Popen([sys.executable,"-I","-c",FIXTURE,str(s.socket),str(out)])
+--- a/test_luna_eco_811.py
++++ b/test_luna_eco_811.py
+@@ -2,11 +2,12 @@
+ import unittest
+ from pathlib import Path
+ from unittest.mock import patch,Mock
++from test_luna_socket_tmp_qa import short_socket_tmp
+ import luna_cerebro_local as c
+ MSG=[{"role":"user","content":"hola"}]
+ class Eco811(unittest.TestCase):
+     def setUp(self):
+-        self.temp=tempfile.TemporaryDirectory()
++        self.temp=short_socket_tmp()
+         self.addCleanup(self.temp.cleanup)
+         self.d=Path(self.temp.name)
+         p=patch.object(c,"carpeta",return_value=self.d)
+--- a/test_luna_ocr_841.py
++++ b/test_luna_ocr_841.py
+@@ -1,6 +1,7 @@
+ import unittest,tempfile
+ from pathlib import Path
+ from unittest.mock import patch,Mock
++from test_luna_socket_tmp_qa import short_socket_tmp
+ import luna_ocr as o
+ import luna_auditoria_capacidades as a
+ 
+@@ -34,19 +35,19 @@
+ class MotorLigero841(unittest.TestCase):
+     def test_auditoria_usa_alternativa_instalada_sin_cambiar_preferencia(self):
+         import luna_cerebro_local as c
+-        with tempfile.TemporaryDirectory() as t,patch.object(c,'carpeta',return_value=Path(t)),patch.object(c,'estado',return_value={'modelo_archivo':True,'binario':True,'servidor':False}),patch.object(c,'memoria_disponible_kb',return_value=1500*1024),patch.object(c,'comprobar_margen',side_effect=c.CerebroError('Protección de RAM')),patch.object(c,'margen_requerido_kb',side_effect=lambda p: 1000*1024 if '0.5b' in p.name else 2600*1024),patch.object(c,'responder_protegido',return_value='7') as fn:
++        with short_socket_tmp() as t,patch.object(c,'carpeta',return_value=Path(t)),patch.object(c,'estado',return_value={'modelo_archivo':True,'binario':True,'servidor':False}),patch.object(c,'memoria_disponible_kb',return_value=1500*1024),patch.object(c,'comprobar_margen',side_effect=c.CerebroError('Protección de RAM')),patch.object(c,'margen_requerido_kb',side_effect=lambda p: 1000*1024 if '0.5b' in p.name else 2600*1024),patch.object(c,'responder_protegido',return_value='7') as fn:
+             c._seleccionar('4b');(Path(t)/c.MODELOS['0.5b']).write_bytes(b'GGUF')
+             self.assertIn('0.5b: generación real correcta',a.local(Path(t)))
+             self.assertEqual(c.seleccion(),'4b');self.assertEqual(fn.call_args.kwargs,{'nombre':'0.5b'})
+     def test_alternativa_invalida_no_se_abre(self):
+         import luna_cerebro_local as c
+-        with tempfile.TemporaryDirectory() as t,patch.object(c,'carpeta',return_value=Path(t)),patch.object(c,'estado',return_value={'modelo_archivo':True,'binario':True,'servidor':False}),patch.object(c,'memoria_disponible_kb',return_value=1500*1024),patch.object(c,'comprobar_margen',side_effect=c.CerebroError('Protección de RAM')),patch.object(c,'margen_requerido_kb',return_value=2600*1024),patch.object(c,'responder_protegido') as fn:
++        with short_socket_tmp() as t,patch.object(c,'carpeta',return_value=Path(t)),patch.object(c,'estado',return_value={'modelo_archivo':True,'binario':True,'servidor':False}),patch.object(c,'memoria_disponible_kb',return_value=1500*1024),patch.object(c,'comprobar_margen',side_effect=c.CerebroError('Protección de RAM')),patch.object(c,'margen_requerido_kb',return_value=2600*1024),patch.object(c,'responder_protegido') as fn:
+             c._seleccionar('4b');(Path(t)/c.MODELOS['0.5b']).write_bytes(b'fake')
+             with self.assertRaises(a.Pendiente):a.local(Path(t))
+             fn.assert_not_called()
+     def test_arranque_override_no_persiste_seleccion(self):
+         import luna_cerebro_local as c
+-        with tempfile.TemporaryDirectory() as t,patch.object(c,'carpeta',return_value=Path(t)),patch.object(c.local_runtime,'prefix',return_value=Path(t)),patch.object(c.local_runtime,'verify',return_value=Path(t)/'bin/llama-server'),patch.object(c,'_comprobar_contexto',return_value=3),patch.object(c,'memoria_disponible_kb',return_value=2000*1024),patch('socket.socket') as sock,patch.object(c.subprocess,'Popen') as popen,patch.object(c.local_socket,'request',return_value={'data':[{'id':'luna-local'}]}) as estado,patch.object(c,'responder',return_value='7') as responder:
++        with short_socket_tmp() as t,patch.object(c,'carpeta',return_value=Path(t)),patch.object(c.local_runtime,'prefix',return_value=Path(t)),patch.object(c.local_runtime,'verify',return_value=Path(t)/'bin/llama-server'),patch.object(c,'_comprobar_contexto',return_value=3),patch.object(c,'memoria_disponible_kb',return_value=2000*1024),patch('socket.socket') as sock,patch.object(c.subprocess,'Popen') as popen,patch.object(c.local_socket,'request',return_value={'data':[{'id':'luna-local'}]}) as estado,patch.object(c,'responder',return_value='7') as responder:
+             c._seleccionar('4b');(Path(t)/c.MODELOS['0.5b']).write_bytes(b'GGUF')
+             sock.return_value.__enter__.return_value.connect_ex.return_value=111
+             popen.return_value.poll.return_value=None
+--- /dev/null
++++ b/test_luna_socket_tmp_qa.py
+@@ -0,0 +1,48 @@
++"""QA-only short private scratch for AF_UNIX; never weaken inference guard."""
++import os,stat,tempfile,unittest
++from pathlib import Path
++from unittest.mock import patch
++
++def short_socket_tmp():
++    # The original updater nests two isolated copies under TMPDIR. Such
++    # paths can exceed sockaddr_un even while the actual phone HOME does not.
++    # Only use a new mode-0700 directory in a checked short scratch parent.
++    # No model, keys or owner data are read. Only fixture files are created.
++    options=[]
++    if Path('/data/data/com.termux/files/usr').is_dir():
++        # Termux native app: do not use Android shared or external storage.
++        options.append(Path('/data/data/com.termux/files/usr/tmp'))
++    prefix=os.environ.get('PREFIX')
++    if prefix:options.append(Path(prefix)/'tmp')
++    options.extend((Path(tempfile.gettempdir()),Path('/tmp')))
++    for p in options:
++        try:
++            p=p.resolve(strict=True);st=p.stat()
++            if not stat.S_ISDIR(st.st_mode) or st.st_uid not in (0,os.getuid()):continue
++            if st.st_mode&0o022 and not st.st_mode&stat.S_ISVTX:continue
++            # 12-byte temp name and 26 bytes for the per-inference socket.
++            if len(os.fsencode(p))+39>=104:continue
++            tmp=tempfile.TemporaryDirectory(prefix='lq-',dir=p)
++            s=Path(tmp.name).lstat()
++            if s.st_uid!=os.getuid() or stat.S_IMODE(s.st_mode)!=0o700 or len(os.fsencode(tmp.name))+26>=104:
++                tmp.cleanup();continue
++            return tmp
++        except OSError:continue
++    raise RuntimeError("QA needs a short private scratch directory for AF_UNIX")
++
++class ShortSocketScratch(unittest.TestCase):
++    def test_long_nested_qa_tmpdir_does_not_weaken_real_guard(self):
++        from luna_cerebro_socket import Session,LocalSocketError
++        with tempfile.TemporaryDirectory() as d:
++            long=Path(d)/('nested-'*18);long.mkdir(mode=0o700)
++            with self.assertRaisesRegex(LocalSocketError,"demasiado larga"):
++                with Session(long):pass
++            with patch.object(tempfile,"gettempdir",return_value=str(long)):
++                with short_socket_tmp() as short:
++                    path=Path(short)
++                    self.assertNotEqual(path.parent,long)
++                    self.assertEqual(path.stat().st_mode&0o777,0o700)
++                    with Session(path) as session:
++                        self.assertLess(len(os.fsencode(session.socket)),104)
++                        self.assertEqual(session.keyfile.stat().st_mode&0o777,0o600)
++                self.assertFalse(path.exists())

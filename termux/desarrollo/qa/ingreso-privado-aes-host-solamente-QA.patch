@@ -1,0 +1,708 @@
+--- /dev/null
++++ b/luna_ingreso_privado.py
+@@ -0,0 +1,249 @@
++"""Optional encrypted direct submissions whose model attempt did not finish.
++Default disabled until explicit local recovery preparation and a verified separate
++capsule copy. Never provider-visible history, never authorization. No phone
++activation in QA. Copied ciphertext confidentiality, not same-UID protection."""
++from pathlib import Path
++import base64,hashlib,hmac,json,os,stat
++from memoria_avanzada_luna import Recuerdos,MemoriaError
++import luna_historial_guard as guard
++from luna_evidencia_chat import direct_owner_text,plain_evidence
++from luna_herramientas_v10 import proteger_secretos
++
++FIELD="ingresos_no_contestados_v1"
++STATE="ingresos_no_contestados_estado_v1"
++CAPSULE=".luna-ingreso-respaldo.json"
++KEY=".luna-ingreso.key"
++MAX_PLAINTEXT=64*1024
++MAX_RECORDS=128
++
++class ReceiptError(ValueError):pass
++
++def _crypto():
++    try:
++        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
++        from cryptography.exceptions import InvalidTag
++    except (ImportError,OSError,RuntimeError) as exc:
++        raise ReceiptError("Cifrado autenticado no disponible; no se guardó texto.") from exc
++    return AESGCM,InvalidTag
++
++def _b64(raw):return base64.b64encode(raw).decode("ascii")
++def _un64(value):
++    if not isinstance(value,str):raise ReceiptError("Formato cifrado no comprobable.")
++    try:return base64.b64decode(value,validate=True)
++    except (ValueError,TypeError) as exc:raise ReceiptError("Formato cifrado no comprobable.") from exc
++
++def _parent(root):
++    st=root.lstat()
++    if not stat.S_ISDIR(st.st_mode) or st.st_uid!=os.getuid() or st.st_mode&0o077:
++        raise ReceiptError("Directorio privado no comprobable.")
++
++def _read_key(path,*,create=False):
++    _parent(path.parent)
++    try:raw=guard.read(path,limit=32,private=True)
++    except (OSError,guard.HistorialError) as exc:raise ReceiptError("Clave local no comprobable.") from exc
++    if raw is not None:
++        if len(raw)!=32:raise ReceiptError("Clave local no comprobable.")
++        return raw
++    if not create:raise ReceiptError("Falta la clave local; conservé el cifrado.")
++    # Called only with existing Recuerdos lock and no existing envelope.
++    raw=os.urandom(32)
++    try:
++        fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW|os.O_NONBLOCK,0o600)
++        with os.fdopen(fd,"wb") as stream:
++            stream.write(raw);stream.flush();os.fchmod(stream.fileno(),0o600);os.fsync(stream.fileno())
++        guard._sync_dir(path.parent)
++        if guard.read(path,limit=32,private=True)!=raw:raise ReceiptError("Clave local no comprobable.")
++    except (OSError,guard.HistorialError) as exc:raise ReceiptError("No confirmé la clave local; no sustituiré una existente.") from exc
++    return raw
++
++def _key_id(key):return hashlib.sha256(key).hexdigest()
++def _aad(kid):return b"luna:unanswered-direct-submissions:v1:"+kid.encode("ascii")
++
++def _validate(records):
++    if not isinstance(records,list) or len(records)>MAX_RECORDS:raise ReceiptError("Límite o formato de entradas.")
++    ids=set()
++    for r in records:
++        if not isinstance(r,dict) or set(r)!={"chat","message","text","kind","source"} or r["kind"]!="model_failed" or r["source"]!="direct_submission":
++            raise ReceiptError("Registro no comprobable.")
++        if type(r["chat"]) is not int or r["chat"]<=0 or type(r["message"]) is not int or r["message"]<=0:
++            raise ReceiptError("Identidad del registro no comprobable.")
++        key=(r["chat"],r["message"])
++        if key in ids:raise ReceiptError("Identidad de registro repetida.")
++        ids.add(key)
++        t=r["text"]
++        if not isinstance(t,str) or not t.strip() or len(t)>1800:
++            raise ReceiptError("Texto no comprobable.")
++    return records
++
++def _encode(records):
++    _validate(records)
++    try:raw=json.dumps(records,ensure_ascii=False,allow_nan=False,separators=(",",":")).encode()
++    except (UnicodeError,ValueError,TypeError) as exc:raise ReceiptError("Texto no comprobable.") from exc
++    if len(raw)>MAX_PLAINTEXT:raise ReceiptError("Límite de entradas sin respuesta; originales conservados.")
++    return raw
++
++def _decrypt(env,key):
++    cls,InvalidTag=_crypto()
++    if not isinstance(env,dict) or set(env)!={"schema","key_id","nonce","ciphertext"} or type(env["schema"]) is not int or env["schema"]!=1:
++        raise ReceiptError("Formato cifrado desconocido; conservado.")
++    kid=_key_id(key)
++    if not isinstance(env["key_id"],str) or not hmac.compare_digest(env["key_id"],kid):
++        raise ReceiptError("Clave distinta; conservé las entradas cifradas.")
++    nonce,cipher=_un64(env["nonce"]),_un64(env["ciphertext"])
++    if len(nonce)!=12 or not 16<=len(cipher)<=MAX_PLAINTEXT+16:
++        raise ReceiptError("Formato cifrado fuera de límite.")
++    try:
++        raw=cls(key).decrypt(nonce,cipher,_aad(kid))
++        if len(raw)>MAX_PLAINTEXT:raise ReceiptError("Entradas fuera de límite.")
++        return _validate(json.loads(raw.decode("utf-8"),object_pairs_hook=guard._pairs,parse_constant=guard._nonfinite))
++    except (InvalidTag,UnicodeError,ValueError,guard.HistorialError) as exc:
++        raise ReceiptError("No pude autenticar las entradas; no las sustituí.") from exc
++
++def _encrypt(records,key):
++    cls,_=_crypto();raw=_encode(records);kid=_key_id(key);nonce=os.urandom(12)
++    return {"schema":1,"key_id":kid,"nonce":_b64(nonce),"ciphertext":_b64(cls(key).encrypt(nonce,raw,_aad(kid)))}
++
++class UnansweredVault:
++    def __init__(self,recuerdos):
++        self.recuerdos=recuerdos
++        self.key=recuerdos.ruta.parent/KEY
++        self.capsule=recuerdos.ruta.parent/CAPSULE
++
++    @staticmethod
++    def _state(d):
++        if STATE not in d:
++            if FIELD in d:raise ReceiptError("Estado de ingreso cifrado ausente.")
++            return None
++        s=d[STATE]
++        if (FIELD not in d or not isinstance(s,dict)
++                or set(s)!={"schema","enabled","key_id","capsule_sha256"}
++                or type(s["schema"]) is not int or s["schema"]!=1
++                or type(s["enabled"]) is not bool
++                or not isinstance(s["key_id"],str) or len(s["key_id"])!=64
++                or any(c not in "0123456789abcdef" for c in s["key_id"])
++                or (s["enabled"] and (not isinstance(s["capsule_sha256"],str)
++                    or len(s["capsule_sha256"])!=64
++                    or any(c not in "0123456789abcdef" for c in s["capsule_sha256"])))
++                or (not s["enabled"] and s["capsule_sha256"] is not None)):
++            raise ReceiptError("Estado de recuperación no comprobable.")
++        return s
++
++    def _enabled_key(self,d):
++        s=self._state(d)
++        if s is None or not s["enabled"]:return None
++        key=_read_key(self.key)
++        if not hmac.compare_digest(_key_id(key),s["key_id"]):
++            raise ReceiptError("Llave de ingreso distinta.")
++        try:raw=guard.read(self.capsule,limit=4096,private=True)
++        except (OSError,guard.HistorialError) as exc:raise ReceiptError("Copia local de recuperación no comprobable.") from exc
++        if raw is None or not hmac.compare_digest(hashlib.sha256(raw).hexdigest(),s["capsule_sha256"]):
++            raise ReceiptError("Copia local de recuperación ausente o cambiada.")
++        return key
++
++    def prepare_local(self,passphrase):
++        """For a future owner-authorized LOCAL setup only. Never called by chat.
++        Creates an empty, disabled envelope; a verified separate capsule is
++        needed before enabling receipt storage. No real setup in lab.
++        """
++        from luna_ingreso_recuperacion import make_capsule,_open,_publish_absent,_check_passphrase
++        _check_passphrase(passphrase)
++        _crypto()
++        with self.recuerdos._bloqueo():
++            data,original=self.recuerdos._datos(snapshot=True)
++            state=self._state(data)
++            if state is None:
++                key=_read_key(self.key,create=True)
++                data[FIELD]=_encrypt([],key)
++                data[STATE]={"schema":1,"enabled":False,"key_id":_key_id(key),"capsule_sha256":None}
++                self.recuerdos._guardar(data,original)
++            else:
++                key=_read_key(self.key)
++                if _key_id(key)!=state["key_id"]:raise ReceiptError("Llave de ingreso distinta.")
++                _decrypt(data[FIELD],key)
++        # KDF outside the SQLite/JSON lock; revalidate before publishing.
++        raw=make_capsule(self,passphrase)
++        with self.recuerdos._bloqueo():
++            data=self.recuerdos._datos();state=self._state(data)
++            key=_read_key(self.key)
++            if not hmac.compare_digest(_open(raw,passphrase),key):
++                raise ReceiptError("Llave cambió durante preparación.")
++            _decrypt(data[FIELD],key)
++            present=guard.read(self.capsule,limit=4096,private=True)
++            if present is None:
++                if state["enabled"]:raise ReceiptError("Copia local activada ausente; no sustituiré el respaldo.")
++                _publish_absent(self.capsule,raw)
++            elif not hmac.compare_digest(_open(present,passphrase),key):
++                raise ReceiptError("La copia existente no corresponde; no la sustituiré.")
++            verified=guard.read(self.capsule,limit=4096,private=True)
++            if verified is None or not hmac.compare_digest(_open(verified,passphrase),key):
++                raise ReceiptError("No confirmé recuperación de la copia local.")
++            # Caller displays the encrypted file path only. Never the key or phrase.
++            return self.capsule
++
++    def activate_local(self,passphrase,separate_copy):
++        """The owner copies the encrypted capsule away from the vault first.
++        Verify bytes and decrypt the copy; keep local capsule to gate saves.
++        This proves another file at setup, not survival of device loss.
++        """
++        from luna_ingreso_recuperacion import _open,_check_passphrase
++        _check_passphrase(passphrase)
++        separate_copy=Path(separate_copy)
++        if separate_copy.resolve().is_relative_to(self.recuerdos.ruta.parent.resolve()):
++            raise ReceiptError("Necesito una copia cifrada separada del directorio de memoria.")
++        with self.recuerdos._bloqueo():
++            data,original=self.recuerdos._datos(snapshot=True);state=self._state(data)
++            if state is None:raise ReceiptError("Prepara primero la recuperación cifrada.")
++            key=_read_key(self.key);_decrypt(data[FIELD],key)
++            if not hmac.compare_digest(_key_id(key),state["key_id"]):raise ReceiptError("Llave distinta.")
++            local=guard.read(self.capsule,limit=4096,private=True)
++            other=guard.read(separate_copy,limit=4096)
++            if local is None or other is None or not hmac.compare_digest(local,other):
++                raise ReceiptError("La copia separada no coincide; no activé nada.")
++            if not hmac.compare_digest(_open(other,passphrase),key):
++                raise ReceiptError("No confirmé la recuperación; no activé nada.")
++            digest=hashlib.sha256(local).hexdigest()
++            if state["enabled"]:
++                if not hmac.compare_digest(state["capsule_sha256"],digest):
++                    raise ReceiptError("Respaldo activado cambió; no lo sustituiré.")
++                return False
++            data[STATE]={"schema":1,"enabled":True,"key_id":_key_id(key),"capsule_sha256":digest}
++            self.recuerdos._guardar(data,original)
++            return True
++
++    def configured(self):
++        # No key creation or cryptography dependency probe on disabled paths.
++        state=self._state(self.recuerdos._datos())
++        return state is not None and state["enabled"]
++
++    def save_failed_direct(self,message,chat_id,stored):
++        """Only an observed failed model attempt. Verify direct source again.
++        Return None if disabled, True if saved, False if already saved.
++        Never generate a key from chat, including when a key is missing.
++        """
++        mid=message.get("message_id")
++        if type(mid) is not int or mid<=0 or not direct_owner_text(message,chat_id,stored,proteger_secretos):
++            raise ReceiptError("Entrada directa no comprobable; no guardada.")
++        rec={"chat":chat_id,"message":mid,"text":stored,"kind":"model_failed","source":"direct_submission"}
++        with self.recuerdos._bloqueo():
++            data,original=self.recuerdos._datos(snapshot=True)
++            key=self._enabled_key(data)
++            if key is None:return None
++            records=_decrypt(data[FIELD],key)
++            for old in records:
++                if (old["chat"],old["message"])==(chat_id,mid):
++                    if old==rec:return False
++                    raise ReceiptError("Identidad repetida con texto distinto; no cambié nada.")
++            data[FIELD]=_encrypt(records+[rec],key)
++            if not hmac.compare_digest(_read_key(self.key),key):
++                raise ReceiptError("La llave cambió antes de publicar; conservé el original.")
++            self.recuerdos._guardar(data,original)
++            return True
++
++    def read(self,chat_id):
++        """Trusted caller must check direct private owner query. None disabled."""
++        if type(chat_id) is not int or chat_id<=0:raise ReceiptError("Chat no comprobable.")
++        with self.recuerdos._bloqueo():
++            data=self.recuerdos._datos();key=self._enabled_key(data)
++            if key is None:return None
++            records=_decrypt(data[FIELD],key)
++            return [r for r in records if r["chat"]==chat_id and plain_evidence(r["text"],proteger_secretos)]
+--- /dev/null
++++ b/luna_ingreso_recuperacion.py
+@@ -0,0 +1,143 @@
++"""QA-only recovery capsule for separate unresponded-entry key.
++Operator supplies a high-entropy passphrase outside chat; prototypes use fake values.
++No key exposed or real backup made. Fixed Scrypt cost, AES-GCM authenticated.
++The capsule alone cannot recover if the passphrase is lost.
++"""
++import base64,hashlib,hmac,json,os
++from luna_ingreso_privado import FIELD,ReceiptError,_read_key,_key_id,_decrypt,_parent,_crypto,_b64,_un64
++import luna_historial_guard as guard
++
++MAX_CAPSULE=4096
++N=65536
++R=8
++P=1
++
++def _check_passphrase(passphrase):
++    if not isinstance(passphrase,bytes) or not 16<=len(passphrase)<=256:
++        raise ReceiptError("Usa una frase de recuperación larga, sin compartirla.")
++
++def _derive(passphrase,salt):
++    _check_passphrase(passphrase)
++    try:
++        from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
++        return Scrypt(salt=salt,length=32,n=N,r=R,p=P).derive(passphrase)
++    except (ImportError,OSError,RuntimeError,ValueError) as exc:raise ReceiptError("Derivación de llave no disponible.") from exc
++
++def _aad(kid):return b"luna-key-recovery:v1:scrypt-65536-8-1:"+kid.encode("ascii")
++
++def make_capsule(vault,passphrase):
++    aes,_=_crypto()
++    with vault.recuerdos._bloqueo():
++        d=vault.recuerdos._datos()
++        if FIELD not in d:raise ReceiptError("No hay entradas cifradas para respaldar.")
++        key=_read_key(vault.key);_decrypt(d[FIELD],key)
++        kid=_key_id(key);salt=os.urandom(16);nonce=os.urandom(12)
++        derived=_derive(passphrase,salt)
++        obj={"schema":1,"kdf":"scrypt-65536-8-1","key_id":kid,"salt":_b64(salt),
++             "nonce":_b64(nonce),"ciphertext":_b64(aes(derived).encrypt(nonce,key,_aad(kid)))}
++        raw=json.dumps(obj,sort_keys=True,separators=(",",":")).encode()
++        # Verify the exact generated capsule against key and stored envelope.
++        if not hmac.compare_digest(_open(raw,passphrase),key):
++            raise ReceiptError("No confirmé la recuperación; no exportaré una copia.")
++        return raw
++
++def _open(raw,passphrase):
++    aes,InvalidTag=_crypto()
++    if not isinstance(raw,bytes) or not 1<=len(raw)<=MAX_CAPSULE:raise ReceiptError("Cápsula fuera de límite.")
++    try:
++        obj=json.loads(raw.decode("utf-8"),object_pairs_hook=guard._pairs,parse_constant=guard._nonfinite)
++        if not isinstance(obj,dict) or set(obj)!={"schema","kdf","key_id","salt","nonce","ciphertext"} or type(obj["schema"]) is not int or obj["schema"]!=1 or obj["kdf"]!="scrypt-65536-8-1":
++            raise ReceiptError("Formato de copia desconocido.")
++        kid=obj["key_id"]
++        if not isinstance(kid,str) or len(kid)!=64 or any(c not in "0123456789abcdef" for c in kid):
++            raise ReceiptError("Identidad de copia no comprobable.")
++        salt,nonce,cipher=(_un64(obj[k]) for k in ("salt","nonce","ciphertext"))
++        if len(salt)!=16 or len(nonce)!=12 or len(cipher)!=48:raise ReceiptError("Formato de copia no comprobable.")
++        key=aes(_derive(passphrase,salt)).decrypt(nonce,cipher,_aad(kid))
++        if len(key)!=32 or not hmac.compare_digest(_key_id(key),kid):raise ReceiptError("Copia no comprobable.")
++        return key
++    except (InvalidTag,UnicodeError,ValueError,TypeError,guard.HistorialError) as exc:
++        raise ReceiptError("No pude autenticar la cápsula; no cambié ninguna llave.") from exc
++
++def _rename_noreplace(src,dest):
++    # No hard-link fallback (some Android filesystems disallow it), no ordinary
++    # rename/replace fallback (could overwrite a concurrently-created key).
++    import ctypes
++    try:fn=ctypes.CDLL(None,use_errno=True).renameat2
++    except (AttributeError,OSError) as exc:raise ReceiptError("Recuperación atómica no disponible.") from exc
++    fn.argtypes=(ctypes.c_int,ctypes.c_char_p,ctypes.c_int,ctypes.c_char_p,ctypes.c_uint)
++    fn.restype=ctypes.c_int
++    if fn(-100,os.fsencode(src),-100,os.fsencode(dest),1)!=0:
++        code=ctypes.get_errno()
++        raise OSError(code,os.strerror(code))
++
++def _publish_absent(path,raw):
++    import tempfile
++    _parent(path.parent)
++    fd,tmp=tempfile.mkstemp(prefix=".luna-recovery-",dir=path.parent)
++    try:
++        with os.fdopen(fd,"wb") as stream:
++            stream.write(raw);stream.flush();os.fchmod(stream.fileno(),0o600);os.fsync(stream.fileno())
++        _rename_noreplace(tmp,path)
++        guard._sync_dir(path.parent)
++    except OSError as exc:raise ReceiptError("No confirmé archivo de recuperación; no sustituí uno existente.") from exc
++    finally:
++        if os.path.lexists(tmp):os.unlink(tmp)
++
++def restore_missing_key(vault,raw,passphrase):
++    # The capsule is not evidence that the vault belongs to this user.
++    # Caller must be a locally authorized recovery flow. No auto activation.
++    key=_open(raw,passphrase)
++    with vault.recuerdos._bloqueo():
++        d=vault.recuerdos._datos()
++        if FIELD not in d:raise ReceiptError("No existe el sobre cifrado que se quiere recuperar.")
++        state=vault._state(d)
++        if state and state["enabled"] and not hmac.compare_digest(hashlib.sha256(raw).hexdigest(),state["capsule_sha256"]):
++            raise ReceiptError("La cápsula no coincide con la copia activada.")
++        _decrypt(d[FIELD],key) # verify against actual preserved ciphertext
++        _parent(vault.key.parent)
++        # Exact no-overwrite check; even malformed existing keys are retained.
++        try:
++            existing=guard.read(vault.key,limit=32,private=True)
++        except (OSError,guard.HistorialError) as exc:raise ReceiptError("Llave existente no comprobable; no la sustituiré.") from exc
++        if existing is not None:
++            if hmac.compare_digest(existing,key):return False
++            raise ReceiptError("Ya existe otra llave; no la sustituiré.")
++        # Atomic absent-only publish; no use of create fallback for existing envelope.
++        # Caller holds cooperative lock. The atomic no-replace primitive
++        # additionally refuses a concurrently created destination.
++        import tempfile
++        fd,tmp=tempfile.mkstemp(prefix=".luna-recovery-",dir=vault.key.parent)
++        try:
++            with os.fdopen(fd,"wb") as stream:
++                stream.write(key);stream.flush();os.fchmod(stream.fileno(),0o600);os.fsync(stream.fileno())
++            _rename_noreplace(tmp,vault.key)
++            guard._sync_dir(vault.key.parent)
++            if guard.read(vault.key,limit=32,private=True)!=key:raise ReceiptError("No confirmé recuperación de llave.")
++            _decrypt(d[FIELD],_read_key(vault.key))
++            return True
++        except (OSError,guard.HistorialError) as exc:raise ReceiptError("No confirmé recuperación; conservé archivos existentes.") from exc
++        finally:
++            if os.path.lexists(tmp):os.unlink(tmp)
++
++def restore_missing_capsule(vault,raw,passphrase):
++    """Restore only the exact separately verified activated capsule.
++    Local authorized recovery, not a chat action, never overwrites an existing file.
++    """
++    key=_open(raw,passphrase)
++    with vault.recuerdos._bloqueo():
++        d=vault.recuerdos._datos();state=vault._state(d)
++        if not state or not state["enabled"] or not hmac.compare_digest(hashlib.sha256(raw).hexdigest(),state["capsule_sha256"]):
++            raise ReceiptError("No es la copia activada; no sustituiré el respaldo.")
++        _decrypt(d[FIELD],key)
++        if not hmac.compare_digest(_read_key(vault.key),key):
++            raise ReceiptError("Llave local distinta; no sustituiré el respaldo.")
++        try:present=guard.read(vault.capsule,limit=MAX_CAPSULE,private=True)
++        except (OSError,guard.HistorialError) as exc:raise ReceiptError("Respaldo local no comprobable.") from exc
++        if present is not None:
++            if hmac.compare_digest(present,raw):return False
++            raise ReceiptError("Ya existe otro respaldo; no lo sustituiré.")
++        _publish_absent(vault.capsule,raw)
++        if guard.read(vault.capsule,limit=MAX_CAPSULE,private=True)!=raw:
++            raise ReceiptError("No confirmé recuperación de la copia local.")
++        return True
+--- a/luna_evidencia_chat.py
++++ b/luna_evidencia_chat.py
+@@ -200,3 +200,25 @@
+     if kind=="resultado":
+         return "No tengo una comprobación de ejecución de una contratación. Un plan, una pregunta de precio o una negativa no prueban si se realizó una compra."+note
+     return None
++
++def unanswered_rows(records):
++    # These are failed-attempt direct submissions, not completed turns.
++    return [{"role":"user","origin":"owner_text","content":r["text"]}
++            for r in records if r.get("kind")=="model_failed" and r.get("source")=="direct_submission"]
++
++def unanswered_literal_reply(records,topic,redact):
++    if not plain_evidence(topic,redact):return None
++    matches=selected(unanswered_rows(records),topic,redact)
++    if not matches:return None
++    return ("Entradas directas de intentos sin respuesta del modelo (puede haber otras; no verifico hechos ni autorizaciones):\n"
++            +"\n".join("• «"+m["quote"]+"»" for m in matches))
++
++def unanswered_status_reply(records,kind,redact):
++    found=_status_evidence(unanswered_rows(records),redact)
++    keys={"comparacion":("comparacion","precio"),"permiso":("negativa",),
++          "instalacion":("instala_usuario","instala_luna")}.get(kind,())
++    quotes=list(dict.fromkeys(found[k] for k in keys if k in found))
++    if not quotes:return None
++    return ("Además, entre mensajes directos cuyo intento de respuesta no terminó, encontré: "
++            +"; ".join("«"+q+"»" for q in quotes)
++            +". Este registro no demuestra un permiso vigente, orden temporal respecto a otros turnos ni que se ejecutara algo.")
+--- a/telegram_luna.py
++++ b/telegram_luna.py
+@@ -2097,6 +2097,26 @@
+         if isinstance(registro,RegistroEntrega):base+="\n"+registro.resumen()
+         return base
+ 
++    def _ingresos_no_contestados(self):
++        from luna_ingreso_privado import UnansweredVault
++        return UnansweredVault(Recuerdos(ROOT/"recuerdos_luna.json"))
++
++    def _ampliar_recuerdo_no_contestado(self,chat_id,base,consulta,*,estado=False):
++        # Caller has already verified direct private-owner inquiry. Keep
++        # records separate; never append plaintext to model-visible history.
++        from luna_ingreso_privado import ReceiptError
++        try:
++            vault=self._ingresos_no_contestados()
++            if not vault.configured():return base
++            rows=vault.read(chat_id)
++            if rows is None:return base
++            extra=(evidencia_chat.unanswered_status_reply(rows,consulta,proteger_secretos) if estado
++                   else evidencia_chat.unanswered_literal_reply(rows,consulta,proteger_secretos))
++            if extra:return "En turnos de conversación guardados:\n"+base+"\n\n"+extra
++        except (ReceiptError,MemoriaError,OSError,historial_guard.HistorialError):
++            return base+"\nNo pude comprobar las entradas cifradas sin respuesta; no las sustituí ni inferiré su contenido."
++        return base
++
+     def _guardar_conversacion(self,chat_id,usuario,respuesta,*,owner_text=False):
+         if owner_text and isinstance(self.memoria_chat,MemoriaChat):
+             saved=self.memoria_chat.agregar(chat_id,usuario,respuesta,owner_text=True)
+@@ -2450,6 +2470,7 @@
+                 try:
+                     filas=historial_guard.evidence_rows(self.memoria_chat.ruta,chat_id)
+                     salida=evidencia_chat.status_reply(filas,clase_estado,proteger_secretos)
++                    salida=self._ampliar_recuerdo_no_contestado(chat_id,salida,clase_estado,estado=True)
+                 except (OSError,historial_guard.HistorialError):
+                     salida="No pude comprobar el historial y su procedencia. No lo modificaré ni inventaré un estado."
+                 self.telegram.enviar(chat_id,salida)
+@@ -2462,6 +2483,7 @@
+                 try:
+                     filas=historial_guard.evidence_rows(self.memoria_chat.ruta,chat_id)
+                     salida=evidencia_chat.literal_reply(filas,tema_literal,proteger_secretos)
++                    salida=self._ampliar_recuerdo_no_contestado(chat_id,salida,tema_literal)
+                 except (OSError,historial_guard.HistorialError):
+                     salida="No pude comprobar el historial y su procedencia. No lo modificaré ni inventaré un recuerdo."
+                 self.telegram.enviar(chat_id,salida)
+@@ -3132,10 +3154,25 @@
+                 self._guardar_conversacion(chat_id,entrada.texto_memoria,directa,owner_text=owner_text)
+                 meta.registrar(Revision("web","","limitada",0,0,("motor_no_completo",),False))
+                 return
+-            self.telegram.enviar(
+-                chat_id,
+-                f"❌ No pude completar la respuesta: {proteger_secretos(str(error))}",
+-            )
++            # A failed model attempt is not a completed conversation turn.
++            # Only explicitly prepared and activated local encrypted storage
++            # receives a verified direct text; no model-visible history write.
++            detalle=str(error)
++            respuesta=("❌ No pude completar la respuesta: "+proteger_secretos(detalle)
++                       if evidencia_chat.memory_safe(detalle,proteger_secretos)
++                       else "❌ No pude completar la respuesta del modelo.")
++            if owner_text and isinstance(self.memoria_chat,MemoriaChat):
++                from luna_ingreso_privado import ReceiptError
++                try:
++                    vault=self._ingresos_no_contestados()
++                    if vault.configured():
++                        guardado=vault.save_failed_direct(original_mensaje,chat_id,entrada.texto_memoria)
++                        if guardado is not None:
++                            respuesta="❌ No pude completar la respuesta del modelo. Conservé tu entrada en un registro cifrado local de intentos sin respuesta; no la añadí al historial de respuestas."
++                        else:respuesta="❌ No pude completar la respuesta del modelo. No confirmé conservar la entrada cifrada."
++                except (ReceiptError,MemoriaError,OSError,historial_guard.HistorialError):
++                    respuesta="❌ No pude completar la respuesta del modelo. No confirmé conservar la entrada cifrada; no sustituiré recuerdos ni llaves."
++            self.telegram.enviar(chat_id,respuesta)
+             meta.registrar(Revision(tarea_meta,"","fallo_motor",0,0,("motor_no_completo",),False))
+             return
+ 
+--- /dev/null
++++ b/test_luna_ingreso_privado_qa.py
+@@ -0,0 +1,204 @@
++"""Actual handler and opt-in encrypted failed receipts; no actual user, provider or installation.
++Requires optional pyca only for the enabled QA tests; unavailable is itself a negative test.
++"""
++import json,tempfile,unittest,os,shutil,subprocess,sys
++from pathlib import Path
++from unittest.mock import Mock,patch
++import telegram_luna as tl
++from memoria_avanzada_luna import Recuerdos
++from luna_ingreso_privado import UnansweredVault,ReceiptError,FIELD,STATE,KEY,CAPSULE
++from luna_ingreso_recuperacion import restore_missing_key,restore_missing_capsule,make_capsule
++import luna_ingreso_privado as vaultmod
++
++PASSPHRASE=b"synthetic high entropy fixture only 123456"
++try:
++    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
++    from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
++    CRYPTO_OK=True
++except (ImportError,OSError,RuntimeError):CRYPTO_OK=False
++
++class Fixture:
++    def setUp(self):
++        tmp=tempfile.TemporaryDirectory();self.addCleanup(tmp.cleanup)
++        self.root=Path(tmp.name);self.path=self.root/"recuerdos_luna.json"
++        own=self.root/"owner";own.write_text("42")
++        for p in (patch.object(tl,"ROOT",self.root),patch.object(tl,"necesita_web",return_value=False)):
++            p.start();self.addCleanup(p.stop)
++        self.bot=Mock()
++        self.motor=Mock();self.motor.modo_motor="local";self.motor.responder.side_effect=tl.LunaError("motor fixture no disponible")
++        self.app=tl.Aplicacion(self.bot,self.motor);self.app.propietario=tl.Propietario(own)
++        self.v=UnansweredVault(Recuerdos(self.path))
++    def send(self,t,i=5,**more):
++        self.app.manejar({"chat":{"id":42,"type":"private"},"from":{"id":42,"is_bot":False},"message_id":i,"text":t,**more})
++        return self.bot.enviar.call_args.args[1]
++class Disabled(Fixture,unittest.TestCase):
++    def test_default_no_key_or_envelope_or_false_save(self):
++        reply=self.send("Nota de laboratorio")
++        self.assertIn("No pude completar",reply)
++        self.assertNotIn("Conservé tu entrada",reply)
++        self.assertFalse(self.path.exists());self.assertFalse(self.v.key.exists());self.assertFalse(self.v.capsule.exists())
++        self.assertFalse((self.root/"memoria_telegram.json").exists())
++    def test_no_dependency_never_creates_any_key(self):
++        with patch.object(vaultmod,"_crypto",side_effect=ReceiptError("no crypto")):
++            with self.assertRaises(ReceiptError):self.v.prepare_local(PASSPHRASE)
++        self.assertFalse(self.v.key.exists());self.assertFalse(self.path.exists())
++
++@unittest.skipUnless(CRYPTO_OK,"optional authenticated crypto absent; enabled QA must run separately")
++class Activated(Fixture,unittest.TestCase):
++    def setUp(self):
++        super().setUp()
++        other=tempfile.TemporaryDirectory();self.addCleanup(other.cleanup)
++        self.backup=Path(other.name)/"copy.json"
++    def prepare(self):
++        local=self.v.prepare_local(PASSPHRASE)
++        self.assertFalse(self.v.configured());shutil.copy2(local,self.backup)
++    def activate(self):
++        self.prepare()
++        self.assertTrue(self.v.activate_local(PASSPHRASE,self.backup))
++        self.assertTrue(self.v.configured())
++    def test_prepared_but_disabled_requires_copied_capsule(self):
++        self.prepare();before=self.path.read_bytes()
++        reply=self.send("No contrates nada.")
++        self.assertNotIn("Conservé tu entrada",reply);self.assertEqual(self.path.read_bytes(),before)
++        with self.assertRaises(ReceiptError):self.v.activate_local(PASSPHRASE,self.v.capsule)
++        self.backup.write_bytes(b"synthetic invalid")
++        with self.assertRaises(ReceiptError):self.v.activate_local(PASSPHRASE,self.backup)
++        self.assertFalse(self.v.configured());self.assertEqual(self.path.read_bytes(),before)
++        shutil.copy2(self.v.capsule,self.backup)
++        self.assertTrue(self.v.activate_local(PASSPHRASE,self.backup))
++    def test_failed_real_handler_and_read_after_reopen_no_model_history(self):
++        self.activate();reply=self.send("No contrates nada.")
++        self.assertIn("Conservé tu entrada",reply);self.assertNotIn(b"No contrates nada",self.path.read_bytes())
++        self.assertFalse((self.root/"memoria_telegram.json").exists())
++        self.app=tl.Aplicacion(self.bot,self.motor);self.app.propietario=tl.Propietario(self.root/"owner")
++        before=self.path.read_bytes();self.motor.reset_mock()
++        r=self.send("¿Te autoricé a contratar?",6)
++        self.assertIn("turnos de conversación guardados",r)
++        self.assertIn("intento de respuesta no terminó",r);self.assertIn("No contrates nada",r)
++        self.assertIn("no demuestra un permiso vigente",r)
++        self.assertFalse(self.motor.mock_calls);self.assertEqual(self.path.read_bytes(),before)
++        self.assertFalse((self.root/"memoria_telegram.json").exists())
++    def test_failure_after_prior_success_does_not_pollute_next_prompt(self):
++        self.activate();self.motor.responder.side_effect=None
++        self.motor.responder.return_value=("Respuesta de control","local","fixture")
++        self.send("Planta de prueba verde",1)
++        p=self.root/"memoria_telegram.json";before=p.read_bytes()
++        self.motor.responder.side_effect=tl.LunaError("fallo")
++        self.send("Planta de laboratorio no contestada",2)
++        self.assertEqual(p.read_bytes(),before)
++        self.motor.responder.side_effect=None;self.motor.reset_mock()
++        self.send("Pregunta nueva",3)
++        prompt=self.motor.responder.call_args.args[0]
++        self.assertNotIn("Planta de laboratorio no contestada",repr(prompt))
++        self.assertFalse(any("ingresos_no_contestados" in repr(x) for x in prompt))
++        self.motor.reset_mock()
++        r=self.send("¿Qué te dije sobre planta?",4)
++        self.assertIn("Planta de prueba verde",r)
++        self.assertIn("Planta de laboratorio no contestada",r)
++        self.assertIn("Entradas directas de intentos sin respuesta",r)
++        self.assertFalse(self.motor.mock_calls)
++    def test_duplicate_conflict_secret_forward_and_invalid_owner(self):
++        self.activate()
++        self.assertIn("Conservé tu entrada",self.send("Nota de laboratorio",1));before=self.path.read_bytes()
++        self.assertIn("Conservé tu entrada",self.send("Nota de laboratorio",1))
++        self.assertEqual(self.path.read_bytes(),before)
++        self.assertIn("No confirmé conservar",self.send("Texto distinto",1));self.assertEqual(self.path.read_bytes(),before)
++        for t,meta in (("GROQ_API_KEY: synthetic",{}),("Nota reenviada",{"forward_origin":{"type":"user"}}),
++                       ("Otro remitente",{"from":{"id":43,"is_bot":False}})):
++            self.assertNotIn("Conservé tu entrada",self.send(t,2,**meta));self.assertEqual(self.path.read_bytes(),before)
++    def test_missing_capsule_and_missing_key_fail_closed(self):
++        self.activate();self.send("Nota de laboratorio",1);before=self.path.read_bytes()
++        key=self.v.key.read_bytes();caps=self.v.capsule.read_bytes()
++        self.v.capsule.unlink()
++        self.assertIn("No confirmé conservar",self.send("Otra nota",2))
++        self.assertEqual(self.path.read_bytes(),before)
++        self.assertTrue(restore_missing_capsule(self.v,caps,PASSPHRASE))
++        self.v.key.unlink()
++        self.assertIn("No confirmé conservar",self.send("Otra nota",3));self.assertFalse(self.v.key.exists())
++        self.assertEqual(self.path.read_bytes(),before)
++        self.assertTrue(restore_missing_key(self.v,self.backup.read_bytes(),PASSPHRASE))
++        self.assertEqual(self.v.key.read_bytes(),key);self.assertEqual(self.v.read(42)[0]["text"],"Nota de laboratorio")
++    def test_alternate_valid_capsule_refuses_restore_and_no_overwrite(self):
++        self.activate();self.send("Nota de laboratorio",1)
++        before=self.path.read_bytes();old=self.v.capsule.read_bytes()
++        new=make_capsule(self.v,PASSPHRASE);self.assertNotEqual(old,new)
++        self.v.capsule.unlink()
++        with self.assertRaises(ReceiptError):restore_missing_capsule(self.v,new,PASSPHRASE)
++        self.assertFalse(self.v.capsule.exists());self.assertEqual(self.path.read_bytes(),before)
++        self.assertTrue(restore_missing_capsule(self.v,old,PASSPHRASE))
++        self.v.key.unlink()
++        with self.assertRaises(ReceiptError):restore_missing_key(self.v,new,PASSPHRASE)
++        self.assertFalse(self.v.key.exists());self.assertEqual(self.path.read_bytes(),before)
++        self.assertTrue(restore_missing_key(self.v,old,PASSPHRASE))
++        self.assertEqual(self.v.read(42)[0]["text"],"Nota de laboratorio")
++    def test_send_failure_still_durable_and_not_primary(self):
++        self.activate()
++        self.bot.enviar.side_effect=tl.LunaError("transporte fixture interrumpido")
++        with self.assertRaises(tl.LunaError):self.send("Nota de laboratorio",1)
++        self.assertEqual(len(self.v.read(42)),1)
++        self.assertFalse((self.root/"memoria_telegram.json").exists())
++        before=self.path.read_bytes();self.bot.enviar.side_effect=None
++        self.assertIn("Conservé tu entrada",self.send("Nota de laboratorio",1))
++        self.assertEqual(self.path.read_bytes(),before)
++    def test_actual_durable_delivery_no_replay_after_uncertain_send(self):
++        self.activate()
++        r=tl.RegistroEntrega(self.root,bot_id=123)
++        u={"update_id":100,"message":{"chat":{"id":42,"type":"private"},"from":{"id":42,"is_bot":False},
++             "message_id":5,"date":1790000000,"text":"Nota directa sin respuesta"}}
++        r.confirmar_sondeo(None,[u]);self.bot.enviar.side_effect=tl.LunaError("transporte fixture")
++        self.assertEqual(tl.procesar_lote(r,self.app,self.bot,[u]),101)
++        self.assertEqual(len(self.v.read(42)),1)
++        self.assertEqual(r.d["incidencias"],1)
++        before=self.path.read_bytes();self.motor.reset_mock();self.bot.enviar.side_effect=None
++        reopened=tl.RegistroEntrega(self.root,bot_id=123)
++        reopened.confirmar_sondeo(None,[u]);tl.procesar_lote(reopened,self.app,self.bot,[u])
++        self.assertFalse(self.motor.mock_calls);self.assertEqual(self.path.read_bytes(),before)
++        self.assertNotIn(b"Nota directa sin respuesta",(self.root/"estado_entrega_telegram.json").read_bytes())
++    def test_real_process_death_after_encrypted_save_before_failure_send(self):
++        self.activate()
++        code="""
++import sys,os
++from pathlib import Path
++from unittest.mock import Mock,patch
++sys.path.insert(0,sys.argv[1])
++import telegram_luna as t
++root=Path(sys.argv[2])
++with patch.object(t,'ROOT',root),patch.object(t,'necesita_web',return_value=False):
++    m=Mock();m.modo_motor='local';m.responder.side_effect=t.LunaError('fallo sintético')
++    b=Mock();b.enviar.side_effect=lambda *a,**k:os._exit(79)
++    a=t.Aplicacion(b,m);a.propietario=t.Propietario(root/'owner')
++    r=t.RegistroEntrega(root,bot_id=123)
++    u={'update_id':200,'message':{'chat':{'id':42,'type':'private'},'from':{'id':42,'is_bot':False},'message_id':9,'date':1790000000,'text':'Entrada de prueba interrumpida'}}
++    r.confirmar_sondeo(None,[u]);t.procesar_lote(r,a,b,[u])
++"""
++        proc=subprocess.run([sys.executable,"-I","-c",code,str(Path(__file__).parent),str(self.root)],capture_output=True,timeout=20)
++        self.assertEqual(proc.returncode,79,proc.stderr.decode())
++        self.assertEqual(self.v.read(42)[0]["text"],"Entrada de prueba interrumpida")
++        before=self.path.read_bytes();self.assertNotIn(b"Entrada de prueba interrumpida",before)
++        r=tl.RegistroEntrega(self.root,bot_id=123);self.assertEqual(r.offset,201);self.assertEqual(r.d["incidencias"],1)
++        u={"update_id":200,"message":{"chat":{"id":42,"type":"private"},"from":{"id":42,"is_bot":False},
++             "message_id":9,"date":1790000000,"text":"Entrada de prueba interrumpida"}}
++        r.confirmar_sondeo(None,[u]);tl.procesar_lote(r,self.app,self.bot,[u])
++        self.assertFalse(self.motor.mock_calls);self.assertEqual(self.path.read_bytes(),before)
++        self.assertFalse((self.root/"memoria_telegram.json").exists())
++    def test_failed_query_forwarded_never_reproduces(self):
++        self.activate();self.send("No contrates nada.",1);self.motor.reset_mock()
++        r=self.send("¿Te autoricé a contratar?",2,forward_origin={"type":"user"})
++        self.assertIn("No pude comprobar",r);self.assertNotIn("No contrates nada",r)
++        self.assertFalse(self.motor.mock_calls)
++    def test_old_writer_retains_activation_and_ciphertext(self):
++        self.activate();self.send("Nota de laboratorio",1)
++        before=json.loads(self.path.read_bytes())
++        old=Path(__file__).parent.parent/"exact43"
++        if not old.is_dir():self.skipTest("exact legacy fixture runs in pinned harness")
++        r=subprocess.run([sys.executable,"-I","-c","""
++import sys
++from pathlib import Path
++sys.path.insert(0,sys.argv[1])
++from memoria_avanzada_luna import Recuerdos
++r=Recuerdos(Path(sys.argv[2]));assert r.recordar('Nota escritor anterior');assert r.aprender('campo seguro','verde')=='guardado'
++assert 'Nota de laboratorio' not in repr(r.listar())
++""",str(old),str(self.path)],capture_output=True,timeout=10)
++        self.assertEqual(r.returncode,0,r.stderr.decode())
++        after=json.loads(self.path.read_bytes());self.assertEqual(after[FIELD],before[FIELD]);self.assertEqual(after[STATE],before[STATE])
++        self.assertEqual(self.v.read(42)[0]["text"],"Nota de laboratorio");self.assertIn("Nota escritor anterior",self.v.recuerdos.listar())

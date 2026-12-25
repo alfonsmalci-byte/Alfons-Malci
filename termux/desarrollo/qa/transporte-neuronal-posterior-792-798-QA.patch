@@ -1,0 +1,166 @@
+--- a/telegram_luna.py
++++ b/telegram_luna.py
+@@ -201,24 +201,41 @@
+ 
+ # Frontera real (no se confía en un ID del catálogo ni una clave activa).
+ # Las pruebas de enrutamiento con solicitante inyectado no prueban esta frontera.
+-_HOSTS_MODELO = frozenset(("api.groq.com", "generativelanguage.googleapis.com",
+-    "api.cerebras.ai", "openrouter.ai", "api.deepseek.com", "api.openai.com"))
+-_RUTAS_LECTURA = frozenset(("/openai/v1/models", "/v1beta/openai/models",
+-    "/v1/models", "/api/v1/models", "/api/v1/key", "/models"))
+-
+-def _admitir_coste_transporte(url, metodo, cuerpo, *, multipart=False):
++# Rutas de lectura previstas por proveedor. Un catálogo o autenticación
++# accesible no autoriza generación, y una ruta de otro host no es equivalente.
++_RUTAS_LECTURA_MODELO = {
++    "api.groq.com": frozenset(("/openai/v1/models",)),
++    "generativelanguage.googleapis.com": frozenset(("/v1beta/openai/models",)),
++    "api.cerebras.ai": frozenset(("/v1/models",)),
++    "openrouter.ai": frozenset(("/api/v1/models", "/api/v1/key")),
++    "api.deepseek.com": frozenset(("/models",)),
++    "api.openai.com": frozenset(("/v1/models",)),
++}
++_HOSTS_MODELO = frozenset(_RUTAS_LECTURA_MODELO)
++
++def _admitir_coste_transporte(url, metodo, cuerpo, *, multipart=False, neuronal=False):
+     """El plan 0 EUR no admite inferencia directa con tarifa de cuenta desconocida."""
+     try:
+         destino = urllib.parse.urlsplit(url)
+         host = destino.hostname
+         puerto = destino.port
+     except (TypeError, ValueError):
+-        raise LunaError("Destino API inválido.") from None
+-    if host not in _HOSTS_MODELO:
++        raise CosteNoVerificado("Destino API inválido.") from None
++    if not isinstance(host,str) or host.rstrip(".") not in _HOSTS_MODELO:
++        if neuronal:
++            raise CosteNoVerificado("Destino neuronal no verificado; no se realizó la solicitud.")
+         return cuerpo  # Telegram y funciones independientes: no son generación de modelo.
+-    if destino.scheme != "https" or puerto not in (None, 443) or destino.username is not None or destino.password is not None or destino.fragment or destino.query:
++    # No normalizar una variante ambigua para hacerla parecer una ruta
++    # permitida. Rechazar DNS absoluto con punto final, usuario, prefijos
++    # de espacio/control, puerto alternativo, consulta y fragmento.
++    if (not isinstance(url,str) or not url.startswith("https://")
++            or any(ord(c)<33 or ord(c)>126 for c in url)
++            or "?" in url or "#" in url or host not in _HOSTS_MODELO
++            or destino.netloc not in (host,host+":443")
++            or destino.scheme != "https" or puerto not in (None,443)
++            or destino.username is not None or destino.password is not None):
+         raise CosteNoVerificado("Destino de modelo no verificado; no se realizó la solicitud.")
+-    if not multipart and metodo == "GET" and cuerpo is None and destino.path in _RUTAS_LECTURA:
++    if not multipart and metodo == "GET" and cuerpo is None and destino.path in _RUTAS_LECTURA_MODELO[host]:
+         return None  # catálogo y autenticación, no generación ni prueba del plan.
+     # OpenRouter puede aplicar complementos de cuenta que ni siquiera
+     # aparecen en el cuerpo de la petición (incluido Prevent overrides).
+@@ -329,6 +346,26 @@
+     return salida
+ 
+ 
++def _cabeceras_neuronales_seguras(cabeceras):
++    # No permitir que una cabecera Host suplante el destino validado.
++    if any(str(k).lower() in {"host","proxy-authorization"} for k in (cabeceras or {})):
++        raise CosteNoVerificado("Cabeceras del destino neuronal no verificadas.")
++
++
++def pedir_json_modelo(url, *, metodo="GET", cuerpo=None, cabeceras=None, timeout=60):
++    """Entrada exclusiva para HTTP neuronal, fail-closed ante destinos nuevos."""
++    _cabeceras_neuronales_seguras(cabeceras)
++    cuerpo=_admitir_coste_transporte(url,metodo,cuerpo,neuronal=True)
++    return pedir_json(url,metodo=metodo,cuerpo=cuerpo,cabeceras=cabeceras,timeout=timeout)
++
++
++def pedir_json_multipart_modelo(url, **kwargs):
++    """Transporte neuronal de archivos independiente del envío a Telegram."""
++    _cabeceras_neuronales_seguras(kwargs.get("cabeceras"))
++    _admitir_coste_transporte(url,"POST",None,multipart=True,neuronal=True)
++    return pedir_json_multipart(url,**kwargs)
++
++
+ def extraer_texto_documento(
+     contenido: bytes,
+     nombre_archivo: str,
+@@ -666,8 +703,8 @@
+     def __init__(
+         self,
+         entorno: dict[str, str],
+-        solicitante=pedir_json,
+-        solicitante_multipart=pedir_json_multipart,
++        solicitante=pedir_json_modelo,
++        solicitante_multipart=pedir_json_multipart_modelo,
+         rendimiento: RendimientoProveedores | None = None,
+         decisiones: Decisiones | None = None,
+     ):
+--- a/test_luna_coste_transporte_844_qa.py
++++ b/test_luna_coste_transporte_844_qa.py
+@@ -135,3 +135,71 @@
+         self.assertIn("no pude completar",app.telegram.enviados[-1][1].lower())
+         self.assertIsNone(app.memoria_chat.guardado)
+         self.assertEqual(self.calls,[])
++
++    def test_completar_unknown_neural_destination_denied(self):
++        from dataclasses import replace
++        m=self.motor(["openrouter"],OPENROUTER_MODEL="openrouter/free")
++        for host in ("openrouter.ai.","models.example.invalid","api.groq.com.",
++                     "api.telegram.org","127.0.0.1"):
++            with self.subTest(host=host):
++                with self.assertRaises(tl.CosteNoVerificado) as exc:
++                    m._completar(replace(tl.PROVEEDORES["openrouter"],base_url="https://"+host+"/api/v1"),
++                                 "openrouter/free",MESSAGE)
++                self.assertNotIn(SYNTH,str(exc.exception))
++        self.assertEqual(self.calls,[])
++
++    def test_unknown_neural_catalog_and_health_do_not_contact_network(self):
++        from dataclasses import replace
++        for host in ("openrouter.ai.","catalog.example.invalid"):
++            m=self.motor(["openrouter"])
++            provider=replace(tl.PROVEEDORES["openrouter"],base_url="https://"+host+"/api/v1")
++            with self.subTest(host=host),patch.dict(tl.PROVEEDORES,{"openrouter":provider}):
++                m._listar_modelos(provider)
++                result=m.comprobar_salud()
++                self.assertFalse(result["openrouter"][0])
++        self.assertEqual(self.calls,[])
++
++    def test_unknown_neural_relationship_and_vision_no_request(self):
++        from dataclasses import replace
++        m=self.motor(["openrouter"],OPENROUTER_MODEL="openrouter/free")
++        provider=replace(tl.PROVEEDORES["openrouter"],base_url="https://unknown.example.invalid/api/v1")
++        with patch.dict(tl.PROVEEDORES,{"openrouter":provider}),patch.object(tl.cerebro,"modo",return_value="nube"):
++            with self.assertRaises(tl.CosteNoVerificado):
++                m.relacion_neuronal(MESSAGE)
++            with self.assertRaises(tl.LunaError):
++                m.responder_imagen(MESSAGE,b"not a real image","image/png")
++        self.assertEqual(self.calls,[])
++
++    def test_unknown_neural_multipart_denied_even_with_telegram_host(self):
++        m=self.motor(["groq"])
++        for url in ("https://api.groq.com./openai/v1/audio/transcriptions",
++                    "https://audio.example.invalid/transcriptions",
++                    "https://api.telegram.org/bot123:synthetic/sendVoice"):
++            with self.subTest(url=url),self.assertRaises(tl.CosteNoVerificado):
++                m.solicitante_multipart(url,campos={"model":"whisper-large-v3"},
++                    nombre_campo="file",nombre_archivo="sample.wav",contenido=b"synthetic audio",
++                    mime="audio/wav",cabeceras={"Authorization":"Bearer "+SYNTH})
++        self.assertEqual(self.calls,[])
++
++    def test_neural_catalogs_require_exact_host_path_and_no_overrides(self):
++        m=self.motor(["openrouter"])
++        for url in ("https://api.groq.com/api/v1/key","https://openrouter.ai/v1/models",
++                    "https://api.groq.com:444/openai/v1/models","http://api.groq.com/openai/v1/models",
++                    "https://api.groq.com/openai/v1/models?x=1",
++                    "https://api.groq.com/openai/v1/models#x",
++                    "https://api.groq.com@unknown.invalid/openai/v1/models",
++                    "https://api.groq.com/openai/v1/%6dodels",
++                    " https://api.groq.com/openai/v1/models"):
++            with self.subTest(url=url),self.assertRaises(tl.CosteNoVerificado):
++                m.solicitante(url)
++        with self.assertRaises(tl.CosteNoVerificado):
++            m.solicitante("https://openrouter.ai/api/v1/models",cabeceras={"Host":"unknown.invalid"})
++        self.assertEqual(self.calls,[])
++
++    def test_real_motor_canonical_read_only_all_providers(self):
++        m=self.motor(list(tl.PROVEEDORES))
++        for provider in tl.PROVEEDORES.values():
++            self.assertIsInstance(m.solicitante(provider.base_url+"/models")["data"],list)
++        self.assertIs(m.solicitante("https://openrouter.ai/api/v1/key")["data"]["is_free_tier"],True)
++        self.assertEqual(len(self.calls),7)
++        self.assertTrue(all(method=="GET" for method,_,_ in self.calls))

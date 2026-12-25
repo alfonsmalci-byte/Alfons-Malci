@@ -1,0 +1,39 @@
+--- a/luna_evidencia_chat.py
++++ b/luna_evidencia_chat.py
+@@ -275,6 +275,23 @@
+     if _ACTOR_PROPER.fullmatch(raw) and low not in _ACTOR_NOT_NAME:return "Luna" if low=="luna" else raw
+     return None
+ 
++def actor_teaching(text):
++    """None: not a request. False: unsupported/ambiguous. True: one explicit report."""
++    if not isinstance(text,str):return None
++    t=unicodedata.normalize("NFC",text.strip())
++    prefix=re.match(r"(?iu)^anota que(?:\s+|$)",t)
++    if not prefix:return None
++    statement=t[prefix.end():].removesuffix(".").strip()
++    if not statement or len(t)>240 or _ACTOR_UNCERTAIN.search(statement) or re.search(r"(?iu)\b(?:no|nunca|nadie|sin)\b|[;:.?!¿¡]",statement):
++        return False
++    for v,(first,second) in _ACTOR_VERBS.items():
++        forms=(first,second,v)
++        vpat="(?:"+"|".join(re.escape(x) for x in forms)+")"
++        m=re.fullmatch(r"(?iu)(?:(?:ayer|hoy|anoche)\s+)?(.*?)\s*\b("+vpat+r")\s+(.+)",statement)
++        if m and _actor_subject(m[1].strip(),m[2].casefold(),forms) is not None and _actor_object(m[3]) is not None:
++            return True
++    return False
++
+ def actor_reply(rows,query,redact,*,unanswered=()):
+     verb,obj,explicit=query
+     first,second=_ACTOR_VERBS[verb]
+@@ -291,6 +308,12 @@
+             txt=row.get("content")
+             if not plain_evidence(txt,redact) or len(txt)>360:continue
+             text=unicodedata.normalize("NFC",txt.strip())
++            # A deliberately acknowledged local note is also a direct text.
++            # Reparse it; never turn an invalid note into evidence.
++            teaching=actor_teaching(text)
++            if teaching is not None:
++                if teaching is not True:continue
++                text=re.sub(r"(?iu)^anota que\s+","",text,count=1)
+             if not target.search(text):continue
+             # A repeated query is not evidence or a contradiction.
+             if actor_question(text) is not None:continue

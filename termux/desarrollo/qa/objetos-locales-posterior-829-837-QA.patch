@@ -1,0 +1,339 @@
+--- a/telegram_luna.py
++++ b/telegram_luna.py
+@@ -83,6 +83,8 @@
+ from luna_metacognicion import Metacognicion, Revision, revisar as revisar_metacognicion
+ from luna_cognicion import calculo_natural, memoria_natural, PlanesLocales
+ from luna_fotos_chat import ContextoFotos, contiene_foto, normalizar as normalizar_frase
++from luna_fotos_chat import solicita_objetos, remitente_foto_verificado
++from luna_objetos_local import detectar_instalado
+ from luna_aprendizaje import ensenar_natural, separar, presentar, preparar_ultima, confirmar
+ from luna_verificador import revisar_evidencia, accion_no_registrada, verificar_calculo
+ from nube_luna import comprobar_nube, formatear_estado_nube
+@@ -2818,6 +2820,15 @@
+                 self.telegram.enviar(chat_id, texto_ocr)
+                 return
+             entrada = EntradaUsuario(partes_ocr[1], "[OCR] " + partes_ocr[1], "")
++        # Solo el adjunto autorizado, nunca historial ni foto de otro chat.
++        # Detector opcional local antes de modelo y web; no descarga activos.
++        if (entrada.imagen is not None and solicita_objetos(pie)
++                and remitente_foto_verificado(original_mensaje,chat_id)):
++            resultado_objetos=detectar_instalado(entrada.imagen,ROOT)
++            if resultado_objetos is not None:
++                self.telegram.enviar(chat_id,resultado_objetos.mensaje())
++                Metacognicion(ROOT).registrar(Revision("imagen","","limitada",0,0,("objetos_locales_limitados",),False))
++                return
+         resultados_web: list[dict] = []
+         errores_web: list[str] = []
+         pregunta = entrada.texto_modelo
+--- a/luna_fotos_chat.py
++++ b/luna_fotos_chat.py
+@@ -72,6 +72,22 @@
+                 and re.search(r"\b(?:ves|ver|ve|hay|aparece|muestra|describe|mira|analiza|analizar|recibiste|mande|envie)\b",t)
+                 and not re.search(r"\b(?:busca|compra|vende|borra|guarda|publica)\b",t))
+ 
++def solicita_objetos(pie):
++    """Enrutamiento acotado: objetos posibles, no identidad, OCR o acciones."""
++    if not isinstance(pie,str) or len(pie)>240:return False
++    if not any(c.isalnum() for c in pie):return True
++    t=normalizar(pie)
++    if re.search(r"\b(?:quien|identifica|reconoce|rostro|cara|texto|lee|leer|ocr|busca|compra|vende|borra|guarda|publica|precio|cuanto|arregla|resuelve|explica)\b",t):
++        return False
++    return bool(re.fullmatch(
++        r"(?:que ves|describe lo que ves|describe (?:esta|esa|la) (?:foto|imagen)|"
++        r"analiza (?:esta|esa|la) (?:foto|imagen)|que objetos (?:ves|hay)|"
++        r"(?:que (?:ves|hay|aparece|muestra)|que objetos (?:ves|hay)) (?:en )?(?:la|esta|esa|mi) (?:foto|imagen)|"
++        r"(?:lo )?(?:puedes|me puedes|podrias) ver (?:la|esta|esa|mi) (?:foto|imagen)(?: que te (?:mande|envie))?)",t))
++
++def remitente_foto_verificado(m,chat_id):
++    return _dueño(m,chat_id)
++
+ class ContextoFotos:
+     """Una referencia del dueño, una intención OCR breve; todo en RAM."""
+     def __init__(self):
+--- /dev/null
++++ b/luna_objetos_local.py
+@@ -0,0 +1,208 @@
++"""Optional local object detection candidate; NOT production-ready.
++Caller supplies bytes of an authorized received attachment, never a path from
++chat. Assets and digests must come from the trusted installer, not the user or
++a remote response. No installer/dependency downloads or provider calls here.
++"""
++from __future__ import annotations
++import hashlib, io, json, math, os, re, signal, stat, subprocess, threading, time
++from dataclasses import dataclass
++from pathlib import Path
++
++MODEL_SHA="2b79e6a7fb1ec6a33f332b9b10d82d9de4b7b49dcd26b5946921bb356895c954"
++MODEL_SIZE=9540809
++MAX_IMAGE_BYTES=8*1024*1024
++MAX_PIXELS=12_000_000
++MIN_AVAILABLE_KIB=512*1024
++MAX_CHILD_RSS_KIB=384*1024
++TIMEOUT_SECONDS=18
++LABELS={
++    1:"persona",2:"bicicleta",3:"coche",4:"motocicleta",5:"avión",6:"autobús",
++    7:"tren",8:"camión",9:"barco",10:"semáforo",11:"boca de incendios",
++    13:"señal de stop",14:"parquímetro",15:"banco",16:"pájaro",17:"gato",
++    18:"perro",19:"caballo",20:"oveja",21:"vaca",22:"elefante",23:"oso",
++    24:"cebra",25:"jirafa",27:"mochila",28:"paraguas",31:"bolso",
++    32:"corbata",33:"maleta",34:"frisbi",35:"esquís",36:"tabla de snowboard",
++    37:"pelota",38:"cometa",39:"bate de béisbol",40:"guante de béisbol",
++    41:"monopatín",42:"tabla de surf",43:"raqueta de tenis",44:"botella",
++    46:"copa",47:"taza",48:"tenedor",49:"cuchillo",50:"cuchara",51:"cuenco",
++    52:"plátano",53:"manzana",54:"sándwich",55:"naranja",56:"brócoli",
++    57:"zanahoria",58:"perrito caliente",59:"pizza",60:"dónut",61:"tarta",
++    62:"silla",63:"sofá",64:"planta en maceta",65:"cama",67:"mesa",
++    70:"inodoro",72:"televisor",73:"portátil",74:"ratón",75:"mando a distancia",
++    76:"teclado",77:"teléfono móvil",78:"microondas",79:"horno",80:"tostadora",
++    81:"fregadero",82:"frigorífico",84:"libro",85:"reloj",86:"jarrón",
++    87:"tijeras",88:"osito de peluche",89:"secador de pelo",90:"cepillo de dientes"
++}
++_lock=threading.Lock()
++@dataclass(frozen=True)
++class Assets:
++    directory: Path
++    worker_sha: str
++    runtime_sha: str
++    runtime_name: str="libonnxruntime.so"
++@dataclass(frozen=True)
++class Result:
++    state: str
++    labels: tuple[str,...]=()
++    def mensaje(self)->str:
++        if self.state=="detected":
++            return "Posibles objetos detectados localmente: "+", ".join(self.labels)+". Es una detección limitada, no una descripción completa de la foto."
++        if self.state=="none":
++            return "He recibido la foto, pero no identifico objetos con suficiente seguridad."
++        if self.state=="invalid":
++            return "No he podido leer esta imagen de forma segura."
++        if self.state=="busy":
++            return "El detector local está ocupado. No he analizado esta foto."
++        return "He recibido la foto, pero el detector local no está disponible o no hay recursos suficientes."
++
++def _available():
++    try:
++        # Only the public system memory statistic, never other process details.
++        for line in Path("/proc/meminfo").read_text().splitlines():
++            if line.startswith("MemAvailable:"):
++                return int(line.split()[1])
++    except (OSError,ValueError,IndexError):
++        pass
++    return 0
++
++def _pinned(path:Path, digest:str, size_max:int, size_exact:int|None=None):
++    if not re.fullmatch(r"[a-f0-9]{64}",digest):
++        return False
++    try:
++        fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW)
++        with os.fdopen(fd,"rb") as f:
++            s=os.fstat(f.fileno())
++            if not stat.S_ISREG(s.st_mode) or s.st_uid!=os.getuid() or s.st_mode&0o022 or not 0<s.st_size<=size_max:
++                return False
++            if size_exact is not None and s.st_size!=size_exact:
++                return False
++            h=hashlib.sha256()
++            for chunk in iter(lambda:f.read(65536),b""):
++                h.update(chunk)
++            return h.hexdigest()==digest
++    except (OSError,ValueError):
++        return False
++
++def _validated(assets:Assets):
++    root=assets.directory
++    try:
++        if not root.is_absolute() or root.resolve()!=root:
++            return False
++        s=root.stat()
++        if not stat.S_ISDIR(s.st_mode) or s.st_uid!=os.getuid() or s.st_mode&0o077:
++            return False
++    except OSError:
++        return False
++    if assets.runtime_name not in ("libonnxruntime.so","libonnxruntime.so.1"):
++        return False
++    return (_pinned(root/"model.onnx",MODEL_SHA,MODEL_SIZE,MODEL_SIZE)
++            and _pinned(root/"objeto_worker",assets.worker_sha,2*1024*1024)
++            and os.access(root/"objeto_worker",os.X_OK)
++            and _pinned(root/assets.runtime_name,assets.runtime_sha,64*1024*1024))
++
++def _read_image(data:bytes):
++    from PIL import Image,ImageOps
++    with Image.open(io.BytesIO(data),formats=["JPEG","PNG","WEBP"]) as img:
++        if getattr(img,"n_frames",1)!=1 or not 0<img.width*img.height<=MAX_PIXELS:
++            raise ValueError("image bounds")
++        if img.format=="JPEG": img.draft("RGB",(640,640))
++        safe=ImageOps.exif_transpose(img)
++        safe.thumbnail((640,640))
++        safe=safe.convert("RGB")
++        return safe.width,safe.height,safe.tobytes()
++
++def _stop(p):
++    try:
++        if p.poll() is None: os.killpg(p.pid,signal.SIGKILL)
++    except OSError:
++        try:p.kill()
++        except OSError:pass
++
++def _monitor(p,done,unsafe):
++    misses=0
++    while not done.wait(.05):
++        if p.poll() is not None: return
++        try:
++            lines=Path(f"/proc/{p.pid}/status").read_text().splitlines()
++            rss=next(int(s.split()[1]) for s in lines if s.startswith("VmRSS:"))
++            misses=0
++            if not 0<=rss<=MAX_CHILD_RSS_KIB:
++                unsafe.set();_stop(p);return
++        except (OSError,ValueError,IndexError,StopIteration):
++            # /proc status may be transient during exec/exit; do not falsely
++            # label successful completion a resource failure on one miss.
++            if p.poll() is not None or done.is_set():return
++            misses+=1
++            if misses>=3:
++                unsafe.set();_stop(p);return
++
++def _parse(out:bytes):
++    if not out or len(out)>8192: return Result("unavailable")
++    parsed=json.loads(out)
++    if type(parsed) is not dict or set(parsed)!={"possible_objects"}: return Result("unavailable")
++    objs=parsed["possible_objects"]
++    if type(objs) is not list or len(objs)>len(LABELS): return Result("unavailable")
++    labels={}
++    for o in objs:
++        if type(o) is not dict or set(o)!={"class_id","score"}: return Result("unavailable")
++        cid,score=o["class_id"],o["score"]
++        if type(cid) is not int or cid not in LABELS or cid in labels or type(score) not in (int,float) or not math.isfinite(score) or not .85<=score<=1:
++            return Result("unavailable")
++        labels[cid]=float(score)
++    return Result("detected",tuple(LABELS[c] for c in sorted(labels,key=labels.get,reverse=True)[:5])) if labels else Result("none")
++
++def detectar(data:bytes,assets:Assets):
++    if type(data) is not bytes or not 0<len(data)<=MAX_IMAGE_BYTES:
++        return Result("invalid")
++    if not _lock.acquire(blocking=False):return Result("busy")
++    try:
++        if _available()<MIN_AVAILABLE_KIB or not _validated(assets):return Result("unavailable")
++        try:w,h,rgb=_read_image(data)
++        except ImportError:return Result("unavailable")
++        except Exception:return Result("invalid")
++        if _available()<MIN_AVAILABLE_KIB or not 0<w<=640 or not 0<h<=640 or len(rgb)!=w*h*3:
++            return Result("unavailable")
++        root=assets.directory
++        try:
++            p=subprocess.Popen([str(root/"objeto_worker"),str(root/"model.onnx"),str(w),str(h)],
++                stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
++                env={"PATH":"/system/bin:/usr/bin:/bin","HOME":str(root),"LD_LIBRARY_PATH":str(root)},
++                cwd=root,start_new_session=True)
++        except OSError:return Result("unavailable")
++        done=threading.Event();unsafe=threading.Event()
++        mon=threading.Thread(target=_monitor,args=(p,done,unsafe),daemon=True);mon.start()
++        try:
++            out,_=p.communicate(rgb,timeout=TIMEOUT_SECONDS)
++        except (OSError,subprocess.TimeoutExpired):
++            _stop(p)
++            try:p.communicate(timeout=3)
++            except (OSError,subprocess.TimeoutExpired):pass
++            return Result("unavailable")
++        finally:
++            done.set();mon.join(timeout=.25)
++        if p.returncode!=0 or unsafe.is_set():return Result("unavailable")
++        try:return _parse(out)
++        except (ValueError,TypeError,OverflowError):return Result("unavailable")
++    finally:
++        _lock.release()
++
++# Exact Android ARM64 binaries verified by isolated build, not a phone result.
++# The installer must explicitly provision the verified model and these assets.
++# Absence is normal and never initiates a download or package-manager call.
++ARM_WORKER_SHA="f6e37717d156ba8cc67b582da2f0c8b21d0bb5b72802bfd52fedd80c8eda8266"
++ARM_RUNTIME_SHA="cdb41e8b7d0e3cb5e000c705e9904979c3b11de6e4614d2e4398e04ae8dcb1bb"
++
++def detectar_instalado(data:bytes,root:Path):
++    from pathlib import Path
++    if os.environ.get("PREFIX")!="/data/data/com.termux/files/usr" or os.uname().machine not in ("aarch64","arm64"):
++        return None
++    d=Path(root)/".luna_vision_local"
++    if d.is_symlink():return Result("unavailable")
++    if not d.exists():return None
++    try:
++        # Termux commonly exposes an alias for its app data directory. Resolve
++        # only the known parent, not a symlink introduced for the assets dir.
++        d=Path(root).resolve(strict=True)/".luna_vision_local"
++        if d.is_symlink():return Result("unavailable")
++    except OSError:return Result("unavailable")
++    return detectar(data,Assets(d,ARM_WORKER_SHA,ARM_RUNTIME_SHA))
+--- /dev/null
++++ b/test_luna_objetos_naturales_qa.py
+@@ -0,0 +1,73 @@
++"""Entrada real, seam del detector explícito. Inference real host/Android separate."""
++import tempfile,unittest,os
++from pathlib import Path
++from unittest.mock import Mock,patch
++import telegram_luna as tl
++import luna_objetos_local as objetos
++from luna_fotos_chat import solicita_objetos
++from test_telegram_luna import _aplicacion_falsa
++
++class ObjetosLocalesQA(unittest.TestCase):
++    def setUp(self):
++        self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup)
++        self.root=Path(self.temp.name)
++        self.motor=Mock(modo_motor="nube")
++        self.motor.responder.return_value=("respuesta de prueba","modelo","fake")
++        self.motor.responder_imagen.side_effect=tl.CosteNoVerificado("sin vision externa")
++        self.app=_aplicacion_falsa(self.motor)
++        self.app.telegram.descargar_archivo=Mock(return_value=b"synthetic-image")
++        self.app.memoria_chat.obtener=Mock(return_value=[{"role":"user","content":"synthetic private data"}])
++    def message(self,**kw):
++        return {"chat":{"id":1,"type":"private"},"from":{"id":1},"message_id":100,**kw}
++    def photo(self,caption="😉",**kw):
++        return self.message(photo=[{"file_id":"SYNTH-photo","file_size":42,"width":200,"height":200}],caption=caption,**kw)
++    def send(self,m):
++        with patch.object(tl,"ROOT",self.root):
++            self.app.manejar(m)
++        return self.app.telegram.enviados[-1][1]
++    def test_owner_photo_then_natural_followup_local_only(self):
++        with patch.object(tl,"detectar_instalado",return_value=objetos.Result("detected",("taza",))) as detect,patch.object(tl,"buscar_contexto",side_effect=AssertionError("egress")):
++            r=self.send(self.photo())
++            r2=self.send(self.message(text="Lo puedes ver la foto que te mandé"))
++        self.assertIn("Posibles objetos detectados localmente: taza",r)
++        self.assertIn("no una descripción completa",r2)
++        self.assertEqual(detect.call_count,2);self.assertEqual(detect.call_args.args,(b"synthetic-image",self.root))
++        self.motor.responder_imagen.assert_not_called();self.motor.responder.assert_not_called()
++        self.app.memoria_chat.obtener.assert_not_called()
++        self.assertIsNone(self.app.memoria_chat.guardado)
++        self.assertNotIn("synthetic-image",repr(self.app.contexto_fotos.ultima))
++    def test_ocr_no_detector_or_model(self):
++        with patch.object(tl,"detectar_instalado") as d,patch.object(tl,"ocr_imagen",return_value="Texto leído"):
++            r=self.send(self.photo(caption="Lee el texto de esta foto"))
++        self.assertIn("Texto leído",r);d.assert_not_called();self.motor.responder_imagen.assert_not_called()
++    def test_reject_face_identity_and_actions_in_router(self):
++        for caption in ("¿Quién es esta persona?","Identifica el rostro de esta foto","Busca la foto en Internet","Resuelve lo que hay en la imagen","Dime cuánto vale esta foto","Lee el texto","Guarda esta foto"):
++            self.assertFalse(solicita_objetos(caption),caption)
++        for caption in ("😉","", "¿Qué ves en la foto?","Lo puedes ver la foto que te mandé","Describe lo que ves"):
++            self.assertTrue(solicita_objetos(caption),caption)
++    def test_wrong_owner_sender_no_local_detector(self):
++        m=self.photo();m["from"]={"id":999}
++        with patch.object(tl,"detectar_instalado") as d:self.send(m)
++        d.assert_not_called()
++    def test_unavailable_or_no_object_honest_no_external(self):
++        for state in ("none","busy","invalid","unavailable"):
++            with patch.object(tl,"detectar_instalado",return_value=objetos.Result(state)):
++                r=self.send(self.photo(caption="Describe lo que ves"))
++            self.assertNotIn("taza",r);self.assertTrue(r)
++        self.motor.responder_imagen.assert_not_called();self.motor.responder.assert_not_called()
++        self.app.memoria_chat.obtener.assert_not_called()
++    def test_missing_assets_preserves_existing_guard(self):
++        with patch.object(tl,"detectar_instalado",return_value=None):
++            r=self.send(self.photo())
++        self.assertIn("no puedo analizar los objetos",r)
++        self.motor.responder_imagen.assert_called_once()
++    def test_no_provisioning_missing_assets(self):
++        with patch.dict(os.environ,{"PREFIX":"/data/data/com.termux/files/usr"}),patch.object(objetos.os,"uname",return_value=Mock(machine="aarch64")),patch.object(objetos,"detectar") as d:
++            self.assertIsNone(objetos.detectar_instalado(b"synthetic",self.root))
++        self.assertFalse((self.root/".luna_vision_local").exists());d.assert_not_called()
++    def test_asset_link_rejected_without_loading(self):
++        other=self.root/"other";other.mkdir()
++        (self.root/".luna_vision_local").symlink_to(other,target_is_directory=True)
++        with patch.dict(os.environ,{"PREFIX":"/data/data/com.termux/files/usr"}),patch.object(objetos.os,"uname",return_value=Mock(machine="aarch64")),patch.object(objetos,"detectar") as d:
++            r=objetos.detectar_instalado(b"synthetic",self.root)
++        self.assertEqual(r.state,"unavailable");d.assert_not_called()

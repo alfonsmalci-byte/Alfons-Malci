@@ -1,0 +1,118 @@
+name: Luna Termux - Qwen3.5 0.8B local vision host QA
+on:
+  push:
+    branches: [luna-termux-navigator-qa]
+    paths: ['.github/workflows/luna-local-qwen35-vision-qa.yml']
+permissions:
+  contents: read
+jobs:
+  visual-host:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Fetch pinned public vision models and build CPU CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$RUNNER_TEMP/luna-qwen35-vision-host"
+          mkdir -m 700 "$lab" "$lab/models" "$lab/images" "$lab/home"
+          fetch() {
+            local url=$1 file=$2 limit=$3 sha=$4
+            curl -q --proto '=https' --proto-redir '=https' -fLSs --retry 2 --retry-max-time 240 --connect-timeout 15 --max-time 180 --max-filesize "$limit" "$url" -o "$file"
+            printf '%s  %s\n' "$sha" "$file" | sha256sum -c -
+          }
+          fetch "https://codeload.github.com/ggml-org/llama.cpp/tar.gz/1579b02545274244eb159d204218d8dfab37baf0" "$lab/llama.tar.gz" 50000000 4dbb399c78926173db017bf6305c2293193d6701def327ecb886790ec8016862
+          mkdir "$lab/llama"
+          tar -xzf "$lab/llama.tar.gz" --strip-components=1 --no-same-owner --no-same-permissions -C "$lab/llama"
+          echo "94f29bbed6a22c35b992c5c6ebf0e7c92f13b836b90f36f461c9cf2f0f1d010d  $lab/llama/LICENSE" | sha256sum -c -
+          # Public registry metadata resolves the short verified revision seen in the upstream tree.
+          # The text Q4_0 hash is already independently known; verify projector against LFS metadata
+          # from the exact same resolved revision before any inference. Print pin for later audit.
+          base="https://huggingface.co"
+          model="ggml-org/Qwen3.5-0.8B-GGUF"
+          curl -q --proto '=https' --proto-redir '=https' -fLSs --max-time 60 --max-filesize 1000000 "$base/api/models/$model/revision/1c0b529?blobs=true" -o "$lab/metadata.json"
+          python3 - "$lab/metadata.json" > "$lab/pins" <<'PY'
+          import json,re,sys
+          d=json.load(open(sys.argv[1]));rev=d["sha"]
+          assert re.fullmatch(r"[a-f0-9]{40}",rev) and rev=="1c0b5292de5ccd62235595d1557c0d70d46c3d9d"
+          files={f["rfilename"]:f for f in d["siblings"]}
+          for name,expected,bound in (("Qwen3.5-0.8B-Q4_0.gguf","57d1997790d1744fba5b40a7317df71ea5e2acee28c47e78f0cce39c0703f8cf",600000000),
+                                    ("mmproj-Qwen3.5-0.8B-Q8_0.gguf","6c956be1be0cedf25f0c0452c0ec3d084608a5207ffca064f28ced88ace4d84d",140000000)):
+              f=files[name];lfs=f["lfs"];h=lfs["sha256"];size=lfs["size"]
+              assert type(size) is int and 0<size<=bound and re.fullmatch(r"[a-f0-9]{64}",h)
+              assert not expected or expected==h
+              print(rev,name,h,size)
+          PY
+          while read -r rev name digest bytes; do
+            echo "LUNA_QWEN_VISION_PIN $rev $name $digest $bytes"
+            target="$lab/models/800.gguf"
+            [[ "$name" != mmproj-* ]] || target="$lab/models/800-projector.gguf"
+            fetch "$base/$model/resolve/$rev/$name" "$target" "$bytes" "$digest"
+            test "$(wc -c <"$target")" -eq "$bytes"
+          done < "$lab/pins"
+          wc -c "$lab/models/"*.gguf
+          # Public-domain / CC0 sample photographs, not Alfons's photo.
+          # scikit-image 0.25.2 docs: coffee Rachel Michetti (CC0),
+          # Chelsea and clock Stefan van der Walt (CC0 / public domain).
+          dir="https://raw.githubusercontent.com/scikit-image/scikit-image/e8a42ba85aaf5fd9322ef9ca51bc21063b22fcae/skimage/data"
+          for entry in "coffee.png f8350bf7e6e22734667f8c86fd230a741370fbcb 466706" "chelsea.png fae212d2befa8926f05d7cf06c799f06b81545ab 240512" "clock_motion.png 3a81bd748692b0c4e3a44199c2c9b872db0e3b73 58784"; do
+            read -r name sha bytes <<<"$entry"
+            curl -q --proto '=https' --proto-redir '=https' -fLSs --max-time 30 --max-filesize "$bytes" "$dir/$name" -o "$lab/images/$name"
+            test "$(wc -c <"$lab/images/$name")" -eq "$bytes"
+            test "$(git hash-object "$lab/images/$name")" = "$sha"
+          done
+          echo "LUNA_VLM_MODELS_AND_PUBLIC_IMAGES_PINNED"
+          cmake -S "$lab/llama" -B "$lab/build" -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF -DLLAMA_CURL=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_SERVER=OFF -DLLAMA_BUILD_TOOLS=ON -DBUILD_SHARED_LIBS=OFF
+          cmake --build "$lab/build" --parallel 3 --target llama-mtmd-cli
+          test -x "$lab/build/bin/llama-mtmd-cli"
+      - name: Compare real vision generations without network or accounts
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$RUNNER_TEMP/luna-qwen35-vision-host"
+          cat >"$lab/compare.py" <<'PY'
+          from pathlib import Path
+          import os,re,sys,subprocess,time,unicodedata
+          lab=Path(sys.argv[1])
+          exe=lab/"build/bin/llama-mtmd-cli"
+          prompts={"es":"Describe en español, en una frase corta, solo el objeto principal visible. No inventes detalles.",
+                   "en":"Describe only the main visible object in one short sentence. Do not invent details."}
+          images={"coffee.png":r"\b(?:coffee|cup|cafe|taza)\b",
+                  "chelsea.png":r"\b(?:cat|kitten|gato|gatito|gata)\b",
+                  "clock_motion.png":r"\b(?:clock|reloj)\b"}
+          def norm(s):
+              return re.sub(r"\W+"," ",''.join(c for c in unicodedata.normalize("NFKD",s.casefold()) if not unicodedata.combining(c))).strip()
+          # same prompt for each visually different public image; paths are not
+          # embedded in text. Pinned Q4_0 and Q8_0 projector; no automatic download.
+          for size in (800,):
+              for lang,prompt in prompts.items():
+                  answers=[]
+                  for name,expected in images.items():
+                      cmd=["/usr/bin/time","-f","LUNA_VLM_PEAK_KIB %M",str(exe),"-m",str(lab/"models"/f"{size}.gguf"),
+                           "--mmproj",str(lab/"models"/f"{size}-projector.gguf"),"--image",str(lab/"images"/name),
+                           "-p",prompt,"-n","72","-c","2048","-t","2","-ngl","0","--no-mmproj-offload","--temp","0"]
+                      start=time.monotonic()
+                      try:p=subprocess.run(cmd,capture_output=True,text=True,stdin=subprocess.DEVNULL,timeout=140)
+                      except subprocess.TimeoutExpired:
+                          print(f"LUNA_VLM_NO_RESPONSE size={size} lang={lang} image={name} timeout=1",flush=True);continue
+                      reply=p.stdout.strip()
+                      peak=re.findall(r"LUNA_VLM_PEAK_KIB (\d+)",p.stderr)
+                      print(f"LUNA_VLM_OBSERVED size={size} lang={lang} image={name} rc={p.returncode} seconds={time.monotonic()-start:.1f} peak_kib={peak[-1] if peak else 'unknown'} reply={reply!r}",flush=True)
+                      if p.returncode!=0 or not reply:
+                          print("LUNA_VLM_DIAG",p.stderr[-1200:],flush=True);continue
+                      result=norm(reply)
+                      answers.append(result)
+                      print(f"LUNA_VLM_LEXICAL size={size} lang={lang} image={name} matching_expected={int(bool(re.search(expected,result)))}",flush=True)
+                  print(f"LUNA_VLM_BATCH size={size} lang={lang} count={len(answers)} distinct={len(set(answers))} scope=host_public_photos_only",flush=True)
+                  if len(answers)!=len(images): raise SystemExit("INCOMPLETE_REAL_INFERENCES")
+          PY
+          sudo unshare --net -- /bin/bash -c '
+            set -e
+            /usr/sbin/ip link set lo up
+            test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" PATH=/usr/bin:/bin LANG=C.UTF-8 LC_ALL=C /usr/bin/python3 -I "$2/compare.py" "$2"
+          ' _ "$(id -un)" "$lab"

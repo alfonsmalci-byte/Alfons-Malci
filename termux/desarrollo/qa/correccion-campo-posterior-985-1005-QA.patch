@@ -1,0 +1,439 @@
+--- a/luna_aprendizaje.py
++++ b/luna_aprendizaje.py
+@@ -1,7 +1,7 @@
+ """Aprendizaje local explícito y reversible; no modifica pesos neuronales."""
+ import re
+ import time
+-from memoria_avanzada_luna import MemoriaError,Recuerdos
++from memoria_avanzada_luna import MemoriaError,Recuerdos,CorreccionNoAplicada
+ from luna_herramientas_v10 import proteger_secretos
+ 
+ def separar(entrada):
+@@ -18,6 +18,10 @@
+     if m:return ("recuerdo",t[m.end():].strip())
+     m=re.match(r"^(?:aprende|corrige|correcci[oó]n)\s*:",t,re.I)
+     if m:return ("aprendizaje",t[m.end():].strip())
++    # A narrow, explicit correction of an existing named field. A bare
++    # statement ("ahora es verde") or general editing request is not a write.
++    m=re.match(r"^corrige\s+([^:\n]{1,160}):\s*ahora\b",t,re.I)
++    if m:return ("correccion_campo",t)
+     return None
+ 
+ def ensenar_natural(texto,recuerdos):
+@@ -28,6 +32,17 @@
+         if not contenido:raise MemoriaError("Escribe qué quieres recordar.")
+         return ("Recuerdo guardado localmente." if recuerdos.recordar(contenido)
+                 else "Ese recuerdo ya existe.")+" Enseñado por ti; no comprobado externamente."
++    if tipo=="correccion_campo":
++        m=re.fullmatch(r"corrige\s+([^:;?!,\n]{1,160}):\s*ahora es\s+([\w -]{1,160}),\s*ya no(?: es)?\s+([\w -]{1,160})[.]?",contenido,re.I)
++        if not m:
++            raise CorreccionNoAplicada("No cambié nada. Confírmame el campo exacto, su valor anterior y el nuevo.")
++        campo,nuevo,anterior=(x.strip() for x in m.groups())
++        # Do not interpret unfinished, speculative or compound instructions
++        # as a simple replacement value.
++        if any(re.search(r"(?iu)\b(?:espera|todav[ií]a|a[uú]n|quiz[aá]s?|posiblemente|probablemente|no|tal vez|sin confirmar|pendiente|hasta|ma[nñ]ana|ayer|luego|despu[eé]s|cuando|pero|o|u)\b",x) for x in (nuevo,anterior)):
++            raise CorreccionNoAplicada("No cambié nada. Esperaré a que confirmes el valor.")
++        estado=recuerdos.corregir_campo(campo,anterior,nuevo)
++        return f"Aprendizaje local: {estado}. Conservé las versiones anteriores. Origen: tú; no verificación externa."
+     pregunta,respuesta=separar(contenido)
+     return f"Aprendizaje local: {recuerdos.aprender(pregunta,respuesta)}. Origen: tú; no verificación externa."
+ 
+--- a/luna_cognicion.py
++++ b/luna_cognicion.py
+@@ -7,7 +7,7 @@
+ from decimal import Decimal
+ from pathlib import Path
+ from luna_herramientas_v10 import Herramientas, calcular, proteger_secretos
+-from memoria_avanzada_luna import Recuerdos, MemoriaError
++from memoria_avanzada_luna import Recuerdos, MemoriaError, CorreccionNoAplicada
+ from luna_agente import razonar_local
+ from luna_verificador import verificar_calculo
+ from luna_recursos import exigir_ram
+@@ -99,7 +99,18 @@
+ 
+ def memoria_natural(texto,recuerdos):
+     m=re.fullmatch(r"(?:qu[eé] recuerdas (?:de|sobre)|qu[eé] te ense[nñ][eé] (?:de|sobre)|busca en tu memoria)\s+(.+)",texto.strip().strip("¿?"),re.I)
+-    if not m:return None
++    if not m:
++        # A narrowly phrased question about an exactly named known field.
++        # It is lookup, not reasoning about dates, changes or the world.
++        campo=re.fullmatch(r"de qu[eé] ([\w-]{2,40}) qued[oó] ([^:;?!,\n]{1,112})",texto.strip().strip("¿?"),re.I)
++        if campo:
++            objeto=campo[2].strip()
++            # Spanish mandatory de + el contraction; no semantic guessing.
++            etiqueta=campo[1]+(" del "+objeto[3:] if objeto.casefold().startswith("el ") else " de "+objeto)
++            try:hallazgo=recuerdos.recuperar_campo(etiqueta)
++            except CorreccionNoAplicada as exc:return str(exc)
++            return presentar(*hallazgo) if hallazgo else None
++        return None
+     tema=m[1].strip()
+     if len(tema)>240:raise MemoriaError("Consulta de memoria demasiado larga.")
+     hallazgo=recuerdos.recuperar(tema,contar=True)
+--- a/luna_evidencia_chat.py
++++ b/luna_evidencia_chat.py
+@@ -50,7 +50,7 @@
+ # stripped view only for detection. Explicit direction overrides/isolation
+ # are unsuitable for our quoted presentation.
+ BIDI_MARKS=frozenset(chr(n) for n in (0x061c,0x200e,0x200f,*range(0x202a,0x202f),*range(0x2066,0x206a)))
+-SECRET_WORD=re.compile(r"(?i)\b(?:contrase[nñ]a|password|pin|c[oó]digo de recuperaci[oó]n|clave privada|private key|token)\b")
++SECRET_WORD=re.compile(r"(?i)\b(?:contrase[nñ]a|password|pin|c[oó]digo de recuperaci[oó]n|clave privada|private key|token|api[ _-]?key|clave (?:de )?(?:api|acceso)|secreto|secret)\b")
+ 
+ def view_for_detection(txt):
+     return "".join(c for c in txt if unicodedata.category(c)!="Cf")
+--- a/memoria_avanzada_luna.py
++++ b/memoria_avanzada_luna.py
+@@ -27,6 +27,14 @@
+ 
+ 
+ class MemoriaError(ValueError):
++    pass
++
++class MemoriaOcupada(MemoriaError):
++    """Only a genuine, checked flock contention."""
++    pass
++
++class CorreccionNoAplicada(MemoriaError):
++    """Fixed, safe explanation; must not include the owner's field/value."""
+     pass
+ 
+ 
+@@ -80,7 +88,12 @@
+                     or (st.st_dev,st.st_ino)!=(p.st_dev,p.st_ino)):
+                 raise MemoriaError("Bloqueo de recuerdos no comprobable.")
+             try:fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+-            except BlockingIOError as exc:raise MemoriaError("Recuerdos ocupados; intentalo de nuevo.") from exc
++            except BlockingIOError as exc:raise MemoriaOcupada("Recuerdos ocupados; inténtalo de nuevo.") from exc
++            # A cooperating old writer shares this inode; never continue
++            # if a different lock appeared between inspection and flock.
++            actual=ruta.lstat()
++            if (actual.st_dev,actual.st_ino)!=(st.st_dev,st.st_ino) or not stat.S_ISREG(actual.st_mode) or actual.st_nlink!=1 or actual.st_mode&0o077:
++                raise MemoriaError("Bloqueo de recuerdos cambió.")
+             yield
+         finally:os.close(fd)
+ 
+@@ -183,6 +196,60 @@
+             self._guardar(datos,original)
+             return eliminado
+ 
++    @staticmethod
++    def _etiqueta_campo(texto):
++        # Preserve punctuation, accents, numbers and negation. The only
++        # equivalence is a leading grammatical article and case/spacing.
++        t=" ".join(unicodedata.normalize("NFC",texto).casefold().split())
++        return re.sub(r"^(?:el|la|los|las) ","",t,count=1)
++
++    @classmethod
++    def _candidatos_campo(cls,datos,campo):
++        etiqueta=cls._etiqueta_campo(campo)
++        if not etiqueta:return []
++        return [a for a in datos.get("aprendizajes",[]) if
++                etiqueta in {cls._etiqueta_campo(t) for t in [a["pregunta"]]+a.get("variantes",[])}]
++
++    @staticmethod
++    def _actualizar_item(item,respuesta,fecha,origen):
++        if item["respuesta"]==respuesta:return "ya existe"
++        if len(item["historial"])>=25:
++            raise MemoriaError("Historial lleno; conservé todas las versiones")
++        item["historial"].append({"respuesta":item["respuesta"],"fecha":item["fecha"],"origen":item.get("origen","usuario")})
++        item.update(respuesta=respuesta,fecha=fecha,origen=origen)
++        return "corregido"
++
++    def corregir_campo(self,campo,anterior,nuevo):
++        """Compare and replace exactly one known field under the same lock.
++        No fuzzy match, new field, context guess or automatic extraction.
++        """
++        campo=self._validar(campo,160)
++        anterior=self._validar(anterior,160)
++        nuevo=self._validar(nuevo,160)
++        if re.search(r"(?i)\b(?:ese|esa|eso|este|esta|esto|aquel|aquella|aquello)\b",campo):
++            raise CorreccionNoAplicada("No cambié nada. ¿Qué campo exacto quieres corregir?")
++        with self._bloqueo():
++            datos,original=self._datos(snapshot=True)
++            opciones=self._candidatos_campo(datos,campo)
++            if len(opciones)!=1:
++                raise CorreccionNoAplicada("No cambié nada. ¿Qué campo exacto quieres corregir? No encontré una coincidencia única.")
++            item=opciones[0]
++            # Exact comparison of value, not normalized punctuation or
++            # case: identifiers and decimal notation may be significant.
++            if item["respuesta"]!=anterior:
++                raise CorreccionNoAplicada("No cambié nada: el valor anterior no coincide con lo guardado. ¿Cuál es el valor anterior exacto?")
++            estado=self._actualizar_item(item,nuevo,datetime.now(timezone.utc).isoformat(),"usuario")
++            if estado=="corregido":self._guardar(datos,original)
++            return estado
++
++    def recuperar_campo(self,campo):
++        """Read exact named field only; never choose between duplicates."""
++        if not isinstance(campo,str) or len(campo)>160:return None
++        opciones=self._candidatos_campo(self._datos(),campo)
++        if len(opciones)>1:
++            raise CorreccionNoAplicada("Hay más de un campo coincidente. ¿Cuál es el campo exacto?")
++        return (opciones[0],"campo exacto") if opciones else None
++
+     def aprender(self, pregunta: str, respuesta: str, origen="usuario") -> str:
+         pregunta = self._validar(pregunta, 240)
+         respuesta = self._validar(respuesta, 600)
+@@ -198,14 +265,9 @@
+             if len(coincidencias)>1:raise MemoriaError("Aprendizaje ambiguo; no se modificó nada.")
+             for item in coincidencias:
+                 if item:
+-                    if item["respuesta"] == respuesta:
+-                        return "ya existe"
+-                    if len(item["historial"]) >= 25:
+-                        raise MemoriaError("Historial lleno; conservé todas las versiones")
+-                    item["historial"].append({"respuesta": item["respuesta"], "fecha": item["fecha"], "origen":item.get("origen","usuario")})
+-                    item.update(respuesta=respuesta, fecha=fecha, origen=origen)
+-                    self._guardar(datos,original)
+-                    return "corregido"
++                    estado=self._actualizar_item(item,respuesta,fecha,origen)
++                    if estado=="corregido":self._guardar(datos,original)
++                    return estado
+             if len(lista) >= 300:
+                 raise MemoriaError("Memoria llena; conservé los aprendizajes")
+             lista.append({"pregunta": pregunta, "respuesta": respuesta, "fecha": fecha, "historial": [], "origen":origen, "variantes":[], "usos":0})
+@@ -268,15 +330,25 @@
+             return None
+         previo=elegir(self._datos())
+         if not contar or previo is None:return previo
+-        with self._bloqueo():
+-            datos,original=self._datos(snapshot=True)
+-            hallazgo=elegir(datos)
+-            if hallazgo:
+-                item,_=hallazgo
+-                item["usos"]=min(1000000,item.get("usos",0)+1)
+-                try:self._guardar(datos,original)
+-                except (MemoriaError,OSError):pass  # responder no depende de la estadística
+-            return hallazgo
++        try:
++            with self._bloqueo():
++                datos,original=self._datos(snapshot=True)
++                hallazgo=elegir(datos)
++                if hallazgo:
++                    item,modo=hallazgo
++                    item["usos"]=min(1000000,item.get("usos",0)+1)
++                    try:self._guardar(datos,original)
++                    except (MemoriaError,OSError):
++                        # Re-read a validated snapshot; do not claim a
++                        # counter or current value that could not be saved.
++                        h=elegir(self._datos())
++                        return (h[0],h[1]+"; lectura local, contador no confirmado") if h else None
++                return hallazgo
++        except MemoriaOcupada:
++            # Lock was fully checked, but another writer is active.
++            # Re-read and validate; any corrupt/changed path still fails.
++            h=elegir(self._datos())
++            return (h[0],h[1]+"; instantánea validada mientras se actualiza, sin contar esta consulta") if h else None
+ 
+     def resumen_aprendizaje(self):
+         lista=self._datos().get("aprendizajes",[])
+--- a/telegram_luna.py
++++ b/telegram_luna.py
+@@ -63,7 +63,7 @@
+ from luna_optimizacion import resumen as resumen_optimizacion
+ from luna_sistema import ultimo_error, resumen as resumen_sistema, registrar_error
+ from luna_herramientas_v10 import Herramientas, proteger_secretos
+-from memoria_avanzada_luna import Recuerdos, MemoriaError, FotosPrivadas
++from memoria_avanzada_luna import Recuerdos, MemoriaError, FotosPrivadas, CorreccionNoAplicada
+ from luna_web_real import pregunta_capacidad, leer_pagina, presentar_pagina, buscar_real, resultados_directos, preparar_consulta, WebError, categoria_error, ruta_lectura, capacidad_navegador, enriquecer_resultados, validar_consulta_publica, proveedores_busqueda_publica
+ from luna_agente import razonar_local
+ from luna_experiencia import Experiencia, clasificar
+@@ -2009,7 +2009,7 @@
+         if not isinstance(contenido,str) or not contenido.strip():continue
+         visible=evidencia_chat.view_for_detection(contenido)
+         if (proteger_secretos(contenido)!=contenido or proteger_secretos(visible)!=visible
+-                or re.search(r"(?i)\b(?:contrase[nñ]a|password|pin|c[oó]digo de recuperaci[oó]n|token|clave privada|private key)\b\s*(?:es|:|=)\s*\S+",visible)):
++                or evidencia_chat.SECRET_WORD.search(visible)):
+             return "El último texto guardado podría contener un secreto. No lo reproduzco."
+         if evidencia_chat.unsafe_presentation(contenido,allow_linebreak=True):
+             return "El último texto guardado contiene controles de presentación. Lo conservé, pero no lo reproduzco."
+@@ -2414,6 +2414,8 @@
+                 salida=ensenar_natural(texto_comando,Recuerdos(ROOT/"recuerdos_luna.json"))
+                 try:Integracion(ROOT).registrar("aprendizaje","ok")
+                 except (ValueError,OSError,sqlite3.Error):pass
++            except CorreccionNoAplicada as exc:
++                salida=str(exc) # fixed, safe explanation, not text from the owner
+             except (MemoriaError,OSError):
+                 salida="No pude confirmar el guardado del recuerdo. No sustituiré datos que no pueda comprobar."
+             self.telegram.enviar(chat_id,salida)
+--- /dev/null
++++ b/test_luna_correccion_campo_qa.py
+@@ -0,0 +1,180 @@
++"""Actual handler and bounded field correction, no inferred write or neural claim."""
++import fcntl,json,os,tempfile,unittest
++from pathlib import Path
++from unittest.mock import Mock,patch
++import telegram_luna as tl
++from memoria_avanzada_luna import Recuerdos,MemoriaError,MemoriaOcupada,CorreccionNoAplicada
++from luna_evidencia_chat import plain_evidence
++from luna_herramientas_v10 import proteger_secretos
++
++class Tests(unittest.TestCase):
++    def setUp(self):
++        temp=tempfile.TemporaryDirectory();self.addCleanup(temp.cleanup)
++        self.root=Path(temp.name);self.path=self.root/"recuerdos_luna.json"
++        self.owner=self.root/"owner";self.owner.write_text("42")
++        for p in (patch.object(tl,"ROOT",self.root),patch.object(tl,"necesita_web",return_value=False)):
++            p.start();self.addCleanup(p.stop)
++        self.reopen()
++    def reopen(self):
++        self.bot=Mock()
++        self.motor=Mock();self.motor.modo_motor="local"
++        self.motor.responder.return_value=("Respuesta sintética normal.","local","fixture")
++        self.app=tl.Aplicacion(self.bot,self.motor)
++        self.app.propietario=tl.Propietario(self.owner)
++    def send(self,text,**more):
++        self.app.manejar({"chat":{"id":42,"type":"private"},"from":{"id":42,"is_bot":False},"text":text,**more})
++    def reply(self):return self.bot.enviar.call_args.args[1]
++    def data(self):return json.loads(self.path.read_bytes())
++    def seed(self,p="color de la carpeta de prueba",a="azul"):
++        self.send(f"Aprende: {p} => {a}")
++        self.assertIn("guardado",self.reply())
++    def test_control_original_explicit_pair_separate(self):
++        self.seed()
++        self.send("Corrige: color de la carpeta de prueba => verde")
++        self.assertIn("corregido",self.reply())
++        self.reopen();self.send("¿Qué recuerdas sobre color de la carpeta de prueba?")
++        self.assertIn("verde",self.reply());self.assertNotIn("azul",self.reply())
++        self.assertEqual(self.data()["aprendizajes"][0]["historial"][0]["respuesta"],"azul")
++        self.assertFalse(self.motor.mock_calls)
++    def test_ordinary_explicit_correction_lookup_reopen_two_fields(self):
++        self.seed();self.seed("color de la carpeta de archivo","azul")
++        self.motor.responder.side_effect=tl.LunaError("sin modelo")
++        self.send("Corrige el color de la carpeta de prueba: ahora es verde, ya no azul")
++        self.assertIn("corregido",self.reply());self.assertIn("versiones anteriores",self.reply())
++        self.assertFalse(self.motor.mock_calls)
++        self.reopen()
++        self.send("¿De qué color quedó la carpeta de prueba?")
++        self.assertIn("verde",self.reply());self.assertNotIn("azul",self.reply());self.assertIn("campo exacto",self.reply())
++        self.assertIn("no verificado",self.reply());self.assertFalse(self.motor.mock_calls)
++        a,b=self.data()["aprendizajes"]
++        self.assertEqual((a["respuesta"],a["historial"][0]["respuesta"],b["respuesta"],b["historial"]),("verde","azul","azul",[]))
++    def test_other_property_not_color_specific(self):
++        self.seed("material de la pieza de muestra","madera")
++        self.send("Corrige el material de la pieza de muestra: ahora es aluminio, ya no madera.")
++        self.assertIn("corregido",self.reply())
++        self.reopen();self.send("¿De qué material quedó la pieza de muestra?")
++        self.assertIn("aluminio",self.reply());self.assertNotIn("madera",self.reply());self.assertFalse(self.motor.mock_calls)
++    def test_named_masculine_object_query_contracts_de_el(self):
++        self.seed("material del panel de laboratorio","vidrio")
++        self.send("Corrige el material del panel de laboratorio: ahora es cobre, ya no vidrio")
++        self.assertIn("corregido",self.reply())
++        self.reopen();self.send("¿De qué material quedó el panel de laboratorio?")
++        self.assertIn("cobre",self.reply());self.assertNotIn("vidrio",self.reply());self.assertFalse(self.motor.mock_calls)
++    def test_ambiguous_named_field_never_chooses(self):
++        self.seed("color de la carpeta de prueba","azul")
++        self.seed("el color de la carpeta de prueba","rojo")
++        before=self.path.read_bytes()
++        self.send("Corrige el color de la carpeta de prueba: ahora es verde, ya no azul")
++        self.assertIn("¿Qué campo exacto",self.reply());self.assertEqual(self.path.read_bytes(),before)
++        self.send("¿De qué color quedó la carpeta de prueba?")
++        self.assertIn("más de un campo",self.reply());self.assertEqual(self.path.read_bytes(),before)
++        self.assertFalse(self.motor.mock_calls)
++    def test_deictic_incomplete_and_previous_mismatch(self):
++        self.seed();self.seed("color de la carpeta de archivo","azul")
++        before=self.path.read_bytes()
++        for text,expected in (("Corrige esa carpeta: ahora es verde, ya no azul","¿Qué campo exacto"),
++                              ("Corrige el color de la carpeta de prueba: ahora es verde, ya no rojo","valor anterior no coincide"),
++                              ("Corrige la carpeta: ahora es verde, ya no azul","¿Qué campo exacto"),
++                              ("Corrige el color de la carpeta de prueba: ahora es quizás verde, ya no azul","Esperaré"),
++                              ("Corrige el color de la carpeta de prueba: ahora es verde o rojo, ya no azul","Esperaré"),
++                              ("Corrige el color de la carpeta de prueba: ahora es verde mañana, ya no azul","Esperaré"),
++                              ("Corrige el color de la carpeta de prueba: ahora es verde, ya no azul, espera","Confírmame"),
++                              ("Corrige el color de la carpeta de prueba: ahora es verde","Confírmame")):
++            with self.subTest(text=text):
++                self.send(text);self.assertIn(expected,self.reply());self.assertEqual(self.path.read_bytes(),before)
++        self.assertFalse(self.motor.mock_calls)
++    def test_plain_statement_unfinished_and_negated_do_not_write(self):
++        self.seed();before=self.path.read_bytes()
++        for text in ("Ahora es verde, ya no azul","Espera, aún no te digo de qué color quedará",
++                     "No corrige el color de la carpeta de prueba: ahora es verde, ya no azul",
++                     "Corrige esa carpeta"):
++            self.send(text);self.assertEqual(self.path.read_bytes(),before)
++        # Ordinary chat is not intercepted or asserted to understand these.
++        self.assertTrue(self.motor.responder.called)
++    def test_forwarded_quoted_unknown_sender_never_mutate(self):
++        self.seed();before=self.path.read_bytes()
++        t="Corrige el color de la carpeta de prueba: ahora es verde, ya no azul"
++        for more in ({"forward_origin":{"type":"user"}},{"quote":{"text":"corrected"}},{"reply_to_message":{"text":"prior"}},{"from":{"id":43,"is_bot":False}},{"entities":[{"type":"blockquote","offset":0,"length":len(t)}]}):
++            self.send(t,**more);self.assertIn("No guardé",self.reply());self.assertEqual(self.path.read_bytes(),before)
++        self.send('Corrige el color de la carpeta de prueba: ahora es «verde», ya no azul')
++        self.assertIn("No guardé",self.reply());self.assertEqual(self.path.read_bytes(),before)
++        self.assertFalse(self.motor.mock_calls)
++    def test_no_new_field_on_unknown(self):
++        self.send("Corrige el color de la carpeta desconocida: ahora es verde, ya no azul")
++        self.assertIn("No cambié nada",self.reply());self.assertFalse(self.path.exists());self.assertFalse(self.motor.mock_calls)
++    def test_exact_value_case_and_numbers_must_match(self):
++        self.seed("referencia de prueba","AbC")
++        self.send("Corrige la referencia de prueba: ahora es BCD, ya no abc")
++        self.assertIn("no coincide",self.reply());self.assertEqual(self.data()["aprendizajes"][0]["respuesta"],"AbC")
++        self.seed("artículo 1.2 de prueba","azul")
++        before=self.path.read_bytes()
++        self.send("Corrige el artículo 1 2 de prueba: ahora es verde, ya no azul")
++        self.assertIn("No cambié",self.reply());self.assertEqual(self.path.read_bytes(),before)
++    def test_same_value_is_idempotent(self):
++        self.seed();before=self.path.read_bytes()
++        self.send("Corrige el color de la carpeta de prueba: ahora es azul, ya no azul")
++        self.assertIn("ya existe",self.reply());self.assertEqual(self.path.read_bytes(),before)
++    def test_repeated_delivery_old_mismatch_preserves_single_history(self):
++        self.seed()
++        msg="Corrige el color de la carpeta de prueba: ahora es verde, ya no azul"
++        self.send(msg);before=self.path.read_bytes()
++        self.send(msg)
++        self.assertIn("No cambié",self.reply());self.assertEqual(self.path.read_bytes(),before)
++        self.assertEqual(len(self.data()["aprendizajes"][0]["historial"]),1)
++    def test_authorized_variant_exact_and_previous_preserved(self):
++        self.seed()
++        r=Recuerdos(self.path);r.agregar_variante("color de la carpeta de prueba","tono de la carpeta de prueba")
++        self.send("Corrige el tono de la carpeta de prueba: ahora es verde, ya no azul")
++        self.assertIn("corregido",self.reply());self.assertEqual(self.data()["aprendizajes"][0]["pregunta"],"color de la carpeta de prueba")
++        self.assertEqual(self.data()["aprendizajes"][0]["historial"][0]["respuesta"],"azul")
++    def test_genuine_lock_contention_read_snapshot_without_increment(self):
++        self.seed();r=Recuerdos(self.path);before=self.path.read_bytes()
++        fd=os.open(str(self.path)+".lock",os.O_RDWR);self.addCleanup(os.close,fd)
++        fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
++        self.reopen();self.send("¿Qué recuerdas sobre color de la carpeta de prueba?")
++        self.assertIn("azul",self.reply());self.assertIn("instantánea validada",self.reply());self.assertIn("sin contar",self.reply())
++        self.assertEqual(self.path.read_bytes(),before);self.assertFalse(self.motor.mock_calls)
++        self.send("Corrige el color de la carpeta de prueba: ahora es verde, ya no azul")
++        self.assertIn("No pude confirmar",self.reply());self.assertEqual(self.path.read_bytes(),before)
++    def test_invalid_lock_is_not_contention_fallback(self):
++        self.seed();r=Recuerdos(self.path);before=self.path.read_bytes()
++        lp=Path(str(self.path)+".lock");lp.write_text("contenido inesperado")
++        with self.assertRaises(MemoriaError) as err:r.recuperar("color de la carpeta de prueba",contar=True)
++        self.assertNotIsInstance(err.exception,MemoriaOcupada)
++        self.assertEqual(self.path.read_bytes(),before)
++    def test_lock_contention_reread_refuses_corruption(self):
++        self.seed();r=Recuerdos(self.path)
++        genuine=r._datos
++        calls=0
++        def read(*,snapshot=False):
++            nonlocal calls
++            calls+=1
++            if calls==2:self.path.write_text('{"invalid":')
++            return genuine(snapshot=snapshot)
++        fd=os.open(str(self.path)+".lock",os.O_RDWR);self.addCleanup(os.close,fd)
++        fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
++        with patch.object(r,"_datos",side_effect=read),self.assertRaises(MemoriaError):
++            r.recuperar("color de la carpeta de prueba",contar=True)
++        self.assertEqual(self.path.read_text(),'{"invalid":')
++    def test_failed_counter_reread_must_be_valid(self):
++        self.seed();r=Recuerdos(self.path);b=self.path.read_bytes()
++        with patch.object(r,"_guardar",side_effect=MemoriaError("fallo")):
++            a,modo=r.recuperar("color de la carpeta de prueba",contar=True)
++        self.assertEqual(a["respuesta"],"azul");self.assertEqual(a["usos"],0);self.assertIn("contador no confirmado",modo)
++        self.assertEqual(self.path.read_bytes(),b)
++    def test_secret_markers_natural_refuse_without_echo(self):
++        for text in ("Recuerda que API_KEY=synthetic123","Recuerda que mi clave de api es synthetic123",
++                     "Recuerda que mi api\u200bkey es synthetic123","Aprende: acceso => secret=synthetic123"):
++            self.send(text);self.assertIn("No guardé",self.reply());self.assertNotIn("synthetic123",self.reply())
++        self.assertFalse(self.path.exists());self.assertFalse(self.motor.mock_calls)
++    def test_latest_legacy_generic_secret_marker_is_not_reproduced(self):
++        for text in ("mi API_KEY=synthetic123","mi clave de api es synthetic123","mi api\u200bkey es synthetic123"):
++            rows=[{"role":"user","content":text}]
++            before=json.dumps(rows)
++            reply=tl.recuerdo_literal_ultimo("¿Qué te acabo de contar?",rows)
++            self.assertIn("secreto",reply);self.assertNotIn("synthetic123",reply)
++            self.assertEqual(json.dumps(rows),before)
++    def test_eligibility_detects_markers_but_not_ordinary_terms(self):
++        self.assertFalse(plain_evidence("mi API_KEY se llama prueba",proteger_secretos))
++        self.assertTrue(plain_evidence("El apiario tiene flores",proteger_secretos))
++if __name__=="__main__":unittest.main()

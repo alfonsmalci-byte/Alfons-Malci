@@ -1,0 +1,371 @@
+name: Luna Termux - explicit natural local work and bounded SQLite state QA 1125
+on:
+  push:
+    branches: [luna-termux-navigator-qa]
+    paths: ['.github/workflows/luna-termux-action-local-1125-qa.yml']
+permissions:
+  contents: read
+jobs:
+  guard-termux-python:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Locate Android SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          sdk_bin=
+          for candidate in "$sdk_root/cmdline-tools/latest/bin" "$sdk_root"/cmdline-tools/*/bin; do
+            if [[ -x "$candidate/sdkmanager" && -x "$candidate/avdmanager" ]]; then sdk_bin="$candidate"; break; fi
+          done
+          test -n "$sdk_bin"
+          printf 'ANDROID_HOME=%s\nANDROID_SDK_ROOT=%s\nLUNA_SDK_BIN=%s\n' "$sdk_root" "$sdk_root" "$sdk_bin" >> "$GITHUB_ENV"
+          printf '%s\n' "$sdk_bin" "$sdk_root/platform-tools" "$sdk_root/emulator" >> "$GITHUB_PATH"
+      - name: Verify public APK, signed package index and exact Luna source
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$LUNA_SDK_BIN/sdkmanager" --sdk_root="$ANDROID_HOME" 'build-tools;35.0.0'
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          src=termux/desarrollo/qa
+          echo "48b4ff4665e663e914a306be698f7cee0555f2f28ca97548518fd9ae6535447e  $src/termux_age_runtime_pins_qa.json" | sha256sum -c -
+          echo "903700c38194d2b9d8b3b7781f06214878631dd385d7b0de0a3292ecd6df1b94  $src/fetch_termux_python_runtime_qa.py" | sha256sum -c -
+          echo "00bc4244008a0162c811441d849e458cb9dcce25e50c9847302b45eac44b0580  $src/materialize_age_ingress_qa.py" | sha256sum -c -
+          lab="$RUNNER_TEMP/luna-termux-official"
+          /usr/bin/python3 -I "$src/fetch_termux_python_runtime_qa.py" "$lab" "$src/termux_age_runtime_pins_qa.json"
+          "$bt/apksigner" verify --print-certs "$lab/termux.apk"
+          "$bt/aapt" dump badging "$lab/termux.apk" | grep -E "package:|targetSdkVersion:"
+          "$bt/aapt" dump badging "$lab/termux.apk" | grep -F "package: name='com.termux'"
+          mkdir -m 700 "$lab/serve"
+          /usr/bin/python3 -I "$src/materialize_age_ingress_qa.py" "$lab"
+          echo "53c4c8ce52b48af90110b34811c644c29062bd4abab10e3e4cad923f02c191b5  $src/corrupcion-age-posterior-1046-1054-QA.patch" | sha256sum -c -
+          echo "8da126b291258221b40edaea49a1eed8254bddf13fbf7076cebd42182583c935  $src/manual_1054_code_maps.json" | sha256sum -c -
+          patch -d "$lab/qa-materialize/candidate" -p1 < "$src/corrupcion-age-posterior-1046-1054-QA.patch"
+          /usr/bin/python3 -I - "$lab" "$src/manual_1054_code_maps.json" <<'PYMAP'
+          import hashlib,json,pathlib,shutil,sys
+          root=pathlib.Path(sys.argv[1]);maps=json.loads(pathlib.Path(sys.argv[2]).read_bytes())
+          def digest(d):return {p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in d.glob("*.py")}
+          assert digest(root/"qa-materialize/exact43")==maps["old"]
+          candidate=root/"qa-materialize/candidate"
+          assert digest(candidate)==maps["new"]
+          for name in ("luna_ingreso_age.py","test_luna_ingreso_privado_qa.py"):
+              shutil.copy2(candidate/name,root/"qa-src"/name)
+              assert hashlib.sha256((root/"qa-src"/name).read_bytes()).hexdigest()==maps["new"][name]
+          print("AGE_INGRESS_1054_EXACT_SOURCE_MAPS_PASS",len(maps["old"]),len(maps["new"]))
+          PYMAP
+          echo "246405163342dfbe7757058eaa7d421740b42094e9ac536ad0a850e2ccc7fe1f  $src/menu-local-age-posterior-1054-1062-QA.patch" | sha256sum -c -
+          echo "d428390e697526ae19b6eb4715f97fee4818b1fc93870fe5144b57fcc7dc1001  $src/manual_1062_code_maps.json" | sha256sum -c -
+          patch -d "$lab/qa-materialize/candidate" -p1 < "$src/menu-local-age-posterior-1054-1062-QA.patch"
+          /usr/bin/python3 -I - "$lab" "$src/manual_1062_code_maps.json" <<'PYMENU'
+          import hashlib,json,pathlib,shutil,sys
+          root=pathlib.Path(sys.argv[1]);maps=json.loads(pathlib.Path(sys.argv[2]).read_bytes())
+          def digest(d):return {p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in d.glob("*.py")}
+          assert digest(root/"qa-materialize/exact43")==maps["old"]
+          candidate=root/"qa-materialize/candidate"
+          assert digest(candidate)==maps["new"]
+          for name in ("luna_ingreso_local.py","test_luna_ingreso_local_qa.py"):
+              shutil.copy2(candidate/name,root/"qa-src"/name)
+              assert hashlib.sha256((root/"qa-src"/name).read_bytes()).hexdigest()==maps["new"][name]
+          print("AGE_INGRESS_1062_EXACT_SOURCE_MAPS_PASS",len(maps["old"]),len(maps["new"]))
+          PYMENU
+          echo "c904eebc8c185ccea585fb2a81dd1dce52efec6ed1f296d0f68f2c5a91f8f5f4  $src/socket-protegido-posterior-1062-1073-QA.patch" | sha256sum -c -
+          echo "7e34183738250c5b1448485b614839a739eddc45e53f75e29a19008748c00e4d  $src/manual_1073_code_maps.json" | sha256sum -c -
+          patch -d "$lab/qa-materialize/candidate" -p1 < "$src/socket-protegido-posterior-1062-1073-QA.patch"
+          /usr/bin/python3 -I - "$lab" "$src/manual_1073_code_maps.json" <<'PYUNIX'
+          import hashlib,json,pathlib,shutil,sys
+          root=pathlib.Path(sys.argv[1]);maps=json.loads(pathlib.Path(sys.argv[2]).read_bytes())
+          def digest(d):return {p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in d.glob("*.py")}
+          assert digest(root/"qa-materialize/exact43")==maps["old"]
+          candidate=root/"qa-materialize/candidate"
+          assert digest(candidate)==maps["new"]
+          for name in ("luna_cerebro_local.py","luna_cerebro_socket.py","test_luna_cerebro_socket_qa.py","test_luna_cerebro_protegido_unix_qa.py"):
+              shutil.copy2(candidate/name,root/"qa-src"/name)
+              assert hashlib.sha256((root/"qa-src"/name).read_bytes()).hexdigest()==maps["new"][name]
+          print("PROTECTED_LOCAL_1073_EXACT_SOURCE_MAPS_PASS",len(maps["old"]),len(maps["new"]))
+          PYUNIX
+          echo "f539aca08faa21c770b889ac2b5594cf5e700704a30bf58675b02d1b11168515  $src/runtime-protegido-posterior-1073-1095-QA.patch" | sha256sum -c -
+          echo "2c875796593242da3a9b6ff638a1a3cb19d56dc93673a78cc42ea2487813a5cc  $src/manual_1095_code_maps.json" | sha256sum -c -
+          patch -d "$lab/qa-materialize/candidate" -p1 < "$src/runtime-protegido-posterior-1073-1095-QA.patch"
+          /usr/bin/python3 -I - "$lab" "$src/manual_1095_code_maps.json" <<'PYRUNTIME'
+          import hashlib,json,pathlib,shutil,sys
+          root=pathlib.Path(sys.argv[1]);maps=json.loads(pathlib.Path(sys.argv[2]).read_bytes())
+          def digest(d):return {p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in d.glob("*.py")}
+          assert digest(root/"qa-materialize/exact43")==maps["old"]
+          candidate=root/"qa-materialize/candidate"
+          assert digest(candidate)==maps["new"]
+          for name in ("luna_cerebro_local.py","luna_cerebro_socket.py","luna_cerebro_runtime.py","test_luna_cerebro_protegido_unix_qa.py","test_luna_cerebro_framing_qa.py","test_luna_cerebro_runtime_qa.py"):
+              shutil.copy2(candidate/name,root/"qa-src"/name)
+              assert hashlib.sha256((root/"qa-src"/name).read_bytes()).hexdigest()==maps["new"][name]
+          print("PROTECTED_LOCAL_1095_EXACT_SOURCE_MAPS_PASS",len(maps["old"]),len(maps["new"]))
+          PYRUNTIME
+          echo "dbdb815aa156c97d00bd8faff4ec17d4107d29a7372294baa03121f460bd6585  $src/encuadre-no-stream-posterior-1095-1096-QA.patch" | sha256sum -c -
+          echo "a901fb1f7639595f4aa4062c732aed4506b89c85ebfbe4b2e29385ecd54e2942  $src/manual_1096_code_maps.json" | sha256sum -c -
+          patch -d "$lab/qa-materialize/candidate" -p1 < "$src/encuadre-no-stream-posterior-1095-1096-QA.patch"
+          /usr/bin/python3 -I - "$lab" "$src/manual_1096_code_maps.json" <<'PYFRAME'
+          import hashlib,json,pathlib,shutil,sys
+          root=pathlib.Path(sys.argv[1]);maps=json.loads(pathlib.Path(sys.argv[2]).read_bytes())
+          def digest(d):return {p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in d.glob("*.py")}
+          assert digest(root/"qa-materialize/exact43")==maps["old"]
+          candidate=root/"qa-materialize/candidate"
+          assert digest(candidate)==maps["new"]
+          for name in ("luna_cerebro_socket.py","test_luna_cerebro_framing_qa.py"):
+              shutil.copy2(candidate/name,root/"qa-src"/name)
+              assert hashlib.sha256((root/"qa-src"/name).read_bytes()).hexdigest()==maps["new"][name]
+          print("PROTECTED_LOCAL_1096_EXACT_SOURCE_MAPS_PASS",len(maps["old"]),len(maps["new"]))
+          PYFRAME
+          echo "adfeb7eea17ce2548e1ac765dd5ed0c3a7611b1d4d956cd67e5f329cb1a1a0f1  $src/estados-naturales-posterior-1096-1113-QA.patch" | sha256sum -c -
+          echo "97b3acdda97d02091bbce64e3b766dcda0a12e9d0f61ec0bcbcb303686bcac01  $src/manual_1113_code_maps.json" | sha256sum -c -
+          patch -d "$lab/qa-materialize/candidate" -p1 < "$src/estados-naturales-posterior-1096-1113-QA.patch"
+          /usr/bin/python3 -I - "$lab" "$src/manual_1113_code_maps.json" <<'PYSTATUS'
+          import hashlib,json,pathlib,shutil,sys
+          root=pathlib.Path(sys.argv[1]);maps=json.loads(pathlib.Path(sys.argv[2]).read_bytes())
+          def digest(d):return {p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in d.glob("*.py")}
+          for name,src,key in (("status-old","exact43","old"),("status-src","candidate","new")):
+              source=root/"qa-materialize"/src
+              assert digest(source)==maps[key]
+              dest=root/name;dest.mkdir(mode=0o700)
+              for p in source.glob("*.py"):shutil.copy2(p,dest/p.name)
+              assert digest(dest)==maps[key]
+          print("STATUS_LOCAL_1113_EXACT_SOURCE_MAPS_PASS",len(maps["old"]),len(maps["new"]))
+          PYSTATUS
+          echo "234d16f2d218a1e5ccf4c742b3377a36cfaac516ff86993b586203b48683496c  $src/acciones-directas-posterior-1113-1122-QA.patch" | sha256sum -c -
+          echo "cd145de3bdfe649828e9e692ea74b4f11f4b3b1e7f77de37cfc6ccd57ea561fa  $src/manual_1122_code_maps.json" | sha256sum -c -
+          patch -d "$lab/qa-materialize/candidate" -p1 < "$src/acciones-directas-posterior-1113-1122-QA.patch"
+          /usr/bin/python3 -I - "$lab" "$src/manual_1122_code_maps.json" <<'PYACTION'
+          import hashlib,json,pathlib,shutil,sys
+          root=pathlib.Path(sys.argv[1]);maps=json.loads(pathlib.Path(sys.argv[2]).read_bytes())
+          def digest(d):return {p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in d.glob("*.py")}
+          assert digest(root/"status-old")==maps["old"]
+          candidate=root/"qa-materialize/candidate"
+          assert digest(candidate)==maps["new"]
+          dest=root/"status-src"
+          for p in candidate.glob("*.py"):shutil.copy2(p,dest/p.name)
+          assert digest(dest)==maps["new"]
+          print("ACTION_LOCAL_1122_EXACT_SOURCE_MAPS_PASS",len(maps["old"]),len(maps["new"]))
+          PYACTION
+          echo "0f2d2b6696465d58543fd6a8198da55e2538a4b0fd9776d4e54e75f6b5849823  $src/estado-limites-posterior-1122-1125-QA.patch" | sha256sum -c -
+          echo "776c95b38fa4e0b4f6e10a632bb23655e4fdd0f34c1ece00391e421b83c94188  $src/manual_1125_code_maps.json" | sha256sum -c -
+          patch -d "$lab/qa-materialize/candidate" -p1 < "$src/estado-limites-posterior-1122-1125-QA.patch"
+          /usr/bin/python3 -I - "$lab" "$src/manual_1125_code_maps.json" <<'PYBOUND'
+          import hashlib,json,pathlib,shutil,sys
+          root=pathlib.Path(sys.argv[1]);maps=json.loads(pathlib.Path(sys.argv[2]).read_bytes())
+          def digest(d):return {p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in d.glob("*.py")}
+          assert digest(root/"status-old")==maps["old"]
+          candidate=root/"qa-materialize/candidate"
+          assert digest(candidate)==maps["new"]
+          dest=root/"status-src"
+          for p in candidate.glob("*.py"):shutil.copy2(p,dest/p.name)
+          assert digest(dest)==maps["new"]
+          print("STATE_BOUNDS_1125_EXACT_SOURCE_MAPS_PASS",len(maps["old"]),len(maps["new"]))
+          PYBOUND
+          echo "928b99919219af83fa8bf748b8279301824af10c3f701fd1e54b04c8413330ac  $src/qa_estado_local_1113.py" | sha256sum -c -
+          mkdir -m 700 "$lab/status-fixture"
+          cp "$src/qa_estado_local_1113.py" "$lab/status-fixture/"
+          # The old official bootstrap's APT failed in Android 15 fdsan.
+          # Do not suppress fdsan or force dpkg. Stage authenticated package
+          # payloads under a new lab HOME, no package scripts or bootstrap changes.
+          mkdir -m 700 "$lab/payload"
+          for deb in "$lab"/debs/*.deb; do dpkg-deb -x "$deb" "$lab/payload"; done
+          mv "$lab/payload/data/data/com.termux/files/usr" "$lab/runtime"
+          test -f "$lab/runtime/bin/python3.14"
+          test -f "$lab/runtime/bin/runsv"
+          readelf -h "$lab/runtime/bin/python3.14" | grep -E 'Machine:.*X86-64'
+          readelf -h "$lab/runtime/bin/age" | grep -E 'Machine:.*X86-64'
+          tar -czf "$lab/serve/luna-qa.tar.gz" -C "$lab" runtime status-src status-old status-fixture
+          bundle_sha="$(sha256sum "$lab/serve/luna-qa.tar.gz" | cut -d' ' -f1)"
+          printf 'EXPECTED=%s\n' "$bundle_sha" > "$lab/serve/qa-run.sh"
+          cat >>"$lab/serve/qa-run.sh" <<'SH'
+          set -eu
+          logqa() { /system/bin/log -t LunaTermuxQA "QA: $1"; }
+          trap 'logqa TERMUX_PYTHON_GUARD_QA_FAIL' EXIT
+          test "$(id -u)" -ge 10000
+          test "$PREFIX" = /data/data/com.termux/files/usr
+          cd "$HOME"
+          mkdir -m 700 luna-qa
+          cd luna-qa
+          curl -q -fsS --max-time 60 http://127.0.0.1:8765/luna-qa.tar.gz -o bundle.tar.gz
+          printf '%s  %s\n' "$EXPECTED" bundle.tar.gz | sha256sum -c -
+          tar -xzf bundle.tar.gz
+          logqa TERMUX_LAB_SIGNED_PAYLOAD_STAGED
+          export LUNA_QA_APP_PREFIX="$PREFIX"
+          export PREFIX="$PWD/runtime"
+          test -x "$PREFIX/bin/python3.14"
+          test -x "$PREFIX/bin/runsv"
+          test ! -e "$PREFIX/bin/sh"
+          ln -s "$LUNA_QA_APP_PREFIX/bin/sh" "$PREFIX/bin/sh"
+          export LD_LIBRARY_PATH="$PREFIX/lib:$LUNA_QA_APP_PREFIX/lib"
+          export PATH="$PREFIX/bin:$LUNA_QA_APP_PREFIX/bin:$PATH"
+          # Exact binary and libraries, still actual app UID, normal
+          # bootstrap unchanged. Verify isolated invocation discovers stdlib.
+          if ! "$PREFIX/bin/python" -I -c 'import sys,ctypes,fcntl,sqlite3; assert sys.version_info[:3]==(3,14,11); print(sys.prefix)' > runtime.log 2>&1; then
+              cat runtime.log | while IFS= read -r line; do logqa "$line"; done
+              exit 1
+          fi
+          logqa TERMUX_LAB_SIGNED_PAYLOAD_PYTHON_PASS
+          rc=0
+          (cd "$PWD/status-src" && python -B -c 'import unittest,resource; r=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromNames(["test_luna_estado_local_qa","test_luna_accion_local_qa"])); print("STATUS_QA_PYTHON_PEAK_RSS_KIB",resource.getrusage(resource.RUSAGE_SELF).ru_maxrss); raise SystemExit(not r.wasSuccessful())') > qa.log 2>&1 || rc=$?
+          logqa "TERMUX_STATUS_LOCAL_TEST_EXIT=$rc"
+          while IFS= read -r line; do logqa "$line"; done < qa.log
+          test "$rc" = 0
+          native_rc=0
+          PYTHONPATH="$PWD/status-src" python -B "$PWD/status-fixture/qa_estado_local_1113.py" "$PWD/status-old" "$PWD" > native.log 2>&1 || native_rc=$?
+          logqa "TERMUX_STATUS_NATIVE_EXIT=$native_rc"
+          while IFS= read -r line; do logqa "$line"; done < native.log
+          test "$native_rc" = 0
+          logqa TERMUX_ACTION_STATUS_LOCAL_1125_PASS
+          trap - EXIT
+          SH
+      - name: Boot a clean Android 15 emulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          IMAGE='system-images;android-35;google_apis;x86_64'
+          "$LUNA_SDK_BIN/sdkmanager" --sdk_root="$ANDROID_HOME" "$IMAGE" 'platform-tools' emulator
+          export ANDROID_USER_HOME="$RUNNER_TEMP/luna-android-user"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          printf 'no\n' | "$LUNA_SDK_BIN/avdmanager" create avd --name luna-qa --package "$IMAGE" --path "$ANDROID_AVD_HOME/luna-qa.avd" --force
+          test -f "$ANDROID_AVD_HOME/luna-qa.ini"
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx luna-qa
+          # Download tooling before isolation; no physical, veth, or bridge interface
+          # is added to the namespace where emulator and its adb server run.
+          sudo ip netns add luna-qa
+          sudo ip -n luna-qa link set lo up
+          sudo ip -n luna-qa -brief link show
+          test "$(sudo ip -n luna-qa -o link show | wc -l)" = 1
+          if sudo ip -n luna-qa route get 192.0.2.1; then exit 1; fi
+          if sudo ip -n luna-qa -6 route get 2001:db8::1; then exit 1; fi
+          echo 'luna_host_netns_no_egress=PASS'
+          mkdir -p "$RUNNER_TEMP/luna-netns-bin"
+          cat >"$RUNNER_TEMP/luna-netns-bin/adb" <<'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          exec sudo nsenter --net=/run/netns/luna-qa --setgid "$(id -g)" --setuid "$(id -u)" -- \
+            /usr/bin/env HOME="$HOME" "$ANDROID_HOME/platform-tools/adb" "$@"
+          SH
+          chmod +x "$RUNNER_TEMP/luna-netns-bin/adb"
+          echo "$RUNNER_TEMP/luna-netns-bin" >> "$GITHUB_PATH"
+          export PATH="$RUNNER_TEMP/luna-netns-bin:$PATH"
+          nohup sudo nsenter --net=/run/netns/luna-qa --setgid "$(id -g)" --setuid "$(id -u)" -- \
+            /usr/bin/env HOME="$HOME" ANDROID_USER_HOME="$ANDROID_USER_HOME" ANDROID_EMULATOR_HOME="$ANDROID_EMULATOR_HOME" ANDROID_AVD_HOME="$ANDROID_AVD_HOME" \
+            "$ANDROID_HOME/emulator/emulator" -avd luna-qa -partition-size 4096 -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -memory 4096 > "$RUNNER_TEMP/emulator.log" 2>&1 < /dev/null &
+          timeout 240 adb wait-for-device || { tail -80 "$RUNNER_TEMP/emulator.log"; exit 1; }
+          for i in $(seq 1 90); do
+            if [[ $(adb shell getprop sys.boot_completed | tr -d '\r') == 1 ]]; then
+              adb shell getprop ro.build.version.sdk
+              adb shell getprop ro.product.cpu.abilist
+              exit 0
+            fi
+            sleep 3
+          done
+          tail -80 "$RUNNER_TEMP/emulator.log"
+          exit 1
+      - name: Execute in actual disposable Termux terminal app domain
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$RUNNER_TEMP/luna-termux-official"
+          test "$(adb shell -n getprop ro.kernel.qemu | tr -d '\r')" = 1
+          test "$(adb shell -n getprop ro.build.version.sdk | tr -d '\r')" = 35
+          test "$(adb shell -n getprop ro.product.cpu.abi | tr -d '\r')" = x86_64
+          test "$(sudo ip -n luna-qa -o link show | wc -l)" = 1
+          adb shell -n cmd connectivity airplane-mode enable
+          adb shell -n svc wifi disable
+          adb shell -n svc data disable
+          nohup sudo nsenter --net=/run/netns/luna-qa --setgid "$(id -g)" --setuid "$(id -u)" -- \
+            /usr/bin/python3 -m http.server 8765 --bind 127.0.0.1 --directory "$lab/serve" > "$lab/server.log" 2>&1 < /dev/null &
+          # Confirm the loopback server and exact script before opening the app.
+          script_sha="$(sha256sum "$lab/serve/qa-run.sh" | cut -d' ' -f1)"
+          for i in $(seq 1 20); do
+            if sudo nsenter --net=/run/netns/luna-qa curl -q -fsS --max-time 2 http://127.0.0.1:8765/qa-run.sh -o "$lab/loopback-script"; then break; fi
+            sleep 1
+          done
+          printf '%s  %s\n' "$script_sha" "$lab/loopback-script" | sha256sum -c -
+          echo TERMUX_HOST_LOOPBACK_SCRIPT_VERIFIED
+          adb reverse tcp:8765 tcp:8765
+          adb reverse --list | grep -E 'tcp:8765[[:space:]]+tcp:8765'
+          adb install "$lab/termux.apk"
+          # Only the disposable lab app; never configure RUN_COMMAND,
+          # external apps, storage permissions or root on a user's device.
+          adb shell -n pm grant com.termux android.permission.POST_NOTIFICATIONS || true
+          adb shell -n input keyevent KEYCODE_WAKEUP
+          adb shell -n wm dismiss-keyguard
+          adb logcat -c
+          adb shell -n am start -n com.termux/.app.TermuxActivity
+          sleep 20
+          terminal_command() {
+            local encoded="$1"
+            adb shell -n dumpsys window | grep -E 'mCurrentFocus=.*com.termux/.*TermuxActivity'
+            adb shell -n input tap 160 200
+            sleep 1
+            adb shell -n "input text '$encoded'"
+            sleep 1
+            adb shell -n input keyevent 66
+          }
+          marker() {
+            local name="$1" tries="$2"
+            for ((i=0;i<tries;i++)); do
+              if adb logcat -d -s 'LunaTermuxQA:I' '*:S' | grep -F "$name" >/dev/null; then return 0; fi
+              sleep 1
+            done
+            return 1
+          }
+          diagnose() {
+            adb logcat -d -s 'LunaTermuxQA:I' '*:S' || true
+            tail -10 "$lab/server.log" || true
+            adb shell -n uiautomator dump /sdcard/qa-window.xml || true
+            adb shell -n cat /sdcard/qa-window.xml | head -c 6000 || true
+            # This is a fresh synthetic test app only; no owner data is present.
+            if command -v tesseract >/dev/null; then
+              adb exec-out screencap -p > "$lab/lab-terminal.png" && tesseract "$lab/lab-terminal.png" stdout --psm 6 2>/dev/null | head -c 1500 || true
+            fi
+          }
+          # Previous attempt had no HTTP request or log marker. Prove terminal
+          # keyboard/Enter execution independently; do not retry an actual script.
+          ready=0
+          for attempt in 1 2 3; do
+            terminal_command '/system/bin/log%s-t%sLunaTermuxQA%sTERMUX_KEYBOARD_PASS'
+            if marker TERMUX_KEYBOARD_PASS 12; then ready=1; break; fi
+          done
+          if [[ "$ready" != 1 ]]; then echo TERMUX_KEYBOARD_NOT_CONFIRMED; diagnose; exit 1; fi
+          terminal_command 'curl%s-q%s-fsS%s--max-time%s60%shttp://127.0.0.1:8765/qa-run.sh%s-o%sqa-run.sh%s&&%s/system/bin/log%s-t%sLunaTermuxQA%sTERMUX_GUEST_FETCH_PASS'
+          if ! marker TERMUX_GUEST_FETCH_PASS 75; then echo TERMUX_GUEST_FETCH_NOT_CONFIRMED; diagnose; exit 1; fi
+          encoded="echo%s\"$script_sha%s%sqa-run.sh\"%s|%ssha256sum%s-c%s-%s&&%s/system/bin/log%s-t%sLunaTermuxQA%sTERMUX_SCRIPT_SHA_PASS%s&&%sbash%sqa-run.sh"
+          terminal_command "$encoded"
+          if ! marker TERMUX_SCRIPT_SHA_PASS 20; then echo TERMUX_SCRIPT_SHA_NOT_CONFIRMED; diagnose; exit 1; fi
+          for i in $(seq 1 200); do
+            log="$(adb logcat -d -s 'LunaTermuxQA:I' '*:S')"
+            if grep -Fq TERMUX_ACTION_STATUS_LOCAL_1125_PASS <<<"$log"; then
+              printf '%s\n' "$log"
+              grep -Fq TERMUX_LAB_SIGNED_PAYLOAD_PYTHON_PASS <<<"$log"
+              grep -Fq "Ran 29 tests" <<<"$log"
+              grep -Fq "TERMUX_STATUS_LOCAL_TEST_EXIT=0" <<<"$log"
+              grep -Fq "TERMUX_STATUS_NATIVE_EXIT=0" <<<"$log"
+              grep -Fq LUNA_ACTUAL_43_STATUS_READ_NEW_NO_MUTATION_PASS <<<"$log"
+              grep -Fq LUNA_ACTUAL_43_APPEND_AND_READ_NEW_PASS <<<"$log"
+              grep -Fq LUNA_ACTUAL_STATUS_OLD_NEW_COMPATIBILITY_PASS <<<"$log"
+              if grep -Fq "skipped" <<<"$log"; then exit 1; fi
+              grep -Fq STATUS_QA_PYTHON_PEAK_RSS_KIB <<<"$log"
+              grep -Eq 'LunaTermuxQA: QA: OK$' <<<"$log"
+              echo "Official Termux app UID, staged signed Python 3.14.11 x86_64 on Android 15, actual SQLite .43 writer, candidate owner-only status, explicit draft/authorization and real local execution. Synthetic records only, not Redmi or production."
+              exit 0
+            fi
+            if grep -Fq TERMUX_PYTHON_GUARD_QA_FAIL <<<"$log"; then printf '%s\n' "$log"; exit 1; fi
+            sleep 1
+          done
+          diagnose
+          exit 1
+      - name: Stop disposable emulator
+        if: always()
+        shell: bash
+        run: |
+          adb emu kill || true
+          sudo ip netns del luna-qa || true

@@ -1,0 +1,70 @@
+--- a/manual_integrated_941_qa.py
++++ b/manual_integrated_941_qa.py
+@@ -9,7 +9,7 @@
+ from manual_installer_ui_861_qa import run as ui
+ from boot_guard_install_qa import BootProtection
+ from provision_parent_guard_qa import PINNED,TARGET as ASSET_DIR,verify_directory,provision as provision_assets
+-EXPECTED="f3c660953594dc54531fd57acf778692c280d88012fd645b678e2883b80df1f5"
++EXPECTED="137eea4e81ed8d0a1529b33769d5ac5a82625ee12e1084176a37d7ee7b4df97b"
+ TARGET="8.0.44"
+ 
+ def code_map(root):
+--- a/manual_lifecycle_runit_941_fixture.py
++++ b/manual_lifecycle_runit_941_fixture.py
+@@ -91,7 +91,7 @@
+             return Reply(json.dumps({"ok":True,"result":rows}).encode())
+         if m=="sendMessage":
+             text=body.get("text","")
+-            kind="version_new" if "Núcleo Sabiduría instalado: 8.0.44" in text else "version_old" if "Núcleo Sabiduría instalado: 8.0.43" in text else "math_87" if text=="Cálculo local: 87" else "math_20" if text=="Cálculo local: 20" else "quote_topic" if "coincidencia de palabras" in text and "valuta desde lek a euro" in text else "divisa_fixture" if "Datos de referencia actualizados:" in text else "history_owner" if "synthetic history owner" in text and "other private fixture" not in text else "history_unreadable" if text.startswith("No pude comprobar el historial guardado.") else "notice"
++            kind="version_new" if "Núcleo Sabiduría instalado: 8.0.44" in text else "version_old" if "Núcleo Sabiduría instalado: 8.0.43" in text else "math_87" if text=="Cálculo local: 87" else "math_20" if text=="Cálculo local: 20" else "explicit_memory_saved" if text.startswith("Recuerdo guardado localmente.") else "explicit_memory_read" if "Recuerdos coincidentes" in text and "planta de prueba es verde" in text else "learned_memory" if text.startswith("Aprendizaje local: guardado") else "corrected_memory" if text.startswith("Aprendizaje local: corregido") else "learned_read" if "Recuerdo enseñado por ti" in text and "verde" in text else "quote_topic" if "coincidencia de palabras" in text and "valuta desde lek a euro" in text else "divisa_fixture" if "Datos de referencia actualizados:" in text else "history_owner" if "synthetic history owner" in text and "other private fixture" not in text else "history_unreadable" if text.startswith("No pude comprobar el historial guardado.") else "notice"
+             event(kind)
+             return Reply(json.dumps({"ok":True,"result":{"message_id":1,"chat":{"id":body["chat_id"]}}}).encode())
+ ''')
+@@ -124,7 +124,7 @@
+         else:changes[p.name]={"base":None,"final":h(b),"nuevo":b}
+     return "BASES = "+repr({h((old/"sabiduria_luna.py").read_text()):changes})+"\n"
+ package=delta()
+-assert hashlib.sha256(package.encode()).hexdigest()=="f3c660953594dc54531fd57acf778692c280d88012fd645b678e2883b80df1f5"
++assert hashlib.sha256(package.encode()).hexdigest()=="137eea4e81ed8d0a1529b33769d5ac5a82625ee12e1084176a37d7ee7b4df97b"
+ class Supervisor:
+     Transient=Transient
+     def __init__(self,c,fail_new=False):
+--- a/manual_integrated_941_runit_fixture.py
++++ b/manual_integrated_941_runit_fixture.py
+@@ -14,13 +14,13 @@
+ from boot_hold_guard_qa import guarded
+ import base64
+ source=(lab/"manual_lifecycle_runit_941_fixture.py").read_text()
+-assert hashlib.sha256(source.encode()).hexdigest()=="0b0411960181f78b3145797e85fd652c4b9593ed1784b99a36b9a1c079e18b71"
++assert hashlib.sha256(source.encode()).hexdigest()=="c502a3fac7c9bd5dcaf8599585ac52a17bb5d4e90c0211a71e847ae5222309ce"
+ scope={"__name__":"integrated_fixture_defs","__file__":str(lab/"manual_lifecycle_runit_941_fixture.py")}
+ exec(compile(source[:source.index('run_case("manual-success",success)')],scope["__file__"],"exec"),scope)
+ old=scope["old"];new=scope["new"];package=scope["package"]
+ prepare=scope["prepare"];context=scope["context"];load_motor=scope["load_motor"]
+ Supervisor=scope["Supervisor"];data=scope["data"];code=scope["code"]
+-maps=json.loads((lab/"manual_965_code_maps.json").read_text())
++maps=json.loads((lab/"manual_985_code_maps.json").read_text())
+ assert maps=={"old":code_map(old),"new":code_map(new)}
+ BOOT=(lab/"old_boot_qa.sh").read_bytes()
+ WORKER=base64.b64decode((lab/"worker.b64").read_bytes(),validate=False)
+@@ -159,9 +159,19 @@
+     ask(15,"quote_topic","¿Qué te dije sobre valuta?")
+     assert path.read_bytes()==before
+     print("INTEGRATED_ACTUAL_INGRESS_AND_PRIVATE_TOPIC_RECALL_PASS",flush=True)
++    ask(16,"explicit_memory_saved","Recuerda que la planta de prueba es verde.")
++    ask(17,"explicit_memory_read","¿Qué recuerdas sobre planta?")
++    ask(18,"learned_memory","Aprende: tono de prueba => azul")
++    ask(19,"corrected_memory","Corrige: tono de prueba => verde")
++    ask(20,"learned_read","tono de prueba")
++    memories=c.root/"recuerdos_luna.json";d=json.loads(memories.read_bytes())
++    assert d["recuerdos"]==["la planta de prueba es verde."]
++    assert d["aprendizajes"][0]["respuesta"]=="verde" and d["aprendizajes"][0]["historial"][0]["respuesta"]=="azul"
++    assert memories.stat().st_mode&0o777==0o600 and path.read_bytes()==before
++    print("INTEGRATED_ACTUAL_EXPLICIT_MEMORY_CORRECTION_WITHOUT_MODEL",flush=True)
+     saved=c.root/"synthetic-history-original";path.rename(saved)
+     path.write_bytes(b'{"broken":');path.chmod(0o600)
+-    ask(16,"history_unreadable")
++    ask(21,"history_unreadable")
+     assert path.read_bytes()==b'{"broken":' and saved.read_bytes()==before
+     print("INTEGRATED_ACTUAL_PRIVATE_HISTORY_RECALL_AND_CORRUPTION_REFUSAL",flush=True)
+ def success(c):

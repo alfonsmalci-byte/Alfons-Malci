@@ -1,0 +1,282 @@
+--- a/luna_ingreso_local.py
++++ b/luna_ingreso_local.py
+@@ -0,0 +1,138 @@
++"""One optional, interactive, LOCAL encrypted-receipt maintenance menu.
++Not invoked by Telegram, startup, installers or auto-updates. No key contents,
++paths, private messages or exceptions are printed. No network. A separate copy
++on this phone is NOT a backup against loss of the phone.
++"""
++from pathlib import Path
++import getpass,hmac,os,sys,warnings
++import luna_historial_guard as guard
++from memoria_avanzada_luna import Recuerdos,MemoriaError
++from luna_ingreso_privado import UnansweredVault,ReceiptError,FIELD,CAPSULE_MAX
++from luna_ingreso_age import absent_publish,private_dir,unseal
++from luna_ingreso_recuperacion import _verify,restore_missing_key,restore_missing_capsule
++
++def _outside(vault,value,*,existing=True):
++    # Resolve the parent but not the final entry: refuse final symlinks.
++    if not isinstance(value,str) or not value.strip() or len(value)>1024 or any(ord(c)<32 or ord(c)==127 for c in value):
++        raise ReceiptError("Ruta no comprobable.")
++    path=Path(value).expanduser()
++    if not path.is_absolute():raise ReceiptError("Ruta absoluta requerida.")
++    parent=path.parent.resolve(strict=True)
++    path=parent/path.name
++    if path.is_relative_to(vault.recuerdos.ruta.parent.resolve(strict=True)):
++        raise ReceiptError("Usa una ubicación separada del directorio de memoria.")
++    if existing and not path.is_file():raise ReceiptError("Archivo no comprobable.")
++    return path
++
++def _public(vault,value):
++    raw=guard.read(_outside(vault,value),limit=4096)
++    if raw is None:raise ReceiptError("Receptor ausente.")
++    try:pub=raw.decode("ascii").strip()
++    except UnicodeError as exc:raise ReceiptError("Receptor no comprobable.") from exc
++    if not vault._age().valid_recipient(pub):raise ReceiptError("Se necesita un receptor PQ público.")
++    return pub
++
++def _identity(vault,value):
++    raw=guard.read(_outside(vault,value),limit=8192,private=True)
++    if raw is None:raise ReceiptError("Identidad ausente.")
++    # Real native validation; never print or retain in menu state.
++    vault._age().recipient(raw)
++    return raw
++
++def _copy_input(vault,value):
++    raw=guard.read(_outside(vault,value),limit=CAPSULE_MAX)
++    if raw is None:raise ReceiptError("Copia ausente.")
++    return raw
++
++def _destination(vault,value):
++    dst=_outside(vault,value,existing=False)
++    private_dir(dst.parent)
++    if os.path.lexists(dst):raise ReceiptError("La copia ya existe; no se sustituirá.")
++    return dst
++
++def _export(vault,dst):
++    # Revalidate and publish only ciphertext to an explicitly chosen private
++    # directory. No hard link, overwrite or insecure fallback.
++    raw=guard.read(vault.capsule,limit=CAPSULE_MAX,private=True)
++    if raw is None:raise ReceiptError("Cápsula ausente.")
++    absent_publish(dst,raw)
++
++def status(vault):
++    d=vault.recuerdos._datos()
++    state=vault._state(d)
++    if state is None:return "Desactivado. No se creó ninguna llave."
++    if not state["enabled"]:return "Estado preparado, no activado ni comprobado. Necesita verificar una copia cifrada separada."
++    with vault.recuerdos._bloqueo():
++        d=vault.recuerdos._datos()
++        key=vault._enabled_key(d)
++        if key is None:return "Desactivado. No se conservan nuevas entradas fallidas."
++        unseal(vault._age(),d[FIELD],key)
++    return "Activo; llave, cápsula local y registros autenticados. No demuestra una copia fuera del teléfono."
++
++def menu(vault,ask,hidden,show):
++    # One explicit selection, no loops that perform additional operations.
++    show("Memoria cifrada de intentos sin respuesta · mantenimiento local")
++    show("1 Estado (solo lectura) · 2 Preparar y copiar · 3 Activar · 4 Recuperar archivos ausentes · 0 Salir")
++    choice=ask("Opción: ").strip()
++    if choice=="0":return 0
++    if choice=="1":show(status(vault));return 0
++    if choice=="2":
++        show("Necesitas un receptor age PQ generado independientemente. Usa solo su archivo público; nunca pegues una llave privada. La copia debe ir a una carpeta privada distinta y conservarse fuera del teléfono.")
++        pub=_public(vault,hidden("Ruta absoluta del archivo receptor público (no el contenido): "))
++        dst=_destination(vault,hidden("Ruta absoluta de la nueva copia cifrada (no existente): "))
++        if ask("Escribe PREPARAR para crear el registro desactivado y copiar únicamente la cápsula cifrada: ").strip()!="PREPARAR":
++            show("Cancelado; no se preparó ni copió nada.");return 0
++        vault.prepare_local(pub)
++        _export(vault,dst)
++        show("Copia cifrada creada sin reemplazar archivos. El registro sigue desactivado si no estaba activo.")
++        show("Guarda la copia y la identidad de recuperación por separado, fuera del teléfono, antes de activar.")
++        return 0
++    if choice in ("3","4"):
++        show("Usa una copia cifrada separada y su identidad PQ independiente en una ubicación local privada. No pegues ni envíes el contenido de la identidad. Una copia en el mismo teléfono no protege de perderlo.")
++        copy_value=hidden("Ruta absoluta de la copia cifrada: ")
++        copy=_outside(vault,copy_value)
++        raw=_copy_input(vault,copy_value)
++        ident_value=hidden("Ruta absoluta de la identidad privada, no su contenido: ")
++        identity=_identity(vault,ident_value)
++        if choice=="3":
++            if ask("Escribe ACTIVAR solo si conservas la copia y la identidad independientes fuera del teléfono: ").strip()!="ACTIVAR":
++                show("Cancelado; no se activó nada.");return 0
++            changed=vault.activate_local(identity,copy)
++            show("Registro cifrado activado; no se migró historial anterior." if changed else "Ya estaba activado; no se cambió nada.")
++            return 0
++        # Both tools authenticate the exact active capsule and existing
++        # envelope. Never replace existing files even if corrupt.
++        if ask("Escribe RECUPERAR para restaurar exclusivamente archivos ausentes sin sustituir ninguno: ").strip()!="RECUPERAR":
++            show("Cancelado; no se recuperó nada.");return 0
++        # Check both existing artifacts before restoring either. This is
++        # not a two-file atomic transaction; a power loss between writes
++        # leaves at most a restored missing artifact, never an overwritten one.
++        with vault.recuerdos._bloqueo():
++            d=vault.recuerdos._datos()
++            key=_verify(vault,d,raw,identity)
++            for path,expected,limit in ((vault.key,key,16384),(vault.capsule,raw,CAPSULE_MAX)):
++                present=guard.read(path,limit=limit,private=True)
++                if present is not None and not hmac.compare_digest(present,expected):
++                    raise ReceiptError("Un archivo existente no coincide; no restauré ni sustituí.")
++        restored_key=restore_missing_key(vault,raw,identity)
++        restored_capsule=restore_missing_capsule(vault,raw,identity)
++        show("Archivos ausentes recuperados y comprobados." if restored_key or restored_capsule else "Los archivos ya coincidían; no se cambió nada.")
++        return 0
++    show("Opción no reconocida; no se cambió nada.")
++    return 2
++
++def main():
++    if len(sys.argv)!=1 or not sys.stdin.isatty() or not sys.stdout.isatty():
++        print("Abre el menú solo en una terminal local interactiva, sin argumentos ni redirecciones.")
++        return 2
++    root=Path(__file__).resolve().parent
++    try:
++        # Never permit getpass to fall back to echoing input.
++        with warnings.catch_warnings():
++            warnings.simplefilter("error",getpass.GetPassWarning)
++            return menu(UnansweredVault(Recuerdos(root/"recuerdos_luna.json")),input,getpass.getpass,print)
++    except (ReceiptError,MemoriaError,guard.HistorialError,OSError,EOFError,KeyboardInterrupt,getpass.GetPassWarning):
++        print("No pude confirmar la operación. No sustituiré recuerdos, llaves ni copias existentes. Si una preparación se interrumpió, comprueba el estado antes de continuar.")
++        return 1
++
++if __name__=="__main__":raise SystemExit(main())
+--- a/test_luna_ingreso_local_qa.py
++++ b/test_luna_ingreso_local_qa.py
+@@ -0,0 +1,138 @@
++"""One local menu, synthetic storage and no network. Native tests require age."""
++import contextlib,io,json,os,subprocess,sys,tempfile,unittest
++from pathlib import Path
++from unittest.mock import patch
++import luna_ingreso_local as menu
++from memoria_avanzada_luna import Recuerdos
++from luna_ingreso_privado import UnansweredVault,ReceiptError,FIELD,STATE
++import luna_historial_guard as guard
++from test_luna_ingreso_privado_qa import AGE_OK
++
++class MenuFixture:
++    def setUp(self):
++        tmp=tempfile.TemporaryDirectory();self.addCleanup(tmp.cleanup)
++        self.root=Path(tmp.name)/"luna";self.root.mkdir(mode=0o700)
++        self.out=Path(tmp.name)/"other";self.out.mkdir(mode=0o700)
++        self.v=UnansweredVault(Recuerdos(self.root/"recuerdos_luna.json"))
++        self.copy=self.out/"backup.age"
++    def runmenu(self,answers,files):
++        it=iter(answers);paths=iter(files);shown=[]
++        result=menu.menu(self.v,lambda msg:next(it),lambda msg:next(paths),shown.append)
++        return result,"\n".join(shown)
++    def private(self,path,raw):
++        path.write_bytes(raw);path.chmod(0o600);return path
++
++class NoNative(MenuFixture,unittest.TestCase):
++    def test_noninteractive_has_no_access_or_changes(self):
++        with patch.object(sys,"argv",["local"]),patch.object(sys.stdin,"isatty",return_value=False),patch.object(sys.stdout,"isatty",return_value=True),patch.object(menu,"UnansweredVault",side_effect=AssertionError("should not construct")):
++            with contextlib.redirect_stdout(io.StringIO()) as o:self.assertEqual(menu.main(),2)
++        self.assertIn("terminal local interactiva",o.getvalue())
++        self.assertFalse(self.v.key.exists());self.assertFalse(self.v.recuerdos.ruta.exists())
++    def test_real_interactive_status_entrypoint(self):
++        import errno,pty,select,time
++        code=("import sys;sys.path.insert(0,sys.argv[1]);import luna_ingreso_local as m;"
++              "m.__file__=sys.argv[2];sys.argv=['luna_ingreso_local.py'];raise SystemExit(m.main())")
++        master,slave=pty.openpty()
++        try:
++            proc=subprocess.Popen([sys.executable,"-I","-c",code,str(Path(__file__).parent),
++                                   str(self.root/"luna_ingreso_local.py")],
++                                  stdin=slave,stdout=slave,stderr=slave)
++            os.close(slave);slave=None
++            deadline=time.monotonic()+8;out=bytearray();sent=False
++            try:
++                while time.monotonic()<deadline and proc.poll() is None:
++                    if select.select([master],[],[],0.1)[0]:
++                        try:chunk=os.read(master,4096)
++                        except OSError as e:
++                            if e.errno==errno.EIO:break
++                            raise
++                        out.extend(chunk)
++                        if not sent and b"Opci" in out:
++                            os.write(master,b"1\n");sent=True
++                rc=proc.wait(timeout=2)
++                while select.select([master],[],[],0)[0]:
++                    try:chunk=os.read(master,4096)
++                    except OSError as e:
++                        if e.errno==errno.EIO:break
++                        raise
++                    if not chunk:break
++                    out.extend(chunk)
++            finally:
++                if proc.poll() is None:proc.kill();proc.wait()
++            self.assertEqual(rc,0)
++            self.assertIn(b"Desactivado",out)
++            self.assertEqual(list(self.root.iterdir()),[])
++        finally:
++            os.close(master)
++            if slave is not None:os.close(slave)
++    def test_default_status_exit_and_invalid_no_key_or_network(self):
++        with patch.object(self.v,"_age",side_effect=AssertionError("no age")):
++            self.assertIn("Desactivado",self.runmenu(["1"],[])[1])
++            self.assertEqual(self.runmenu(["0"],[])[0],0)
++            self.assertEqual(self.runmenu(["999"],[])[0],2)
++        self.assertEqual(list(self.root.iterdir()),[])
++    def test_private_destination_outside_no_overwrite_symlink_or_shared_file(self):
++        with self.assertRaises(ReceiptError):menu._destination(self.v,str(self.root/"copy"))
++        with self.assertRaises(ReceiptError):menu._destination(self.v,"relative")
++        self.private(self.copy,b"original")
++        with self.assertRaises(ReceiptError):menu._destination(self.v,str(self.copy))
++        symlink=self.out/"linked";symlink.symlink_to(self.copy)
++        with self.assertRaises(ReceiptError):menu._destination(self.v,str(symlink))
++        with self.assertRaises(OSError):menu._copy_input(self.v,str(symlink))
++        self.assertEqual(self.copy.read_bytes(),b"original")
++
++@unittest.skipUnless(AGE_OK,"official native age fixture required")
++class NativeMenu(MenuFixture,unittest.TestCase):
++    def setUp(self):
++        super().setUp()
++        self.identity,self.pub=self.v._age().identity()
++        self.idfile=self.private(self.out/"independent-key.txt",self.identity)
++        self.pubfile=self.private(self.out/"recipient.txt",self.pub.encode())
++    def prepare(self):
++        rc,out=self.runmenu(["2","PREPARAR"],[str(self.pubfile),str(self.copy)])
++        self.assertEqual(rc,0)
++        self.assertIn("Copia cifrada creada",out)
++        self.assertFalse(self.v.configured())
++        self.assertEqual(self.copy.read_bytes(),self.v.capsule.read_bytes())
++        self.assertNotIn(self.pub,out);self.assertNotIn(str(self.idfile),out)
++        self.assertNotIn(self.identity.decode(),out)
++    def activate(self):
++        self.prepare()
++        rc,out=self.runmenu(["3","ACTIVAR"],[str(self.copy),str(self.idfile)])
++        self.assertEqual(rc,0);self.assertIn("Registro cifrado activado",out)
++        self.assertTrue(self.v.configured())
++    def test_prepare_cancel_and_existing_copy_never_changes(self):
++        self.assertIn("Cancelado",self.runmenu(["2","NO"],[str(self.pubfile),str(self.copy)])[1])
++        self.assertFalse(self.v.key.exists());self.assertFalse(self.v.recuerdos.ruta.exists());self.assertFalse(self.copy.exists())
++        self.private(self.copy,b"original")
++        with self.assertRaises(ReceiptError):self.runmenu(["2","PREPARAR"],[str(self.pubfile),str(self.copy)])
++        self.assertEqual(self.copy.read_bytes(),b"original");self.assertFalse(self.v.key.exists())
++    def test_separate_copy_and_activation_cancel_then_restore_both(self):
++        self.prepare();before=self.v.recuerdos.ruta.read_bytes();key=self.v.key.read_bytes();caps=self.v.capsule.read_bytes()
++        self.assertIn("Cancelado",self.runmenu(["3","NO"],[str(self.copy),str(self.idfile)])[1])
++        self.assertEqual(before,self.v.recuerdos.ruta.read_bytes())
++        self.assertIn("no activado",self.runmenu(["1"],[])[1])
++        self.assertIn("activado",self.runmenu(["3","ACTIVAR"],[str(self.copy),str(self.idfile)])[1])
++        self.assertIn("Activo",self.runmenu(["1"],[])[1])
++        before=self.v.recuerdos.ruta.read_bytes()
++        self.v.key.unlink();self.v.capsule.unlink() # isolated fixture
++        self.assertIn("Cancelado",self.runmenu(["4","NO"],[str(self.copy),str(self.idfile)])[1])
++        self.assertFalse(self.v.key.exists());self.assertFalse(self.v.capsule.exists())
++        self.assertIn("recuperados",self.runmenu(["4","RECUPERAR"],[str(self.copy),str(self.idfile)])[1])
++        self.assertEqual(self.v.key.read_bytes(),key);self.assertEqual(self.v.capsule.read_bytes(),caps)
++        self.assertEqual(self.v.recuerdos.ruta.read_bytes(),before)
++        self.assertIn("ya coincidían",self.runmenu(["4","RECUPERAR"],[str(self.copy),str(self.idfile)])[1])
++    def test_wrong_identity_or_insecure_file_refuses_activation(self):
++        self.prepare();before=self.v.recuerdos.ruta.read_bytes()
++        other,_=self.v._age().identity();otherfile=self.private(self.out/"wrong-key",other)
++        with self.assertRaises(ReceiptError):self.runmenu(["3","ACTIVAR"],[str(self.copy),str(otherfile)])
++        self.idfile.chmod(0o644)
++        with self.assertRaises(guard.HistorialError):self.runmenu(["3","ACTIVAR"],[str(self.copy),str(self.idfile)])
++        self.assertFalse(self.v.configured());self.assertEqual(self.v.recuerdos.ruta.read_bytes(),before)
++    def test_recovery_preflights_existing_invalid_artifacts_before_any_write(self):
++        self.activate();before=self.v.recuerdos.ruta.read_bytes()
++        self.v.key.unlink();self.v.capsule.write_bytes(b"fixture invalid")
++        with self.assertRaises(ReceiptError):self.runmenu(["4","RECUPERAR"],[str(self.copy),str(self.idfile)])
++        self.assertFalse(self.v.key.exists())
++        self.assertEqual(self.v.capsule.read_bytes(),b"fixture invalid")
++        self.assertEqual(self.v.recuerdos.ruta.read_bytes(),before)

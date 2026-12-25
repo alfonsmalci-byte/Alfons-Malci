@@ -1,0 +1,97 @@
+--- a/manual_entry_preflight_qa.py
++++ b/manual_entry_preflight_qa.py
+@@ -120,12 +120,62 @@
+     finally:
+         os.close(fd)
+ 
++def runtime_stat(path):
++    s=path.lstat()
++    if not stat.S_ISREG(s.st_mode) or s.st_uid!=os.getuid() or s.st_mode&0o022 or not s.st_mode&stat.S_IXUSR or not 64<=s.st_size<=64*1024*1024:
++        raise RuntimeError("ejecutable de servicio no comprobable")
++    return (s.st_dev,s.st_ino,s.st_size,s.st_mtime_ns,s.st_ctime_ns,s.st_mode)
++
++def runtime_signature(l):
++    # Installed package authenticity remains a separate gate; at least
++    # require the expected native ELF architecture, not a local wrapper.
++    machine={"x86_64":62,"aarch64":183}.get(os.uname().machine)
++    if machine is None or sys.maxsize<=2**32:
++        raise RuntimeError("arquitectura de runtime no comprobable")
++    result={}
++    for path in (l.python,l.sv,l.runsv):
++        initial=runtime_stat(path)
++        fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
++        with os.fdopen(fd,"rb") as f:
++            s=os.fstat(f.fileno())
++            if (s.st_dev,s.st_ino,s.st_size,s.st_mtime_ns,s.st_ctime_ns,s.st_mode)!=initial:
++                raise RuntimeError("ejecutable cambió al abrir")
++            header=f.read(64)
++            if (len(header)!=64 or header[:7]!=b"\x7fELF\x02\x01\x01"
++                or int.from_bytes(header[16:18],"little") not in (2,3)
++                or int.from_bytes(header[18:20],"little")!=machine):
++                raise RuntimeError("ELF nativo no comprobable")
++            h=hashlib.sha256(header);size=len(header)
++            while chunk:=f.read(64*1024):
++                size+=len(chunk)
++                if size>initial[2]:raise RuntimeError("ejecutable creció")
++                h.update(chunk)
++            if size!=initial[2] or runtime_stat(path)!=initial:
++                raise RuntimeError("ejecutable cambió")
++        result[path]=(initial,h.hexdigest())
++    return result
++
++class GuardedRunitAdapter(RunitAdapter):
++    def __init__(self,l,validator):
++        self.runtime_pins=runtime_signature(l)
++        super().__init__(l.root,l.services,l.prefix/"var",l.sv,l.runsv,l.python,l.state,run_validator=validator)
++    def assert_runtime(self):
++        # Full digest at entry; inode, ctime and mode before every use.
++        # Avoid rereading a potentially large executable on the Redmi.
++        for path,(identity,_) in self.runtime_pins.items():
++            if runtime_stat(path)!=identity:raise RuntimeError("runtime cambió")
++    def raw_status(self,n):
++        self.assert_runtime()
++        return super().raw_status(n)
++    def call(self,op,n):
++        self.assert_runtime()
++        return super().call(op,n)
++
+ def adapter_for(l):
+     def check_run(path, name):
+         # Every supervisor invocation revalidates the existing shell grammar.
+         return validate_dir(path, name, l.root, l.prefix, l.python, runsv=l.runsv)
+-    return RunitAdapter(l.root, l.services, l.prefix/"var", l.sv, l.runsv,
+-                        l.python, l.state, run_validator=check_run)
++    return GuardedRunitAdapter(l,check_run)
+ 
+ def validate_maintenance_lock(root):
+     # The original motor opens this file using ordinary open("a+").
+--- a/test_manual_entry_preflight_qa.py
++++ b/test_manual_entry_preflight_qa.py
+@@ -132,6 +132,27 @@
+     def test_layout_symlink(self):
+         b=self.l.prefix/"bin";p=b/"sv";p.unlink();p.symlink_to(b/"runsv")
+         with self.assertRaises(RuntimeError):e.layout(self.l.home,self.l.prefix,executable=b/"python")
++    def test_runtime_rejects_non_elf(self):
++        with self.assertRaises(RuntimeError):e.runtime_signature(self.l)
++        with self.assertRaises(RuntimeError):e.adapter_for(self.l)
++    def test_runtime_elf_and_change(self):
++        import sys
++        for p in (self.l.python,self.l.sv,self.l.runsv):
++            shutil.copyfile(Path(sys.executable).resolve(),p);p.chmod(0o700)
++        pins=e.runtime_signature(self.l)
++        self.assertEqual(len(pins),3)
++        # No fake binary run. Validate stable metadata then an actual
++        # on-disk change under the same UID.
++        a=e.GuardedRunitAdapter.__new__(e.GuardedRunitAdapter);a.runtime_pins=pins
++        a.assert_runtime()
++        with self.l.sv.open("ab") as f:f.write(b"changed")
++        with self.assertRaises(RuntimeError):a.assert_runtime()
++    def test_runtime_wrong_machine(self):
++        import sys
++        for p in (self.l.python,self.l.sv,self.l.runsv):
++            shutil.copyfile(Path(sys.executable).resolve(),p);p.chmod(0o700)
++        with self.l.sv.open("r+b") as f:f.seek(18);f.write(b"\x00\x00")
++        with self.assertRaises(RuntimeError):e.runtime_signature(self.l)
+     def test_wrong_runtime(self):
+         with self.assertRaises(RuntimeError):e.layout(self.l.home,self.l.prefix,executable=self.l.sv)
+     def test_state_permission(self):
