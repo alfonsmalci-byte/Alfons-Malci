@@ -1,0 +1,102 @@
+--- a/luna_evidencia_chat.py
++++ b/luna_evidencia_chat.py
+@@ -222,3 +222,99 @@
+     return ("Además, entre mensajes directos cuyo intento de respuesta no terminó, encontré: "
+             +"; ".join("«"+q+"»" for q in quotes)
+             +". Este registro no demuestra un permiso vigente, orden temporal respecto a otros turnos ni que se ejecutara algo.")
++
++# Explicit, bounded attribution of reported actions. This is retrieval from
++# direct account submissions, not event verification, general QA or authority.
++# Finite forms avoid guessing a Spanish conjugation from a suffix.
++_ACTOR_VERBS = {
++    "arregló":("arreglé","arreglaste"), "cambió":("cambié","cambiaste"),
++    "empaquetó":("empaqueté","empaquetaste"), "envió":("envié","enviaste"),
++    "entregó":("entregué","entregaste"), "compró":("compré","compraste"),
++    "instaló":("instalé","instalaste"), "preparó":("preparé","preparaste"),
++    "guardó":("guardé","guardaste"), "pintó":("pinté","pintaste"),
++    "revisó":("revisé","revisaste"), "abrió":("abrí","abriste"),
++    "cerró":("cerré","cerraste"), "llevó":("llevé","llevaste"),
++    "recogió":("recogí","recogiste"), "llamó":("llamé","llamaste"),
++    "escribió":("escribí","escribiste"), "leyó":("leí","leíste"),
++    "hizo":("hice","hiciste"), "limpió":("limpié","limpiaste"),
++    "movió":("moví","moviste"), "reparó":("reparé","reparaste"),
++    "pagó":("pagué","pagaste"), "buscó":("busqué","buscaste"),
++}
++_ACTOR_KIN=frozenset("hermano hermana prima primo vecino vecina amigo amiga padre madre hijo hija compañero compañera abuelo abuela tío tía pareja".split())
++_ACTOR_TITLES=frozenset(("el técnico","la técnica","el vendedor","la vendedora","el conductor","la conductora","el mecánico","la mecánica"))
++_ACTOR_OBJ_STOP=frozenset("y o u pero porque si que quien quién no quizá quizás hoy ayer mañana ahora antes despues después entonces cuando cuándo como cómo".split())
++_ACTOR_UNCERTAIN=re.compile(r"(?iu)\b(?:quiz[aá]s?|posiblemente|probablemente|supongo|creo|dicen|dijo|dice|según|segun|parece|tal vez|a lo mejor|si|sino|pero|excepto|salvo|supuestamente|imaginemos|hipótesis|hipotesis)\b")
++_ACTOR_PROPER=re.compile(r"[A-ZÁÉÍÓÚÑÜ][a-záéíóúñü]{1,23}")
++_ACTOR_NOT_NAME=frozenset("alguien nadie ella él ellos ellas usted ustedes nosotros nosotras todos todas también entonces después hoy ayer mañana ahora nunca siempre solo solamente finalmente luego mi tu el la un una sí si no que quien quién lunes martes miércoles jueves viernes sábado domingo".split())
++_ACTOR_NOTE=" Es lo que figura en mensajes directos guardados, no una prueba de que ocurrió; pueden faltar otros mensajes."
++
++def _actor_object(t):
++    if not isinstance(t,str) or len(t)>100:return None
++    t=unicodedata.normalize("NFC",t.strip().casefold())
++    parts=t.split(" ")
++    if not 2<=len(parts)<=9 or parts[0] not in ("el","la","los","las","un","una","unos","unas"):return None
++    if any(not re.fullmatch(r"[a-záéíóúñü]+(?:-[a-záéíóúñü]+)?",p) or p in _ACTOR_OBJ_STOP for p in parts):return None
++    return t
++
++def actor_question(text):
++    if not isinstance(text,str) or len(text)>200:return None
++    t=unicodedata.normalize("NFC",text.strip()).casefold()
++    m=re.fullmatch(r"¿?(?:(seg[uú]n lo que te (?:dije|cont[eé])),?\s+)?(?:y\s+)?qui[eé]n\s+(\S+)\s+(.+)\?",t)
++    if not m or m[2] not in _ACTOR_VERBS:return None
++    obj=_actor_object(m[3])
++    return (m[2],obj,bool(m[1])) if obj else None
++
++def _actor_subject(raw,verb,forms):
++    low=raw.casefold()
++    if verb==forms[0] and low in ("","yo","te","yo te"):return "tú"
++    if verb==forms[1] and low in ("tú","tu","tú me","tu me","me"):return "Luna"
++    if verb!=forms[2]:return None
++    if low.startswith("mi ") and low[3:] in _ACTOR_KIN:return "tu "+low[3:]
++    if low.startswith("tu ") and low[3:] in _ACTOR_KIN:return None # relative of Luna is not a grounded referent
++    if low in _ACTOR_TITLES:return low
++    if _ACTOR_PROPER.fullmatch(raw) and low not in _ACTOR_NOT_NAME:return "Luna" if low=="luna" else raw
++    return None
++
++def actor_reply(rows,query,redact,*,unanswered=()):
++    verb,obj,explicit=query
++    first,second=_ACTOR_VERBS[verb]
++    forms=(first,second,verb)
++    vpat="(?:"+"|".join(re.escape(x) for x in forms)+")"
++    target=re.compile(r"(?iu)\b"+vpat+r"\s+"+re.escape(obj)+r"(?=\W|$)")
++    # A query can refer to an explicitly qualified object in the source;
++    # if multiple different objects match, abstain even if actor is the same.
++    full=re.compile(r"(?iu)^(?:(?:ayer|hoy|anoche)\s+)?(.*?)\s*\b("+vpat+r")\s+(.+)$")
++    hits=set();uncertain=False;from_unanswered=False
++    for source,failed in ((rows,False),(unanswered,True)):
++        for row in source:
++            if not isinstance(row,dict) or row.get("role")!="user" or row.get("origin")!="owner_text":continue
++            txt=row.get("content")
++            if not plain_evidence(txt,redact) or len(txt)>360:continue
++            text=unicodedata.normalize("NFC",txt.strip())
++            if not target.search(text):continue
++            # A repeated query is not evidence or a contradiction.
++            if actor_question(text) is not None:continue
++            if _ACTOR_UNCERTAIN.search(text) or re.search(r"(?iu)\b(?:no|nunca|nadie|tampoco|sin)\b",text) or "?" in text or "¡" in text or ":" in text:
++                uncertain=True;continue
++            for clause in re.split(r"[.;]",text):
++                clause=clause.strip()
++                if not target.search(clause):continue
++                match=full.fullmatch(clause)
++                if not match:
++                    uncertain=True;continue
++                subject=_actor_subject(match[1].strip(),match[2].casefold(),forms)
++                object_full=_actor_object(match[3])
++                if subject is None or object_full is None or (object_full!=obj and not object_full.startswith((obj+" del ",obj+" de "))):
++                    uncertain=True;continue
++                hits.add((subject,object_full))
++                from_unanswered|=failed
++    if uncertain or len(hits)>1:
++        return "Encontré textos ambiguos o incompatibles sobre esa acción. No puedo atribuirla con seguridad."+_ACTOR_NOTE
++    if not hits:
++        return ("No encontré una atribución explícita de esa acción en los mensajes comprobables."+_ACTOR_NOTE) if explicit else None
++    actor,thing=next(iter(hits))
++    source="un mensaje directo tuyo cuyo intento de respuesta no terminó" if from_unanswered else "un mensaje directo tuyo"
++    if actor=="tú":reply=f"En {source} dijiste que tú realizaste esa acción ({thing})."
++    elif actor=="Luna":reply=f"En {source} atribuiste esa acción a Luna ({thing}); esto no acredita una ejecución mía."
++    else:reply=f"Según {source}, atribuiste esa acción a {actor} ({thing})."
++    return reply+_ACTOR_NOTE
