@@ -104,7 +104,7 @@ def canonical_runtime():
 
 def main():
     bundle=source/"single.py"
-    assert bundle.is_file() and digest(bundle)=="7de94432341c9e86d1e5f4d054d05bed40c37268612317b2ac6deb3e7c57244e"
+    assert bundle.is_file() and digest(bundle)=="40a79323b1b4580ca823e16af0aa7ce3da10ea834289403e002b325bb0883a33"
     r=subprocess.run([sys.executable,"-I",str(bundle),"--verificar-paquete"],capture_output=True,text=True,timeout=15)
     assert r.returncode==0 and r.stdout.strip()=="LUNA_QA_PAQUETE_INTEGRO_SIN_INSTALAR"
     print("NATIVE_SINGLE_1205_VERIFIED_SNAPSHOT_PASS",flush=True)
@@ -292,7 +292,7 @@ def main():
             fcntl.flock(lock,fcntl.LOCK_UN)
             import pty,select,errno
             single=source/"single.py"
-            assert digest(single)=="7de94432341c9e86d1e5f4d054d05bed40c37268612317b2ac6deb3e7c57244e"
+            assert digest(single)=="40a79323b1b4580ca823e16af0aa7ce3da10ea834289403e002b325bb0883a33"
             assert single.stat().st_mode&0o777==0o600
             # The actual independent entry, not a bypass of termux_layout().
             # Exercise its read-only check, then its PTY confirmation boundary.
