@@ -8,7 +8,7 @@ p=root/"manual_1150_installed_maps.json";assert sha(p)=="8a379cc8138d1307b537136
 m=json.loads(p.read_text());assert code(new)==m["new"] and code(old)==m["old"]
 p=root/"scope-evidence-QA.patch";assert sha(p)=="4c5c12a868257a4f81da198e16c654309c10e117667825ddb147bd813908a1bb"
 with p.open("rb") as f:subprocess.run(["patch","-p1"],cwd=new,stdin=f,check=True)
-assert sha(new/"luna_evidencia_chat.py")=="839dad0236a5e089c8b8bc2b8bc3aa46ae0f895da2cfdc394fa138740b126f64d1"
+assert sha(new/"luna_evidencia_chat.py")=="839dad0236a5e089c8b8bc2b8bc3aa46ae2f79727c73f6986be2f9164b22e730"
 p=root/"test_luna_scope_evidence_qa.py";assert sha(p)=="cf88fba6e8c7ead7711c24110dbc45486261128620c860c479f867c94694750e"
 dest=new/p.name;assert not dest.exists();dest.write_bytes(p.read_bytes())
 candidate=code(new)
