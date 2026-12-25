@@ -18,8 +18,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          lab="$RUNNER_TEMP/luna-runit-key-lifecycle"
-          mkdir -m 700 "$lab" "$lab/home" "$lab/tmp" "$lab/bin" "$lab/deb"
+          lab="$(mktemp -d /tmp/lq.XXXXXX)"
+          printf 'LUNA_RUNIT_LAB=%s\n' "$lab" >> "$GITHUB_ENV"
+          mkdir -m 700 "$lab/home" "$lab/tmp" "$lab/bin" "$lab/deb"
           base="https://raw.githubusercontent.com/alfonsmalci-byte/Alfons-Malci"
           curl -fLsS --retry 3 --retry-delay 2 --retry-max-time 30 --max-time 60 "$base/62f345abfeb1166fadd3c4086d295d0123ad745a/termux/desarrollo/fuente-8.0.42.tar.gz.b64" > "$lab/42.b64"
           base64 -d "$lab/42.b64" > "$lab/42.tgz"
@@ -230,6 +231,11 @@ jobs:
           echo "eed5665ad060749b516999d4be9506c7f0398f40bedf22c46beb72cf73935b34  $lab/manual-integrated-1125-diagnostic-QA.patch" | sha256sum -c -
           (cd "$lab" && patch -p1 < manual-integrated-1125-diagnostic-QA.patch)
           echo "b601045e1ef95c11d1b2c9946dd15c576fcaeda45c446f2d17e9c46387662f0f  $lab/manual_integrated_941_runit_fixture.py" | sha256sum -c -
+          cp termux/desarrollo/qa/manual-integrated-1125-shortpath-QA.patch "$lab/"
+          echo "c37be03bacd1aa821e3828711c7536946d7195ae29ccea93988190f4dcdd9161  $lab/manual-integrated-1125-shortpath-QA.patch" | sha256sum -c -
+          (cd "$lab" && patch -p1 < manual-integrated-1125-shortpath-QA.patch)
+          echo "3b2fe26c8a17fdee2bdb9fe0bce77273b409edca60a9f86f598de9ea614b57fc  $lab/manual_lifecycle_runit_941_fixture.py" | sha256sum -c -
+          echo "3c8c9ea4a3be5fe1868fc0801dd8f7a8438727b5fbd2fdfc0b506b1eb26fe3b5  $lab/manual_integrated_941_runit_fixture.py" | sha256sum -c -
           cd "$lab/deb"
           arch="$(dpkg --print-architecture)"
           test "$arch" = amd64 && test "$(uname -m)" = x86_64
@@ -291,7 +297,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          lab="$RUNNER_TEMP/luna-runit-key-lifecycle"
+          lab="$LUNA_RUNIT_LAB"
           cd "$lab"
           cat >"$lab/reconstruct.py" <<'PY'
           import ast,sys,hashlib,shutil,tarfile,re
