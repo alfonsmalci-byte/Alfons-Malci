@@ -1,0 +1,154 @@
+name: Luna · matched grounded reference QA same Qwen2.5
+on:
+  push:
+    branches: [luna-termux-navigator-qa]
+    paths: ['.github/workflows/luna-grounded-reference-model-qa.yml']
+permissions:
+  contents: read
+jobs:
+  dialogue:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Pinned CPU model, matched practical questions with and without exact evidence
+        shell: bash
+        run: |
+          set -euo pipefail
+          git show aff24896a163c5462be3d19be5366c16b437bb21:termux/desarrollo/qa/grounded_reference_benchmark.py > "$RUNNER_TEMP/grounded_reference.py"
+          echo "a4beff032b8e91b2a31c7ebc993713f621161987230f3a8312e6118ee7849c61  $RUNNER_TEMP/grounded_reference.py" | sha256sum -c -
+          python3 -m py_compile "$RUNNER_TEMP/grounded_reference.py"
+          source="$RUNNER_TEMP/ground-source"
+          mkdir -m700 "$source" "$source/home" "$source/tmp"
+          git show 544ae6e5db4bb42ae15815d593ac758d87e367ef:termux/desarrollo/fuente-8.0.42.tar.gz.b64 | base64 -d > "$source/42.tgz"
+          echo "b62da4952801c0d47422ecef8ad194cbd394a9415c966b022fcb53d5acf0a124  $source/42.tgz" | sha256sum -c -
+          git show fb65eb92b4b5958866a6586e88602157533fa416:termux/desarrollo/qa/instalar-843-verificacion-local.py > "$source/43.py"
+          echo "fbfee71efbcc6c60b33a67fc7d2d3b0ae9348bc227b6b84652ce4824b7732fc8  $source/43.py" | sha256sum -c -
+          git show 544ae6e5db4bb42ae15815d593ac758d87e367ef:termux/LUNA-Actualizacion-8.0.44.txt > "$source/788.txt"
+          echo "5e9a695bd3f34e3aee5f9dc6bc14e696ccfbf3ac48b72dcaf075696d16718dec  $source/788.txt" | sha256sum -c -
+          git show a829a73c327bbf6be9e53a9681c34ab75ccf6adf:termux/desarrollo/qa/document-anchor-1184-QA.patch > "$source/anchor.patch"
+          echo "5437d4873836dada5072a4ff3111624c55ad434aa6e949b2af6c8d5a19eede67  $source/anchor.patch" | sha256sum -c -
+          cat >"$source/reconstruct.py" <<'PY'
+          import ast,sys,hashlib,shutil,tarfile,re
+          from pathlib import Path
+          src=Path("exact42")
+          src.mkdir()
+          with tarfile.open("42.tgz","r:gz") as archive:
+              members=archive.getmembers()
+              assert len(members)==109
+              for m in members:
+                  assert m.isfile() and re.fullmatch(r"[A-Za-z0-9_]+\.py",m.name)
+                  with (src/m.name).open("xb") as f:f.write(archive.extractfile(m).read())
+          sys.path.insert(0,str(src.resolve()))
+          import luna_actualizador_motor as motor
+          def get_assignment(s,n):
+              return next(ast.literal_eval(x.value) for x in ast.parse(s).body if isinstance(x,ast.Assign) and len(x.targets)==1 and isinstance(x.targets[0],ast.Name) and x.targets[0].id==n)
+          def prep(srcdir,dest,package):
+              shutil.copytree(srcdir,dest)
+              motor.BASES=get_assignment(package,"BASES")
+              changes=motor.preparar(Path(dest))
+              for n,v in changes.items():(Path(dest)/n).write_text(v,encoding="utf-8")
+              print(dest,len(changes),len(list(Path(dest).glob("*.py"))))
+          package=get_assignment(Path("43.py").read_text(),"PACKAGE")
+          assert hashlib.sha256(package.encode()).hexdigest()=="16d285105c5d95346efc58d2e042ad60463c28e0756e03e45bf6a1462477bd20"
+          prep("exact42","exact43",package)
+          prep("exact43","quietQA",Path("788.txt").read_text())
+          PY
+          (cd "$source" && /usr/bin/env -i HOME="$source/home" TMPDIR="$source/tmp" PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 -I reconstruct.py)
+          (cd "$source/quietQA" && echo "3abe976c6a660eabbc52562f1d991cfadd7fc50bd1d2f67a3b31b5f67435125e  luna_texto_web.py" | sha256sum -c - && echo "b36aa756aaa0a1eb29fa9ed7813b56bbf3adecdd652583fce85dfafe719a613a  luna_web_real.py" | sha256sum -c - && patch -p1 < "$source/anchor.patch" && echo "b9965b2f73e2671eda8bc408c4e6630b7af1e1f5188a2a7c8db17eb3b83d5fc5  luna_texto_web.py" | sha256sum -c - && echo "61e8dcadf03bd22afb3522c868ec4b52af249d7471a92886c65ffeca63af1c2a  luna_web_real.py" | sha256sum -c -)
+          timeout 110 /usr/bin/env -i HOME="$source/home" TMPDIR="$source/tmp" PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 -B -u "$RUNNER_TEMP/grounded_reference.py" prepare "$source/quietQA" "$source/evidence.json"
+          git checkout --detach 7f2cffc7aaa6f5dc2da1369fc2d13765d2624dda
+          app="$PWD/android-autonoma"
+          # Exact engine only; do not download the unused Qwen2.5 asset.
+          mkdir -p "$app/.luna-cognitive/llama"
+          tarball="$RUNNER_TEMP/llama-exact.tar.gz"
+          curl -q --proto '=https' --proto-redir '=https' -fLSs --retry 2 --connect-timeout 15 --max-time 120 --max-filesize 50000000 'https://codeload.github.com/ggml-org/llama.cpp/tar.gz/1579b02545274244eb159d204218d8dfab37baf0' -o "$tarball"
+          echo "4dbb399c78926173db017bf6305c2293193d6701def327ecb886790ec8016862  $tarball" | sha256sum -c -
+          tar -xzf "$tarball" --strip-components=1 --no-same-owner --no-same-permissions -C "$app/.luna-cognitive/llama"
+          echo "94f29bbed6a22c35b992c5c6ebf0e7c92f13b836b90f36f461c9cf2f0f1d010d  $app/.luna-cognitive/llama/LICENSE" | sha256sum -c -
+          lab="$RUNNER_TEMP/luna-qwen317b"
+          mkdir -p "$lab/cpp"
+          cp "$app/app/src/main/cpp/"{CMakeLists.txt,luna_gguf.hpp,luna_gguf.cpp,luna_gguf_smoke.cpp} "$lab/cpp/"
+          python3 - "$lab/cpp" <<'PY'
+          import pathlib,sys
+          root=pathlib.Path(sys.argv[1])
+          cpp=root/"luna_gguf.cpp"
+          s=cpp.read_text()
+          anchor='std::string wrap_qwen(const std::string &input) {\n'
+          assert s.count(anchor)==1
+          # A synthetic-only host seam, not a production protocol: an actual
+          # ChatML formatted fixture from our known prompts is passed verbatim.
+          s=s.replace(anchor,anchor+'''#ifndef __ANDROID__
+              const std::string tag = "QA_SYNTHETIC_ROLES_ONLY\\n";
+              if (input.compare(0, tag.size(), tag)==0) return input.substr(tag.size());
+          #endif
+          ''')
+          # Qwen3 non-thinking sampling settings (official upstream model card),
+          # bounded 160-token generated history; greedy control retains old penalty.
+          old="    const std::string prompt = wrap_qwen(user_text);"
+          assert s.count(old)==1
+          s=s.replace(old,r'''    unsigned qa_seed=0;
+              std::string qa_content=user_text;
+              const std::string grammar_tag="QA_GRAMMAR_ONLY\n";
+              const bool qa_grammar=qa_content.compare(0,grammar_tag.size(),grammar_tag)==0;
+              if (qa_grammar) qa_content.erase(0,grammar_tag.size());
+              const std::string prefix="QA_SAMPLE_";
+              if (qa_content.compare(0,prefix.size(),prefix)==0) {
+                  auto end=qa_content.find('\n');
+                  if (end==std::string::npos) throw std::runtime_error("Bad synthetic seed");
+                  qa_seed=static_cast<unsigned>(std::stoul(qa_content.substr(prefix.size(),end-prefix.size())));
+                  if (qa_seed!=7 && qa_seed!=31 && qa_seed!=53) throw std::runtime_error("Unexpected synthetic seed");
+                  qa_content.erase(0,end+1);
+              }
+              const std::string prompt=wrap_qwen(qa_content);''')
+          old="    llama_sampler_chain_add(sampler.get(), llama_sampler_init_penalties(llama_vocab_n_tokens(vocab), 48, 1.08f, 0.0f, 0.0f));"
+          assert s.count(old)==1
+          s=s.replace(old,"    llama_sampler_chain_add(sampler.get(), llama_sampler_init_penalties(llama_vocab_n_tokens(vocab), qa_seed ? 160 : 48, qa_seed ? 1.0f : 1.08f, 0.0f, qa_seed ? 1.5f : 0.0f));")
+          old="    llama_sampler_chain_add(sampler.get(), llama_sampler_init_greedy());"
+          assert s.count(old)==1
+          s=s.replace(old,r'''    if (qa_grammar) {
+                  auto *grammar=llama_sampler_init_grammar(vocab,"root ::= [ABCD]\n","root");
+                  if (!grammar) throw std::runtime_error("Invalid QA grammar");
+                  llama_sampler_chain_add(sampler.get(),grammar);
+              }
+              if (qa_seed) {
+                  llama_sampler_chain_add(sampler.get(), llama_sampler_init_top_k(20));
+                  llama_sampler_chain_add(sampler.get(), llama_sampler_init_top_p(0.8f,1));
+                  llama_sampler_chain_add(sampler.get(), llama_sampler_init_temp(0.7f));
+                  llama_sampler_chain_add(sampler.get(), llama_sampler_init_dist(qa_seed));
+              } else llama_sampler_chain_add(sampler.get(), llama_sampler_init_greedy());''')
+          cpp.write_text(s)
+          smoke=root/"luna_gguf_smoke.cpp"
+          s=smoke.read_text()
+          anchor='int main(int argc, char **argv) {'
+          assert s.count(anchor)==1
+          smoke.write_text('#include <iterator>\n'+s.split(anchor)[0]+r'''
+          int main(int argc,char **argv) {
+              if (argc != 2 || !no_network()) return 2;
+              if (socket(AF_INET, SOCK_STREAM, 0) != -1 || errno != EPERM) return 7;
+              const std::string prompt{std::istreambuf_iterator<char>(std::cin), std::istreambuf_iterator<char>()};
+              std::atomic_bool cancelled{false};
+              auto reply=luna_generate(argv[1],prompt,2,cancelled);
+              if (reply.empty()) return 5;
+              std::cout << reply;
+              struct rusage usage{};
+              if (getrusage(RUSAGE_SELF,&usage)) return 6;
+              std::cerr << "LUNA_HOST_PEAK_KIB " << usage.ru_maxrss << "\n";
+              return 0;
+          }
+          ''')
+          PY
+          cmake -S "$lab/cpp" -B "$lab/build" -DCMAKE_BUILD_TYPE=Release -DLUNA_LLAMA_SRC="$app/.luna-cognitive/llama"
+          cmake --build "$lab/build" --target luna_gguf_smoke --parallel 3
+          candidate25="$lab/qwen25-15b-Q4_K_M.gguf"
+          curl -q --proto '=https' --proto-redir '=https' -fLSs --retry 2 --retry-max-time 240 \
+            --connect-timeout 15 --max-time 270 --max-filesize 1117320736 \
+            'https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/dd26da440ef0330c47919d1ecae0966d24022222/qwen2.5-1.5b-instruct-q4_k_m.gguf' -o "$candidate25"
+          printf '%s  %s\n' 6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e "$candidate25" | sha256sum -c
+          test "$(wc -c <"$candidate25")" -eq 1117320736
+          echo "LUNA_QWEN25_15B_PIN_VERIFIED"
+          /usr/bin/env -i HOME="$source/home" TMPDIR="$source/tmp" PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 -B -u "$RUNNER_TEMP/grounded_reference.py" run "$lab" "$candidate25" "$source/evidence.json"
