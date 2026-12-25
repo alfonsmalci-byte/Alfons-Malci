@@ -1,0 +1,172 @@
+--- a/android-autonoma/app/src/main/java/org/luna/autonoma/MainActivity.java
++++ b/android-autonoma/app/src/main/java/org/luna/autonoma/MainActivity.java
+@@ -25,8 +25,6 @@
+ import android.view.WindowInsets;
+ import android.widget.*;
+ import java.io.*;
+-import java.nio.ByteBuffer;
+-import java.nio.charset.StandardCharsets;
+ import java.nio.file.Files;
+ import java.nio.file.StandardCopyOption;
+ import java.security.MessageDigest;
+@@ -38,7 +36,7 @@
+ 
+ public final class MainActivity extends Activity {
+     private static final int BG=0xff111815, CARD=0xff212c27, USER=0xff26493a, WHITE=0xffedf5f0, DIM=0xffaac2b5, ACCENT=0xffa4efcf;
+-    private static final int MODEL=10, TXT=11, BACKUP=12, RESTORE=13, MIC=14, PDF=15, IMAGE=16, CAMERA=17;
++    private static final int MODEL=10, TXT=11, BACKUP=12, RESTORE=13, MIC=14, PDF=15, IMAGE=16, CAMERA=17, VIEW_TXT=18, VIEW_PDF=19, VIEW_IMAGE=20;
+     private static final String CAMERA_PENDING="camera_pending_file";
+     private static final String RESTORE_PROMPT_INTERRUPTED="restore_prompt_interrupted";
+     private CameraOutput pendingCamera;
+@@ -81,6 +79,8 @@
+     private boolean backupPickerOpen;
+     private AlertDialog archivePasswordDialog;
+     private AlertDialog restorePasswordDialog;
++    private AlertDialog localReadPreview;
++    private long localPreviewGeneration;
+     private Uri pendingRestoreFile;
+     private boolean restoreForeground;
+ 
+@@ -1264,7 +1264,7 @@
+         if(busy) return;
+         dictation.stop();
+         new AlertDialog.Builder(this).setTitle("Añadir texto al borrador")
+-            .setItems(new String[]{"Archivo TXT", "PDF con texto", "Leer texto de una imagen", "Leer texto con la cámara"},
++            .setItems(new String[]{"Archivo TXT", "PDF con texto", "Leer texto de una imagen", "Leer texto con la cámara", "Leer sin añadir al chat"},
+                 (dlg,which)->{
+                     if(which==0) pick(TXT,"text/plain",false);
+                     if(which==1) new AlertDialog.Builder(this).setTitle("Abrir PDF local")
+@@ -1273,7 +1273,56 @@
+                         .setPositiveButton("Elegir PDF",(d,w)->pick(PDF,"application/pdf",false)).show();
+                     if(which==2) pick(IMAGE,"image/*",false);
+                     if(which==3) captureTextPhoto();
++                    if(which==4) openLocalReader();
+                 }).show();
++    }
++
++    private void openLocalReader() {
++        if(busy)return;
++        new AlertDialog.Builder(this).setTitle("Lectura local sin chat")
++            .setItems(new String[]{"Ver TXT local", "Ver PDF con texto local", "Ver texto de imagen local"},(d,which)->{
++                if(which==0)pick(VIEW_TXT,"text/plain",false);
++                if(which==1)new AlertDialog.Builder(this).setTitle("Abrir PDF local")
++                    .setMessage("Elige un PDF de confianza. Solo se leerá el texto de las primeras páginas, no páginas escaneadas.")
++                    .setNegativeButton("Cancelar",null)
++                    .setPositiveButton("Elegir PDF",(dlg,w)->pick(VIEW_PDF,"application/pdf",false)).show();
++                if(which==2)pick(VIEW_IMAGE,"image/*",false);
++            }).show();
++    }
++
++    /** Read-only preview: no history, no draft, no model, no saved instance state. */
++    private void readLocalPreview(int request,Uri uri) {
++        status.setText("Leyendo archivo en el móvil…");
++        final long generation=++localPreviewGeneration;
++        var result=new java.util.concurrent.atomic.AtomicReference<LocalMedia.ReadResult>();
++        runTask(()->{
++            try {
++                result.set(request==VIEW_TXT?LocalMedia.readText(getApplicationContext(),uri):
++                    request==VIEW_PDF?LocalMedia.readPdf(getApplicationContext(),uri):
++                        LocalMedia.readImage(getApplicationContext(),uri));
++            }catch(IOException failure){
++                throw new LocalProblem(failure.getMessage()==null?"No pude leer el archivo local.":failure.getMessage());
++            }
++        },()->{
++            LocalMedia.ReadResult read=result.getAndSet(null);
++            if(read==null||isDestroyed()||isFinishing()||generation!=localPreviewGeneration)return;
++            if(!restoreForeground){status.setText("Lectura terminada fuera de pantalla. Vuelve a elegir el archivo.");return;}
++            String kind=request==VIEW_TXT?"TXT local":request==VIEW_PDF?"PDF con texto local":"OCR local de imagen";
++            String summary=kind+(read.clipped?" · Fragmento limitado":" · Texto extraído")+
++                "\nSin modelo ni cambios en el chat o borrador.\nEl texto se muestra solo aquí y puede contener errores de extracción.\n\n";
++            localReadPreview=new AlertDialog.Builder(this).setTitle("Lectura local sin chat")
++                .setMessage(summary+read.text).setPositiveButton("Cerrar",null).create();
++            localReadPreview.setOnDismissListener(d->{localReadPreview=null;
++                if(!isDestroyed())status.setText("Lectura local cerrada. Sin cambios en el chat ni borrador.");});
++            android.view.Window window=localReadPreview.getWindow();
++            if(window==null){localReadPreview=null;status.setText("No pude proteger la vista de lectura local.");return;}
++            window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
++            localReadPreview.show();
++        });
++    }
++
++    private void closeLocalPreview(){
++        if(localReadPreview!=null){localReadPreview.dismiss();localReadPreview=null;}
+     }
+ 
+     private void captureTextPhoto() {
+@@ -1360,25 +1409,18 @@
+         if(result!=RESULT_OK||data==null||data.getData()==null||busy)return;
+         Uri uri=data.getData();
+         if(!"content".equals(uri.getScheme()))return;
+-        if(request==MODEL) {status.setText("Verificando y copiando el modelo…");runTask(()->importModel(uri));}
++        if(request==VIEW_TXT||request==VIEW_PDF||request==VIEW_IMAGE){readLocalPreview(request,uri);}
++        else if(request==MODEL) {status.setText("Verificando y copiando el modelo…");runTask(()->importModel(uri));}
+         else if(request==PDF||request==IMAGE) {
+             status.setText("Leyendo texto en el móvil…");
+             runTask(()->showMedia(request==PDF?LocalMedia.readPdf(getApplicationContext(),uri):
+                                                    LocalMedia.readImage(getApplicationContext(),uri)));
+         }
+         else if(request==TXT) runTask(()->{
+-            byte[] dataBytes;
+-            try(InputStream in=getContentResolver().openInputStream(uri)){
+-                if(in==null)throw new IOException();
+-                dataBytes=new byte[6001];
+-                int used=0,n;
+-                while(used<dataBytes.length && (n=in.read(dataBytes,used,dataBytes.length-used))>0)used+=n;
+-                if(used>6000)throw new LocalProblem("El documento es demasiado largo.");
+-                dataBytes=Arrays.copyOf(dataBytes,used);
+-            }
+-            String document=StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(dataBytes)).toString().strip();
+-            if(document.isBlank()||document.indexOf('\0')>=0)throw new LocalProblem("El archivo no es texto UTF-8 breve.");
+-            runOnUiThread(()->{if(!isDestroyed())appendPrivateDraft(document);});
++            final LocalMedia.ReadResult document;
++            try{document=LocalMedia.readText(getApplicationContext(),uri);}
++            catch(IOException failure){throw new LocalProblem(failure.getMessage()==null?"No pude leer el TXT local.":failure.getMessage());}
++            runOnUiThread(()->{if(!isDestroyed())appendPrivateDraft(document.text);});
+         });
+     }
+ 
+@@ -1539,12 +1581,13 @@
+     @Override protected void onPostResume(){
+         super.onPostResume();restoreForeground=true;showPendingRestore();advanceBackup();
+     }
+-    @Override protected void onPause(){restoreForeground=false;super.onPause();}
++    @Override protected void onPause(){restoreForeground=false;localPreviewGeneration++;closeLocalPreview();super.onPause();}
+     @Override protected void onStart(){super.onStart();modelForeground=true;refreshDownload();}
+     @Override protected void onStop(){modelForeground=false;modelUi.removeCallbacks(modelTick);dictation.stop();stopVoice();super.onStop();}
+     @Override protected void onDestroy(){
+         if(submitStop!=null&&submitStop.request())engine.cancel();
+         if(isFinishing()) discardCamera();
++        closeLocalPreview();
+         pendingRestoreFile=null;
+         if(archivePasswordDialog!=null)archivePasswordDialog.dismiss();
+         clearBackup();
+--- a/android-autonoma/app/src/main/java/org/luna/autonoma/LocalMedia.java
++++ b/android-autonoma/app/src/main/java/org/luna/autonoma/LocalMedia.java
+@@ -47,6 +47,27 @@
+     }
+ 
+     private LocalMedia() {}
++
++    /** Local UTF-8 text reader. Reject over-limit files instead of silently clipping. */
++    static ReadResult readText(Context context, Uri uri) throws IOException {
++        ensureWorker();
++        if(uri==null||!ContentResolver.SCHEME_CONTENT.equals(uri.getScheme()))
++            throw new IOException("Android no entregó un documento local compatible.");
++        byte[] bytes;
++        try(InputStream in=context.getContentResolver().openInputStream(uri)){
++            if(in==null)throw new IOException("No se pudo abrir el documento.");
++            bytes=in.readNBytes(6001);
++        }
++        try {
++            if(bytes.length>6000)throw new IOException("El documento supera el límite local de 6000 bytes.");
++            String result=java.nio.charset.StandardCharsets.UTF_8.newDecoder()
++                .decode(java.nio.ByteBuffer.wrap(bytes)).toString().strip();
++            if(result.isBlank()||result.indexOf('\0')>=0)throw new IOException("El archivo no contiene texto UTF-8 legible.");
++            return new ReadResult(result,false);
++        }catch(java.nio.charset.CharacterCodingException invalid){
++            throw new IOException("El archivo no es texto UTF-8 válido.");
++        }finally{java.util.Arrays.fill(bytes,(byte)0);}
++    }
+ 
+     // For documents explicitly picked and trusted by the user. An arbitrary downloaded
+     // PDF should instead be parsed in an isolated Android service.
