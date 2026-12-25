@@ -1,0 +1,115 @@
+"""Android-15 native SAF preview of synthetic text, PDF text and image OCR.
+No model, phone, real user file, or persisted document content.
+"""
+import pathlib,sys,subprocess,tempfile,time,re,shutil
+from core_rehearsal import APP,PRIVATE,adb,installed_activity,offline,read_history,restart,require_no_model_copy,edit,qa_root
+from explicit_comparison_rehearsal import guest,turn
+from ui_rehearsal import DOCS,click,find,need,tap,snapshot,label
+DIR='/sdcard/Download/LunaPreviewQA';FOLDER='LunaPreviewQA'
+DRAFT='BORRADOR_QA_NO_CAMBIAR'
+TXT='LUNA TXT QA PRECIO 47 EUR';PDF='LUNA PDF QA PAGINA 1';OCR='LUNA OCR QA 47 EUROS'
+NAMES={'txt':'LunaPreviewQA.txt','pdf':'LunaPreviewQA.pdf','image':'LunaPreviewQA.png','oversize':'LunaPreviewQA-Oversize.txt'}
+def make_pdf(path):
+    # Nine real pages; the ninth must not be presented by the bounded native renderer.
+    objects=[b'<< /Type /Catalog /Pages 2 0 R >>',b'<< /Type /Pages /Count 9 /Kids ['+b' '.join(f'{4+i*2} 0 R'.encode() for i in range(9))+b'] >>',b'<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>']
+    for i in range(9):
+        page=4+i*2;content=page+1;msg=f'LUNA PDF QA PAGINA {i+1}' if i<8 else 'PAGINA NUEVE NO LEIDA QA'
+        data=f'BT /F1 24 Tf 20 100 Td ({msg}) Tj ET'.encode('ascii')
+        objects.append(f'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 500 180] /Resources << /Font << /F1 3 0 R >> >> /Contents {content} 0 R >>'.encode())
+        objects.append(b'<< /Length '+str(len(data)).encode()+b' >>\nstream\n'+data+b'\nendstream')
+    out=bytearray(b'%PDF-1.4\n');offsets=[0]
+    for i,obj in enumerate(objects,1):offsets.append(len(out));out+=f'{i} 0 obj\n'.encode()+obj+b'\nendobj\n'
+    xref=len(out);out+=f'xref\n0 {len(offsets)}\n0000000000 65535 f \n'.encode();out+=b''.join(f'{p:010d} 00000 n \n'.encode() for p in offsets[1:]);out+=f'trailer\n<< /Size {len(offsets)} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n'.encode();path.write_bytes(out)
+def create_fixtures():
+    with tempfile.TemporaryDirectory() as d:
+        d=pathlib.Path(d);(d/NAMES['txt']).write_text(TXT,encoding='utf-8');(d/NAMES['oversize']).write_text('X'*6001,encoding='utf-8');make_pdf(d/NAMES['pdf'])
+        converter=shutil.which('convert') or shutil.which('magick')
+        if converter:
+            subprocess.run([converter,'-size','1200x300','xc:white','-font','DejaVu-Sans','-pointsize','76','-fill','black','-gravity','center','-annotate','+0+0',OCR,str(d/NAMES['image'])],check=True,timeout=30)
+        else:
+            from PIL import Image,ImageDraw,ImageFont
+            img=Image.new('RGB',(1200,300),'white');draw=ImageDraw.Draw(img);font=ImageFont.truetype('/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',76)
+            draw.text((600,150),OCR,fill='black',font=font,anchor='mm');img.save(d/NAMES['image'])
+        adb('shell','mkdir','-p',DIR)
+        for name in NAMES.values():adb('push',str(d/name),DIR+'/'+name,timeout=30)
+        # Document provider discovers the actual local filesystem; no fabricated content URI.
+        for name in NAMES.values():adb('shell','am','broadcast','-a','android.intent.action.MEDIA_SCANNER_SCAN_FILE','-d','file://'+DIR+'/'+name,check=False)
+
+def select_folder(name):
+    n=find((name,),DOCS,timeout=5)
+    if n is not None:tap(n);return
+    folder=find((FOLDER,),DOCS,timeout=3)
+    if folder is not None:tap(folder)
+    else:
+        click(('Show roots','Open navigation drawer'),DOCS)
+        downloads=find(('Downloads','Download'),DOCS,timeout=5)
+        if downloads is not None:tap(downloads)
+        else:
+            product=adb('shell','getprop','ro.product.model').strip()
+            root=find((product,'Internal storage','This device'),DOCS,timeout=5)
+            if root is None:
+                adb('shell','input','keyevent','4')
+                click(('More options',),DOCS);click(('Show internal storage',),DOCS)
+                click(('Show roots','Open navigation drawer'),DOCS)
+                root=need((product,'Internal storage','This device'),DOCS)
+            tap(root);click(('Download','Downloads'),DOCS)
+        click((FOLDER,),DOCS)
+    tap(need((name,),DOCS,timeout=15))
+
+def preview_pick(kind,name=None):
+    guest();click(('Adjuntar',),{APP});click(('Leer sin añadir al chat',),{APP})
+    click(({'txt':'Ver TXT local','pdf':'Ver PDF con texto local','image':'Ver texto de imagen local'}[kind],),{APP})
+    if kind=='pdf':click(('Elegir PDF',),{APP})
+    if name is None:
+        need(('Show roots','Open navigation drawer','Recent','Recientes',FOLDER),DOCS,timeout=12)
+        adb('shell','input','keyevent','4');need(('Adjuntar',),{APP},timeout=15);return
+    select_folder(name)
+
+def preview_text(prefix,token,partial=False):
+    n=need((prefix,),{APP},timeout=45,prefix=True);s=label(n)
+    assert token in s,(prefix,s[:400]);assert 'Sin modelo ni cambios en el chat o borrador' in s
+    if partial:assert 'Fragmento limitado' in s and 'PAGINA NUEVE NO LEIDA QA' not in s
+    else:assert 'Texto extraído' in s
+    return s
+
+def protected_draft():
+    return subprocess.run(['adb','exec-out','su','0','cat',PRIVATE+'/no_backup/luna-submitted-draft.v1'],capture_output=True,check=True,timeout=15).stdout
+
+def preserved(history,draft):
+    assert read_history()==history;assert protected_draft()==draft
+    assert label(edit()).strip()==DRAFT
+    cached=qa_root('find '+PRIVATE+'/cache -name "luna_media_*" -type f')
+    assert not cached.strip(),cached
+
+def main(apk):
+    guest();offline();assert f'package:{APP}' not in adb('shell','pm','list','packages',APP)
+    create_fixtures();adb('install',str(apk),timeout=180);activity=installed_activity();restart(activity);assert not read_history()
+    turn(activity,'calcula 6+7','= 13',());history=read_history();draft=protected_draft()
+    tap(edit());adb('shell','input','text',DRAFT);assert label(edit()).strip()==DRAFT
+    ime=adb('shell','dumpsys','input_method')
+    if re.search(r'\b(?:mInputShown|mIsInputViewShown|mShowRequested)=true\b',ime) or any('inputmethod' in (n.get('package') or '') for n in snapshot()):
+        adb('shell','input','keyevent','4')
+    need(('Adjuntar',),{APP})
+    preview_pick('txt',NAMES['txt']);preview_text('TXT local',TXT)
+    click(('Cerrar',),{APP});preserved(history,draft);print('LUNA_READ_ONLY_ACTUAL_TXT_PASS',flush=True)
+    preview_pick('pdf',NAMES['pdf']);preview_text('PDF con texto local',PDF,partial=True)
+    click(('Cerrar',),{APP});preserved(history,draft);print('LUNA_READ_ONLY_ACTUAL_PDF_BOUND_PASS',flush=True)
+    preview_pick('image',NAMES['image']);preview_text('OCR local de imagen',OCR)
+    # Leaving the app closes the sensitive view; never put the text in saved state.
+    adb('shell','input','keyevent','KEYCODE_HOME');time.sleep(.6);adb('shell','am','start','--activity-reorder-to-front','-n',activity)
+    need(('Adjuntar',),{APP},timeout=20);assert find(('Lectura local sin chat',),{APP},timeout=2) is None
+    preserved(history,draft);print('LUNA_READ_ONLY_ACTUAL_OCR_HOME_PASS',flush=True)
+    preview_pick('txt',NAMES['oversize']);need(('El documento supera el límite local de 6000 bytes.',),{APP},timeout=20)
+    preserved(history,draft);print('LUNA_READ_ONLY_OVERSIZE_NO_WRITE_PASS',flush=True)
+    preview_pick('txt');preserved(history,draft);print('LUNA_READ_ONLY_CANCEL_NO_WRITE_PASS',flush=True)
+    # Ordinary attachment flow remains available when the owner explicitly chooses it.
+    click(('Adjuntar',),{APP});click(('Archivo TXT',),{APP});select_folder(NAMES['txt']);need(('Añadido al borrador. Revísalo antes de enviar.',),{APP},timeout=20)
+    assert label(edit()).strip()==DRAFT+'\n\n'+TXT and read_history()==history and protected_draft()==draft
+    restart(activity);assert read_history()==history and protected_draft()==draft;assert find(('Lectura local sin chat',),{APP},timeout=2) is None
+    guest();offline();require_no_model_copy();print('LUNA_READ_ONLY_PREVIEW_REAL_SAF_PASS',flush=True)
+if __name__=='__main__':
+    try:main(pathlib.Path(sys.argv[1]).resolve(strict=True))
+    except Exception:
+        try:print('PREVIEW_UI_FAILURE_STATE',[(n.get('package'),label(n)[:160]) for n in snapshot() if label(n)][:30],flush=True)
+        except Exception as diagnostic:print('PREVIEW_UI_DIAGNOSTIC_LIMIT',type(diagnostic).__name__,flush=True)
+        raise
