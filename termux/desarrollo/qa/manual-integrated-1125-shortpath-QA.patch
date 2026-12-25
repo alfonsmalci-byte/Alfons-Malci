@@ -1,0 +1,45 @@
+--- a/manual_lifecycle_runit_941_fixture.py
++++ b/manual_lifecycle_runit_941_fixture.py
+@@ -10,7 +10,7 @@
+ from run_script_env_gate_qa import validate_dir
+ 
+ lab=Path(sys.argv[1]).resolve(strict=True)
+-assert lab.name=="luna-runit-key-lifecycle" and Path.home()==lab/"home"
++assert lab.parent==Path("/tmp") and re.fullmatch(r"lq\.[A-Za-z0-9]{6}",lab.name) and lab.stat().st_uid==os.getuid() and lab.stat().st_mode&0o077==0 and Path.home()==lab/"home"
+ # Previous fixture creates only owned lab children and synthetic transports.
+ # Load definitions, not its unrelated scenario executions.
+ old_code=(lab/"watcher_fixture.py").read_text()
+@@ -20,6 +20,9 @@
+ # In the prior fixture home and Luna were siblings. The known published
+ # boot script reads $HOME/luna, so use a genuine nested fixture root.
+ defs=old_code[:start]
++# Only shorten the disposable fixture path, not AF_UNIX's production guard.
++assert defs.count('assert lab.name=="luna-runit-key-lifecycle"')==1
++defs=defs.replace('assert lab.name=="luna-runit-key-lifecycle"', 'assert lab.parent==Path("/tmp") and lab.name.startswith("lq.")')
+ anchor='        self.root=self.base/"luna";self.root.mkdir()\n        self.home=self.base/"home";self.home.mkdir()'
+ assert defs.count(anchor)==1
+ defs=defs.replace(anchor,'        self.home=self.base/"home";self.home.mkdir()\n        self.root=self.home/"luna";self.root.mkdir()')
+--- a/manual_integrated_941_runit_fixture.py
++++ b/manual_integrated_941_runit_fixture.py
+@@ -14,7 +14,7 @@
+ from boot_hold_guard_qa import guarded
+ import base64
+ source=(lab/"manual_lifecycle_runit_941_fixture.py").read_text()
+-assert hashlib.sha256(source.encode()).hexdigest()=="8d8039f0b2735ca9da44574a57ad5d9d9a60a317699c9fd049c8a81a7161176a"
++assert hashlib.sha256(source.encode()).hexdigest()=="3b2fe26c8a17fdee2bdb9fe0bce77273b409edca60a9f86f598de9ea614b57fc"
+ scope={"__name__":"integrated_fixture_defs","__file__":str(lab/"manual_lifecycle_runit_941_fixture.py")}
+ exec(compile(source[:source.index('run_case("manual-success",success)')],scope["__file__"],"exec"),scope)
+ old=scope["old"];new=scope["new"];package=scope["package"]
+@@ -486,8 +486,8 @@
+     assert reserve.read_bytes()==before
+     subprocess.run([sys.executable,"-I","-c",code_new,str(new),str(p),"resumed"],check=True,timeout=15)
+     print("INTEGRATED_ACTUAL_43_ROLLING_WRITE_44_HISTORY_ROWS_PRESERVED",flush=True)
+-run("integrated-success",success)
+-run("integrated-cancel",cancel)
+-run("integrated-recover",recover_direct)
+-run("integrated-channel-recover",recover_after_channel)
++run("s",success)
++run("c",cancel)
++run("r",recover_direct)
++run("rc",recover_after_channel)
+ print("INTEGRATED_1125_4_CASES_REAL_RUNIT_HISTORY_NO_PHONE",flush=True)
