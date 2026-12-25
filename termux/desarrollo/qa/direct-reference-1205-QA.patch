@@ -1,0 +1,164 @@
+--- a/luna_web_avanzada.py
++++ b/luna_web_avanzada.py
+@@ -98,6 +98,43 @@
+     return {"url":current,"titulo":proteger_secretos(str(page["title"]))[:180],
+             "extractos":extractos(page,tema),"fecha":page["leida_utc"],
+             "parcial":bool(page["lectura_parcial"])},raw
++
++def solicitud_referencia(texto):
++    """One explicit owner request, either natural language or existing /navegar.
++    No selection of a URL from arbitrary prose or quoted instructions.
++    """
++    if not isinstance(texto,str) or not 1<=len(texto.strip())<=1800:return None
++    t=texto.strip()
++    m=re.fullmatch(r"(?:guarda|archiva|conserva) (?:la|esta) (?:referencia|definici[oó]n) (https?://[^\s|<>]+)",t,re.I)
++    if m:return (m[1],False,"")
++    m=re.fullmatch(r"/navegar(?:@[A-Za-z0-9_]+)? +([^\s|<>]+)(?: *\| *(.*))?",t,re.I)
++    if m and m[1].startswith(("https://","http://")) and "#" in m[1]:return (m[1],True,m[2] or "")
++    return None
++
++def referencia_owner_directa(m,chat_id,texto,url,slash,redact,bot_username=None):
++    """Permit only a Telegram literal URL entity spanning this exact URL.
++    Delegate all other provenance/sender/quote/secret checks to existing guards.
++    A hidden text_link, extra entity, altered offsets or duplicate link fails.
++    """
++    from luna_evidencia_chat import direct_owner_text,direct_owner_command
++    raw=m.get('text')
++    if not isinstance(raw,str) or raw.strip()!=texto or not url.isascii() or raw.count(url)!=1:return False
++    try:offset=len(raw[:raw.index(url)].encode('utf-16-le'))//2;length=len(url)
++    except (ValueError,UnicodeError):return False
++    entidades=m.get('entities');rest=[];seen=False
++    if entidades is not None:
++        if not isinstance(entidades,list):return False
++        for e in entidades:
++            if not isinstance(e,dict):return False
++            if e.get('type')=='url':
++                if seen or set(e)!={'type','offset','length'} or type(e['offset']) is not int or type(e['length']) is not int or e['offset']!=offset or e['length']!=length:return False
++                seen=True
++            else:rest.append(e)
++    copia=dict(m)
++    if entidades is not None:copia['entities']=rest
++    if slash:return direct_owner_command(copia,chat_id,texto,'/navegar',redact,bot_username)
++    return direct_owner_text(copia,chat_id,texto,redact)
++
+ 
+ def explorar_definicion(url):
+     """Explicit archived URL, exactly one public HTTPS definition. No crawl."""
+--- a/telegram_luna.py
++++ b/telegram_luna.py
+@@ -76,7 +76,7 @@
+ import luna_relaciones as relaciones
+ from luna_prediccion import Prediccion
+ from luna_soluciones import soluciones
+-from luna_web_avanzada import InvestigacionWeb
++from luna_web_avanzada import InvestigacionWeb, solicitud_referencia, referencia_owner_directa, validar_tema
+ from luna_conocimiento import Conocimiento
+ from luna_integracion import Integracion
+ from luna_decisiones import Decisiones, tipo_tarea
+@@ -2357,6 +2357,26 @@
+         # Verify the original owner submission before reading any state, and
+         # keep the answer out of model/web and conversational histories.
+         query=mensaje.get("text") if isinstance(mensaje.get("text"),str) else mensaje.get("caption")
++        referencia=solicitud_referencia(query)
++        if referencia is not None:
++            url,slash,tema=referencia
++            if (_derivado or not isinstance(query,str) or
++                    not referencia_owner_directa(original_mensaje,chat_id,query.strip(),url,slash,proteger_secretos,getattr(self.telegram,"verified_username",None))):
++                self.telegram.enviar(chat_id,"No guardé ni abrí la referencia: necesito una petición directa de tu cuenta, sin reenvíos, citas, adjuntos ni enlaces ocultos.")
++                return
++            try:
++                # Validate the optional old topic locally, then discard it so
++                # neither the public reader nor saved report receives it.
++                if tema:validar_tema(tema)
++                from luna_navegacion import enlace_publico_lexico
++                u,_=enlace_publico_lexico(url)
++                if u.scheme!='https' or u.query or not u.fragment:raise ValueError("Necesito un enlace HTTPS con el ancla exacta y sin parámetros de acceso.")
++                self.telegram.escribiendo(chat_id)
++                salida=InvestigacionWeb(ROOT).ejecutar('navegar',url)
++            except (ValueError,OSError,sqlite3.Error) as exc:
++                salida="No guardé la referencia: "+proteger_secretos(str(exc))[:180]
++            self.telegram.enviar(chat_id,proteger_secretos(salida))
++            return
+         consulta_estado=estado_local.intent(query)
+         if consulta_estado is not None:
+             kind,num,cmd=consulta_estado
+@@ -2676,6 +2696,11 @@
+                 self.telegram.enviar(chat_id,salida)
+                 return
+             if comando in {"/navegar","/contrastar","/informes_web"}:
++                if comando=="/navegar" and "#" in argumento.split("|",1)[0]:
++                    # All explicit anchor saves must enter the direct-owner
++                    # route above. Reject malformed or transformed variants.
++                    self.telegram.enviar(chat_id,"No guardé ni abrí la referencia: usa un enlace HTTPS exacto en una petición directa.")
++                    return
+                 try:
+                     web=InvestigacionWeb(ROOT)
+                     if comando=="/informes_web":salida=web.informe(argumento)
+--- a/test_luna_referencia_guardada_qa.py
++++ b/test_luna_referencia_guardada_qa.py
+@@ -55,7 +55,7 @@
+   d=self.doc();app=_aplicacion_falsa(Mock())
+   r=subprocess.CompletedProcess(['worker'],0,stdout=json.dumps(d),stderr='')
+   with patch('telegram_luna.ROOT',self.root),patch('luna_web_avanzada.subprocess.run',return_value=r) as proceso:
+-   app.manejar({'chat':{'id':1,'type':'private'},'text':'/navegar '+URL})
++   app.manejar({'chat':{'id':1,'type':'private'},'from':{'id':1,'is_bot':False},'text':'/navegar '+URL})
+   self.assertIn('Informe #1',app.telegram.enviados[-1][1]);proceso.assert_called_once()
+   app2=_aplicacion_falsa(Mock())
+   with patch('telegram_luna.ROOT',self.root),patch('luna_web_avanzada.subprocess.run') as proceso:
+--- /dev/null
++++ b/test_luna_referencia_directa_qa.py
+@@ -0,0 +1,54 @@
++"""Owner-verified natural or slash archive requests, exact visible URL entity only."""
++import tempfile,unittest
++from pathlib import Path
++from unittest.mock import Mock,patch
++import telegram_luna as tl
++from test_luna_definicion_anclada_qa import URL
++from luna_web_avanzada import solicitud_referencia
++class DirectReferenceQA(unittest.TestCase):
++ def setUp(self):
++  t=tempfile.TemporaryDirectory();self.addCleanup(t.cleanup);self.root=Path(t.name);self.owner=self.root/'owner';self.owner.write_text('42')
++  p=patch.object(tl,'ROOT',self.root);p.start();self.addCleanup(p.stop)
++  self.bot=Mock();self.bot.verified_username='LunaExample';self.motor=Mock();self.motor.modo_motor='local';self.app=tl.Aplicacion(self.bot,self.motor);self.app.propietario=tl.Propietario(self.owner)
++ def msg(self,t,**more):return {'chat':{'id':42,'type':'private'},'from':{'id':42,'is_bot':False},'text':t,**more}
++ def ent(self,t,slash=False):
++  ents=[]
++  if slash:ents.append({'type':'bot_command','offset':0,'length':len(t.split()[0])})
++  ents.append({'type':'url','offset':len(t[:t.index(URL)].encode('utf-16-le'))//2,'length':len(URL)})
++  return ents
++ def reply(self):return self.bot.enviar.call_args.args[1]
++ def test_natural_exact_literal_entity(self):
++  t='Guarda esta definición '+URL
++  with patch('luna_web_avanzada.InvestigacionWeb.ejecutar',return_value='guardada') as work:self.app.manejar(self.msg(t,entities=self.ent(t)))
++  work.assert_called_once_with('navegar',URL);self.assertEqual(self.reply(),'guardada');self.motor.responder.assert_not_called()
++ def test_slash_verified_literal_entities_discard_topic(self):
++  t='/navegar@LunaExample '+URL+' | tema sintético no transmitido'
++  with patch('luna_web_avanzada.InvestigacionWeb.ejecutar',return_value='guardada') as work:self.app.manejar(self.msg(t,entities=self.ent(t,True)))
++  work.assert_called_once_with('navegar',URL);self.assertEqual(self.reply(),'guardada')
++ def test_forwarded_sender_attachment_hidden_entity_rejected(self):
++  for slash in (False,True):
++   t=('/navegar ' if slash else 'Guarda la referencia ')+URL
++   bad=[{'forward_origin':{'type':'user'}},{'from':{'id':41,'is_bot':False}},{'from':{'id':42,'is_bot':True}},{'from':None},{'photo':[{'file_id':'synthetic'}]},{'entities':[{'type':'text_link','offset':0,'length':9,'url':URL}]},{'entities':[{'type':'url','offset':0,'length':len(URL)}]},{'entities':self.ent(t,slash)+[{'type':'bold','offset':0,'length':1}]},{'entities':self.ent(t,slash)+[self.ent(t,slash)[-1]]}]
++   with patch('luna_web_avanzada.InvestigacionWeb.ejecutar') as work:
++    for extra in bad:
++     self.app.manejar(self.msg(t,**extra));self.assertIn('No guardé ni abrí',self.reply())
++    self.app.manejar(self.msg(t),_derivado=True);self.assertIn('No guardé ni abrí',self.reply())
++   work.assert_not_called();self.motor.responder.assert_not_called()
++ def test_no_anchor_or_private_query_rejected(self):
++  with patch('luna_web_avanzada.InvestigacionWeb.ejecutar') as work:
++   for url in ('https://example.org/ref.html','https://example.org/ref.html?private=abc#api.demo','http://example.org/ref.html#api.demo'):
++    self.app.manejar(self.msg('Guarda esta referencia '+url));self.assertIn('No guardé',self.reply())
++  work.assert_not_called()
++ def test_malformed_slash_cannot_bypass(self):
++  with patch('luna_web_avanzada.InvestigacionWeb.ejecutar') as work:
++   for text in ('/navegar '+URL+' | tema\ntexto extra', '/navegar '+URL+' | '+('a'*1801), '/navegar '+URL+' | a@b.com'):
++    self.app.manejar(self.msg(text));self.assertIn('No guardé',self.reply())
++  work.assert_not_called()
++ def test_no_new_route_for_quote_or_read(self):
++  for t in ('Mi amigo dijo guarda esta referencia '+URL,'No guardes la referencia '+URL,'abre '+URL,'"guarda esta referencia '+URL+'"'):
++   self.assertIsNone(solicitud_referencia(t))
++ def test_malformed_scheme_or_foreign_bot_rejected(self):
++  with patch('luna_web_avanzada.InvestigacionWeb.ejecutar') as work:
++   self.app.manejar(self.msg('/navegar@OtroBot '+URL));self.assertIn('No guardé ni abrí',self.reply())
++  work.assert_not_called()
++if __name__=='__main__':unittest.main()
