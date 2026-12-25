@@ -1,0 +1,263 @@
+--- a/android-autonoma/app/src/main/java/org/luna/autonoma/LocalStore.java
++++ b/android-autonoma/app/src/main/java/org/luna/autonoma/LocalStore.java
+@@ -153,7 +153,7 @@
+         if (!validText(prompt) || !validText(reply)) {
+             throw new IllegalArgumentException("El turno está vacío o supera el límite local");
+         }
+-        boolean tag=directSubmission&&LiteralEvidence.eligible(prompt)&&LiteralEvidence.topic(prompt)==null&&LiteralEvidence.statusQuestion(prompt)==null;
++        boolean tag=directSubmission&&LiteralEvidence.eligible(prompt)&&LiteralEvidence.topic(prompt)==null&&LiteralEvidence.statusQuestion(prompt)==null&&!ExplicitMemory.isQuery(prompt);
+         SQLiteDatabase db=getWritableDatabase();
+         db.beginTransaction();
+         try {
+@@ -219,7 +219,7 @@
+                 +"ORDER BY turns.id DESC LIMIT 200",null)){
+             while(c.moveToNext()){
+                 String prompt=c.getString(0), hash=c.getString(1);
+-                if(LiteralEvidence.eligible(prompt)&&LiteralEvidence.topic(prompt)==null&&LiteralEvidence.statusQuestion(prompt)==null&&digest(prompt).equals(hash))result.add(prompt);
++                if(LiteralEvidence.eligible(prompt)&&LiteralEvidence.topic(prompt)==null&&LiteralEvidence.statusQuestion(prompt)==null&&!ExplicitMemory.isQuery(prompt)&&digest(prompt).equals(hash))result.add(prompt);
+             }
+         }
+         return result;
+--- a/android-autonoma/app/src/main/java/org/luna/autonoma/MainActivity.java
++++ b/android-autonoma/app/src/main/java/org/luna/autonoma/MainActivity.java
+@@ -378,8 +378,19 @@
+             String simple=LunaContext.profileReply(text,updateName?introduced:known,introduced);
+             String topic=LiteralEvidence.topic(text);
+             String status=LiteralEvidence.statusQuestion(text);
++            ExplicitMemory.Intent memory=ExplicitMemory.detect(text);
++            boolean memorySource=false;
+             String literal=null;
+-            if(topic!=null||status!=null){
++            if(memory!=null){
++                if(containsAttachment || !LiteralEvidence.eligible(text))
++                    literal="No anoté ni consulté ese dato: necesito un texto directo sin adjuntos, citas ni datos sensibles.";
++                else {
++                    try {
++                        ExplicitMemory.Result result=ExplicitMemory.answer(memory,store.recentDirectSubmissions(),known);
++                        literal=result.reply();memorySource=result.directSource();
++                    }catch(IllegalStateException issue){literal="No pude comprobar la procedencia local. Conservé el historial.";}
++                }
++            }else if(topic!=null||status!=null){
+                 if(containsAttachment || !LiteralEvidence.eligible(text))
+                     literal="No consulté la memoria: necesito una pregunta directa sin adjuntos ni citas.";
+                 else {
+@@ -401,7 +412,7 @@
+             if(stop!=null)stop.claimSave();
+             if(updateName&&!profile.edit().putString("display_name",introduced).commit())
+                 throw new LocalProblem("No se pudo guardar tu nombre en este móvil.");
+-            store.add(draft.id,text,answer.text,!draft.attachment && topic==null && status==null && LiteralEvidence.eligible(text));
++            store.add(draft.id,text,answer.text,!draft.attachment && topic==null && status==null && (memory==null||memorySource) && LiteralEvidence.eligible(text));
+             runOnUiThread(()->{
+                 if(!isDestroyed()&&prompt.getText().toString().equals(rawText)&&draftHasAttachment==containsAttachment){
+                     prompt.setText("");draftHasAttachment=false;
+--- a/android-autonoma/app/src/main/java/org/luna/autonoma/LiteralEvidence.java
++++ b/android-autonoma/app/src/main/java/org/luna/autonoma/LiteralEvidence.java
+@@ -121,7 +121,7 @@
+         List<Match> matches=new ArrayList<>();
+         for(int i=0;i<newestFirst.size()&&i<200;i++){
+             String text=newestFirst.get(i);
+-            if(!eligible(text)||topic(text)!=null||statusQuestion(text)!=null)continue;
++            if(!eligible(text)||topic(text)!=null||statusQuestion(text)!=null||ExplicitMemory.isQuery(text))continue;
+             Set<String> t=terms(text);t.retainAll(query);
+             if(!t.isEmpty())matches.add(new Match(i,t.size(),text));
+         }
+--- a/android-cognitive-qa/ProvenanceStoreQa.java
++++ b/android-cognitive-qa/ProvenanceStoreQa.java
+@@ -181,6 +181,59 @@
+                     }
+                 }finally{c.deleteDatabase(statusDb);}
+                 out.putString("LUNA_HISTORICAL_STATUS_PROVENANCE","PASS");
++                ExplicitMemoryQa.main(new String[0]);
++                String explicitDb="qa-explicit-"+UUID.randomUUID();
++                String green="Recuerda que mi color favorito es verde.";
++                String blue="Corrige mi color favorito: ahora es azul, ya no verde.";
++                String conflict="Recuerda que mi color favorito es rojo.";
++                String query="Que sabes de mi color favorito?";
++                String attached="Recuerda que mi color favorito es morado.";
++                String summary="y que más sabes de my?";
++                UUID queryId=UUID.randomUUID();
++                try{
++                    byte[] explicitBackup;
++                    try(LocalStore s=new LocalStore(c,explicitDb)){
++                        for(String txt:List.of(green,blue,conflict)){
++                            ExplicitMemory.Result a=ExplicitMemory.answer(ExplicitMemory.detect(txt),s.recentDirectSubmissions(),"Irene");
++                            req(a.directSource()==!txt.equals(conflict),"accept exact teaching and correction, refuse replacement");
++                            s.add(UUID.randomUUID(),txt,a.reply(),a.directSource());
++                        }
++                        s.add(queryId,query,ExplicitMemory.answer(ExplicitMemory.detect(query),s.recentDirectSubmissions(),"Irene").reply(),false);
++                        s.add(UUID.randomUUID(),attached,"attachment fixture",false);
++                        s.add(UUID.randomUUID(),summary,ExplicitMemory.answer(ExplicitMemory.detect(summary),s.recentDirectSubmissions(),"Irene").reply(),true);
++                        req(s.recent(40).size()==6,"explicit primary rows");
++                        req(s.recentDirectSubmissions().equals(List.of(blue,green)),"only accepted teaching source");
++                        req(count(s.getReadableDatabase(),"SELECT count(*) FROM turn_source")==2,"only accepted tags");
++                        ContentValues row=new ContentValues();
++                        row.put("uid",queryId.toString());
++                        byte[] digest=java.security.MessageDigest.getInstance("SHA-256")
++                                .digest(query.getBytes(java.nio.charset.StandardCharsets.UTF_8));
++                        StringBuilder hex=new StringBuilder(64);
++                        for(byte b:digest)hex.append(Character.forDigit((b>>>4)&15,16)).append(Character.forDigit(b&15,16));
++                        row.put("prompt_sha256",hex.toString());row.put("origin","direct_submission");
++                        s.getWritableDatabase().insertOrThrow("turn_source",null,row);
++                        req(s.recentDirectSubmissions().equals(List.of(blue,green)),"older tagged query not recalled");
++                        ByteArrayOutputStream b=new ByteArrayOutputStream();s.exportEncrypted(b,password);explicitBackup=b.toByteArray();
++                    }
++                    try(LocalStore s=new LocalStore(c,explicitDb)){
++                        List<String> rows=s.recentDirectSubmissions();
++                        req(rows.equals(List.of(blue,green)),"explicit after reopen");
++                        String answer=ExplicitMemory.answer(ExplicitMemory.detect(summary),rows,"Irene").reply();
++                        req(answer.contains("Nombre del perfil: «Irene»")&&answer.contains("color favorito: «azul»")&&!answer.contains("«verde»")&&!answer.contains("«rojo»"),"actual corrected value");
++                        req(count(s.getReadableDatabase(),"SELECT count(*) FROM turn_source")==3,"legacy query metadata retained");
++                        s.restoreEncrypted(new ByteArrayInputStream(explicitBackup),password);
++                        req(s.recent(40).size()==6&&s.recentDirectSubmissions().equals(rows),"explicit encrypted restore");
++                        for(String txt:List.of(green,blue,conflict,query,attached,summary))
++                            req(s.recent(40).stream().anyMatch(t->t.prompt.equals(txt)),"exact original explicit row retained");
++                    }
++                    String fresh="qa-explicit-fresh-"+UUID.randomUUID();
++                    try(LocalStore s=new LocalStore(c,fresh)){
++                        s.restoreEncrypted(new ByteArrayInputStream(explicitBackup),password);
++                        req(s.recent(40).size()==6&&s.recentDirectSubmissions().isEmpty(),"old backup source unknown not elevated");
++                        req(ExplicitMemory.answer(ExplicitMemory.detect(query),s.recentDirectSubmissions(),null).reply().contains("No encontré"),"restore not invent evidence");
++                    }finally{c.deleteDatabase(fresh);}
++                }finally{c.deleteDatabase(explicitDb);}
++                out.putString("LUNA_EXPLICIT_MEMORY_PROVENANCE","PASS");
+                 out.putString("LUNA_PROVENANCE_CANDIDATE","PASS");
+             } else if("after-old".equals(mode)){
+                 try(LocalStore s=new LocalStore(c,DB)){
+--- a/android-cognitive-qa/provenance_ui_qa.py
++++ b/android-cognitive-qa/provenance_ui_qa.py
+@@ -17,10 +17,17 @@
+     turn(activity,"Que te dije sobre montana?","No encontré coincidencias",("otros mensajes",))
+     turn(activity,"Te autorice a contratar?","No encontré una negativa explícita",("no demuestra autorización de contratación","No determino un permiso vigente"))
+     turn(activity,"Se contrato algo?","No tengo una comprobación de ejecución",("no prueban si se realizó una compra",))
++    turn(activity,"Recuerda que mi color favorito es verde","Anoté tu dato explícito",("«verde»",))
++    turn(activity,"y que mas sabes de my?","Esto tengo anotado localmente",("Nombre del perfil: «Irene»","color favorito: «verde»"))
++    turn(activity,"Corrige mi color favorito: ahora es azul, ya no verde.","Anoté la corrección",("«azul»","mensaje anterior se conserva"))
++    turn(activity,"Que sabes de mi color favorito?","Tengo anotado",("«azul»",),forbidden=("«verde»",))
++    turn(activity,"Recuerda que mi color favorito es rojo","Ya tengo otro valor anotado",("«azul»","No lo cambié"))
++    turn(activity,"Que mas sabes de mi?","Esto tengo anotado localmente",("Nombre del perfil: «Irene»","color favorito: «azul»"),forbidden=("«rojo»","«verde»"))
+     rows=read_history()
+-    assert len(rows)==7 and rows[0][2]=="Me llamo Irene"
++    assert len(rows)==13 and rows[0][2]=="Me llamo Irene"
+     require_no_model_copy();guest();offline()
+     print("LUNA_ACTUAL_UI_LITERAL_RECALL_WITHOUT_MODEL_AND_REOPEN_PASS",flush=True)
+     print("LUNA_ACTUAL_UI_STATUS_ABSTENTION_WITHOUT_MODEL_PASS",flush=True)
++    print("LUNA_ACTUAL_UI_EXPLICIT_MEMORY_CORRECTION_WITHOUT_MODEL_PASS",flush=True)
+ 
+ if __name__=="__main__":main(pathlib.Path(sys.argv[1]).resolve(strict=True))
+--- a/android-autonoma/app/src/main/java/org/luna/autonoma/ExplicitMemory.java
++++ b/android-autonoma/app/src/main/java/org/luna/autonoma/ExplicitMemory.java
+@@ -0,0 +1,114 @@
++package org.luna.autonoma;
++
++import java.text.Normalizer;
++import java.util.ArrayList;
++import java.util.LinkedHashMap;
++import java.util.HashSet;
++import java.util.List;
++import java.util.Locale;
++import java.util.Map;
++import java.util.Set;
++import java.util.regex.Matcher;
++import java.util.regex.Pattern;
++
++/** Bounded, local evidence from explicit teaching and correction, not inferred biography.
++ * The existing provenance-tagged turn store remains the sole source. No new DB or
++ * authority. Unknown or evicted evidence cannot be silently reconstructed. */
++final class ExplicitMemory {
++    private static final Pattern SUMMARY=Pattern.compile("(?iu)^[¿]?\\s*(?:y\\s+)?qu[eé] (?:m[aá]s )?(?:sabes|recuerdas) (?:de|sobre) m[iíy]\\s*\\??$");
++    private static final Pattern FIELD_QUERY=Pattern.compile("(?iu)^[¿]?\\s*(?:qu[eé] (?:sabes|recuerdas) de|cu[aá]l es) mi (.+?)\\s*\\?$");
++    private static final Pattern TEACH=Pattern.compile("(?iu)^(?:recuerda|aprende) que mi (.+?) es (.+?)\\.?$");
++    private static final Pattern CORRECT=Pattern.compile("(?iu)^corrige mi (.+?): ahora es (.+?), ya no (.+?)\\.?$");
++    private static final Pattern FIELD=Pattern.compile("[\\p{L}\\p{M}][\\p{L}\\p{M}\\p{N} -]{1,59}");
++    private static final Pattern VALUE=Pattern.compile("[\\p{L}\\p{M}\\p{N}][\\p{L}\\p{M}\\p{N} .:/+,-]{0,159}");
++    private static final Pattern TENTATIVE=Pattern.compile("(?iu)\\b(?:quiz[aá]s?|tal vez|creo|puede ser|posiblemente|probablemente|no s[eé]|a lo mejor|si)\\b");
++    static final String LIMIT=" Solo uso hasta 200 textos guardados enviados desde este móvil sin adjunto marcado; pueden faltar otros. No verifico que sean hechos.";
++    record Intent(String kind,String field,String value,String previous){}
++    record Result(String reply,boolean directSource){}
++    private ExplicitMemory(){}
++    private static String key(String text){return Normalizer.normalize(text.strip().replaceAll("\\s+"," "),Normalizer.Form.NFC).toLowerCase(Locale.ROOT);}
++    private static boolean field(String v){return FIELD.matcher(v).matches()&&!TENTATIVE.matcher(v).find();}
++    private static boolean value(String v){return VALUE.matcher(v).matches()&&!TENTATIVE.matcher(v).find()&&LiteralEvidence.eligible(v);}
++    static Intent detect(String raw){
++        if(raw==null)return null;
++        String t=raw.strip();
++        String low=t.toLowerCase(Locale.ROOT);
++        if(t.length()<=240&&SUMMARY.matcher(t).matches())return new Intent("summary","","","");
++        Matcher q=FIELD_QUERY.matcher(t);
++        if(t.length()<=240&&q.matches()){
++            String f=key(q.group(1));
++            if(f.equals("nombre"))return null; // existing profile/name route
++            return field(f)?new Intent("query",f,"",""):new Intent("invalid-query","","","");
++        }
++        boolean teach=low.startsWith("recuerda que mi ")||low.startsWith("aprende que mi ");
++        boolean correct=low.startsWith("corrige mi ");
++        if(!teach&&!correct)return null;
++        if(t.length()>420||!LiteralEvidence.eligible(t))return new Intent("invalid-teach","","","");
++        Matcher m=(teach?TEACH:CORRECT).matcher(t);
++        if(!m.matches())return new Intent("invalid-teach","","","");
++        String f=key(m.group(1)),v=m.group(2).strip(),old=correct?m.group(3).strip():"";
++        if(f.equals("nombre"))return new Intent("reserved-name","","","");
++        if(!field(f)||!value(v)||correct&&!value(old))return new Intent("invalid-teach","","","");
++        return new Intent(teach?"teach":"correct",f,v,old);
++    }
++    static boolean isQuery(String text){
++        Intent i=detect(text);
++        return i!=null&&(i.kind().equals("query")||i.kind().equals("summary")||i.kind().equals("invalid-query"));
++    }
++    private record State(Map<String,String> values,Set<String> conflicting){}
++    private static State state(List<String> newestFirst){
++        Map<String,String> values=new LinkedHashMap<>();
++        Set<String> conflicting=new HashSet<>();
++        for(int j=Math.min(200,newestFirst.size())-1;j>=0;j--){
++            String t=newestFirst.get(j);
++            Intent i=detect(t);
++            if(i==null||!LiteralEvidence.eligible(t)||conflicting.contains(i.field()))continue;
++            String have=values.get(i.field());
++            if(i.kind().equals("teach")){
++                if(have==null)values.put(i.field(),i.value());
++                else if(!key(have).equals(key(i.value()))){values.remove(i.field());conflicting.add(i.field());}
++            }else if(i.kind().equals("correct")&&have!=null&&key(have).equals(key(i.previous()))){
++                values.put(i.field(),i.value());
++            }
++        }
++        return new State(values,conflicting);
++    }
++    static Result answer(Intent i,List<String> evidence,String profileName){
++        if(i.kind().equals("invalid-teach"))return new Result("No anoté ese dato. Puedes escribir «Recuerda que mi color favorito es verde» sin datos sensibles, dudas ni citas.",false);
++        if(i.kind().equals("invalid-query"))return new Result("No pude comprobar esa pregunta de memoria.",false);
++        if(i.kind().equals("reserved-name"))return new Result("Para indicar tu nombre, escribe «Me llamo ...». No cambié tu perfil.",false);
++        State data=state(evidence);String current=data.values().get(i.field());
++        if(i.kind().equals("summary")){
++            StringBuilder sb=new StringBuilder("Esto tengo anotado localmente:");
++            boolean found=false;
++            if(profileName!=null&&profileName.length()<=60&&LiteralEvidence.eligible(profileName)){
++                sb.append("\n• Nombre del perfil: «").append(profileName).append("»");found=true;
++            }
++            List<String> fields=new ArrayList<>(data.values().keySet());fields.sort(String::compareTo);
++            for(String f:fields.subList(0,Math.min(6,fields.size()))){
++                sb.append("\n• ").append(f).append(": «").append(data.values().get(f)).append("»");found=true;
++            }
++            if(!found)sb.append("\nNo encontré datos explícitos comprobables.");
++            else if(fields.isEmpty())sb.append("\nNo encontré otros datos explícitos comprobables.");
++            if(!data.conflicting().isEmpty())sb.append("\nHay campos con textos incompatibles que no puedo dar como ciertos.");
++            if(fields.size()>6)sb.append("\nHay otros campos; pregunta por uno concreto.");
++            return new Result(sb+LIMIT,false);
++        }
++        if(data.conflicting().contains(i.field()))return new Result("Encontré textos incompatibles sobre ese campo. No elijo uno ni modifico el anterior."+LIMIT,false);
++        if(i.kind().equals("query")){
++            if(current==null)return new Result("No encontré un dato explícito anotado para ese campo."+LIMIT,false);
++            return new Result("Tengo anotado: tu "+i.field()+" es «"+current+"»."+LIMIT,false);
++        }
++        if(i.kind().equals("teach")){
++            if(current==null)return new Result("Anoté tu dato explícito: tu "+i.field()+" es «"+i.value()+"».",true);
++            if(key(current).equals(key(i.value())))return new Result("Ese dato ya está anotado: «"+current+"».",false);
++            return new Result("Ya tengo otro valor anotado: «"+current+"». No lo cambié. Puedes indicar una corrección explícita: «Corrige mi "+i.field()+": ahora es nuevo valor, ya no "+current+"».",false);
++        }
++        if(i.kind().equals("correct")){
++            if(current==null||!key(current).equals(key(i.previous())))return new Result("No pude comprobar el valor anterior indicado. No cambié ese recuerdo."+LIMIT,false);
++            if(key(current).equals(key(i.value())))return new Result("Ese valor ya está anotado.",false);
++            return new Result("Anoté la corrección: tu "+i.field()+" es «"+i.value()+"». El mensaje anterior se conserva en tu historial.",true);
++        }
++        return new Result("No pude comprobar esa petición de memoria.",false);
++    }
++}
