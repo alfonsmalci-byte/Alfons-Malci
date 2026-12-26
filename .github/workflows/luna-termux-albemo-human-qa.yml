@@ -1,0 +1,214 @@
+name: Luna Termux - AlbEmo human Albanian ASR control (QA only)
+on:
+  push:
+    branches: [luna-termux-stt-albemo-human-qa]
+    paths: ['.github/workflows/luna-termux-albemo-human-qa.yml']
+permissions:
+  contents: read
+jobs:
+  stt:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Public CC BY 4.0 AlbEmo control; only aggregate metrics
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          work=$(mktemp -d "$RUNNER_TEMP/luna-stt.XXXXXX")
+          trap 'rm -rf -- "$work"' EXIT
+          test "$(awk '/MemAvailable:/{print $2}' /proc/meminfo)" -ge 2097152
+          test "$(df -Pk "$work" | awk 'NR==2{print $4}')" -ge 2097152
+          export GIT_TERMINAL_PROMPT=0 GIT_CONFIG_GLOBAL=/dev/null
+          # Primary citation: Loka et al., AlbEmo, doi:10.5281/zenodo.21638085, CC BY 4.0.
+          # The published Table 3 gives six fixed reference hashes, not copied transcripts.
+          # Attempt ordinary API metadata only; indexed primary deposit and article independently identify archive/hash/licence.
+          if curl -q --fail --silent --show-error --proto '=https' --max-time 15 --max-filesize 400000 -o "$work/record.json" 'https://zenodo.org/api/records/21638085'; then
+            python3 - "$work/record.json" <<'PY'
+          import json,sys
+          try:
+              with open(sys.argv[1]) as f: r=json.load(f)
+              assert str(r["id"])=="21638085" and r["doi"]=="10.5281/zenodo.21638085"
+              fs=[x for x in r["files"] if x.get("key")=="albemo-v1.0.zip"]
+              assert len(fs)==1 and fs[0]["checksum"]=="md5:e574cf7d2701da3b8e9b8bd8c8d153aa" and 85_000_000<=fs[0]["size"]<=100_000_000
+              lic=r["metadata"]["license"]
+              assert (lic.get("id","") if isinstance(lic,dict) else lic).lower() in {"cc-by-4.0","cc-by"}
+              print("ALBEMO_API_METADATA_MATCH_PASS",fs[0]["size"])
+          except Exception as e:
+              print("ALBEMO_API_METADATA_NOT_MATCH",type(e).__name__)
+              raise SystemExit(1)
+          PY
+          else
+            echo ALBEMO_API_METADATA_UNAVAILABLE_USE_PINNED_PRIMARY_RECORD
+          fi
+          # Public, publisher-identified archive, no registration. Pinned outer MD5 from Zenodo record.
+          curl -q --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-redirs 3 --max-time 120 --max-filesize 100000000 -o "$work/albemo.zip" 'https://zenodo.org/records/21638085/files/albemo-v1.0.zip?download=1'
+          cat >"$work/pre.py" <<'PY'
+          import hashlib, io, json, pathlib, re, stat, sys, unicodedata, wave, zipfile
+          root=pathlib.Path(sys.argv[1])
+          def canon(s):return " ".join(re.findall(r"[^\W_]+",unicodedata.normalize("NFC",s).casefold()))
+          def leaves(x):
+              if isinstance(x,str):yield x
+              elif isinstance(x,list):
+                  for v in x:yield from leaves(v)
+              elif isinstance(x,dict):
+                  for v in x.values():yield from leaves(v)
+          def dup_check(pairs):
+              out={}
+              for k,v in pairs:
+                  if k in out:raise ValueError("duplicate key")
+                  out[k]=v
+              return out
+          hashes={"1":"f584aa53713dc1fc2d322da22f6823abe4b8ebc2ce35dbb01c2aceef006f8fb4","2":"c4f49036e244adc3d0bc074a82e4f6ae0a5c034509708cc24d9160052e4b9cfe","3":"c07bbc4ebe20fbb76d193aea991c3d7a68205cf2fc8176e8341ee6a4cc7f6d4d","4":"77b09a91d11170866d9eaf54747df2155f4201f682304c9f0d93818a74f4f962","5":"8f786df83e62c9056636d53e07aa2c468ba61d302f8060a98a76547627b469e2","6":"47eabc42552bd12897844ccbd3fdb29ff53bee14265c1dc2f81c47816e3fec5b"}
+          def prep():
+              archive=root/"albemo.zip"
+              assert 85_000_000<=archive.stat().st_size<=100_000_000
+              with archive.open("rb") as f:assert hashlib.file_digest(f,"md5").hexdigest()=="e574cf7d2701da3b8e9b8bd8c8d153aa"
+              with archive.open("rb") as f:sha=hashlib.file_digest(f,"sha256").hexdigest()
+              print("ALBEMO_ARCHIVE_MD5_PASS",archive.stat().st_size,"SHA256",sha,flush=True)
+              with zipfile.ZipFile(archive) as z:
+                  members=z.infolist()
+                  assert 400<=len(members)<=1500
+                  names={m.filename:m for m in members}
+                  assert len(names)==len(members) and sum(m.file_size for m in members)<200_000_000
+                  def read(name,limit):
+                      i=names[name];assert not i.is_dir() and not (i.flag_bits&1) and not stat.S_ISLNK(i.external_attr>>16) and 0<i.file_size<=limit
+                      data=z.read(i);assert len(data)==i.file_size
+                      return data
+                  lic=read("albemo/LICENSE",100_000).decode("utf-8-sig").casefold()
+                  assert ("creative commons attribution 4.0 international" in lic or "creativecommons.org/licenses/by/4.0" in lic or "cc by 4.0" in lic or "cc-by-4.0" in lic)
+                  print("ALBEMO_ARCHIVE_LICENSE_CC_BY_4_0_PASS",flush=True)
+                  rawchecks=read("albemo/checksums.md5",300_000).decode("utf-8-sig")
+                  check={}
+                  for ln in rawchecks.splitlines():
+                      if not ln.strip() or ln.startswith("#"):continue
+                      m=re.fullmatch(r"([0-9a-fA-F]{32})\s+[ *]?(.+)",ln)
+                      if not m:raise ValueError("checksum format")
+                      name=m.group(2).strip()
+                      if name.startswith("./"):name=name[2:]
+                      if not name.startswith("albemo/"):name="albemo/"+name
+                      assert name not in check
+                      check[name]=m.group(1).lower()
+                  def checked(name,limit):
+                      data=read(name,limit)
+                      assert name in check and hashlib.md5(data).hexdigest()==check[name]
+                      return data
+                  metadata=json.loads(checked("albemo/corpus-sentences.json",100_000),object_pairs_hook=dup_check)
+                  vals={hashlib.sha256(canon(t).encode()).hexdigest():canon(t) for t in leaves(metadata)}
+                  assert all(v in vals for v in hashes.values())
+                  refs={int(i):vals[v] for i,v in hashes.items()}
+                  assert [len(refs[i].split()) for i in range(1,7)]==[3,4,5,8,8,9]
+                  print("ALBEMO_REFERENCE_METADATA_CROSSMATCH_TABLE3_PASS",len(refs),flush=True)
+                  neutral={}
+                  for name in names:
+                      m=re.fullmatch(r"albemo/recordings/sp(0[1-9]|10)/neutral/sentence_([1-6])\.wav",name,re.I)
+                      if m:
+                          key=tuple(map(int,m.groups()));assert key not in neutral
+                          neutral[key]=name
+                  assert len(neutral)==60
+                  # Six distinct references, five speakers per sentence, three clips per speaker; predetermined balanced design.
+                  selection=[(s,k) for s in range(1,11) for k in ((1,3,5) if s%2 else (2,4,6))]
+                  assert len(selection)==30 and all(sum(k==q for s,k in selection)==5 for q in range(1,7))
+                  aggregate_hash=hashlib.sha256();manifest=[];total=0
+                  for n,(s,k) in enumerate(selection):
+                      blob=checked(neutral[s,k],1_200_000)
+                      aggregate_hash.update(len(blob).to_bytes(8,"big"));aggregate_hash.update(blob)
+                      with wave.open(io.BytesIO(blob)) as wav:
+                          assert wav.getnchannels()==1 and wav.getsampwidth()==2 and wav.getframerate()==48000 and wav.getcomptype()=="NONE"
+                          dur=wav.getnframes()/wav.getframerate();assert 1<=dur<=11
+                      total+=dur
+                      (root/f"{n:02d}.source.wav").write_bytes(blob)
+                      manifest.append({"index":n,"ref":refs[k],"seconds":dur})
+                  print("ALBEMO_NEUTRAL_30_MEMBER_CHECKSUMS_AND_FORMAT_PASS","speakers=10","lexical_sentences=6","clips=30","audio_seconds=%.2f"%total,"ordered_raw_audio_aggregate_sha256",aggregate_hash.hexdigest(),flush=True)
+              (root/"manifest.json").write_text(json.dumps(manifest),encoding="utf-8")
+          try:prep()
+          except Exception as e:
+              print("ALBEMO_PREFLIGHT_REJECTED",type(e).__name__,flush=True)
+              raise SystemExit(1)
+          PY
+          sudo unshare --net -- bash -c 'set -e; ip link set lo up; test "$(ip -o link show | wc -l)" -eq 1; exec runuser -u "$1" -- env -i HOME="$2" PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin LC_ALL=C.UTF-8 python3 "$2/pre.py" "$2"' _ "$(id -un)" "$work"
+          # Only proceed to the same previous model weights after the archive, references and member integrity pass.
+          if ! command -v ffmpeg >/dev/null; then
+            sudo apt-get update -q
+            sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
+          git init -q "$work/engine"
+          git -C "$work/engine" fetch --no-tags --depth=1 https://github.com/ggml-org/whisper.cpp.git 96ec4d9823e9d0211944172da35f9f29134af990
+          git -C "$work/engine" checkout -q --detach FETCH_HEAD
+          test "$(git -C "$work/engine" rev-parse HEAD)" = 96ec4d9823e9d0211944172da35f9f29134af990
+          base=https://huggingface.co/ggerganov/whisper.cpp/resolve/fb5ed9369c26eaf08392504d8446da431e0fffb9
+          curl -q --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 120 --max-filesize 85000000 -o "$work/tiny.bin" "$base/ggml-tiny.bin"
+          curl -q --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 120 --max-filesize 160000000 -o "$work/base.bin" "$base/ggml-base.bin"
+          echo "be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21  $work/tiny.bin" | sha256sum -c -
+          echo "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe  $work/base.bin" | sha256sum -c -
+          cat >"$work/score.py" <<'PY'
+          import hashlib, json, pathlib, re, resource, statistics, subprocess, sys, time, unicodedata, wave
+          root=pathlib.Path.cwd()
+          def words(s):return re.findall(r"[^\W_]+",unicodedata.normalize("NFC",s).casefold())
+          def fold(s):
+              return re.findall(r"[^\W_]+","".join(c for c in unicodedata.normalize("NFKD",s.casefold()) if not unicodedata.combining(c)))
+          def dist(a,b):
+              row=list(range(len(b)+1))
+              for i,x in enumerate(a,1):
+                  nxt=[i]
+                  for j,y in enumerate(b,1):nxt.append(min(nxt[-1]+1,row[j]+1,row[j-1]+(x!=y)))
+                  row=nxt
+              return row[-1]
+          def bounded():
+              resource.setrlimit(resource.RLIMIT_AS,(1024**3,1024**3))
+          def run():
+              manifest=json.loads((root/"manifest.json").read_text())
+              assert len(manifest)==30
+              digest=hashlib.sha256()
+              for row in manifest:
+                  n=row["index"];src=root/f"{n:02d}.source.wav";wav=root/f"{n:02d}.wav"
+                  subprocess.run(["ffmpeg","-nostdin","-v","error","-xerror","-n","-i",str(src),"-ac","1","-ar","16000","-c:a","pcm_s16le",str(wav)],check=True,timeout=20,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+                  with wave.open(str(wav)) as f:assert f.getnchannels()==1 and f.getsampwidth()==2 and f.getframerate()==16000 and abs(f.getnframes()/16000-row["seconds"])<0.01
+                  b=wav.read_bytes();digest.update(len(b).to_bytes(8,"big"));digest.update(b);src.unlink()
+              print("ALBEMO_IDENTICAL_RESAMPLED_INPUTS_SHA256",digest.hexdigest(),flush=True)
+              for model in ("tiny","base"):
+                  we=ce=fe=wn=cn=fn=ok=exact=nonempty=fail=0;lat=[];mem=[];audio=0
+                  for row in manifest:
+                      n=row["index"];wav=root/f"{n:02d}.wav";out=root/"out";txt=root/"out.txt";rss=root/"rss"
+                      for p in (txt,rss):p.unlink(missing_ok=True)
+                      text="";start=time.monotonic()
+                      try:
+                          subprocess.run(["/usr/bin/time","-f","%M","-o",str(rss),str(root/"build/bin/whisper-cli"),"-m",str(root/(model+".bin")),"-f",str(wav),"-l","sq","-ng","-t","2","-nt","-otxt","-of",str(out)],check=True,timeout=45,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,preexec_fn=bounded)
+                          assert txt.is_file() and txt.stat().st_size<16384
+                          text=txt.read_text(encoding="utf-8").strip();ok+=1
+                          mem.append(int(rss.read_text().strip()))
+                          lat.append(time.monotonic()-start);audio+=row["seconds"]
+                      except Exception:
+                          text="";fail+=1
+                      finally:
+                          txt.unlink(missing_ok=True);rss.unlink(missing_ok=True)
+                      a,b=words(row["ref"]),words(text);ca,cb="".join(a),"".join(b);fa,fb=fold(row["ref"]),fold(text)
+                      we+=dist(a,b);wn+=len(a);ce+=dist(ca,cb);cn+=len(ca);fe+=dist(fa,fb);fn+=len(fa)
+                      exact+=int(a==b);nonempty+=int(bool(b))
+                  assert ok+fail==30 and wn==fn
+                  print("ALBEMO_AGGREGATE",model,"clips=30","completed="+str(ok),"nonempty="+str(nonempty),"failed="+str(fail),"exact_normalized="+str(exact),"reference_words="+str(wn),"word_edits="+str(we),"strict_WER=%.4f"%(we/wn),"folded_WER=%.4f"%(fe/fn),"reference_chars_no_space="+str(cn),"char_edits="+str(ce),"strict_CER=%.4f"%(ce/cn),"median_cold_seconds=%.3f"%(statistics.median(lat) if lat else -1),"total_success_seconds=%.3f"%sum(lat),"max_RSS_KiB="+str(max(mem,default=-1)),"RTF_success=%.3f"%(sum(lat)/audio if audio else -1),flush=True)
+                  assert ok==30,"incomplete comparison"
+              confirm=hashlib.sha256()
+              for row in manifest:
+                  b=(root/f'{row["index"]:02d}.wav').read_bytes();confirm.update(len(b).to_bytes(8,"big"));confirm.update(b)
+              assert confirm.digest()==digest.digest()
+              print("ALBEMO_TWO_MODEL_SAME_INPUT_COMPARISON_COMPLETE",flush=True)
+          try:run()
+          except Exception as e:
+              print("ALBEMO_COMPARISON_STOPPED",type(e).__name__,flush=True)
+              raise SystemExit(1)
+          PY
+          cat >"$work/offline.sh" <<'BASH'
+          set -euo pipefail
+          cd "$1"
+          test "$(ip -o link show | wc -l)" -eq 1
+          if ip route get 192.0.2.1; then exit 1; fi
+          if ip -6 route get 2001:db8::1; then exit 1; fi
+          echo ALBEMO_NO_EGRESS_PASS
+          cmake -S engine -B build -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF -DGGML_CUDA=OFF -DGGML_VULKAN=OFF -DWHISPER_CURL=OFF -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_EXAMPLES=ON -DBUILD_SHARED_LIBS=OFF
+          cmake --build build --target whisper-cli -j2
+          test -x build/bin/whisper-cli
+          python3 score.py
+          BASH
+          sudo unshare --net -- bash -c 'set -e; ip link set lo up; exec runuser -u "$1" -- env -i HOME="$2" PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin LC_ALL=C.UTF-8 bash "$2/offline.sh" "$2"' _ "$(id -un)" "$work"
