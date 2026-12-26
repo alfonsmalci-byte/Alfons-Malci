@@ -1,0 +1,267 @@
+name: Luna Termux speed contextual follow-up actual local handler QA
+on:
+  push:
+    branches: [luna-termux-release-clarification-qa-20261226]
+    paths: ['.github/workflows/luna-termux-speed-context-qa.yml']
+permissions:
+  contents: read
+jobs:
+  exact-source:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify unchanged public applicators and exact reusable stage
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=dbabb99d26753f3c912c79eac3377b39d4d5e4a9
+          if ! git cat-file -e "$base^{commit}" 2>/dev/null; then git fetch --no-tags --depth=1 origin "$base"; fi
+          test "$(git rev-parse "$base^{commit}")" = "$base"
+          git diff --exit-code "$base" HEAD -- termux/desarrollo/qa
+          test "$(git hash-object .github/actions/luna-termux-exact-stage/action.yml)" = 8659af17b660c1b257ab5af066518b9af35d16ae
+          echo STAGE_IMMUTABLE_PUBLIC_INPUTS_PASS
+      - name: Use reusable exact-source reconstruction
+        uses: ./.github/actions/luna-termux-exact-stage
+      - name: Reconstruct exact speed delta, probe context and guard unresolved reference
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$LUNA_RUNIT_LAB"
+          manifest="$GITHUB_WORKSPACE/termux/desarrollo/manifiesto-8.0.44-QA.json"
+          echo "8bff99c716a53aed0d1c39060bc9323232b6c7299e960bbed7486e9951b319ee  $manifest" | sha256sum -c -
+          cp "$manifest" "$lab/speed-base-manifest.json"
+          speed_workflow="$GITHUB_WORKSPACE/.github/workflows/luna-termux-speed-local-qa.yml"
+          test "$(git hash-object "$speed_workflow")" = 87152a291493342de63112a4a3b14d75d3a45502
+          python3 -I - "$lab" "$speed_workflow" <<'PY'
+          from pathlib import Path
+          import sys
+          lab=Path(sys.argv[1])
+          s=Path(sys.argv[2]).read_text()
+          for n in ("luna_conversion_velocidad.py","speed_case.py"):
+              anchor='          cat >"$lab/'+n+'" <<\'PY\'\n'
+              assert s.count(anchor)==1
+              part=s.split(anchor,1)[1].split("\n          PY\n",1)[0]
+              code="\n".join(line[10:] for line in part.split("\n"))+"\n"
+              compile(code,n,"exec")
+              (lab/n).write_text(code)
+          PY
+          cat >"$lab/speed_context_case.py" <<'PY'
+          import ast,hashlib,json,re,socket,sys,tempfile
+          from pathlib import Path
+          from unittest.mock import Mock,PropertyMock,patch
+          lab=Path(sys.argv[1]);root=lab/"quietQA"
+          sys.path.insert(0,str(root))
+          def sha(p):return hashlib.sha256(p.read_bytes()).hexdigest()
+          def source_map():return {p.name:sha(p) for p in root.glob("*.py")}
+          saved=json.loads((lab/"speed-base-manifest.json").read_text())
+          expected={**saved["after"]["product"],**saved["after"]["test_fixture"]}
+          expected["telegram_luna.py"]="de3b022ce9ec422ffb867d7d5cf9102a1ed663a09dc098dbdc629097cfeadaef"
+          expected["luna_conversion_velocidad.py"]="2759aae07a11c521574b7f376f3a5943b6f7696c18248458cc4061738c259c50"
+          action=sys.argv[2]
+          assert set(source_map())==set(expected)
+          if action in ("baseline","apply"):
+              assert source_map()==expected
+              print("SPEED_CONTEXT_EXACT_BASE_PASS",len(expected),flush=True)
+          if action=="apply":
+              helper=root/"luna_conversion_velocidad.py"
+              source=helper.read_text()
+              extra='''
+          # Constant speed and duration, all values explicit in one direct question.
+          # The special reference form asks for clarification only: no inferred anchor.
+          _TIME=r"(?:segundos?|minutos?|horas?)"
+          _DISTANCE_EXPLICIT=re.compile(rf"(?:y\\s+)?{_Q}\\s+(?:recorrer[ií]a|recorrer[eé]|se\\s+recorrer[ií]a)\\s+en\\s+({_NUM})\\s*({_TIME})\\s+a\\s+({_NUM})\\s*({_UNIT})",re.I)
+          _DISTANCE_REFERENCE=re.compile(rf"(?:y\\s+)?{_Q}\\s+(?:recorrer[ií]a|recorrer[eé]|se\\s+recorrer[ií]a)\\s+en\\s+({_NUM})\\s*({_TIME})\\s+a\\s+esa\\s+velocidad",re.I)
+          
+          def parse_distance(text):
+              if not isinstance(text,str) or not text or len(text)>200 or any(ord(c)<32 or ord(c)==127 for c in text):
+                  return None
+              t=unicodedata.normalize("NFC",text.strip())
+              quoted=False
+              for a,b in _QUOTE_PAIRS:
+                  if t.startswith(a) and t.endswith(b) and len(t)>2:
+                      quoted=True;t=t[len(a):-len(b)].strip();break
+              if t.startswith("¿"):t=t[1:].strip()
+              if t.endswith("?"):t=t[:-1].strip()
+              m=_DISTANCE_EXPLICIT.fullmatch(t)
+              if m:
+                  duration,unit,speed,speed_unit=m.groups()
+                  return duration,unit.casefold(),speed,_unit(speed_unit),quoted
+              m=_DISTANCE_REFERENCE.fullmatch(t)
+              if m:
+                  duration,unit=m.groups()
+                  return duration,unit.casefold(),None,None,quoted
+              return None
+          
+          def distance_answer(request):
+              raw_t,time_unit,raw_v,speed_unit,quoted=request
+              if quoted:
+                  return "No hice el cálculo: escribe la pregunta directamente, sin citarla."
+              t=_parse_number(raw_t)
+              if t is None or t<0:return "No hice el cálculo: indica un tiempo no negativo e inequívoco."
+              duration=f"{_format(t)} {time_unit}"
+              if raw_v is None:
+                  return ("No pude comprobar a qué velocidad te refieres; no he calculado la distancia. "
+                          f"Escribe la velocidad explícita, por ejemplo: ¿Cuánto recorrería en {duration} a 100 km/h? "
+                          "Sustituye 100 km/h por la velocidad real del ejemplo.")
+              v=_parse_number(raw_v)
+              if v is None or v<0:return "No hice el cálculo: indica una velocidad no negativa e inequívoca."
+              with localcontext() as ctx:
+                  ctx.prec=60
+                  divider=Decimal(3600 if time_unit.startswith("segundo") else 60 if time_unit.startswith("minuto") else 1)
+                  numerator=v*t*(FACTOR if speed_unit=="mph" else Decimal(1))
+                  out=(numerator/divider).quantize(Decimal("0.000001"),rounding=ROUND_HALF_UP)
+                  exact=out*divider==numerator
+                  rounded=out.quantize(Decimal("0.01"),rounding=ROUND_HALF_UP)
+                  answer=f"A velocidad constante de {_format(v)} {speed_unit} durante {duration}, recorrerías {'exactamente' if exact else 'aproximadamente'} {_format(out)} km."
+                  if exact and rounded!=out:answer+=f" (≈ {format(rounded,'.2f').replace('.',',')} km)."
+                  return answer+" Es una distancia, no una velocidad."
+          '''
+              # The outer Python string intentionally contains escaped regex punctuation.
+              compile(source+extra,str(helper),"exec");helper.write_text(source+extra)
+              p=root/"telegram_luna.py";s=p.read_text()
+              anchor="        solicitud_web = bool(entrada.texto_web) and necesita_web(entrada.texto_web)\n"
+              assert s.count(anchor)==1
+              delta=(
+                  "        from luna_conversion_velocidad import parse_distance, distance_answer\n"
+                  "        distance_request = parse_distance(original_mensaje.get('text'))\n"
+                  "        if distance_request is not None:\n"
+                  "            if not owner_text or distance_request[4]:\n"
+                  "                self.telegram.enviar(chat_id,'No hice el cálculo: escribe la pregunta directamente desde tu cuenta privada, sin cita ni adjunto.')\n"
+                  "                return\n"
+                  "            self.telegram.enviar(chat_id,distance_answer(distance_request))\n"
+                  "            return\n")
+              s=s.replace(anchor,delta+anchor,1);compile(s,str(p),"exec");p.write_text(s)
+              after=source_map()
+              assert {k for k in expected if expected[k]!=after[k]}=={"telegram_luna.py","luna_conversion_velocidad.py"}
+              print("SPEED_CONTEXT_EXACT_TWO_SOURCE_DELTA",after["telegram_luna.py"],after["luna_conversion_velocidad.py"],flush=True)
+              (lab/"speed-context-delta.json").write_text(json.dumps(after,sort_keys=True))
+              raise SystemExit(0)
+          
+          import telegram_luna as tl
+          import luna_historial_guard as guard
+          import luna_github_releases as gh
+          from test_telegram_luna import _RendimientoFalso
+          MODEL="NO_LOCAL_RESULT_SYNTHETIC"
+          HISTORIC="Quando kilómetros son 160mph"
+          FOLLOW="¿Y cuánto recorrería en 20 minutos a esa velocidad?"
+          EXPLICIT="¿Cuánto recorrería en 20 minutos a 160 mph?"
+          def deny(*a,**k):
+              raise AssertionError("Unexpected external transport")
+          class NoNetwork(socket.socket):
+              def connect(self,*a,**k):return deny()
+              def connect_ex(self,*a,**k):return deny()
+              def sendto(self,*a,**k):return deny()
+          
+          def scenario(prior,questions,seed_other=False,inspect_context=False):
+              with tempfile.TemporaryDirectory() as d:
+                  path=Path(d);owner_path=path/"owner";owner_path.write_text("42")
+                  bot=Mock()
+                  decisions=Mock();decisions.ordenar.side_effect=lambda tarea,candidatos,prior:list(candidatos)
+                  with patch.object(tl,"ROOT",path),patch.object(tl,"SEARCH_STATS_FILE",path/"stats.json"),patch.object(gh,"_peticion",side_effect=deny),patch.object(tl,"search_web",side_effect=deny),patch.object(tl,"_abrir_api",side_effect=deny),patch.object(socket,"socket",NoNetwork),patch.object(socket,"getaddrinfo",side_effect=deny),patch.object(socket,"create_connection",side_effect=deny):
+                      motor=tl.MotorIA({"LUNA_PROVIDERS":"openrouter","LUNA_AUTOCONTINUAR":"0"},solicitante=deny,rendimiento=_RendimientoFalso(),decisiones=decisions)
+                      app=tl.Aplicacion(bot,motor);app.propietario=tl.Propietario(owner_path)
+                      assert isinstance(app.memoria_chat,tl.MemoriaChat)
+                      if seed_other:
+                          assert app.memoria_chat.agregar(43,HISTORIC,"synthetic",owner_text=True) is True
+                          assert guard.latest_user(app.memoria_chat.ruta,43)[0]["origin"]=="owner_text"
+                      with patch.object(type(motor),"modo_motor",new_callable=PropertyMock,return_value="local"),patch.object(motor,"responder",return_value=(MODEL,"local","fixture")) as model:
+                          def ask(q,meta=None,derived=False):
+                              msg={"chat":{"id":42,"type":"private"},"from":{"id":42,"is_bot":False},"text":q}
+                              if meta:msg.update(meta)
+                              bot.reset_mock();model.reset_mock()
+                              app.manejar(msg,_derivado=derived)
+                              assert bot.enviar.call_count==1,bot.enviar.call_args_list
+                              assert bot.descargar_archivo.call_count==0
+                              return bot.enviar.call_args.args[1],model.call_count
+                          for item in prior:
+                              prev,n=ask(*item)
+                              if inspect_context:
+                                  assert "257,49504" in prev and n==0,(prev,n)
+                                  rows=guard.latest_user(app.memoria_chat.ruta,42)
+                                  # A consumed direct local query must be recorded with
+                                  # provenance before history-based adjacency is possible.
+                                  print("SPEED_CONTEXT_AFTER_FIRST_VERIFIED_LATEST",len(rows),[r.get("origin") for r in rows],flush=True)
+                                  assert rows==[],"trusted previous turn unexpectedly stored; stop and audit"
+                                  keys=sorted(k for k in vars(app) if re.search(r"ultim|last|context|turno|pendient|contin|historial|memoria",k,re.I))
+                                  print("SPEED_CONTEXT_EXISTING_STATE_NAMES",keys,flush=True)
+                          return [ask(*q) for q in questions]
+          
+          if action=="baseline":
+              res=scenario([(HISTORIC,)],[(FOLLOW,)],inspect_context=True)[0]
+              print("SPEED_CONTEXT_BASELINE_TWO_TURN",json.dumps(res,ensure_ascii=False),flush=True)
+              assert "85,83168" not in res[0] and "85.83168" not in res[0],res
+              assert res[1]==1 and MODEL in res[0],res
+              print("SPEED_CONTEXT_BASELINE_NO_TRUSTED_ANCHOR_CONFIRMED",flush=True)
+              raise SystemExit(0)
+          
+          assert action=="fixed"
+          import luna_conversion_velocidad as cv
+          for name,prior,other in (
+              ("same",[(HISTORIC,)],False),
+              ("no-anchor",[],False),
+              ("after-topic",[(HISTORIC,),("17+35×2",)],False),
+              ("quoted-prior",[("«"+HISTORIC+"»",)],False),
+              ("derived-prior",[(HISTORIC,None,True)],False),
+              ("forwarded-prior",[(HISTORIC,{"forward_origin":{"type":"user"}})],False),
+              ("other-chat",[],True),
+          ):
+              out,n=scenario(prior,[(FOLLOW,)],seed_other=other)[0]
+              assert n==0 and "No pude comprobar a qué velocidad" in out and "no he calculado" in out and "85,83" not in out
+              assert "¿Cuánto recorrería en 20 minutos a 100 km/h?" in out and "Sustituye" in out,(name,out,n)
+              print("SPEED_CONTEXT_ACTUAL_CLARIFICATION_PASS",name,flush=True)
+          res=scenario([(HISTORIC,)],[(FOLLOW,),(EXPLICIT,)])
+          assert res[0][1]==0 and "no he calculado" in res[0][0]
+          assert res[1][1]==0 and "85,83168 km" in res[1][0] and "85,83 km" in res[1][0] and "distancia, no una velocidad" in res[1][0]
+          print("SPEED_CONTEXT_ACTUAL_EXPLICIT_RESTATEMENT_PASS",json.dumps(res[1][0],ensure_ascii=False),flush=True)
+          for q,needle in (
+              ("¿Cuánto recorrería en 30 minutos a 100 km/h?","exactamente 50 km"),
+              ("¿Cuánto recorrería en 1 hora a 160 mph?","exactamente 257,49504 km"),
+              ("¿Cuánto recorrería en 0 minutos a 160 mph?","exactamente 0 km"),
+              ("¿Cuánto recorrería en 30 segundos a 100 km/h?","aproximadamente 0,833333 km"),
+              ("¿Cuánto recorrería en 1,5 horas a 80 km/h?","exactamente 120 km"),
+              ("¿Cuánto recorrería en -20 minutos a 160 mph?","tiempo no negativo"),
+              ("¿Cuánto recorrería en 1.200 minutos a 160 mph?","tiempo no negativo"),
+              ("¿Cuánto recorrería en 20 minutos a 1.200 mph?","velocidad no negativa"),
+          ):
+              out,n=scenario([],[(q,)])[0]
+              assert n==0 and needle in out,(q,out,n)
+              print("SPEED_CONTEXT_ACTUAL_EXPLICIT_CASE_PASS",q,flush=True)
+          for q,meta,derived in (
+              ("«"+FOLLOW+"»",None,False),
+              (FOLLOW,{"forward_origin":{"type":"user"}},False),
+              (EXPLICIT,None,True),
+              (EXPLICIT,{"reply_to_message":{"text":"synthetic"}},False),
+              (EXPLICIT,{"photo":[]},False),
+          ):
+              out,n=scenario([],[(q,meta,derived)])[0]
+              assert n==0 and "No hice el cálculo" in out and "85,83" not in out,(out,n)
+              print("SPEED_CONTEXT_ACTUAL_PROVENANCE_REFUSAL_PASS",flush=True)
+          for q in ("No calcules cuánto recorrería en 20 minutos a 160 mph","Traduce: ¿cuánto recorrería en 20 minutos a 160 mph?","¿Cuánto recorrería en 20 minutos a 160 km?","¿Cuánto recorrería en 20 minutos a 160 mph y a 100 km/h?"):
+              assert cv.parse_distance(q) is None,q
+          out,n=scenario([],[(HISTORIC,)])[0]
+          assert n==0 and "257,49504" in out
+          out,n=scenario([],[( "17+35×2",)])[0]
+          assert n==0 and "87" in out
+          after=source_map();assert after==json.loads((lab/"speed-context-delta.json").read_text())
+          print("SPEED_CONTEXT_DELTA_STABLE",after["telegram_luna.py"],after["luna_conversion_velocidad.py"],flush=True)
+          print("SPEED_CONTEXT_ACTUAL_CLARIFICATION_EXPLICIT_DISTANCE_QA_PASS_NO_RELEASE",flush=True)
+          PY
+          sudo unshare --net -- /bin/bash -c '
+            set -e
+            /usr/sbin/ip link set lo up
+            test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
+            if /usr/sbin/ip route get 192.0.2.1; then exit 1; fi
+            if /usr/sbin/ip -6 route get 2001:db8::1; then exit 1; fi
+            echo SPEED_CONTEXT_NO_EGRESS_PASS
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" TMPDIR="$2/tmp" PATH="/usr/bin:/bin" LANG=C.UTF-8 /bin/bash -c "
+              set -e
+              /usr/bin/python3 -B -I \"$2/speed_case.py\" \"$2\" apply
+              /usr/bin/python3 -B -I \"$2/speed_context_case.py\" \"$2\" baseline
+              /usr/bin/python3 -B -I \"$2/speed_context_case.py\" \"$2\" apply
+              /usr/bin/python3 -B -I \"$2/speed_context_case.py\" \"$2\" fixed
+            "
+          ' _ "$(id -un)" "$lab"
