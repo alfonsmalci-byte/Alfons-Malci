@@ -1,7 +1,7 @@
-name: Luna Termux - exact 1224 native Spanish opusenc fallback
+name: Luna Termux - exact 1224 audio draft privacy QA
 on:
   push:
-    branches: [luna-termux-uid-1224-opusenc-qa]
+    branches: [luna-termux-audio-draft-privacy-qa-20261226]
     paths: ['.github/workflows/luna-termux-uid-1224-opusenc-qa.yml']
 permissions:
   contents: read
@@ -9,7 +9,7 @@ jobs:
   evidence-local:
     if: github.event.repository.private == false
     runs-on: ubuntu-24.04
-    timeout-minutes: 22
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -437,125 +437,17 @@ jobs:
               echo EXACT_1224_SOURCE_RECONSTRUCTED
             "
           ' _ "$(id -un)" "$lab"
-      - name: Locate Android SDK
+      - name: Reproduce actual voice+caption routing then prove bounded draft guard
         shell: bash
         run: |
           set -euo pipefail
-          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-          sdk_bin=
-          for candidate in "$sdk_root/cmdline-tools/latest/bin" "$sdk_root"/cmdline-tools/*/bin; do
-            if [[ -x "$candidate/sdkmanager" && -x "$candidate/avdmanager" ]]; then sdk_bin="$candidate"; break; fi
-          done
-          test -n "$sdk_bin"
-          printf 'ANDROID_HOME=%s\nANDROID_SDK_ROOT=%s\nLUNA_SDK_BIN=%s\n' "$sdk_root" "$sdk_root" "$sdk_bin" >> "$GITHUB_ENV"
-          printf '%s\n' "$sdk_bin" "$sdk_root/platform-tools" "$sdk_root/emulator" >> "$GITHUB_PATH"
-      - name: Verify public APK, signed package index and exact Luna source
-        shell: bash
-        run: |
-          set -euo pipefail
-          "$LUNA_SDK_BIN/sdkmanager" --sdk_root="$ANDROID_HOME" 'build-tools;35.0.0'
-          bt="$ANDROID_HOME/build-tools/35.0.0"
-          src="$RUNNER_TEMP/age-pinned-inputs"
-          mkdir -m 700 "$src"
-          base="https://raw.githubusercontent.com/alfonsmalci-byte/Alfons-Malci/52aed5e0154a0572ee39cb307146c2db1a5ff561/termux/desarrollo/qa"
-          for name in termux_age_runtime_pins_qa.json fetch_termux_python_runtime_qa.py; do
-            curl -q --proto '=https' --proto-redir '=https' -fLsS --max-time 60 "$base/$name" > "$src/$name"
-          done
-          echo "48b4ff4665e663e914a306be698f7cee0555f2f28ca97548518fd9ae6535447e  $src/termux_age_runtime_pins_qa.json" | sha256sum -c -
-          echo "903700c38194d2b9d8b3b7781f06214878631dd385d7b0de0a3292ecd6df1b94  $src/fetch_termux_python_runtime_qa.py" | sha256sum -c -
-          lab="$RUNNER_TEMP/luna-termux-official"
-          /usr/bin/python3 -I "$src/fetch_termux_python_runtime_qa.py" "$lab" "$src/termux_age_runtime_pins_qa.json"
-          cat >"$src/fetch_voice_closure.py" <<'PY'
-          import sys,importlib.util,gzip,json,re,subprocess,urllib.parse,concurrent.futures,hashlib
-          from pathlib import Path
-          root=Path(sys.argv[1]); prior=Path(sys.argv[2])
-          spec=importlib.util.spec_from_file_location("signed",prior)
-          mod=importlib.util.module_from_spec(spec);spec.loader.exec_module(mod)
-          # The prior pinned script independently authenticated this exact index
-          # from the pinned signing key and Release SHA.
-          ix=mod.parse(gzip.decompress((root/"x86_64.gz").read_bytes()).decode())
-          rx=re.compile(r"([a-z0-9+.-]+)(?:\s*\((>=|<=|=|>>|<<)\s*([^()\s]+)\))?")
-          def choose(expr):
-              for arm in expr.split("|"):
-                  m=rx.fullmatch(arm.strip())
-                  if not m: raise ValueError("unparsed dependency: "+arm)
-                  name,op,v=m.groups();p=ix.get(name)
-                  if p is None:continue
-                  if op and subprocess.run(["dpkg","--compare-versions",p["Version"],op,v]).returncode:continue
-                  return name
-              raise ValueError("no valid signed dependency alternative: "+expr)
-          chosen=set()
-          def visit(n):
-              if n in chosen:return
-              p=ix.get(n)
-              if p is None:raise ValueError("not in signed index: "+n)
-              assert p["Architecture"] in ("x86_64","all")
-              chosen.add(n)
-              assert len(chosen)<110,"bounded dependency closure"
-              for k in ("Depends","Pre-Depends"):
-                  for item in p.get(k,"").split(","):
-                      if item.strip():visit(choose(item.strip()))
-          for n in ("espeak","opus-tools"):visit(n)
-          todo=[];total=0
-          for n in sorted(chosen):
-              p=ix[n];size=int(p["Size"]);sha=p["SHA256"]
-              assert size<35_000_000 and re.fullmatch(r"[a-f0-9]{64}",sha)
-              target=root/"debs"/(n+".deb")
-              if target.exists():
-                  raw=target.read_bytes();assert len(raw)==size and hashlib.sha256(raw).hexdigest()==sha
-              else:
-                  total+=size;todo.append((n,p,target))
-          print("VOICE_SIGNED_CLOSURE",len(chosen),"extra_packages",len(todo),"extra_bytes",total,flush=True)
-          assert len(todo)<=85 and total<=128*1024*1024,"bounded public package download"
-          def get(entry):
-              n,p,target=entry;f=p["Filename"];size=int(p["Size"])
-              assert re.fullmatch(r"pool/main/[a-z0-9+.-]+/[a-z0-9+.-]+/[A-Za-z0-9._:+~-]+\.deb",f)
-              mod.download(mod.BASE+urllib.parse.quote(f,safe="/:+~"),target,size,p["SHA256"],size)
-              actual=subprocess.check_output(["dpkg-deb","-f",str(target),"Package","Version","Architecture"],text=True)
-              for k in ("Package","Version","Architecture"):assert k+": "+p[k] in actual
-          with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:
-              list(pool.map(get,todo))
-          for n in ("espeak","opus-tools","libopus"):
-              p=ix[n];print("VOICE_NATIVE_SIGNED_PACKAGE",n,p["Version"],p["SHA256"])
-          print("VOICE_SIGNED_DEPENDENCIES_PASS")
-          PY
-          /usr/bin/python3 -I "$src/fetch_voice_closure.py" "$lab" "$src/fetch_termux_python_runtime_qa.py"
-          "$bt/apksigner" verify --print-certs "$lab/termux.apk"
-          "$bt/aapt" dump badging "$lab/termux.apk" | grep -E "package:|targetSdkVersion:"
-          "$bt/aapt" dump badging "$lab/termux.apk" | grep -F "package: name='com.termux'"
-          mkdir -m 700 "$lab/serve"
-          # Source has already been reconstructed from the pinned 1205+1215+merchant deltas.
-          test -d "$LUNA_RUNIT_LAB/exact43"
-          test -d "$LUNA_RUNIT_LAB/quietQA"
-          cp -a "$LUNA_RUNIT_LAB/exact43" "$lab/exact43"
-          cp -a "$LUNA_RUNIT_LAB/quietQA" "$lab/qa-src"
-          (cd "$lab" && find qa-src exact43 -maxdepth 1 -type f -name '*.py' -print0 | sort -z | xargs -0 sha256sum > native-map.sha256)
-          test "$(find "$lab/qa-src" -maxdepth 1 -type f -name '*.py' | wc -l)" = 201
-          test "$(find "$lab/exact43" -maxdepth 1 -type f -name '*.py' | wc -l)" -gt 50
-          echo NATIVE_1224_HOST_MAP_READY
-          # The old official bootstrap's APT failed in Android 15 fdsan.
-          # Do not suppress fdsan or force dpkg. Stage authenticated package
-          # payloads under a new lab HOME, no package scripts or bootstrap changes.
-          mkdir -m 700 "$lab/payload"
-          for deb in "$lab"/debs/*.deb; do dpkg-deb -x "$deb" "$lab/payload"; done
-          mv "$lab/payload/data/data/com.termux/files/usr" "$lab/runtime"
-          test -f "$lab/runtime/bin/python3.14"
-          test -f "$lab/runtime/bin/runsv"
-          readelf -h "$lab/runtime/bin/python3.14" | grep -E 'Machine:.*X86-64'
-          readelf -h "$lab/runtime/bin/age" | grep -E 'Machine:.*X86-64'
-          test -x "$lab/runtime/bin/espeak" || test -x "$lab/runtime/bin/espeak-ng"
-          test -x "$lab/runtime/bin/opusenc"
-          test -x "$lab/runtime/bin/opusdec"
-          test ! -e "$lab/runtime/bin/ffmpeg"
-          readelf -h "$lab/runtime/bin/opusenc" | grep -E 'Machine:.*X86-64'
-          find "$lab/runtime/share" -maxdepth 2 -name espeak-ng-data -type d
-          # Isolated one-file delta on exact verified 1224; never an installer.
+          lab="$LUNA_RUNIT_LAB"
           cat >"$lab/apply_voice_fallback.py" <<'PY'
           from pathlib import Path
           import hashlib,sys
           root=Path(sys.argv[1])
-          before={str(p.relative_to(root)):hashlib.sha256(p.read_bytes()).hexdigest() for p in (root/"qa-src").glob("*.py")}
-          f=root/"qa-src/luna_voz_local.py";raw=f.read_bytes()
+          before={str(p.relative_to(root)):hashlib.sha256(p.read_bytes()).hexdigest() for p in (root/"quietQA").glob("*.py")}
+          f=root/"quietQA/luna_voz_local.py";raw=f.read_bytes()
           assert hashlib.sha256(raw).hexdigest()=="170cb63ebf5d48be809c17f828c2710fc7ab7771cb9a4cd36ab478038370fd8e"
           (root/"voice-baseline.py").write_bytes(raw)
           s=raw.decode()
@@ -573,314 +465,146 @@ jobs:
           replace("        return datos,segundos",
                   "        if opusenc:\n            cabecera=datos.find(b'OpusHead',0,128)\n            if cabecera<0 or len(datos)<cabecera+19 or datos[cabecera+8]!=1 or datos[cabecera+9]!=1:\n                raise VozPendiente('Audio Opus mono no válido.')\n        return datos,segundos")
           compile(s,str(f),"exec");f.write_text(s,encoding="utf-8")
-          after={str(p.relative_to(root)):hashlib.sha256(p.read_bytes()).hexdigest() for p in (root/"qa-src").glob("*.py")}
-          assert set(before)==set(after) and [k for k in before if before[k]!=after[k]]==["qa-src/luna_voz_local.py"]
-          print("VOICE_EXACT_SINGLE_FILE_DELTA_PASS",before["qa-src/luna_voz_local.py"],after["qa-src/luna_voz_local.py"])
+          after={str(p.relative_to(root)):hashlib.sha256(p.read_bytes()).hexdigest() for p in (root/"quietQA").glob("*.py")}
+          assert set(before)==set(after) and [k for k in before if before[k]!=after[k]]==["quietQA/luna_voz_local.py"]
+          print("VOICE_EXACT_SINGLE_FILE_DELTA_PASS",before["quietQA/luna_voz_local.py"],after["quietQA/luna_voz_local.py"])
           PY
-          (cd "$lab" && sha256sum -c native-map.sha256 >/dev/null)
-          mv "$lab/native-map.sha256" "$lab/native-map-before.sha256"
           /usr/bin/python3 -I "$lab/apply_voice_fallback.py" "$lab"
-          (cd "$lab" && find qa-src exact43 -maxdepth 1 -type f -name '*.py' -print0 | sort -z | xargs -0 sha256sum > native-map.sha256)
-          sha256sum "$lab/voice-baseline.py"
-          cat >"$lab/voice_fixture.py" <<'PY'
-          import sys,os,io,json,hashlib,subprocess,shutil,resource,socket,array,email.policy,wave,tempfile,importlib.util
+          echo "053bb788739c59097a4b16dda1798918e8b4a5b48a841142eb03cbc1edc34639  $lab/quietQA/luna_voz_local.py" | sha256sum -c -
+          echo "4e75b239d345c615021fede0bbc06d502bf153abb80f54ba286c94942c1bc88a  $lab/quietQA/telegram_luna.py" | sha256sum -c -
+          cat >"$lab/audio_fixture.py" <<'PY'
+          import hashlib,os,socket,sys,tempfile
           from pathlib import Path
-          from email.parser import BytesParser
           from unittest.mock import Mock,patch
-          root=Path(__file__).parent
-          sys.path.insert(0,str(root/"qa-src"))
-          import luna_voz_local as voz
-          import telegram_luna as telegram
-          import test_telegram_luna as helpers
-          prefix=Path(os.environ["PREFIX"])
-          for name in ("opusenc","opusdec"):
-              assert Path(shutil.which(name)).parent==prefix/"bin"
-          assert not shutil.which("ffmpeg"),"no fallback claim if ffmpeg present"
-          espeak=shutil.which("espeak-ng") or shutil.which("espeak")
-          assert espeak and Path(espeak).parent==prefix/"bin"
-          print("NATIVE_VOICE_SOURCE_SHA",hashlib.sha256(Path(voz.__file__).read_bytes()).hexdigest(),hashlib.sha256(Path(telegram.__file__).read_bytes()).hexdigest(),flush=True)
-          # Baseline on same UID and package state, no inference or process invoked.
-          spec=importlib.util.spec_from_file_location("voice_baseline",root/"voice-baseline.py")
-          baseline=importlib.util.module_from_spec(spec);spec.loader.exec_module(baseline)
-          assert hashlib.sha256((root/"voice-baseline.py").read_bytes()).hexdigest()=="170cb63ebf5d48be809c17f828c2710fc7ab7771cb9a4cd36ab478038370fd8e"
-          try:baseline.sintetizar("Hola, soy Luna.")
-          except baseline.VozPendiente as exc:assert "Falta ffmpeg" in str(exc),str(exc)
-          else:raise AssertionError("baseline unexpectedly succeeded")
-          print("VOICE_NATIVE_BASELINE_MISSING_FFMPEG_REPRODUCED",flush=True)
+          root=Path(sys.argv[1]);sys.path.insert(0,str(root/"quietQA"))
+          import telegram_luna as tl
+          marker="El cuaderno violeta tiene una marca."
+          public="Busca en Internet noticias de hoy"
+          def denied(*a,**k):raise AssertionError("Unexpected network or external model")
           class NoNetwork(socket.socket):
-              def connect(self,*a,**k): raise AssertionError("Unexpected network")
-              def connect_ex(self,*a,**k): raise AssertionError("Unexpected network")
-              def sendto(self,*a,**k): raise AssertionError("Unexpected network")
-          def denied(*a,**k): raise AssertionError("Unexpected network")
-          packets=[]
-          def fake(req,timeout):
-              assert req.get_method()=="POST" and req.full_url=="https://api.telegram.org/bot123:fixture/sendVoice"
-              assert int(req.get_header("Content-length"))==len(req.data)
-              parsed=BytesParser(policy=email.policy.default).parsebytes(b"MIME-Version: 1.0\r\nContent-Type: "+req.get_header("Content-type").encode()+b"\r\n\r\n"+req.data)
-              account,sound=tuple(parsed.iter_parts())
-              assert account.get_param("name",header="Content-Disposition")=="chat_id" and account.get_payload(decode=True)==b"1"
-              assert sound.get_param("name",header="Content-Disposition")=="voice" and sound.get_filename()=="luna.ogg" and sound.get_content_type()=="audio/ogg"
-              packets.append(sound.get_payload(decode=True))
-              return io.BytesIO(json.dumps({"ok":True,"result":{"message_id":123,"voice":{"file_id":"synthetic"}}}).encode())
-          motor=Mock();motor.resumen_configuracion.return_value="fixture pronto"
-          app=helpers._aplicacion_falsa(motor)
-          bot=telegram.TelegramBot("123:fixture",solicitante=Mock(side_effect=denied))
-          app.telegram.enviar_voz=bot.enviar_voz
-          msg={"chat":{"id":1,"type":"private"},"text":"/voz Hola, soy Luna."}
-          real_which=shutil.which
-          with patch.object(socket,"socket",NoNetwork),patch.object(socket,"getaddrinfo",denied),patch.object(socket,"create_connection",denied):
-              # Missing both encoders must decline and never invoke synthesis/transport.
-              with patch.object(voz.shutil,"which",side_effect=lambda n:None if n in ("ffmpeg","opusenc") else real_which(n)),patch.object(voz,"_ejecutar",side_effect=denied),patch.object(telegram,"_abrir_api",side_effect=denied):
-                  app.manejar(msg)
-              assert len(app.telegram.enviados)==1 and "Falta ffmpeg u opusenc" in app.telegram.enviados[0][1]
-              assert not packets
-              app.telegram.enviados.clear()
-              print("VOICE_MISSING_BOTH_ENCODERS_REFUSED_PASS",flush=True)
-              # Real encoder and synth, only Telegram HTTP transport mocked.
-              with patch.object(telegram,"_abrir_api",side_effect=fake):
-                  app.manejar(msg)
-          assert app.telegram.enviados==[],app.telegram.enviados
-          motor.responder.assert_not_called()
-          audio,=packets
-          # Actual signed decoder reconstructs real samples; no player or audio device.
-          i=audio.find(b"OpusHead",0,128);assert i>=0 and audio[i+9]==1 and audio.startswith(b"OggS")
-          with tempfile.TemporaryDirectory(prefix="decode-voice-qa-") as d:
-              source=Path(d)/"voice.ogg";target=Path(d)/"voice.wav";source.write_bytes(audio)
-              subprocess.run([str(prefix/"bin/opusdec"),"--quiet",str(source),str(target)],timeout=15,check=True)
-              with wave.open(str(target),"rb") as decoded:
-                  assert decoded.getnchannels()==1 and decoded.getsampwidth()==2
-                  rate=decoded.getframerate();pcm=decoded.readframes(decoded.getnframes())
-          samples=array.array("h");samples.frombytes(pcm)
-          assert len(samples)>rate//5 and any(samples) and max(abs(x) for x in samples)>50
-          duration=len(samples)/rate
-          assert 0.2<duration<15
-          print("VOICE_NATIVE_SPANISH_MULTIPART_PASS",len(audio),len(pcm),"rate",rate,"seconds",round(duration,3),"nonzero",sum(x!=0 for x in samples),"peak",max(abs(x) for x in samples),flush=True)
-          # Additional refusal + cleanup checks without inventing success.
-          # Force invalid WAV from a mock synth only; encoder must not run.
-          def invalid_wav(args,timeout):
-              p=Path(args[args.index("-w")+1])
-              with wave.open(str(p),"wb") as w:
-                  w.setnchannels(2);w.setsampwidth(2);w.setframerate(16000);w.writeframes(b"\x01\x00"*16000)
-              assert p.parent.is_dir();paths.append(p.parent)
-          paths=[]
-          with patch.object(voz,"_ejecutar",side_effect=invalid_wav) as spy:
-              try:voz.sintetizar("Hola")
-              except voz.VozPendiente as exc:assert "Formato WAV" in str(exc)
-              else:raise AssertionError("invalid WAV accepted")
-              assert spy.call_count==1 and all(not p.exists() for p in paths)
-          print("VOICE_INVALID_WAV_REFUSED_AND_TEMP_CLEAN_PASS",flush=True)
-          # FFmpeg precedence preserved even when opusenc also exists. Stop before output
-          # is generated; this verifies command selection only, not FFmpeg synthesis.
-          seen=[]
-          def check_priority(args,timeout):
-              seen.append(args)
-              if len(seen)==1:
-                  p=Path(args[args.index("-w")+1]);paths.append(p.parent)
-                  with wave.open(str(p),"wb") as w:
-                      w.setnchannels(1);w.setsampwidth(2);w.setframerate(16000);w.writeframes(b"\x01\x00"*8000)
-              else:raise voz.VozPendiente("fixture deliberate stop")
-          with patch.object(voz.shutil,"which",side_effect=lambda n:"/fixture/ffmpeg" if n=="ffmpeg" else real_which(n)),patch.object(voz,"_ejecutar",side_effect=check_priority):
-              try:voz.sintetizar("Hola")
-              except voz.VozPendiente as exc:assert str(exc)=="fixture deliberate stop"
-              else:raise AssertionError("fixture should stop")
-          assert len(seen)==2 and seen[1][0]=="/fixture/ffmpeg" and "libopus" in seen[1] and all(not p.exists() for p in paths)
-          print("VOICE_FFMPEG_PRIORITY_AND_TEMP_CLEAN_PASS",flush=True)
-          print("VOICE_NATIVE_RSS_KIB",resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss,flush=True)
+              def connect(self,*a,**k):return denied()
+              def connect_ex(self,*a,**k):return denied()
+              def sendto(self,*a,**k):return denied()
+          def message(**more):
+              return {"chat":{"id":42,"type":"private"},"from":{"id":42,"is_bot":False},**more}
+          def files(d):return {str(p.relative_to(d)):hashlib.sha256(p.read_bytes()).hexdigest() for p in d.rglob("*") if p.is_file()}
+          def case(msg,*,expect,transcript=marker):
+              with tempfile.TemporaryDirectory() as td:
+                  d=Path(td);owner=d/"owner";owner.write_text("42")
+                  with patch.object(tl,"ROOT",d):
+                      bot=Mock();bot.descargar_archivo.return_value=b"SYNTHETIC_AUDIO"
+                      motor=Mock();motor.modo_motor="nube";motor.entorno={}
+                      motor.transcribir_audio.return_value=transcript
+                      motor.responder.side_effect=denied;motor.responder_imagen.side_effect=denied
+                      app=tl.Aplicacion(bot,motor);app.propietario=tl.Propietario(owner)
+                      before=files(d);seen=[]
+                      def search(query,*a,**k):
+                          seen.append(query);return [],["fixture sin resultados"]
+                      with patch.object(tl,"search_web",side_effect=search),patch.object(socket,"socket",NoNetwork),patch.object(socket,"getaddrinfo",side_effect=denied),patch.object(socket,"create_connection",side_effect=denied):
+                          if expect in ("draft","rejected"):
+                              with patch.object(app,"_guardar_conversacion",side_effect=denied),patch.object(app.memoria_chat,"agregar",side_effect=denied):
+                                  app.manejar(msg)
+                          else:app.manejar(msg)
+                      if expect=="baseline":
+                          assert len(seen)==1 and marker in seen[0] and "noticias de hoy" in seen[0],"baseline must actually reach the outbound search spy with derived transcript"
+                          assert bot.descargar_archivo.call_count==motor.transcribir_audio.call_count==1
+                          return
+                      if expect=="typed":
+                          assert len(seen)==1 and marker not in seen[0] and "noticias de hoy" in seen[0]
+                          assert not bot.descargar_archivo.called and not motor.transcribir_audio.called
+                          return
+                      if expect=="version":
+                          assert bot.enviar.call_count==1 and "Núcleo Sabiduría instalado" in bot.enviar.call_args.args[1] and not seen
+                          return
+                      assert not seen and not motor.responder.called and not motor.responder_imagen.called
+                      assert files(d)==before,"derived input must not alter local data"
+                      assert bot.enviar.call_count==1
+                      out=bot.enviar.call_args.args[1]
+                      if expect=="draft":
+                          assert bot.descargar_archivo.call_count==motor.transcribir_audio.call_count==1
+                          assert "Borrador de transcripción" in out and "Escribe el texto" in out
+                          assert tl.proteger_secretos(transcript)[:1800] in out
+                      else:
+                          assert not bot.descargar_archivo.called and not motor.transcribir_audio.called
+          voice={"file_id":"fixture","file_size":10}
+          if sys.argv[2]=="baseline":
+              case(message(voice=voice,caption=public),expect="baseline")
+              print("LUNA_VOICE_CAPTION_TRANSCRIPT_AT_OUTBOUND_SPY_REPRODUCED",flush=True)
+          else:
+              for kind in ("voice","audio"):
+                  for caption in (None,public,"/buscar noticias de hoy","/actualizar"):
+                      more={kind:voice}
+                      if caption is not None:more["caption"]=caption
+                      case(message(**more),expect="draft")
+              case(message(voice=voice,caption="/version"),expect="draft",transcript="/actualizar")
+              case(message(voice=voice),expect="draft",transcript="Recuerda que el color de prueba es verde.")
+              case(message(voice=voice,audio=voice),expect="rejected")
+              case(message(voice=voice,**{"from":{"id":43,"is_bot":False}}),expect="rejected")
+              case(message(text=public),expect="typed")
+              case(message(text="/version"),expect="version")
+              print("LUNA_AUDIO_DRAFT_PRIVACY_HANDLER_14_CASES_PASS",flush=True)
           PY
-          tar -czf "$lab/serve/luna-qa.tar.gz" -C "$lab" runtime qa-src exact43 native-map.sha256 voice_fixture.py voice-baseline.py
-          bundle_sha="$(sha256sum "$lab/serve/luna-qa.tar.gz" | cut -d' ' -f1)"
-          printf 'EXPECTED=%s\n' "$bundle_sha" > "$lab/serve/qa-run.sh"
-          cat >>"$lab/serve/qa-run.sh" <<'SH'
-          set -eu
-          logqa() { /system/bin/log -t LunaTermuxQA "QA: $1"; }
-          trap 'logqa TERMUX_PYTHON_GUARD_QA_FAIL' EXIT
-          test "$(id -u)" -ge 10000
-          test "$(id -u)" = "$(stat -c %u "$HOME")"
-          logqa "TERMUX_1224_REAL_UID=$(id -u)"
-          test "$PREFIX" = /data/data/com.termux/files/usr
-          cd "$HOME"
-          mkdir -m 700 luna-qa
-          cd luna-qa
-          curl -q -fsS --max-time 180 http://127.0.0.1:8765/luna-qa.tar.gz -o bundle.tar.gz
-          printf '%s  %s\n' "$EXPECTED" bundle.tar.gz | sha256sum -c -
-          tar -xzf bundle.tar.gz
-          sha256sum -c native-map.sha256 >/dev/null
-          logqa TERMUX_1224_GUEST_MAP_PASS
-          logqa TERMUX_LAB_SIGNED_PAYLOAD_STAGED
-          export LUNA_QA_APP_PREFIX="$PREFIX"
-          export PREFIX="$PWD/runtime"
-          test -x "$PREFIX/bin/python3.14"
-          test -x "$PREFIX/bin/runsv"
-          if [ ! -e "$PREFIX/bin/sh" ]; then ln -s "$LUNA_QA_APP_PREFIX/bin/sh" "$PREFIX/bin/sh"; fi
-          export LD_LIBRARY_PATH="$PREFIX/lib:$LUNA_QA_APP_PREFIX/lib"
-          export PATH="$PREFIX/bin:$LUNA_QA_APP_PREFIX/bin:$PATH"
-          # Exact binary and libraries, still actual app UID, normal
-          # bootstrap unchanged. Verify isolated invocation discovers stdlib.
-          if ! "$PREFIX/bin/python" -I -c 'import sys,ctypes,fcntl,sqlite3; assert sys.version_info[:3]==(3,14,11); print(sys.prefix)' > runtime.log 2>&1; then
-              cat runtime.log | while IFS= read -r line; do logqa "$line"; done
-              exit 1
-          fi
-          logqa TERMUX_LAB_SIGNED_PAYLOAD_PYTHON_PASS
-          export ESPEAK_DATA_PATH="$PREFIX/share"
-          test -d "$ESPEAK_DATA_PATH/espeak-ng-data"
-          rc=0
-          (cd "$PWD/qa-src" && python -B ../voice_fixture.py) > qa.log 2>&1 || rc=$?
-          logqa "TERMUX_VOICE_TEST_EXIT=$rc"
-          while IFS= read -r line; do logqa "$line"; done < qa.log
-          test "$rc" = 0
-          sha256sum -c native-map.sha256 >/dev/null
-          logqa TERMUX_1224_GUEST_MAP_AFTER_PASS
-          logqa TERMUX_VOICE_NATIVE_1224_PASS
-          trap - EXIT
-          SH
-      - name: Boot a clean Android 15 emulator
-        shell: bash
-        run: |
-          set -euo pipefail
-          test -c /dev/kvm
-          sudo chmod a+rw /dev/kvm
-          IMAGE='system-images;android-35;google_apis;x86_64'
-          "$LUNA_SDK_BIN/sdkmanager" --sdk_root="$ANDROID_HOME" "$IMAGE" 'platform-tools' emulator
-          export ANDROID_USER_HOME="$RUNNER_TEMP/luna-android-user"
-          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
-          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
-          mkdir -p "$ANDROID_AVD_HOME"
-          printf 'no\n' | "$LUNA_SDK_BIN/avdmanager" create avd --name luna-qa --package "$IMAGE" --path "$ANDROID_AVD_HOME/luna-qa.avd" --force
-          test -f "$ANDROID_AVD_HOME/luna-qa.ini"
-          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx luna-qa
-          # Download tooling before isolation; no physical, veth, or bridge interface
-          # is added to the namespace where emulator and its adb server run.
-          sudo ip netns add luna-qa
-          sudo ip -n luna-qa link set lo up
-          sudo ip -n luna-qa -brief link show
-          test "$(sudo ip -n luna-qa -o link show | wc -l)" = 1
-          if sudo ip -n luna-qa route get 192.0.2.1; then exit 1; fi
-          if sudo ip -n luna-qa -6 route get 2001:db8::1; then exit 1; fi
-          echo 'luna_host_netns_no_egress=PASS'
-          mkdir -p "$RUNNER_TEMP/luna-netns-bin"
-          cat >"$RUNNER_TEMP/luna-netns-bin/adb" <<'SH'
-          #!/usr/bin/env bash
-          set -euo pipefail
-          exec sudo nsenter --net=/run/netns/luna-qa --setgid "$(id -g)" --setuid "$(id -u)" -- \
-            /usr/bin/env HOME="$HOME" "$ANDROID_HOME/platform-tools/adb" "$@"
-          SH
-          chmod +x "$RUNNER_TEMP/luna-netns-bin/adb"
-          echo "$RUNNER_TEMP/luna-netns-bin" >> "$GITHUB_PATH"
-          export PATH="$RUNNER_TEMP/luna-netns-bin:$PATH"
-          nohup sudo nsenter --net=/run/netns/luna-qa --setgid "$(id -g)" --setuid "$(id -u)" -- \
-            /usr/bin/env HOME="$HOME" ANDROID_USER_HOME="$ANDROID_USER_HOME" ANDROID_EMULATOR_HOME="$ANDROID_EMULATOR_HOME" ANDROID_AVD_HOME="$ANDROID_AVD_HOME" \
-            "$ANDROID_HOME/emulator/emulator" -avd luna-qa -partition-size 4096 -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -memory 4096 > "$RUNNER_TEMP/emulator.log" 2>&1 < /dev/null &
-          timeout 240 adb wait-for-device || { tail -80 "$RUNNER_TEMP/emulator.log"; exit 1; }
-          for i in $(seq 1 90); do
-            if [[ $(adb shell getprop sys.boot_completed | tr -d '\r') == 1 ]]; then
-              adb shell getprop ro.build.version.sdk
-              adb shell getprop ro.product.cpu.abilist
-              exit 0
-            fi
-            sleep 3
-          done
-          tail -80 "$RUNNER_TEMP/emulator.log"
-          exit 1
-      - name: Execute in actual disposable Termux terminal app domain
-        shell: bash
-        run: |
-          set -euo pipefail
-          lab="$RUNNER_TEMP/luna-termux-official"
-          test "$(adb shell -n getprop ro.kernel.qemu | tr -d '\r')" = 1
-          test "$(adb shell -n getprop ro.build.version.sdk | tr -d '\r')" = 35
-          test "$(adb shell -n getprop ro.product.cpu.abi | tr -d '\r')" = x86_64
-          test "$(sudo ip -n luna-qa -o link show | wc -l)" = 1
-          adb shell -n cmd connectivity airplane-mode enable
-          adb shell -n svc wifi disable
-          adb shell -n svc data disable
-          nohup sudo nsenter --net=/run/netns/luna-qa --setgid "$(id -g)" --setuid "$(id -u)" -- \
-            /usr/bin/python3 -m http.server 8765 --bind 127.0.0.1 --directory "$lab/serve" > "$lab/server.log" 2>&1 < /dev/null &
-          # Confirm the loopback server and exact script before opening the app.
-          script_sha="$(sha256sum "$lab/serve/qa-run.sh" | cut -d' ' -f1)"
-          for i in $(seq 1 20); do
-            if sudo nsenter --net=/run/netns/luna-qa curl -q -fsS --max-time 2 http://127.0.0.1:8765/qa-run.sh -o "$lab/loopback-script"; then break; fi
-            sleep 1
-          done
-          printf '%s  %s\n' "$script_sha" "$lab/loopback-script" | sha256sum -c -
-          echo TERMUX_HOST_LOOPBACK_SCRIPT_VERIFIED
-          adb reverse tcp:8765 tcp:8765
-          adb reverse --list | grep -E 'tcp:8765[[:space:]]+tcp:8765'
-          adb install "$lab/termux.apk"
-          # Only the disposable lab app; never configure RUN_COMMAND,
-          # external apps, storage permissions or root on a user's device.
-          adb shell -n pm grant com.termux android.permission.POST_NOTIFICATIONS || true
-          adb shell -n input keyevent KEYCODE_WAKEUP
-          adb shell -n wm dismiss-keyguard
-          adb logcat -c
-          adb shell -n am start -n com.termux/.app.TermuxActivity
-          sleep 20
-          terminal_command() {
-            local encoded="$1"
-            adb shell -n dumpsys window | grep -E 'mCurrentFocus=.*com.termux/.*TermuxActivity'
-            adb shell -n input tap 160 200
-            sleep 1
-            adb shell -n "input text '$encoded'"
-            sleep 1
-            adb shell -n input keyevent 66
-          }
-          marker() {
-            local name="$1" tries="$2"
-            for ((i=0;i<tries;i++)); do
-              if adb logcat -d -s 'LunaTermuxQA:I' '*:S' | grep -F "$name" >/dev/null; then return 0; fi
-              sleep 1
-            done
-            return 1
-          }
-          diagnose() {
-            adb logcat -d -s 'LunaTermuxQA:I' '*:S' || true
-            tail -10 "$lab/server.log" || true
-            adb shell -n uiautomator dump /sdcard/qa-window.xml || true
-            adb shell -n cat /sdcard/qa-window.xml | head -c 6000 || true
-            # This is a fresh synthetic test app only; no owner data is present.
-            if command -v tesseract >/dev/null; then
-              adb exec-out screencap -p > "$lab/lab-terminal.png" && tesseract "$lab/lab-terminal.png" stdout --psm 6 2>/dev/null | head -c 1500 || true
-            fi
-          }
-          # Previous attempt had no HTTP request or log marker. Prove terminal
-          # keyboard/Enter execution independently; do not retry an actual script.
-          ready=0
-          for attempt in 1 2 3; do
-            terminal_command '/system/bin/log%s-t%sLunaTermuxQA%sTERMUX_KEYBOARD_PASS'
-            if marker TERMUX_KEYBOARD_PASS 12; then ready=1; break; fi
-          done
-          if [[ "$ready" != 1 ]]; then echo TERMUX_KEYBOARD_NOT_CONFIRMED; diagnose; exit 1; fi
-          terminal_command 'curl%s-q%s-fsS%s--max-time%s60%shttp://127.0.0.1:8765/qa-run.sh%s-o%sqa-run.sh%s&&%s/system/bin/log%s-t%sLunaTermuxQA%sTERMUX_GUEST_FETCH_PASS'
-          if ! marker TERMUX_GUEST_FETCH_PASS 75; then echo TERMUX_GUEST_FETCH_NOT_CONFIRMED; diagnose; exit 1; fi
-          encoded="echo%s\"$script_sha%s%sqa-run.sh\"%s|%ssha256sum%s-c%s-%s&&%s/system/bin/log%s-t%sLunaTermuxQA%sTERMUX_SCRIPT_SHA_PASS%s&&%sbash%sqa-run.sh"
-          terminal_command "$encoded"
-          if ! marker TERMUX_SCRIPT_SHA_PASS 20; then echo TERMUX_SCRIPT_SHA_NOT_CONFIRMED; diagnose; exit 1; fi
-          for i in $(seq 1 200); do
-            log="$(adb logcat -d -s 'LunaTermuxQA:I' '*:S')"
-            if grep -Fq TERMUX_VOICE_NATIVE_1224_PASS <<<"$log"; then
-              printf '%s\n' "$log"
-              grep -Fq TERMUX_LAB_SIGNED_PAYLOAD_PYTHON_PASS <<<"$log"
-              grep -Fq "VOICE_NATIVE_SPANISH_MULTIPART_PASS" <<<"$log"
-              grep -Fq "VOICE_NATIVE_BASELINE_MISSING_FFMPEG_REPRODUCED" <<<"$log"
-              grep -Fq "VOICE_MISSING_BOTH_ENCODERS_REFUSED_PASS" <<<"$log"
-              grep -Fq "VOICE_INVALID_WAV_REFUSED_AND_TEMP_CLEAN_PASS" <<<"$log"
-              grep -Fq "VOICE_FFMPEG_PRIORITY_AND_TEMP_CLEAN_PASS" <<<"$log"
-              grep -Eq 'TERMUX_1224_REAL_UID=[1-9][0-9]{4,}' <<<"$log"
-              grep -Fq TERMUX_1224_GUEST_MAP_PASS <<<"$log"
-              grep -Fq TERMUX_1224_GUEST_MAP_AFTER_PASS <<<"$log"
-              grep -Fq "TERMUX_VOICE_TEST_EXIT=0" <<<"$log"
-              if grep -Fq "skipped" <<<"$log"; then exit 1; fi
-              grep -Fq VOICE_NATIVE_RSS_KIB <<<"$log"
-              echo "Official Termux v0.118.3 app UID; authenticated staged eSpeak and opus-tools plus Python 3.14.11 x86_64 on Android 15 only; no package installation, no user data or Redmi proof."
-              exit 0
-            fi
-            if grep -Fq TERMUX_PYTHON_GUARD_QA_FAIL <<<"$log"; then printf '%s\n' "$log"; exit 1; fi
-            sleep 1
-          done
-          diagnose
-          exit 1
-      - name: Stop disposable emulator
-        if: always()
-        shell: bash
-        run: |
-          adb emu kill || true
-          sudo ip netns del luna-qa || true
+          cat >"$lab/apply_audio_draft.py" <<'PY'
+          from pathlib import Path
+          import hashlib,sys
+          root=Path(sys.argv[1]);source=root/"quietQA"
+          def sha(p):return hashlib.sha256(p.read_bytes()).hexdigest()
+          before={p.name:sha(p) for p in source.glob("*.py")}
+          assert len(before)==201
+          f=source/"telegram_luna.py"
+          assert before[f.name]=="4e75b239d345c615021fede0bbc06d502bf153abb80f54ba286c94942c1bc88a"
+          s=f.read_text()
+          anchor="        original_mensaje=mensaje\n"
+          assert s.count(anchor)==1
+          guard='''        # Voice recognition is derived input, not a direct text authorization.
+                  # Process only the attachment itself; captions (including commands) do not
+                  # turn an imperfect transcription into a web query or privileged action.
+                  if "voice" in mensaje or "audio" in mensaje:
+                      sender=mensaje.get("from")
+                      audio_claves=[k for k in ("voice","audio") if isinstance(mensaje.get(k),dict)]
+                      if (_derivado or tipo_chat!="private" or not isinstance(sender,dict) or
+                              type(sender.get("id")) is not int or sender["id"]!=chat_id or
+                              sender.get("is_bot") is not False or len(audio_claves)!=1 or
+                              any(mensaje.get(k) for k in ("photo","document","video","video_note"))):
+                          self.telegram.enviar(chat_id,"Envía una sola nota de voz o audio desde tu cuenta privada.")
+                          return
+                      try:
+                          entrada_audio=self._preparar_entrada({audio_claves[0]:mensaje[audio_claves[0]]})
+                      except LunaError as error:
+                          self.telegram.enviar(chat_id,f"❌ {error}")
+                          return
+                      borrador=proteger_secretos(entrada_audio.texto_modelo)[:1800]
+                      self.telegram.enviar(chat_id,"Borrador de transcripción (puede contener errores):\\n"+borrador+
+                          "\\n\\nEscribe el texto corregido directamente si quieres que lo use. No ejecuté acciones ni guardé este borrador.")
+                      return
+          '''
+          assert guard.startswith("        # Voice recognition") and guard.splitlines()[3].startswith("        if ")
+          s=s.replace(anchor,anchor+guard,1)
+          old='''            return EntradaUsuario(
+                          texto_modelo,
+                          f"[Audio] {transcripcion[:2_000]}",
+                          texto_modelo,
+                      )
+          '''
+          assert s.count(old)==1
+          s=s.replace(old,old.replace("                texto_modelo,\n            )","                \"\",\n            )"),1)
+          assert "                f\"[Audio] {transcripcion[:2_000]}\",\n                \"\",\n" in s
+          compile(s,str(f),"exec");f.write_text(s)
+          after={p.name:sha(p) for p in source.glob("*.py")}
+          assert set(after)==set(before) and {n for n in before if before[n]!=after[n]}=={f.name}
+          print("LUNA_AUDIO_DRAFT_EXACT_ONE_SOURCE_DELTA",after[f.name],flush=True)
+          PY
+          sudo unshare --net -- /bin/bash -c '
+            set -e
+            /usr/sbin/ip link set lo up
+            test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
+            if /usr/sbin/ip route get 192.0.2.1; then exit 1; fi
+            if /usr/sbin/ip -6 route get 2001:db8::1; then exit 1; fi
+            echo LUNA_AUDIO_DRAFT_NO_EGRESS_PASS
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" TMPDIR="$2/tmp" PATH="/usr/bin:/bin" LANG=C.UTF-8 /bin/bash -c "
+              set -e
+              /usr/bin/python3 -B -I \"$2/audio_fixture.py\" \"$2\" baseline
+              /usr/bin/python3 -B -I \"$2/apply_audio_draft.py\" \"$2\"
+              /usr/bin/python3 -B -I \"$2/audio_fixture.py\" \"$2\" fixed
+            "
+          ' _ "$(id -un)" "$lab"
