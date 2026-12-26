@@ -1,4 +1,4 @@
-name: Luna Termux history snapshot coherence QA
+name: Luna Termux history historical reserve expectation QA
 on:
   push:
     branches: [luna-termux-release-clarification-qa-20261226]
@@ -151,133 +151,98 @@ jobs:
               /usr/bin/python3 -B -I \"$2/unicode_boundary.py\" \"$2\" apply \"$3\"
             "
           ' _ "$(id -un)" "$lab" "$manifest"
-      - name: Reproduce and correct history copy coherence only
+      - name: Audit lost active reserve against coherent older slot
         shell: bash
         run: |
           set -euo pipefail
           lab="$LUNA_RUNIT_LAB"
-          cat >"$lab/history-coherence-test.py" <<'PY'
-          import sys, tempfile, hashlib, json, os
+          cat >"$lab/history-older-reserve-test.py" <<'PY'
+          import sys,tempfile,shutil,os,json
           from pathlib import Path
           assert sys.flags.isolated and len(sys.argv)==3
-          stage=Path(sys.argv[1]).resolve(); sys.path.insert(0,str(stage))
+          sys.path.insert(0,str(Path(sys.argv[1]).resolve()))
           import luna_recuperacion_datos as d
           import luna_historial_guard as g
-          candidate=sys.argv[2]=="candidate"
-          P="memoria_telegram.json"; R="memoria_telegram_reserva.json"
-          def new():
-              t=tempfile.TemporaryDirectory(prefix="history-case-");r=Path(t.name)
-              (r/".luna_backups"/"automejora").mkdir(parents=True,mode=0o700)
-              return t,r
+          fixed=sys.argv[2]=="candidate2"
+          P="memoria_telegram.json";R="memoria_telegram_reserva.json"
+          def setup():
+              t=tempfile.TemporaryDirectory(prefix="history-loss-");r=Path(t.name)
+              (r/".luna_backups"/"automejora").mkdir(parents=True,mode=0o700);return t,r
           def slot(r,day):
-              q=r/".luna_backups"/"automejora"/("memoria-"+day)
-              q.mkdir(mode=0o700); return q
-          def legacy(r):
-              p=r/P;p.write_text(json.dumps({"1":[{"role":"user","content":"synthetic old"},{"role":"assistant","content":"synthetic reply"}]},ensure_ascii=False,indent=2))
-              p.chmod(0o600)
-          def append(r,v):
-              def mutate(x):
-                  x.setdefault("1",[]).extend([{"role":"user","content":v},{"role":"assistant","content":"synthetic response"}])
-              g.update(r/P,mutate)
+              q=r/".luna_backups"/"automejora"/("memoria-"+day);q.mkdir(mode=0o700);return q
+          def seed(r):
+              g.update(r/P,lambda x:x.update({"1":[{"role":"user","content":"synthetic one"},{"role":"assistant","content":"synthetic reply"}]}))
           def snapshot(r):
               return {str(p.relative_to(r)):(p.read_bytes(),p.stat().st_ino,p.stat().st_mode) for p in r.rglob("*") if p.is_file() and not p.is_symlink()}
-          def unchanged(r,before):assert snapshot(r)==before
-          def audit(r,q,expected,restore):
-              before=snapshot(r);assert d.comprobar_diario(r,q)==expected,d.comprobar_diario(r,q)
-              assert d.ensayar(r)==restore,d.ensayar(r);unchanged(r,before)
-          # Valid paired snapshot, active later append still valid prior generation; no rewriting.
-          t,r=new()
+          # Reconstruct live primary without reserve; retain older coherent independent copy.
+          t,donor=setup();u,r=setup()
+          with t,u:
+              seed(donor);prev=slot(donor,"20261224");assert d.guardar_diario(donor,prev)=={"confirmadas":2,"pendientes":0}
+              older=slot(r,"20261224")
+              for p in prev.iterdir():
+                  if p.is_file():shutil.copy2(p,older/p.name)
+              shutil.copy2(donor/P,r/P);assert not (r/R).exists()
+              current=slot(r,"20261225")
+              old=snapshot(older);live=(r/P).read_bytes()
+              assert d.ensayar(r)==(2,0,0) # old coherent copy can be rehearsed
+              result=d.guardar_diario(r,current);check=d.comprobar_diario(r,current)
+              expected={"confirmadas":0,"pendientes":2} if fixed else {"confirmadas":1,"pendientes":0}
+              assert result==check==expected,(result,check)
+              assert (r/P).read_bytes()==live and not (r/R).exists() and snapshot(older)==old
+              if fixed:
+                  assert not (current/P).exists() and not (current/R).exists()
+                  before=snapshot(r);assert d.ensayar(r)==(2,0,0);assert snapshot(r)==before
+              else:
+                  assert (current/P).is_file() and not (current/R).exists()
+                  before=snapshot(r);assert d.ensayar(r)==(0,1,1);assert snapshot(r)==before
+          print("HISTORY_OLDER_RESERVE_EXPECTED_"+("DEFERRED" if fixed else "FALSE_LEGACY_CONFIRM"),flush=True)
+          # Genuine never-reserve legacy remains readable and confirmable.
+          t,r=setup()
           with t:
-              append(r,"one");q=slot(r,"20261225")
-              assert d.guardar_diario(r,q)=={"confirmadas":2,"pendientes":0}
-              assert d.ensayar(r)==(2,0,0)
-              saved=(q/P).read_bytes(),(q/R).read_bytes()
-              append(r,"later");audit(r,q,{"confirmadas":2,"pendientes":0},(2,0,0))
-              assert d.guardar_diario(r,q)=={"confirmadas":2,"pendientes":0}
-              assert ((q/P).read_bytes(),(q/R).read_bytes())==saved
-          print("HISTORY_EXACT_PAIR_AND_LATER_APPEND_PASS",flush=True)
-          # Legacy primary first; next update generates reserve, same day snapshot retains old primary.
-          t,r=new()
+              (r/P).write_bytes(b'{"1":[{"role":"user","content":"synthetic legacy"},{"role":"assistant","content":"reply"}]}')
+              (r/P).chmod(0o600);q=slot(r,"20261225")
+              expected={"confirmadas":1,"pendientes":0}
+              assert d.guardar_diario(r,q)==d.comprobar_diario(r,q)==expected
+              before=snapshot(r);assert d.ensayar(r)==(1,0,0);assert snapshot(r)==before
+          print("HISTORY_NEVER_RESERVE_LEGACY_PASS",flush=True)
+          # Current pair still confirmed; older coherent slot doesn't block newer coherent active pair.
+          t,r=setup()
           with t:
-              legacy(r);q=slot(r,"20261225")
-              assert d.guardar_diario(r,q)=={"confirmadas":1,"pendientes":0}
-              assert d.ensayar(r)==(1,0,0)
-              old=(q/P).read_bytes();append(r,"new generation");live=(r/P).read_bytes(),(r/R).read_bytes()
-              result=d.guardar_diario(r,q)
-              assert (q/P).read_bytes()==old and ((r/P).read_bytes(),(r/R).read_bytes())==live
-              assert (q/R).is_file()
-              assert g.validate_reserve((q/R).read_bytes())[2]!=(q/P).read_bytes()
-              exp={"confirmadas":0,"pendientes":2} if candidate else {"confirmadas":2,"pendientes":0}
-              assert result==exp,result
-              audit(r,q,exp,(0,2,0) if candidate else (2,0,0))
-          print("HISTORY_SAME_SLOT_MISMATCH_"+("REJECTED" if candidate else "FALSE_CONFIRMED"),flush=True)
-          # Newer primary-only slot and older reserve-only slot: receipt-confirmed bytes but not a pair.
-          t,r=new()
-          with t:
-              append(r,"one");older=slot(r,"20261224");newer=slot(r,"20261225")
-              assert d._conservar(r,r/R,older,R);append(r,"two")
-              assert d._conservar(r,r/P,newer,P)
-              before=snapshot(r);expected=(0,1,1) if candidate else (2,0,0)
-              assert d.ensayar(r)==expected,d.ensayar(r)
-              unchanged(r,before)
-          print("HISTORY_CROSS_SLOT_"+("REJECTED" if candidate else "FALSE_CONFIRMED"),flush=True)
-          # Corrupt reserve, no fallback to older good pair: originals untouched.
-          t,r=new()
-          with t:
-              append(r,"one");older=slot(r,"20261224");assert d.guardar_diario(r,older)=={"confirmadas":2,"pendientes":0}
-              q=slot(r,"20261225");assert d._conservar(r,r/P,q,P)
-              # This malformed backup is a separate synthetic copy, never active source.
-              (q/R).write_bytes(b"corrupt");(q/R).chmod(0o600)
-              before=snapshot(r)
-              assert d.ensayar(r)==((0,2,0) if candidate else (1,1,0)),d.ensayar(r)
-              unchanged(r,before)
-          print("HISTORY_CORRUPT_RESERVE_"+("PAIR_REJECTED" if candidate else "INDEPENDENT_PRIMARY"),flush=True)
-          if candidate:
-              # Paired snapshot in progress: writer lock prevents half capture.
-              t,r=new()
-              with t:
-                  append(r,"one");q=slot(r,"20261225");old=(r/P).read_bytes(),(r/R).read_bytes()
-                  with g.lock(r/P):assert d.guardar_diario(r,q)=={"confirmadas":0,"pendientes":2}
-                  assert not (q/P).exists() and not (q/R).exists()
-                  assert ((r/P).read_bytes(),(r/R).read_bytes())==old
-                  assert d.guardar_diario(r,q)=={"confirmadas":2,"pendientes":0}
-              print("HISTORY_BUSY_WRITER_DEFERRED_PASS",flush=True)
-              # Newest pair with no receipts is not accepted as a proven backup.
-              t,r=new()
-              with t:
-                  append(r,"one");q=slot(r,"20261225")
-                  for n in (P,R):
-                      (q/n).write_bytes((r/n).read_bytes());(q/n).chmod(0o600)
-                  before=snapshot(r);assert d.ensayar(r)==(0,2,0);unchanged(r,before)
-              print("HISTORY_UNCONFIRMED_PAIR_REJECTED_PASS",flush=True)
-          print("HISTORY_COHERENCE_"+sys.argv[2].upper()+"_PASS",flush=True)
+              seed(r);old=slot(r,"20261224")
+              assert d.guardar_diario(r,old)=={"confirmadas":2,"pendientes":0}
+              g.update(r/P,lambda x:x["1"].extend([{"role":"user","content":"new"},{"role":"assistant","content":"reply"}]))
+              q=slot(r,"20261225")
+              assert d.guardar_diario(r,q)==d.comprobar_diario(r,q)=={"confirmadas":2,"pendientes":0}
+              before=snapshot(r);assert d.ensayar(r)==(2,0,0);assert snapshot(r)==before
+          print("HISTORY_CURRENT_PAIR_WITH_OLDER_PAIR_PASS",flush=True)
+          print("HISTORY_OLDER_RESERVE_"+sys.argv[2].upper()+"_PASS",flush=True)
           PY
-          cat >"$lab/history-coherence-stage.py" <<'PY'
-          import sys, pathlib, hashlib, json
-          lab=pathlib.Path(sys.argv[1]);root=lab/"quietQA"
-          m=pathlib.Path(sys.argv[2]); assert hashlib.sha256(m.read_bytes()).hexdigest()=="06e8ba334ab2d5d3e3232918b32fb1534888916f507dd21d9fe7b02673133b5d"
+          cat >"$lab/history-older-reserve-stage.py" <<'PY'
+          import sys,pathlib,hashlib,json
+          lab=pathlib.Path(sys.argv[1]);root=lab/"quietQA";m=pathlib.Path(sys.argv[2])
+          assert hashlib.sha256(m.read_bytes()).hexdigest()=="06e8ba334ab2d5d3e3232918b32fb1534888916f507dd21d9fe7b02673133b5d"
           obj=json.loads(m.read_bytes());expected={**obj["new"]["product"],**obj["new"]["test_fixture"]}
           h=lambda p: hashlib.sha256(p.read_bytes()).hexdigest()
           code=lambda:{p.name:h(p) for p in root.glob("*.py")}
-          assert len(expected)==204 and code()==expected
-          assert expected["luna_recuperacion_datos.py"]=="68c519223988465b32bd74c32f816e98f0cdaa5c86c3b3ce96b03c723f4cd8c5"
+          path=root/"luna_recuperacion_datos.py"
+          phase=sys.argv[3]
+          old="68c519223988465b32bd74c32f816e98f0cdaa5c86c3b3ce96b03c723f4cd8c5";first="e3676e63e5f3ee6d78470c1e716a4153129bb3fb80252f3629f562a6c80c9a93";second="508017fbb93db617908eed4b433fdced512f4975520de953f371c8dc2703d50d"
+          assert expected[path.name]==old and len(expected)==204
+          if phase=="candidate2":expected[path.name]=first
+          assert code()==expected
           assert expected["luna_historial_guard.py"]=="76b1cd40adca3161075ec61bdc0aee665d068135b07835c18026cd1f534a883d"
-          print("HISTORY_COHERENCE_EXACT_204_SOURCE_PASS",flush=True)
-          if sys.argv[3]=="apply":
-              path=root/"luna_recuperacion_datos.py"
-              source=path.read_text()
-              changes=json.loads((lab/"history-changes.json").read_text())
-              for old,new in changes:
-                  assert source.count(old)==1
-                  source=source.replace(old,new,1)
-              compile(source,str(path),"exec")
-              path.write_text(source)
-              expected["luna_recuperacion_datos.py"]="e3676e63e5f3ee6d78470c1e716a4153129bb3fb80252f3629f562a6c80c9a93"
-              assert code()==expected
-              print("HISTORY_COHERENCE_NARROW_DELTA_PASS",h(path),flush=True)
+          changes=json.loads((lab/"history-stage-changes.json").read_text())[phase]
+          s=path.read_text()
+          for a,b,n in changes:
+              assert s.count(a)==n
+              s=s.replace(a,b)
+          compile(s,str(path),"exec");path.write_text(s)
+          expected[path.name]=first if phase=="candidate1" else second
+          assert code()==expected
+          print("HISTORY_OLDER_RESERVE_EXACT_"+phase.upper()+"_PASS",h(path),flush=True)
           PY
-          cat >"$lab/history-changes.json" <<'JSON'
-          [["def _daily(raiz,destino,write):","HISTORY=(\"memoria_telegram.json\",\"memoria_telegram_reserva.json\")\n\ndef _history_expected(root,dirs):\n    locations=(root,*dirs)\n    if any(os.path.lexists(d/HISTORY[1]) for d in locations):return HISTORY\n    return HISTORY[:1] if any(os.path.lexists(d/HISTORY[0]) for d in locations) else ()\n\ndef _history_snapshot(root,folder,names,receipts):\n    \"\"\"Confirm a synchronized generation, not merely two valid JSON files.\n    The guard intentionally permits pending/rolling recovery separately;\n    those are not falsely reported here as a synchronized daily copy.\"\"\"\n    import luna_historial_guard as guard\n    raw={}\n    for n in names:\n        limit=guard.LIMIT if n==HISTORY[0] else guard.RESERVE_LIMIT\n        data=guard.read(folder/n,limit=limit,private=True)\n        if data is None:raise ValueError(\"historial incompleto\")\n        if receipts:\n            r=_read_receipt(root,folder,n)\n            _confirm(root,folder/n,r)\n            if len(data)!=r[\"size\"] or hashlib.sha256(data).hexdigest()!=r[\"sha256\"]:\n                raise ValueError(\"huella de copia de historial cambiada\")\n        raw[n]=data\n    guard.parse(raw[HISTORY[0]])\n    if len(names)==2:\n        _,current,data,_=guard.validate_reserve(raw[HISTORY[1]])\n        # Same invariant as evidence_rows/inspect: current digest and the\n        # exact authenticated reserve payload must match the saved primary.\n        if current!=hashlib.sha256(raw[HISTORY[0]]).hexdigest() or data!=raw[HISTORY[0]]:\n            raise ValueError(\"generación de historial no sincronizada; copias conservadas\")\n    return raw\n\ndef _daily_history(root,dest,write):\n    import luna_historial_guard as guard\n    names=_history_expected(root,(dest,))\n    if not names:return 0,0\n    try:\n        if write:\n            with guard.lock(root/HISTORY[0]):\n                names=_history_expected(root,(dest,))\n                _history_snapshot(root,root,names,False)\n                for n in names:\n                    if not _conservar(root,ruta_segura(root,n),dest,n):\n                        raise ValueError(\"copia previa no confirmada\")\n                _history_snapshot(root,dest,names,True)\n        else:\n            _history_snapshot(root,dest,names,True)\n        return len(names),0\n    except (OSError,ValueError,guard.HistorialError):\n        return 0,len(names)\n\ndef _daily(raiz,destino,write):"],["        for n in names:\n            try:\n                src=(ruta_segura(Path.home().resolve(),INCOME_REL) if n==INCOME else ruta_segura(root,n))","        done,pending=_daily_history(root,dest,write)\n        state['confirmadas']+=done;state['pendientes']+=pending\n        for n in names:\n            if n in HISTORY:continue\n            try:\n                src=(ruta_segura(Path.home().resolve(),INCOME_REL) if n==INCOME else ruta_segura(root,n))"],["    with tempfile.TemporaryDirectory(prefix='luna-restauracion-qa-') as t:\n        for d in dirs:\n            for nombre in names:\n                if nombre in vistos:continue","    history_names=_history_expected(raiz,dirs)\n    with tempfile.TemporaryDirectory(prefix='luna-restauracion-qa-') as t:\n        if history_names:\n            import luna_historial_guard as guard\n            # One generation from the newest history-bearing slot. Never\n            # silently combine files from different days or hide a bad slot\n            # by replacing it with an older one. Legacy primary-only slots\n            # remain readable when no reserve is expected.\n            chosen=next((d for d in dirs if any(os.path.lexists(d/n) for n in history_names)),None)\n            if chosen is not None:\n                present={n for n in history_names if os.path.lexists(chosen/n)}\n                vistos.update(present)\n                try:\n                    has_receipts=len(history_names)==2 or any(os.path.lexists(_recibo(chosen,n)) for n in history_names)\n                    raw=_history_snapshot(raiz,chosen,history_names,has_receipts)\n                    isolated=Path(t)\n                    for n,data in raw.items():\n                        q=isolated/n;q.write_bytes(data);q.chmod(0o600)\n                    if _history_snapshot(raiz,isolated,history_names,False)!=raw:\n                        raise ValueError(\"copia aislada no comprobable\")\n                    buenos+=len(history_names)\n                except (OSError,ValueError,guard.HistorialError):\n                    errores+=len(present)\n        for d in dirs:\n            for nombre in names:\n                if nombre in HISTORY or nombre in vistos:continue"],["    if include_income:esperados.add(INCOME)\n    return buenos,errores,len(esperados-vistos)","    esperados.update(history_names)\n    if include_income:esperados.add(INCOME)\n    return buenos,errores,len(esperados-vistos)"]]
+          cat >"$lab/history-stage-changes.json" <<'JSON'
+          {"candidate1":[["def _daily(raiz,destino,write):","HISTORY=(\"memoria_telegram.json\",\"memoria_telegram_reserva.json\")\n\ndef _history_expected(root,dirs):\n    locations=(root,*dirs)\n    if any(os.path.lexists(d/HISTORY[1]) for d in locations):return HISTORY\n    return HISTORY[:1] if any(os.path.lexists(d/HISTORY[0]) for d in locations) else ()\n\ndef _history_snapshot(root,folder,names,receipts):\n    \"\"\"Confirm a synchronized generation, not merely two valid JSON files.\n    The guard intentionally permits pending/rolling recovery separately;\n    those are not falsely reported here as a synchronized daily copy.\"\"\"\n    import luna_historial_guard as guard\n    raw={}\n    for n in names:\n        limit=guard.LIMIT if n==HISTORY[0] else guard.RESERVE_LIMIT\n        data=guard.read(folder/n,limit=limit,private=True)\n        if data is None:raise ValueError(\"historial incompleto\")\n        if receipts:\n            r=_read_receipt(root,folder,n)\n            _confirm(root,folder/n,r)\n            if len(data)!=r[\"size\"] or hashlib.sha256(data).hexdigest()!=r[\"sha256\"]:\n                raise ValueError(\"huella de copia de historial cambiada\")\n        raw[n]=data\n    guard.parse(raw[HISTORY[0]])\n    if len(names)==2:\n        _,current,data,_=guard.validate_reserve(raw[HISTORY[1]])\n        # Same invariant as evidence_rows/inspect: current digest and the\n        # exact authenticated reserve payload must match the saved primary.\n        if current!=hashlib.sha256(raw[HISTORY[0]]).hexdigest() or data!=raw[HISTORY[0]]:\n            raise ValueError(\"generación de historial no sincronizada; copias conservadas\")\n    return raw\n\ndef _daily_history(root,dest,write):\n    import luna_historial_guard as guard\n    names=_history_expected(root,(dest,))\n    if not names:return 0,0\n    try:\n        if write:\n            with guard.lock(root/HISTORY[0]):\n                names=_history_expected(root,(dest,))\n                _history_snapshot(root,root,names,False)\n                for n in names:\n                    if not _conservar(root,ruta_segura(root,n),dest,n):\n                        raise ValueError(\"copia previa no confirmada\")\n                _history_snapshot(root,dest,names,True)\n        else:\n            _history_snapshot(root,dest,names,True)\n        return len(names),0\n    except (OSError,ValueError,guard.HistorialError):\n        return 0,len(names)\n\ndef _daily(raiz,destino,write):",1],["        for n in names:\n            try:\n                src=(ruta_segura(Path.home().resolve(),INCOME_REL) if n==INCOME else ruta_segura(root,n))","        done,pending=_daily_history(root,dest,write)\n        state['confirmadas']+=done;state['pendientes']+=pending\n        for n in names:\n            if n in HISTORY:continue\n            try:\n                src=(ruta_segura(Path.home().resolve(),INCOME_REL) if n==INCOME else ruta_segura(root,n))",1],["    with tempfile.TemporaryDirectory(prefix='luna-restauracion-qa-') as t:\n        for d in dirs:\n            for nombre in names:\n                if nombre in vistos:continue","    history_names=_history_expected(raiz,dirs)\n    with tempfile.TemporaryDirectory(prefix='luna-restauracion-qa-') as t:\n        if history_names:\n            import luna_historial_guard as guard\n            # One generation from the newest history-bearing slot. Never\n            # silently combine files from different days or hide a bad slot\n            # by replacing it with an older one. Legacy primary-only slots\n            # remain readable when no reserve is expected.\n            chosen=next((d for d in dirs if any(os.path.lexists(d/n) for n in history_names)),None)\n            if chosen is not None:\n                present={n for n in history_names if os.path.lexists(chosen/n)}\n                vistos.update(present)\n                try:\n                    has_receipts=len(history_names)==2 or any(os.path.lexists(_recibo(chosen,n)) for n in history_names)\n                    raw=_history_snapshot(raiz,chosen,history_names,has_receipts)\n                    isolated=Path(t)\n                    for n,data in raw.items():\n                        q=isolated/n;q.write_bytes(data);q.chmod(0o600)\n                    if _history_snapshot(raiz,isolated,history_names,False)!=raw:\n                        raise ValueError(\"copia aislada no comprobable\")\n                    buenos+=len(history_names)\n                except (OSError,ValueError,guard.HistorialError):\n                    errores+=len(present)\n        for d in dirs:\n            for nombre in names:\n                if nombre in HISTORY or nombre in vistos:continue",1],["    if include_income:esperados.add(INCOME)\n    return buenos,errores,len(esperados-vistos)","    esperados.update(history_names)\n    if include_income:esperados.add(INCOME)\n    return buenos,errores,len(esperados-vistos)",1]],"candidate2":[["def _history_expected(root,dirs):","def _history_slots(root):\n    base=ruta_segura(root,'.luna_backups/automejora')\n    return sorted((d for d in base.glob('memoria-*') if d.is_dir() and not d.is_symlink()),reverse=True)[:3]\n\ndef _history_expected(root,dirs):",1],["_history_expected(root,(dest,))","_history_expected(root,(dest,*_history_slots(root)))",2],["    raiz=Path(raiz).resolve();base=ruta_segura(raiz,'.luna_backups/automejora')\n    include_income=_income_expected(raiz)\n    names=JSONS+BASES+((INCOME,) if include_income else ())\n    dirs=sorted((d for d in base.glob('memoria-*') if d.is_dir() and not d.is_symlink()),reverse=True)[:3]","    raiz=Path(raiz).resolve();include_income=_income_expected(raiz)\n    names=JSONS+BASES+((INCOME,) if include_income else ())\n    dirs=_history_slots(raiz)",1]]}
           JSON
           manifest="$GITHUB_WORKSPACE/termux/desarrollo/manifiesto-8.0.44-ciclo-manual-QA.json"
           echo "06e8ba334ab2d5d3e3232918b32fb1534888916f507dd21d9fe7b02673133b5d  $manifest" | sha256sum -c -
@@ -287,15 +252,13 @@ jobs:
             test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
             if /usr/sbin/ip route get 192.0.2.1; then exit 1; fi
             if /usr/sbin/ip -6 route get 2001:db8::1; then exit 1; fi
-            echo HISTORY_COHERENCE_NO_EGRESS_PASS
+            echo HISTORY_OLDER_RESERVE_NO_EGRESS_PASS
             exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" TMPDIR="$2/tmp" PATH="/usr/bin:/bin" LANG=C.UTF-8 /bin/bash -c "
               set -e
-              /usr/bin/python3 -B -I \"$2/history-coherence-stage.py\" \"$2\" \"$3\" check
-              /usr/bin/python3 -B -I \"$2/history-coherence-test.py\" \"$2/quietQA\" baseline
-              /usr/bin/python3 -B -I \"$2/history-coherence-stage.py\" \"$2\" \"$3\" apply
-              /usr/bin/python3 -B -I \"$2/history-coherence-test.py\" \"$2/quietQA\" candidate
-              cd \"$2/quietQA\"
-              /usr/bin/python3 -B -m unittest -v test_luna_voz_recuperacion_843.Recuperacion843 test_luna_ingresos_backup_844
-              echo HISTORY_COHERENCE_TARGETED_QA_ONLY_NO_RELEASE
+              /usr/bin/python3 -B -I \"$2/history-older-reserve-stage.py\" \"$2\" \"$3\" candidate1
+              /usr/bin/python3 -B -I \"$2/history-older-reserve-test.py\" \"$2/quietQA\" candidate1
+              /usr/bin/python3 -B -I \"$2/history-older-reserve-stage.py\" \"$2\" \"$3\" candidate2
+              /usr/bin/python3 -B -I \"$2/history-older-reserve-test.py\" \"$2/quietQA\" candidate2
+              echo HISTORY_OLDER_RESERVE_TARGETED_QA_ONLY_NO_RELEASE
             "
           ' _ "$(id -un)" "$lab" "$manifest"
