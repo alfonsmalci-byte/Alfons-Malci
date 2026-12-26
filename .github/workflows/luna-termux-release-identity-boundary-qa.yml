@@ -1,0 +1,213 @@
+name: Luna Termux exact repository identity guard QA
+on:
+  push:
+    branches: [luna-termux-release-clarification-qa-20261226]
+    paths: ['.github/workflows/luna-termux-release-identity-boundary-qa.yml']
+permissions:
+  contents: read
+jobs:
+  exact-source:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify unchanged public applicators and exact reusable stage
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=dbabb99d26753f3c912c79eac3377b39d4d5e4a9
+          if ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+            git fetch --no-tags --depth=1 origin "$base"
+          fi
+          test "$(git rev-parse "$base^{commit}")" = "$base"
+          git diff --exit-code "$base" HEAD -- termux/desarrollo/qa
+          test "$(git hash-object .github/actions/luna-termux-exact-stage/action.yml)" = 8659af17b660c1b257ab5af066518b9af35d16ae
+          echo STAGE_IMMUTABLE_PUBLIC_INPUTS_PASS
+      - name: Use one reusable exact-source reconstruction
+        uses: ./.github/actions/luna-termux-exact-stage
+      - name: Reconstruct the verified cumulative context source without rerunning host tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$LUNA_RUNIT_LAB"
+          recipe="$GITHUB_WORKSPACE/.github/workflows/luna-termux-cumulative-context-qa.yml"
+          manifest="$GITHUB_WORKSPACE/termux/desarrollo/manifiesto-8.0.44-contexto-QA.json"
+          test "$(git hash-object "$recipe")" = 8256d43de598cb73b5bfd2458b2fb82bc152292c
+          echo "bd665c4e8956a8fdf1a8d7c9cf10585b5f5a10de8f5e9cc38610d08cde3b6ef0  $manifest" | sha256sum -c -
+          # Reuse the pinned reconstruction recipe's fixture definitions only.
+          # Run the same applicators under a loopback-only namespace and use the
+          # verified baseline decisions from the exact published QA source map.
+          /usr/bin/python3 -I - "$lab" "$recipe" "$manifest" <<'PY'
+          import json,sys
+          from pathlib import Path
+          lab,recipe,manifest=map(Path,sys.argv[1:])
+          s=recipe.read_text()
+          anchor='      - name: Reconstruct exact prior context, then integrate acknowledged local continuation and dialogue checks\n        shell: bash\n        run: |\n'
+          end='          sudo unshare --net -- /bin/bash -c '
+          assert s.count(anchor)==1 and s.count(end)==1
+          part=s.split(anchor,1)[1].split(end,1)[0].rstrip("\n")
+          assert all(l.startswith("          ") or not l for l in part.splitlines())
+          (lab/"context-recipe-definitions.sh").write_text("\n".join(l[10:] for l in part.splitlines())+"\n")
+          m=json.loads(manifest.read_text())
+          assert m["context_deltas"]["dialogue"]=={"budget":True,"web":True}
+          (lab/"dialogue-baseline.json").write_text(json.dumps(m["context_deltas"]["dialogue"],sort_keys=True))
+          PY
+          bash -n "$lab/context-recipe-definitions.sh"
+          bash "$lab/context-recipe-definitions.sh"
+          sudo unshare --net -- /bin/bash -c '
+            set -e
+            /usr/sbin/ip link set lo up
+            test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
+            if /usr/sbin/ip route get 192.0.2.1; then exit 1; fi
+            if /usr/sbin/ip -6 route get 2001:db8::1; then exit 1; fi
+            echo STAGE_CONTEXT_RECONSTRUCTION_NO_EGRESS_PASS
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" TMPDIR="$2/tmp" PATH="/usr/bin:/bin" LANG=C.UTF-8 /bin/bash -c "
+              set -euo pipefail
+              /usr/bin/python3 -B -I \"$2/speed_case.py\" \"$2\" apply
+              /usr/bin/python3 -B -I \"$2/speed_context_case.py\" \"$2\" apply
+              /usr/bin/python3 -B -I \"$2/local_ack_case.py\" \"$2\" apply
+              /usr/bin/python3 -B -I \"$2/dialogue_case.py\" \"$2\" apply
+              /usr/bin/python3 -B -I \"$2/stage_manifest.py\" \"$2\" before
+            "
+          ' _ "$(id -un)" "$lab"
+          cmp "$lab/stage-manifest.json" "$manifest"
+          echo EXACT_CUMULATIVE_CONTEXT_SOURCE_MANIFEST_MATCH_PASS
+      - name: Reproduce partial tokens in owner handler and check narrow candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$LUNA_RUNIT_LAB"
+          cat >"$lab/repo_boundary.py" <<'PY'
+          import hashlib,json,socket,sys,tempfile
+          from pathlib import Path
+          from unittest.mock import Mock,PropertyMock,patch
+          lab=Path(sys.argv[1]);mode=sys.argv[2];root=lab/"quietQA"
+          manifest=json.loads((lab/"stage-manifest.json").read_text())
+          expected={**manifest["after"]["product"],**manifest["after"]["test_fixture"]}
+          def source_map():return {p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in root.glob("*.py")}
+          assert len(expected)==204
+          if mode in ("baseline","apply"):
+              assert source_map()==expected
+              print("REPO_GUARD_EXACT_204_INPUT_PASS",flush=True)
+          if mode=="apply":
+              observations=json.loads((lab/"repo-boundary-observations.json").read_text())
+              assert any(observations),"No handler defect; no candidate semantic mutation"
+              f=root/"luna_github_releases.py";s=f.read_text()
+              anchor="        match=matches[0]\n    owner,repo=match.groups()"
+              assert s.count(anchor)==1
+              change='''        match=matches[0]
+                  # RAW matches must identify a complete repository token, never a partial
+                  # query, fragment, encoded path, assignment or continuation.
+                  before=text[match.start()-1] if match.start() else ""
+                  after=text[match.end():]
+                  forbidden=("#","%","\\\\","=","&","+")
+                  if (before in forbidden+("?",)
+                          or after.startswith(forbidden)
+                          or (after.startswith("?") and len(after)>1
+                              and not (after[1].isspace() or after[1] in ("»","”","’","'","\\x22","\\x60",")","]","}")))):
+                      raise ReleaseError("Indica el repositorio público exacto de GitHub, sin parámetros ni fragmentos. No consulté Internet.")
+              owner,repo=match.groups()'''
+              s=s.replace(anchor,change,1);compile(s,str(f),"exec");f.write_text(s)
+              after=source_map()
+              assert set(after)==set(expected) and {k for k in expected if expected[k]!=after[k]}=={f.name}
+              print("REPO_GUARD_NARROW_SOURCE_DELTA",f.name,expected[f.name],after[f.name],flush=True)
+              (lab/"repo-boundary-delta.json").write_text(json.dumps(after,sort_keys=True))
+              raise SystemExit(0)
+          src=(lab/"release_fixture.py").read_text()
+          anchor='q="En GitHub, ¿cuál es la última versión estable de sample-org/atlas? Dame las fuentes oficiales."'
+          assert src.count(anchor)==1
+          ns=dict(globals())
+          exec(compile(src[:src.index(anchor)],str(lab/"release_fixture.py"),"exec"),ns)
+          run=ns["run"];tl=ns["tl"];gh=ns["gh"];NoNetwork=ns["NoNetwork"];deny=ns["deny"];reason=ns["reason"]
+          from test_telegram_luna import _RendimientoFalso
+          import luna_navegacion as nav
+          prefix="En GitHub, ¿cuál es la última versión estable de "
+          bad_tokens=["sample-org/atlas?ref=dev","sample-org/atlas#123","sample-org/atlas%2Fprivate",
+                      "sample-org/atlas\\local","sample-org/atlas+extra","sample-org/atlas=other",
+                      "sample-org/atlas&other","sample-org/atlas?foo","prefijo=sample-org/atlas",
+                      "prefijo%2Fsample-org/atlas","prefijo\\sample-org/atlas","prefijo?sample-org/atlas"]
+          other_bad=["https://github.com/sample-org/atlas?ref=dev","https://github.com/sample-org/atlas#123",
+                     "https://github.com/sample-org/atlas/releases","sample-org/atlas/extra","sample-org/atlas.git"]
+          def probe(text):
+              seen=[];reason.clear()
+              def blocked_resolver(owner,repo):
+                  seen.append((owner,repo))
+                  # Deliberately never call transport on suspect tokens.
+                  raise gh.ReleaseError("Synthetic resolver stopped before HTTP.")
+              with tempfile.TemporaryDirectory() as d:
+                  localroot=Path(d);owner_path=localroot/"owner";owner_path.write_text("42")
+                  bot=Mock()
+                  decisions=Mock();decisions.ordenar.side_effect=lambda tarea,candidatos,prior:list(candidatos)
+                  with patch.object(tl,"ROOT",localroot),patch.object(tl,"SEARCH_STATS_FILE",localroot/"stats.json"),patch.object(gh,"resolve",side_effect=blocked_resolver),patch.object(gh,"_peticion",side_effect=deny),patch.object(nav,"_peticion",side_effect=deny),patch.object(nav,"descargar_publico",side_effect=deny),patch.object(tl,"search_web",side_effect=deny),patch.object(tl,"_abrir_api",side_effect=deny),patch.object(socket,"socket",NoNetwork),patch.object(socket,"getaddrinfo",side_effect=deny),patch.object(socket,"create_connection",side_effect=deny):
+                      motor=tl.MotorIA({"LUNA_PROVIDERS":"openrouter","LUNA_AUTOCONTINUAR":"0"},solicitante=deny,rendimiento=_RendimientoFalso(),decisiones=decisions)
+                      app=tl.Aplicacion(bot,motor);app.propietario=tl.Propietario(owner_path)
+                      msg={"chat":{"id":42,"type":"private"},"from":{"id":42,"is_bot":False},"text":text}
+                      with patch.object(type(motor),"modo_motor",new_callable=PropertyMock,return_value="nube"),patch.object(motor,"responder",side_effect=deny) as model:
+                          app.manejar(msg)
+                          assert not model.called
+                  assert bot.enviar.call_count==1 and not bot.descargar_archivo.called
+                  ans=bot.enviar.call_args.args[1]
+              assert not reason,reason
+              return seen,ans
+          observations=[]
+          for tok in bad_tokens:
+              seen,ans=probe(prefix+tok+" ?")
+              print("REPO_BOUNDARY_ACTUAL",mode,json.dumps(tok),json.dumps(seen),json.dumps(ans,ensure_ascii=False),flush=True)
+              observations.append(seen)
+              if mode=="fixed":
+                  assert not seen and "No consulté" in ans and "v1.2.3" not in ans,(tok,seen,ans)
+          if mode=="baseline":
+              (lab/"repo-boundary-observations.json").write_text(json.dumps(observations))
+              print("REPO_BOUNDARY_BASELINE_DISPATCH_COUNT",sum(bool(x) for x in observations),flush=True)
+              raise SystemExit(0)
+          assert mode=="fixed"
+          for tok in other_bad:
+              seen,ans=probe(prefix+tok+" ?")
+              assert not seen and "No consulté" in ans,(tok,seen,ans)
+              print("REPO_BOUNDARY_OTHER_REJECT_PASS",json.dumps(tok),flush=True)
+          for tok in ["sample-org/atlas?","sample-org/atlas? Cita las fuentes oficiales.",
+                      "'sample-org/atlas'?",'"sample-org/atlas"?',"«sample-org/atlas»?",
+                      "(sample-org/atlas)?","sample-org/atlas, por favor.",
+                      "sample-org/atlas ?","sample-org/atlas? Dame las fuentes oficiales."]:
+              run(prefix+tok)
+          run(prefix+"sample-org/atlas-rev.2?",repo="atlas-rev.2")
+          canonical_url="https://github.com/termux/termux-app"
+          canonical=prefix+canonical_url+" ? Dame las fuentes oficiales."
+          entity={"type":"url","offset":len(prefix.encode("utf-16-le"))//2,"length":len(canonical_url.encode("utf-16-le"))//2}
+          run(canonical,owner="termux",repo="termux-app",meta={"entities":[entity]})
+          print("REPO_BOUNDARY_EXACT_POSITIVE_11_PASS",flush=True)
+          # Same isolated browser QA: a destination-dependent total is not established by base pricing.
+          import test_luna_producto_jsonld_qa as merchant
+          from test_telegram_luna import _aplicacion_falsa
+          obj=merchant.item()
+          visible=merchant.VISIBLE+"<p>Precio base anunciado: 12,50 EUR. El total depende del destino y la variante elegidos.</p>"
+          raw=merchant.html(merchant.block(obj),"<script>const DESTINATION_VARIANT_TOTAL='31.70';</script>",visible=visible)
+          motor=Mock();app=_aplicacion_falsa(motor)
+          with patch.object(nav,"descargar_publico",return_value=(merchant.URL,raw)) as download,patch.object(nav,"_peticion",side_effect=deny),patch.object(tl,"search_web",side_effect=deny),patch.object(tl,"_abrir_api",side_effect=deny),patch.object(socket,"socket",NoNetwork),patch.object(socket,"getaddrinfo",side_effect=deny):
+              app.manejar({"chat":{"id":1,"type":"private"},"text":"/leer_web "+merchant.URL})
+          download.assert_called_once_with(merchant.URL);motor.responder.assert_not_called()
+          out=app.telegram.enviados[-1][1]
+          for marker in ("price: 12.50",merchant.URL,"Precio anunciado, no total ni oferta verificada","JavaScript no ejecutado"):
+              assert marker in out,(marker,out)
+          assert "31.70" not in out and "DESTINATION_VARIANT_TOTAL" not in out and not reason
+          print("REPO_BROWSER_BASE_PRICE_UNKNOWN_TOTAL_PASS",json.dumps(out,ensure_ascii=False),flush=True)
+          assert source_map()==json.loads((lab/"repo-boundary-delta.json").read_text())
+          print("REPO_BOUNDARY_FIXED_17_NEGATIVE_11_POSITIVE_ONE_BROWSER_PASS_NO_RELEASE",flush=True)
+          PY
+          sudo unshare --net -- /bin/bash -c '
+            set -e
+            /usr/sbin/ip link set lo up
+            test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
+            if /usr/sbin/ip route get 192.0.2.1; then exit 1; fi
+            if /usr/sbin/ip -6 route get 2001:db8::1; then exit 1; fi
+            echo REPO_IDENTITY_LOOPBACK_ONLY_PASS
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" TMPDIR="$2/tmp" PATH="/usr/bin:/bin" LANG=C.UTF-8 /bin/bash -c "
+              set -euo pipefail
+              /usr/bin/python3 -B -I \"$2/repo_boundary.py\" \"$2\" baseline
+              /usr/bin/python3 -B -I \"$2/repo_boundary.py\" \"$2\" apply
+              /usr/bin/python3 -B -I \"$2/repo_boundary.py\" \"$2\" fixed
+            "
+          ' _ "$(id -un)" "$lab"
