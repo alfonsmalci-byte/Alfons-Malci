@@ -1,7 +1,7 @@
-name: Luna Termux - cumulative 1224 voice delta QA
+name: Luna Termux - independent authorized objectives QA
 on:
   push:
-    branches: [luna-termux-producto-jsonld-qa]
+    branches: [luna-termux-objetivos-independientes-qa]
     paths: ['.github/workflows/luna-termux-producto-jsonld-qa.yml']
 permissions:
   contents: read
@@ -389,7 +389,7 @@ jobs:
             "
           ' _ "$(id -un)" "$lab"
           echo "4e75b239d345c615021fede0bbc06d502bf153abb80f54ba286c94942c1bc88a  $lab/quietQA/telegram_luna.py" | sha256sum -c -
-      - name: Reproduce unbound commerce, apply exact patch and run complete regression without egress
+      - name: Reconstruct exact 1224 and voice delta, verify independent objectives without egress
         shell: bash
         run: |
           set -euo pipefail
@@ -449,21 +449,98 @@ jobs:
           assert after["quietQA/luna_voz_local.py"]=="053bb788739c59097a4b16dda1798918e8b4a5b48a841142eb03cbc1edc34639"
           print("VOICE_EXACT_SINGLE_FILE_DELTA_PASS",before["quietQA/luna_voz_local.py"],after["quietQA/luna_voz_local.py"])
           PY
-          cat >"$lab/voice_host.py" <<'PY'
-          import hashlib,shutil,tempfile,subprocess
+          cat >"$lab/objective_independent.py" <<'PY'
+          import hashlib, json, sqlite3, sys, shutil
           from pathlib import Path
-          import luna_voz_local as voz
-          from unittest.mock import patch
-          print("VOICE_HOST_TOOLS", {x:bool(shutil.which(x)) for x in ("ffmpeg","espeak","espeak-ng","opusenc","flite")},flush=True)
-          assert hashlib.sha256(Path(voz.__file__).read_bytes()).hexdigest()=="053bb788739c59097a4b16dda1798918e8b4a5b48a841142eb03cbc1edc34639"
-          if shutil.which("ffmpeg") and (shutil.which("espeak-ng") or shutil.which("espeak")):
-              audio,seconds=voz.sintetizar("Hola, soy Luna.")
-              assert audio.startswith(b"OggS") and b"OpusHead" in audio[:128] and 0.2<seconds<15
-              decoded=subprocess.run([shutil.which("ffmpeg"),"-nostdin","-v","error","-f","ogg","-i","pipe:0","-f","s16le","-ac","1","pipe:1"],input=audio,stdout=subprocess.PIPE,timeout=20,check=True)
-              assert len(decoded.stdout)>1000 and any(decoded.stdout)
-              print("VOICE_HOST_REAL_FFMPEG_SPANISH_PASS",len(audio),len(decoded.stdout),seconds,flush=True)
+          from unittest.mock import Mock, patch
+          from contextlib import ExitStack
+          from luna_objetivos import Objetivos
+          from luna_integracion import Integracion
+          from test_telegram_luna import _aplicacion_falsa
+          
+          root=Path(sys.argv[1])
+          phase=sys.argv[2]
+          obj=Objetivos(root)
+          def code():
+              return {p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in Path.cwd().glob("*.py")}
+          before=code()
+          assert len(before)==201
+          assert before["luna_objetivos.py"]=="8fd6f6f6564a9526fb6c0b08634840f832790b32b467fb58ee38ca863255d836"
+          assert before["luna_integracion.py"]=="1d87113f3eb59edf40928262f116b9c1dede9926250553493f2a60c9a5245ab5"
+          assert before["telegram_luna.py"]=="4e75b239d345c615021fede0bbc06d502bf153abb80f54ba286c94942c1bc88a"
+          assert before["luna_voz_local.py"]=="053bb788739c59097a4b16dda1798918e8b4a5b48a841142eb03cbc1edc34639"
+          if phase=="init":
+              root.mkdir(mode=0o700)
+              shutil.copyfile("luna_curiosidad.py",root/"luna_curiosidad.py")
           else:
-              print("VOICE_HOST_REAL_FFMPEG_SPANISH_NOT_AVAILABLE",flush=True)
+              assert before==json.loads((root/"source-map.json").read_text())
+          app=_aplicacion_falsa(Mock())
+          def command(text,expected):
+              with patch("telegram_luna.ROOT",root):
+                  app.manejar({"chat":{"id":1,"type":"private"},"text":text})
+              assert expected in app.telegram.enviados[-1][1],(text,app.telegram.enviados[-1])
+          def snapshot(n):
+              with sqlite3.connect(obj.ruta) as db:
+                  return [list(db.execute("SELECT * FROM objetivos WHERE id=?",(n,)).fetchone()),[list(x) for x in db.execute("SELECT * FROM pasos WHERE objetivo=? ORDER BY orden",(n,))]]
+          def cycle(expected):
+              a,b=Integracion(root).ciclo_autorizado()
+              assert expected in a,(expected,a)
+              assert "aplazada" in b and "local" in b,b
+              return a
+          with ExitStack() as st:
+              st.enter_context(patch("luna_objetivos.mantenimiento_disponible",return_value=(True,"recursos QA")))
+              st.enter_context(patch("luna_curiosidad.mantenimiento_disponible",return_value=(True,"recursos QA")))
+              st.enter_context(patch("luna_curiosidad.cerebro.modo",return_value="local"))
+              st.enter_context(patch("luna_curiosidad.investigar",side_effect=AssertionError("unexpected external research")))
+              if phase=="init":
+                  command("/objetivo alta corto | Ficha sin fuente | investigar Ficha QA zafiro mate | calcular 3*5","borrador")
+                  command("/objetivo normal | Calculo independiente | calcular 19*23 | verificar_resultado","borrador")
+                  command("/objetivo baja | No autorizado | calcular 7*8","borrador")
+                  command("/objetivo alta | Contradiccion | verificar 6*7=43 | calcular 4*9","borrador")
+                  for i in (1,2,4):command("/autorizar_objetivo "+str(i),"activo")
+                  # No external lookup, real local queue creation and missing-evidence state.
+                  cycle("Objetivo #1, paso 1: esperando.")
+                  a=snapshot(1); assert a[0][4]=="activo" and a[1][0][4]=="esperando" and a[1][0][6]>0 and a[1][1][4]=="pendiente" and a[1][1][7]==0,a
+                  assert "evidencia" in a[1][0][5].lower(),a
+                  cycle("Objetivo #4, paso 1: bloqueado.")
+                  d=snapshot(4);assert d[0][4]=="bloqueado" and d[1][1][4]=="pendiente" and d[1][1][7]==0,d
+                  b=snapshot(2);c=snapshot(3)
+                  assert b[0][4]=="activo" and c[0][4]=="borrador" and all(x[7]==0 for x in b[1]+c[1]),(b,c)
+                  command("/autonomia pausa","pausada")
+                  cycle("Autonomía pausada.")
+                  assert [snapshot(n) for n in (1,2,3,4)]==[a,b,c,d]
+                  (root/"initial.json").write_text(json.dumps([a,b,c,d]))
+                  (root/"source-map.json").write_text(json.dumps(before))
+                  print("OBJECTIVE_INDEPENDENT_PENDING_AND_BLOCKED_PASS",flush=True)
+              elif phase=="resume":
+                  a,b,c,d=json.loads((root/"initial.json").read_text())
+                  assert [snapshot(n) for n in (1,2,3,4)]==[a,b,c,d]
+                  cycle("Autonomía pausada.")
+                  command("/autonomia reanudar","reanudada")
+                  with patch("luna_objetivos.mantenimiento_disponible",return_value=(False,"RAM baja QA")):
+                      cycle("Objetivos aplazados: RAM baja QA.")
+                  assert [snapshot(n) for n in (1,2,3,4)]==[a,b,c,d]
+                  assert "437" in cycle("Objetivo #2, paso 1: completado.")
+                  b2=snapshot(2);assert b2[0][4]=="activo" and b2[1][0][4]=="completado" and b2[1][0][7]==1 and b2[1][1][7]==0,b2
+                  assert [snapshot(n) for n in (1,3,4)]==[a,c,d]
+                  command("/estado_objetivo 2","1/2")
+                  (root/"partial.json").write_text(json.dumps(b2))
+                  print("OBJECTIVE_INDEPENDENT_RESTART_PAUSE_RAM_AND_CALC_PASS",flush=True)
+              elif phase=="finish":
+                  a,b,c,d=json.loads((root/"initial.json").read_text())
+                  b2=json.loads((root/"partial.json").read_text())
+                  assert [snapshot(n) for n in (1,2,3,4)]==[a,b2,c,d]
+                  assert "Correcto." in cycle("Objetivo #2, paso 2: completado.")
+                  newer=snapshot(2);assert newer[0][4]=="completado" and newer[1][0]==b2[1][0] and newer[1][1][7]==1,newer
+                  command("/estado_objetivo 2","completado; 2/2")
+                  cycle("No hay pasos autorizados y disponibles")
+                  assert [snapshot(n) for n in (1,2,3,4)]==[a,newer,c,d]
+                  assert obj.ruta.stat().st_mode & 0o777==0o600
+                  print("OBJECTIVE_INDEPENDENT_SEPARATE_PROCESS_PERSISTENCE_PASS",flush=True)
+              else:raise AssertionError(phase)
+          app.motor.responder.assert_not_called()
+          assert code()==before
+          print("OBJECTIVE_EXACT_SOURCES_UNCHANGED",phase,flush=True)
           PY
           sudo unshare --net -- /bin/bash -c '
             set -e
@@ -479,23 +556,9 @@ jobs:
               patch --batch --forward --fuzz=0 -p1 < ../producto-jsonld-combined1215-QA.patch
               /usr/bin/python3 -B -c \"exec(open(\\\"../product_after.py\\\").read())\"
               /usr/bin/python3 -B -I \"$2/apply_voice_fallback.py\" \"$2\"
-              /usr/bin/python3 -B -c \"exec(open(\\\"../voice_host.py\\\").read())\"
-              /usr/bin/python3 -B -m unittest discover -v 2>&1 | tee \"$2/product-tests.log\"
+              /usr/bin/python3 -B -c \"exec(open(\\\"../objective_independent.py\\\").read())\" \"$2/objective-state\" init
+              /usr/bin/python3 -B -c \"exec(open(\\\"../objective_independent.py\\\").read())\" \"$2/objective-state\" resume
+              /usr/bin/python3 -B -c \"exec(open(\\\"../objective_independent.py\\\").read())\" \"$2/objective-state\" finish
             "
           ' _ "$(id -un)" "$lab"
-          /usr/bin/python3 - "$lab/product-tests.log" <<'PY'
-          import sys,re
-          from pathlib import Path
-          s=Path(sys.argv[1]).read_text()
-          match=re.search(r"Ran ([0-9]+) tests in ([0-9.]+)s",s)
-          ok=re.search(r"^OK(?: \(skipped=([0-9]+)\))?$",s,re.M)
-          assert match and int(match.group(1))==1224 and ok,(match,ok)
-          skipped=int(ok.group(1) or "0")
-          assert skipped==22,skipped
-          for name,count in (("test_luna_producto_jsonld_qa",9),("test_luna_sonda_cerrada_qa",5),("test_luna_comprobar_referencia_qa",5),("test_luna_autoconfiguracion_842",6)):
-              actual=sum(1 for line in s.splitlines() if f"({name}." in line and line.endswith("... ok"))
-              assert actual==count,(name,actual,count)
-              print("PRODUCT_COMBINED_ENTRYPOINT_RESULTS",name,actual,flush=True)
-          print("PRODUCT_COMBINED_FULL_OFFLINE_REGRESSION",match.group(1),skipped,match.group(2),flush=True)
-          PY
-          echo VOICE_COMBINED_FULL_OFFLINE_REGRESSION_PASS
+          echo OBJECTIVE_INDEPENDENT_ALL_PHASES_PASS
