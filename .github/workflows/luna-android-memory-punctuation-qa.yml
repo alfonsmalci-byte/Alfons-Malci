@@ -1,4 +1,4 @@
-name: Luna · exact Android cumulative source stage QA
+name: Luna · exact Android speed conversion exact QA
 on:
   push:
     branches: [luna-android-device-status-qa-20261226]
@@ -6,7 +6,7 @@ on:
 permissions:
   contents: read
 jobs:
-  verify-exact-source-stage:
+  verify-speed-conversion:
     if: github.event.repository.private == false
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -49,7 +49,7 @@ jobs:
           printf 'ANDROID_HOME=%s\nANDROID_SDK_ROOT=%s\nLUNA_SDK_BIN=%s\n' "$sdk_root" "$sdk_root" "$sdk_bin" >> "$GITHUB_ENV"
           printf '%s\n' "$sdk_bin" "$sdk_root/platform-tools" "$sdk_root/emulator" >> "$GITHUB_PATH"
           "$sdk_bin/sdkmanager" --sdk_root="$sdk_root" --version
-      - name: Verify the pinned stage action and prepare the SDK
+      - name: Verify the exact stage and prepare Android platform
         shell: bash
         run: |
           set -euo pipefail
@@ -57,14 +57,16 @@ jobs:
           if [[ ! -f "$ANDROID_HOME/platforms/android-35/android.jar" || ! -x "$ANDROID_HOME/build-tools/35.0.0/aapt" ]]; then
             "$LUNA_SDK_BIN/sdkmanager" --sdk_root="$ANDROID_HOME" 'platforms;android-35' 'build-tools;35.0.0'
           fi
-          echo LUNA_ANDROID_STAGE_ACTION_PIN_PASS
       - uses: ./.github/actions/luna-android-exact-stage
-      - name: Compile the exact staged model-free source and verify stable manifest
+      - name: Build model-free baseline and local speed conversion candidate
         shell: bash
         run: |
           set -euo pipefail
-          f="$RUNNER_TEMP/luna-android-exact-stage"
-          cat >"$f/maven.init.gradle" <<'GROOVY'
+          if [[ ! -f "$ANDROID_HOME/platforms/android-35/android.jar" || ! -x "$ANDROID_HOME/build-tools/35.0.0/apksigner" || ! -x "$ANDROID_HOME/build-tools/35.0.0/aapt" ]]; then
+            echo 'Installing the Android 35 platform and build tools'
+            "$LUNA_SDK_BIN/sdkmanager" --sdk_root="$ANDROID_HOME" 'platforms;android-35' 'build-tools;35.0.0'
+          fi
+          cat >"$RUNNER_TEMP/luna-maven-repository.init.gradle" <<'GROOVY'
           import org.gradle.api.artifacts.repositories.MavenArtifactRepository
           gradle.settingsEvaluated { settings ->
               [settings.pluginManagement.repositories, settings.dependencyResolutionManagement.repositories].each { repositories ->
@@ -76,18 +78,371 @@ jobs:
               }
           }
           GROOVY
-          gradle -I "$f/maven.init.gradle" --no-daemon --no-build-cache --max-workers=2 -p android-autonoma -PlunaCognitive=false :app:assembleRelease
-          apk=android-autonoma/app/build/outputs/apk/release/app-release-unsigned.apk
-          test -s "$apk"
-          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$apk" >"$f/badge"
-          grep -F "package: name='org.luna.autonoma'" "$f/badge"
-          if grep -Fq 'application-debuggable' "$f/badge"; then exit 1; fi
-          unzip -Z1 "$apk" >"$f/entries"
-          if grep -E '\.(gguf|litertlm)$|libluna_gguf_jni\.so$' "$f/entries"; then exit 1; fi
-          echo LUNA_ANDROID_STAGE_UNSIGNED_MODEL_FREE_BUILD_PASS
-          sha256sum "$apk"
-          python3 "$f/manifest.py" "$f" verify
-          echo LUNA_ANDROID_STAGE_MANIFEST_BEGIN
-          cat "$f/manifest.json"
-          echo LUNA_ANDROID_STAGE_MANIFEST_END
-          echo LUNA_ANDROID_EXACT_STAGED_SOURCE_BUILD_QA_PASS_NO_RELEASE
+          f="$RUNNER_TEMP/comparison-fixture"
+          mkdir -m 700 "$f"
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          export QA_ONLY_PASS=$(openssl rand -hex 24)
+          keytool -genkeypair -keystore "$f/lab.p12" -storetype PKCS12 -storepass:env QA_ONLY_PASS \
+            -keyalg RSA -keysize 2048 -validity 2 -alias qa -dname 'CN=Luna comparison QA only'
+
+          project=android-autonoma
+          src="$project/app/src/main/java/org/luna/autonoma"
+          manifest="$RUNNER_TEMP/luna-android-exact-stage/manifest.json"
+          echo "16a0e5d212f442d23738d7a8424a4f3dd31643ded648f7adb71b20e0ff9de60f  $manifest" | sha256sum -c -
+          echo "dad5bd86d7e8822649a93bfaa555252c04100a971454783f865b02c911a6c091  $src/MainActivity.java" | sha256sum -c -
+          python3 "$RUNNER_TEMP/luna-android-exact-stage/manifest.py" "$RUNNER_TEMP/luna-android-exact-stage" verify
+          gradle -I "$RUNNER_TEMP/luna-maven-repository.init.gradle" --no-daemon --no-build-cache --max-workers=2 -p "$project" -PlunaCognitive=false :app:assembleRelease
+          "$bt/apksigner" sign --ks "$f/lab.p12" --ks-key-alias qa --ks-pass env:QA_ONLY_PASS \
+            --out "$f/baseline.apk" "$project/app/build/outputs/apk/release/app-release-unsigned.apk"
+          python3 - "$src" "$f/source-before.sha256" <<'PY'
+          import hashlib,pathlib,sys
+          root=pathlib.Path(sys.argv[1])
+          before={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in root.glob("*.java")}
+          p=root/"MainActivity.java";old=p.read_text()
+          def once(s,a,b):
+              assert s.count(a)==1,(a,s.count(a))
+              return s.replace(a,b,1)
+          new=once(old,'            DeviceStatus.Kind deviceHealth=DeviceStatus.intent(text);',
+                        '            DeviceStatus.Kind deviceHealth=DeviceStatus.intent(text);\n            String speedResult=SpeedConversion.route(text);')
+          new=once(new,'if(deviceHealth!=null){','if(speedResult!=null){\n                literal=containsAttachment||!LiteralEvidence.eligible(text)\n                    ?"No hice la conversión. Escribe la pregunta directamente, sin adjuntos ni dictado."\n                    :speedResult;\n            }else if(deviceHealth!=null){')
+          new=once(new,'answer.text,!draft.attachment && deviceHealth==null && topic==null','answer.text,!draft.attachment && speedResult==null && deviceHealth==null && topic==null')
+          p.write_text(new)
+          pathlib.Path(sys.argv[2]).write_text("\n".join(f"{h}  {n}" for n,h in sorted(before.items()))+"\n")
+          PY
+          test ! -e "$src/SpeedConversion.java"
+          cat >"$src/SpeedConversion.java" <<'JAVA'
+          package org.luna.autonoma;
+
+          import java.math.BigDecimal;
+          import java.math.RoundingMode;
+          import java.text.Normalizer;
+          import java.util.Locale;
+          import java.util.regex.Pattern;
+
+          /** Only whole, explicit velocity conversions. Never infer units or a distance. */
+          final class SpeedConversion {
+              private static final BigDecimal FACTOR=new BigDecimal("1.609344");
+              private static final String NUM="(-?[0-9]{1,9}(?:[.,][0-9]{1,6})?)";
+              private static final String UNIT="(mph|km/h)";
+              private static final Pattern DIRECT=Pattern.compile("^(?:(?:convierte|convertir) +)?"+NUM+" *"+UNIT+" +(?:a|en) +"+UNIT+"$");
+              private static final Pattern QUERY=Pattern.compile("^cuanto +(?:es|son) +"+NUM+" *"+UNIT+"(?: +(?:a|en) +"+UNIT+")?$");
+              private static final Pattern KM_QUERY=Pattern.compile("^(?:cuantos?|cuanto|cuando|quando) +(?:kilometros|kilometros por hora|km/h) +(?:es|son) +"+NUM+" *mph$");
+              private static final Pattern MPH_QUERY=Pattern.compile("^cuant[oa]s? +(?:millas por hora|mph) +(?:es|son) +"+NUM+" *km/h$");
+              private SpeedConversion(){}
+              static String route(String input){
+                  if(input==null||input.length()>120||input.indexOf('\n')>=0||input.indexOf('\r')>=0)return null;
+                  String t=Normalizer.normalize(input.strip().toLowerCase(Locale.ROOT),Normalizer.Form.NFD)
+                      .replaceAll("\\p{M}+","").replaceFirst("^¿","").replaceFirst("[?]$","").replaceAll(" +"," ").strip();
+                  var direct=DIRECT.matcher(t);
+                  if(direct.matches())return convert(direct.group(1),direct.group(2),direct.group(3));
+                  var km=KM_QUERY.matcher(t);
+                  if(km.matches())return convert(km.group(1),"mph","km/h");
+                  var mph=MPH_QUERY.matcher(t);
+                  if(mph.matches())return convert(mph.group(1),"km/h","mph");
+                  // For the generic question the target is mandatory; explicit target words
+                  // are handled by the directional patterns above, not inferred from context.
+                  var query=QUERY.matcher(t);
+                  if(query.matches()){
+                      String target=query.group(3);
+                      if(target==null)return "Indica si quieres convertir la velocidad a mph o a km/h.";
+                      return convert(query.group(1),query.group(2),target);
+                  }
+                  return null;
+              }
+              private static String fmt(BigDecimal n){return n.stripTrailingZeros().toPlainString().replace('.',',');}
+              private static String convert(String number,String from,String to){
+                  if(from.equals(to))return "Indica dos unidades distintas: mph y km/h.";
+                  if(number.matches("-?[1-9][0-9]{0,2}[.,][0-9]{3}"))
+                      return "El número es ambiguo: puede indicar decimales o miles. Escríbelo sin separador de miles, o aclara el decimal.";
+                  BigDecimal n=new BigDecimal(number.replace(',','.'));
+                  if(n.signum()<0)return "Indica una velocidad no negativa.";
+                  BigDecimal result=from.equals("mph")?n.multiply(FACTOR):n.divide(FACTOR,6,RoundingMode.HALF_UP);
+                  boolean rounded=from.equals("km/h")&&result.multiply(FACTOR).compareTo(n)!=0;
+                  return "Velocidad: "+fmt(n)+" "+from+(rounded?" ≈ ":" = ")+fmt(result)+" "+to+". No es una distancia.";
+              }
+          }
+          JAVA
+          python3 - "$src" "$f/source-before.sha256" <<'PY'
+          import hashlib,pathlib,sys
+          root=pathlib.Path(sys.argv[1]);before={line.split("  ")[1]:line.split("  ")[0] for line in pathlib.Path(sys.argv[2]).read_text().splitlines()}
+          after={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in root.glob("*.java")}
+          assert set(after)-set(before)=={"SpeedConversion.java"} and not set(before)-set(after)
+          assert {n for n in before if before[n]!=after[n]}=={"MainActivity.java"}
+          print("LUNA_SPEED_EXACT_TWO_SOURCE_DELTA",after["MainActivity.java"],after["SpeedConversion.java"],flush=True)
+          PY
+          gradle -I "$RUNNER_TEMP/luna-maven-repository.init.gradle" --no-daemon --no-build-cache --max-workers=2 -p "$project" -PlunaCognitive=false :app:assembleRelease
+          "$bt/apksigner" sign --ks "$f/lab.p12" --ks-key-alias qa --ks-pass env:QA_ONLY_PASS \
+            --out "$f/candidate.apk" "$project/app/build/outputs/apk/release/app-release-unsigned.apk"
+          for variant in baseline candidate; do
+            "$bt/apksigner" verify --min-sdk-version 35 --max-sdk-version 35 "$f/$variant.apk"
+            "$bt/aapt" dump badging "$f/$variant.apk" > "$f/$variant.badge"
+            grep -F "package: name='org.luna.autonoma'" "$f/$variant.badge"
+            if grep -Fq 'application-debuggable' "$f/$variant.badge"; then exit 1; fi
+            unzip -Z1 "$f/$variant.apk" >"$f/$variant.entries"
+            if grep -E '\.(gguf|litertlm)$|libluna_gguf_jni\.so$' "$f/$variant.entries"; then exit 1; fi
+            sha256sum "$f/$variant.apk"
+          done
+          echo LUNA_SPEED_NO_MODEL_ASSETS_BOTH_PASS
+          mkdir -p "$f/device-test/classes" "$f/device-test/dex"
+          cat >"$f/device-test/AndroidManifest.xml" <<'XML'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.luna.qa.device">
+            <uses-sdk android:minSdkVersion="35" android:targetSdkVersion="35"/>
+            <application android:label="Luna speed conversion QA"/>
+            <instrumentation android:name=".DeviceTest" android:targetPackage="org.luna.autonoma" android:label="Local speed conversion QA"/>
+          </manifest>
+          XML
+          cat >"$f/device-test/DeviceTest.java" <<'JAVA'
+          package org.luna.qa.device;
+          import android.app.*;
+          import android.content.*;
+          import android.os.*;
+          import android.widget.*;
+          import java.lang.reflect.*;
+          import java.util.*;
+          import java.util.regex.*;
+          public final class DeviceTest extends Instrumentation {
+              static final String RAM="Quando kilómetros son 160mph";
+              static final String BAT="Convierte 100 km/h a mph";
+              static final String SEED="¿Qué día es hoy?";
+              Bundle args;
+              Activity a;
+              private static void require(boolean value,String what){if(!value)throw new AssertionError(what);}
+              private static Object field(Object o,String n)throws Exception{
+                  Field f=o.getClass().getDeclaredField(n);f.setAccessible(true);return f.get(o);
+              }
+              @Override public void onCreate(Bundle b){super.onCreate(b);args=b;start();}
+              private void main(RunnableThrows task)throws Exception{
+                  Throwable[] errors={null};
+                  runOnMainSync(()->{try{task.run();}catch(Throwable e){errors[0]=e;}});
+                  if(errors[0]!=null)throw new AssertionError(errors[0]);
+              }
+              interface RunnableThrows{void run()throws Exception;}
+              private String[] ui()throws Exception{
+                  String[] result={null,null,null,null};
+                  main(()->{
+                      result[0]=((EditText)field(a,"prompt")).getText().toString();
+                      result[1]=((TextView)field(a,"status")).getText().toString();
+                      result[2]=(String)field(a,"lastAnswer");
+                      result[3]=String.valueOf(field(a,"busy"));
+                  });
+                  return result;
+              }
+              private String[] ready()throws Exception{
+                  for(int i=0;i<150;i++){
+                      String[] s=ui();
+                      if("false".equals(s[3]))return s;
+                      Thread.sleep(100);
+                  }
+                  throw new AssertionError("busy timeout");
+              }
+              private String[] send(String text,boolean derived)throws Exception{
+                  main(()->{
+                      EditText p=(EditText)field(a,"prompt");
+                      require(!((Boolean)field(a,"busy")),"not busy before click");
+                      if(text!=null){
+                          p.setText("");
+                          if(derived){
+                              Method d=a.getClass().getDeclaredMethod("appendPrivateDraft",String.class);
+                              d.setAccessible(true);d.invoke(a,text);
+                              require((Boolean)field(a,"draftHasAttachment"),"actual derived path");
+                          }else p.setText(text);
+                      }
+                      require(((Button)field(a,"send")).performClick(),"actual Send");
+                  });
+                  return ready();
+              }
+              private void tool(String[] s,String what){
+                  require(s[0].isEmpty(),"draft cleared only after local result "+what);
+                  require(s[1].contains("Herramienta local"),"local tool label "+what+" "+s[1]);
+              }
+              @Override public void onStart(){
+                  Bundle out=new Bundle();
+                  try{
+                      Intent i=getTargetContext().getPackageManager().getLaunchIntentForPackage("org.luna.autonoma");
+                      require(i!=null,"launch");i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                      a=startActivitySync(i);waitForIdleSync();ready();
+                      require(!((Boolean)field(a,"bundledModel")),"no bundled model");
+                      if("baseline".equals(args.getString("mode"))){
+                          String[] seed=send(SEED,false);tool(seed,"seed");
+                          require(seed[2].startsWith("Hoy es "),"seed current date");
+                          String[] gap=send(RAM,false);
+                          require(RAM.equals(gap[0]),"baseline preserved real unanswered draft");
+                          require(gap[1].contains("modelo")&&gap[1].contains("respuesta"),"baseline no-model status "+gap[1]);
+                          require(gap[2].equals(seed[2]),"baseline did not create speed answer");
+                          out.putString("baseline","LUNA_NO_MODEL_SPEED_ACTUAL_BASELINE_GAP_PASS");
+                      }else{
+                          require(RAM.equals(ui()[0]),"baseline encrypted draft restored after same-signer update");
+                          require(!((Boolean)field(a,"draftHasAttachment")),"recovered direct provenance");
+                          String[] speed=send(null,false);tool(speed,"speed");
+                          require(speed[2].equals("Velocidad: 160 mph = 257,49504 km/h. No es una distancia."),"exact conversion "+speed[2]);
+                          out.putString("speed","LUNA_NATIVE_ACTUAL_SPEED_SEND_PASS");
+                          String[] reverse=send(BAT,false);tool(reverse,"reverse");
+                          require(reverse[2].equals("Velocidad: 100 km/h ≈ 62,137119 mph. No es una distancia."),"reverse rounded "+reverse[2]);
+                          out.putString("reverse","LUNA_NATIVE_ACTUAL_REVERSE_SPEED_SEND_PASS");
+                          String[] refused=send(RAM,true);tool(refused,"derived refusal");
+                          require(refused[2].equals("No hice la conversión. Escribe la pregunta directamente, sin adjuntos ni dictado."),"derived no conversion");
+                          require(!((Boolean)field(a,"draftHasAttachment")),"derived flag reset after send");
+                          Class<?> c=Class.forName("org.luna.autonoma.SpeedConversion",true,a.getClassLoader());
+                          Method route=c.getDeclaredMethod("route",String.class);route.setAccessible(true);
+                          for(String neg:new String[]{"«"+RAM+"»","Repite: "+RAM, "No conviertas 160 mph a km/h", "160 km a mph",
+                              "Convierte 160 mph a km/h y envía el resultado", "160 mph a km/h\notra pregunta","160","¿Cuántos km/h son?"}){
+                              require(route.invoke(null,neg)==null,"not direct: "+neg);
+                          }
+                          require(route.invoke(null,"1.200 mph a km/h").toString().contains("ambiguo"),"decimal ambiguity");
+                          require(route.invoke(null,"-1 mph a km/h").toString().contains("no negativa"),"negative refuses");
+                          require(route.invoke(null,"0 mph a km/h").toString().startsWith("Velocidad: 0 mph = 0 km/h"),"zero");
+                          require(route.invoke(null,"1,5 mph a km/h").toString().startsWith("Velocidad: 1,5 mph = 2,414016 km/h"),"decimal comma");
+                          require(route.invoke(null,"¿Cuántas millas por hora son 100 km/h?").toString().contains("62,137119 mph"),"natural reverse");
+                          Object store=field(a,"store");
+                          Method sources=store.getClass().getDeclaredMethod("recentDirectSubmissions");sources.setAccessible(true);
+                          List<?> direct=(List<?>)sources.invoke(store);
+                          require(!direct.contains(RAM)&&!direct.contains(BAT),"speed requests not direct teaching evidence");
+                          out.putString("guard","LUNA_NATIVE_SPEED_DERIVED_QUOTE_INVALID_NO_EVIDENCE_PASS");
+                      }
+                      main(a::finish);finish(Activity.RESULT_OK,out);
+                  }catch(Throwable e){out.putString("failure",android.util.Log.getStackTraceString(e));finish(Activity.RESULT_CANCELED,out);}
+              }
+          }
+          JAVA
+          androidjar="$ANDROID_HOME/platforms/android-35/android.jar"
+          javac -source 8 -target 8 -cp "$androidjar" -d "$f/device-test/classes" "$f/device-test/DeviceTest.java"
+          "$bt/d8" --min-api 35 --lib "$androidjar" --output "$f/device-test/dex" "$f/device-test/classes/org/luna/qa/device/"*.class
+          "$bt/aapt" package -f -M "$f/device-test/AndroidManifest.xml" -I "$androidjar" -F "$f/device-test/unsigned.apk"
+          (cd "$f/device-test/dex"; "$bt/aapt" add "$f/device-test/unsigned.apk" classes.dex)
+          "$bt/zipalign" -f 4 "$f/device-test/unsigned.apk" "$f/device-test/aligned.apk"
+          "$bt/apksigner" sign --ks "$f/lab.p12" --ks-key-alias qa --ks-pass env:QA_ONLY_PASS --out "$f/device-test/test.apk" "$f/device-test/aligned.apk"
+      - name: Boot a clean Android 15 emulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          IMAGE='system-images;android-35;google_apis;x86_64'
+          "$LUNA_SDK_BIN/sdkmanager" --sdk_root="$ANDROID_HOME" "$IMAGE" 'platform-tools' emulator
+          export ANDROID_USER_HOME="$RUNNER_TEMP/luna-android-user"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          printf 'no\n' | "$LUNA_SDK_BIN/avdmanager" create avd --name luna-qa --package "$IMAGE" --path "$ANDROID_AVD_HOME/luna-qa.avd" --force
+          test -f "$ANDROID_AVD_HOME/luna-qa.ini"
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx luna-qa
+          # Download tooling before isolation; no physical, veth, or bridge interface
+          # is added to the namespace where emulator and its adb server run.
+          sudo ip netns add luna-qa
+          sudo ip -n luna-qa link set lo up
+          sudo ip -n luna-qa -brief link show
+          test "$(sudo ip -n luna-qa -o link show | wc -l)" = 1
+          if sudo ip -n luna-qa route get 192.0.2.1; then exit 1; fi
+          if sudo ip -n luna-qa -6 route get 2001:db8::1; then exit 1; fi
+          echo 'luna_host_netns_no_egress=PASS'
+          mkdir -p "$RUNNER_TEMP/luna-netns-bin"
+          cat >"$RUNNER_TEMP/luna-netns-bin/adb" <<'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          exec sudo nsenter --net=/run/netns/luna-qa --setgid "$(id -g)" --setuid "$(id -u)" -- \
+            /usr/bin/env HOME="$HOME" "$ANDROID_HOME/platform-tools/adb" "$@"
+          SH
+          chmod +x "$RUNNER_TEMP/luna-netns-bin/adb"
+          echo "$RUNNER_TEMP/luna-netns-bin" >> "$GITHUB_PATH"
+          export PATH="$RUNNER_TEMP/luna-netns-bin:$PATH"
+          nohup sudo nsenter --net=/run/netns/luna-qa --setgid "$(id -g)" --setuid "$(id -u)" -- \
+            /usr/bin/env HOME="$HOME" ANDROID_USER_HOME="$ANDROID_USER_HOME" ANDROID_EMULATOR_HOME="$ANDROID_EMULATOR_HOME" ANDROID_AVD_HOME="$ANDROID_AVD_HOME" \
+            "$ANDROID_HOME/emulator/emulator" -avd luna-qa -partition-size 4096 -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -memory 4096 > "$RUNNER_TEMP/emulator.log" 2>&1 < /dev/null &
+          timeout 240 adb wait-for-device || { tail -80 "$RUNNER_TEMP/emulator.log"; exit 1; }
+          for i in $(seq 1 90); do
+            if [[ $(adb shell getprop sys.boot_completed | tr -d '\r') == 1 ]]; then
+              adb shell getprop ro.build.version.sdk
+              adb shell getprop ro.product.cpu.abilist
+              exit 0
+            fi
+            sleep 3
+          done
+          tail -80 "$RUNNER_TEMP/emulator.log"
+          exit 1
+      - name: Actual isolated Android baseline, same-signer update, local speed conversion and manual Send
+        shell: bash
+        run: |
+          set -euo pipefail
+          # adb must never consume the loop's remaining interface rows via its stdin.
+          shell() { timeout 12 adb shell -n "$@" </dev/null; }
+          test "$(shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+          test "$(shell getprop ro.build.version.sdk | tr -d '\r')" = 35
+          guest_links() { shell su 0 ip -o link show "$@" | tr -d '\r'; }
+          only_loopback_up() {
+            local links
+            links=$(guest_links up) || return 1
+            printf 'Up guest interfaces:\n%s\n' "$links"
+            [[ "$links" =~ ^[0-9]+:[[:space:]]lo:[[:space:]] && "$links" != *$'\n'* ]]
+          }
+          isolate_guest() {
+            local links iface line
+            shell cmd connectivity airplane-mode enable || return 1
+            shell svc wifi disable || return 1
+            shell svc data disable || return 1
+            links=$(guest_links up) || return 1
+            printf 'Guest interfaces before shutdown:\n%s\n' "$links"
+            [[ -n "$links" ]] || return 1
+            while IFS= read -r line; do
+              if [[ "$line" =~ ^[0-9]+:[[:space:]]([a-zA-Z0-9._-]+)(@[^[:space:]]+)?:[[:space:]] ]]; then
+                iface=${BASH_REMATCH[1]}
+              else
+                printf 'Unrecognized interface row: %s\n' "$line" >&2; return 1
+              fi
+              [[ "$iface" == lo ]] && continue
+              printf 'Bringing down %s\n' "$iface"
+              shell su 0 ip link set dev "$iface" down || return 1
+            done <<<"$links"
+            only_loopback_up
+          }
+          offline=0
+          for attempt in 1 2 3; do
+            printf 'Guest isolation attempt %s/3\n' "$attempt"
+            if isolate_guest && { sleep 2; only_loopback_up; }; then offline=1; break; fi
+            sleep 2
+          done
+          test "$offline" = 1
+          echo 'luna_guest_only_loopback_up=PASS'
+          f="$RUNNER_TEMP/comparison-fixture"
+
+          adb install "$f/baseline.apk"
+          adb install "$f/device-test/test.apk"
+          timeout 90 adb shell am instrument -w -e mode baseline org.luna.qa.device/.DeviceTest | tee "$f/device-test/baseline"
+          grep -F 'LUNA_NO_MODEL_SPEED_ACTUAL_BASELINE_GAP_PASS' "$f/device-test/baseline"
+          grep -F 'INSTRUMENTATION_CODE: -1' "$f/device-test/baseline"
+          PYTHONPATH="$GITHUB_WORKSPACE/android-cognitive-qa" timeout 60 python3 -u - <<'PY'
+          import json,os
+          from core_rehearsal import read_history,offline,require_no_model_copy
+          rows=read_history()
+          assert len(rows)==1 and rows[0][2]=="¿Qué día es hoy?" and rows[0][3].startswith("Hoy es "),rows
+          with open(os.environ["RUNNER_TEMP"]+"/comparison-fixture/device-test/seed.json","w") as f:json.dump(rows,f)
+          offline();require_no_model_copy()
+          print("LUNA_NATIVE_BASELINE_ONE_OLD_ROW_NO_SPEED_ANSWER_PASS",flush=True)
+          PY
+          adb shell am force-stop org.luna.autonoma
+          adb install -r "$f/candidate.apk"
+          timeout 90 adb shell am instrument -w -e mode candidate org.luna.qa.device/.DeviceTest | tee "$f/device-test/candidate"
+          grep -F 'LUNA_NATIVE_ACTUAL_SPEED_SEND_PASS' "$f/device-test/candidate"
+          grep -F 'LUNA_NATIVE_ACTUAL_REVERSE_SPEED_SEND_PASS' "$f/device-test/candidate"
+          grep -F 'LUNA_NATIVE_SPEED_DERIVED_QUOTE_INVALID_NO_EVIDENCE_PASS' "$f/device-test/candidate"
+          grep -F 'INSTRUMENTATION_CODE: -1' "$f/device-test/candidate"
+          PYTHONPATH="$GITHUB_WORKSPACE/android-cognitive-qa" timeout 60 python3 -u - <<'PY'
+          import json,os,re
+          from core_rehearsal import read_history,offline,require_no_model_copy
+          rows=read_history()
+          with open(os.environ["RUNNER_TEMP"]+"/comparison-fixture/device-test/seed.json") as f:seed=json.load(f)
+          assert len(rows)==4 and list(rows[0])==seed[0],rows
+          assert rows[1][2]=="Quando kilómetros son 160mph" and rows[1][3]=="Velocidad: 160 mph = 257,49504 km/h. No es una distancia.",rows
+          assert rows[2][2]=="Convierte 100 km/h a mph" and rows[2][3]=="Velocidad: 100 km/h ≈ 62,137119 mph. No es una distancia.",rows
+          assert rows[3][2]==rows[1][2] and rows[3][3]=="No hice la conversión. Escribe la pregunta directamente, sin adjuntos ni dictado.",rows
+          offline();require_no_model_copy()
+          print("LUNA_NATIVE_SPEED_HISTORY_PRESERVED_EXACT_FOUR_ROWS_PASS",flush=True)
+          PY
+      - name: Stop isolated emulator
+        if: always()
+        shell: bash
+        run: |
+          if sudo ip netns list | grep -q '^luna-qa\b'; then
+            "$RUNNER_TEMP/luna-netns-bin/adb" emu kill || true
+            "$RUNNER_TEMP/luna-netns-bin/adb" kill-server || true
+            sudo ip netns delete luna-qa
+          fi
