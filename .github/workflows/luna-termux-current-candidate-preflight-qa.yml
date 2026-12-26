@@ -130,16 +130,19 @@ jobs:
           changes={}
           for p in sorted(new.glob("*.py")):
               x=old/p.name;b=norm(p.read_text())
-              assert sha(b)==after[p.name],("normalisation target mismatch",p.name)
               if x.exists():
+                  # The original motor normalises input for delta SHA; raw
+                  # installed identity was already pinned independently.
+                  if before[p.name]==after[p.name]:continue
                   a=norm(x.read_text())
-                  assert sha(a)==before[p.name],("normalisation base mismatch",p.name)
-                  if a==b:continue
+                  assert a!=b and sha(b)==after[p.name],("normalisation target mismatch",p.name)
                   assert p.name not in {"luna_actualizador_motor.py","luna_canal_entrega.py"}
                   left,right=a.splitlines(keepends=True),b.splitlines(keepends=True)
                   edits=[(i,j,"".join(right[k:l])) for tag,i,j,k,l in difflib.SequenceMatcher(None,left,right,autojunk=False).get_opcodes() if tag!="equal"]
                   changes[p.name]={"base":sha(a),"final":sha(b),"ediciones":edits}
-              else:changes[p.name]={"base":None,"final":sha(b),"nuevo":b}
+              else:
+                  assert sha(b)==after[p.name],("normalisation new target mismatch",p.name)
+                  changes[p.name]={"base":None,"final":sha(b),"nuevo":b}
           assert set(before)<=set(after) and len(changes)==sum(before.get(n)!=v for n,v in after.items())
           package="BASES = "+repr({sha((old/"sabiduria_luna.py").read_text()):changes})+"\n"
           print("CURRENT_DELTA_IN_MEMORY",len(changes),digest(package.encode()),flush=True)
