@@ -1,0 +1,237 @@
+name: Luna Termux canonical RAW Unicode boundary QA
+on:
+  push:
+    branches: [luna-termux-release-clarification-qa-20261226]
+    paths: ['.github/workflows/luna-termux-release-unicode-boundary-qa.yml']
+permissions:
+  contents: read
+jobs:
+  exact-source:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify unchanged public applicators and exact reusable stage
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=dbabb99d26753f3c912c79eac3377b39d4d5e4a9
+          if ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+            git fetch --no-tags --depth=1 origin "$base"
+          fi
+          test "$(git rev-parse "$base^{commit}")" = "$base"
+          git diff --exit-code "$base" HEAD -- termux/desarrollo/qa
+          test "$(git hash-object .github/actions/luna-termux-exact-stage/action.yml)" = 8659af17b660c1b257ab5af066518b9af35d16ae
+          echo STAGE_IMMUTABLE_PUBLIC_INPUTS_PASS
+      - name: Use one reusable exact-source reconstruction
+        uses: ./.github/actions/luna-termux-exact-stage
+      - name: Reconstruct the verified cumulative context source without rerunning host tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$LUNA_RUNIT_LAB"
+          recipe="$GITHUB_WORKSPACE/.github/workflows/luna-termux-cumulative-context-qa.yml"
+          manifest="$GITHUB_WORKSPACE/termux/desarrollo/manifiesto-8.0.44-contexto-QA.json"
+          test "$(git hash-object "$recipe")" = 8256d43de598cb73b5bfd2458b2fb82bc152292c
+          echo "bd665c4e8956a8fdf1a8d7c9cf10585b5f5a10de8f5e9cc38610d08cde3b6ef0  $manifest" | sha256sum -c -
+          # Reuse the pinned reconstruction recipe's fixture definitions only.
+          # Run the same applicators under a loopback-only namespace and use the
+          # verified baseline decisions from the exact published QA source map.
+          /usr/bin/python3 -I - "$lab" "$recipe" "$manifest" <<'PY'
+          import json,sys
+          from pathlib import Path
+          lab,recipe,manifest=map(Path,sys.argv[1:])
+          s=recipe.read_text()
+          anchor='      - name: Reconstruct exact prior context, then integrate acknowledged local continuation and dialogue checks\n        shell: bash\n        run: |\n'
+          end='          sudo unshare --net -- /bin/bash -c '
+          assert s.count(anchor)==1 and s.count(end)==1
+          part=s.split(anchor,1)[1].split(end,1)[0].rstrip("\n")
+          assert all(l.startswith("          ") or not l for l in part.splitlines())
+          (lab/"context-recipe-definitions.sh").write_text("\n".join(l[10:] for l in part.splitlines())+"\n")
+          m=json.loads(manifest.read_text())
+          assert m["context_deltas"]["dialogue"]=={"budget":True,"web":True}
+          (lab/"dialogue-baseline.json").write_text(json.dumps(m["context_deltas"]["dialogue"],sort_keys=True))
+          PY
+          bash -n "$lab/context-recipe-definitions.sh"
+          bash "$lab/context-recipe-definitions.sh"
+          sudo unshare --net -- /bin/bash -c '
+            set -e
+            /usr/sbin/ip link set lo up
+            test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
+            if /usr/sbin/ip route get 192.0.2.1; then exit 1; fi
+            if /usr/sbin/ip -6 route get 2001:db8::1; then exit 1; fi
+            echo STAGE_CONTEXT_RECONSTRUCTION_NO_EGRESS_PASS
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" TMPDIR="$2/tmp" PATH="/usr/bin:/bin" LANG=C.UTF-8 /bin/bash -c "
+              set -euo pipefail
+              /usr/bin/python3 -B -I \"$2/speed_case.py\" \"$2\" apply
+              /usr/bin/python3 -B -I \"$2/speed_context_case.py\" \"$2\" apply
+              /usr/bin/python3 -B -I \"$2/local_ack_case.py\" \"$2\" apply
+              /usr/bin/python3 -B -I \"$2/dialogue_case.py\" \"$2\" apply
+              /usr/bin/python3 -B -I \"$2/stage_manifest.py\" \"$2\" before
+            "
+          ' _ "$(id -un)" "$lab"
+          cmp "$lab/stage-manifest.json" "$manifest"
+          echo EXACT_CUMULATIVE_CONTEXT_SOURCE_MANIFEST_MATCH_PASS
+      - name: Reconstruct last verified RAW stage and check canonical boundary
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$LUNA_RUNIT_LAB"
+          recipe="$GITHUB_WORKSPACE/.github/workflows/luna-termux-release-identity-boundary-qa.yml"
+          test "$(git hash-object "$recipe")" = 1941a5448a5c87b4edf8b922928dcb325b3dfabd
+          /usr/bin/python3 -I - "$lab" "$recipe" <<'PY'
+          import json,sys
+          from pathlib import Path
+          lab,recipe=map(Path,sys.argv[1:])
+          s=recipe.read_text();start='          cat >"$lab/repo_boundary.py" <<\'PY\'\n'
+          assert s.count(start)==1
+          body=s.split(start,1)[1].split("\n          PY\n",1)[0]
+          assert all(x.startswith("          ") or not x for x in body.splitlines())
+          (lab/"repo_boundary.py").write_text("\n".join(x[10:] for x in body.splitlines())+"\n")
+          # Actual 51983190890 reproduced all 12 partial tokens. The pinned
+          # prior applicator only requires that fact; do not rerun its fixtures.
+          (lab/"repo-boundary-observations.json").write_text(json.dumps([[["synthetic","confirmed"]]]))
+          PY
+          cat >"$lab/unicode_boundary.py" <<'PY'
+          import hashlib,json,socket,sys,tempfile
+          from pathlib import Path
+          from unittest.mock import Mock,PropertyMock,patch
+          lab=Path(sys.argv[1]);mode=sys.argv[2];root=lab/"quietQA"
+          mf=Path(sys.argv[3])
+          assert hashlib.sha256(mf.read_bytes()).hexdigest()=="e255a3c28b0bd48088ef7870e79c665aa63efa4f9e47521ed5329210a74860b0"
+          m=json.loads(mf.read_bytes());expected={**m["new"]["product"],**m["new"]["test_fixture"]}
+          def source_map():return {p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in root.glob("*.py")}
+          assert len(expected)==204
+          name="luna_github_releases.py"; assert expected[name]=="511254d96526098dacf30603e1da7e84cf5bee7f1516cc2b28523c27f22cb3f3"
+          if mode in ("baseline","apply"):
+              assert source_map()==expected
+              print("UNICODE_RAW_EXACT_204_INPUT_PASS",flush=True)
+          if mode=="apply":
+              observations=json.loads((lab/"unicode-observations.json").read_text())
+              assert any(observations),"No actual handler defect; no candidate semantic mutation"
+              f=root/name;s=f.read_text()
+              start=s.index('        forbidden=("#","%",')
+              end=s.index('            raise ReleaseError("Indica el repositorio público exacto de GitHub, sin parámetros ni fragmentos. No consulté Internet.")',start)
+              change='''        # Whole ASCII identity, with only explicit canonical prose delimiters.
+                  # Do not normalise identity or accept arbitrary Unicode boundary characters.
+                  space=" \\t\\r\\n\\u00a0\\u202f"
+                  left=space+",;!¿¡([{«‹‘“'"+chr(34)+chr(96)
+                  right=space+",;!?)]}»›’”'"+chr(34)+chr(96)
+                  closes=")]}»›’”'"+chr(34)+chr(96)
+                  if ((before and before not in left)
+                          or (after and after[0] not in right)
+                          or (after.startswith("?") and len(after)>1 and after[1] not in space+closes)):
+          '''
+              candidate=s[:start]+change+s[end:]
+              compile(candidate,str(f),"exec");f.write_text(candidate)
+              after=source_map()
+              assert set(after)==set(expected) and {k for k in expected if expected[k]!=after[k]}=={name}
+              print("UNICODE_RAW_NARROW_SOURCE_DELTA",name,expected[name],after[name],flush=True)
+              (lab/"unicode-delta.json").write_text(json.dumps(after,sort_keys=True))
+              raise SystemExit(0)
+          src=(lab/"release_fixture.py").read_text()
+          anchor='q="En GitHub, ¿cuál es la última versión estable de sample-org/atlas? Dame las fuentes oficiales."'
+          assert src.count(anchor)==1
+          ns=dict(globals())
+          exec(compile(src[:src.index(anchor)],str(lab/"release_fixture.py"),"exec"),ns)
+          run=ns["run"];tl=ns["tl"];gh=ns["gh"];NoNetwork=ns["NoNetwork"];deny=ns["deny"];reason=ns["reason"]
+          from test_telegram_luna import _RendimientoFalso
+          import luna_navegacion as nav
+          prefix="En GitHub, ¿cuál es la última versión estable de "
+          bad_tokens=["sample-org/atlas?ref=dev","sample-org/atlas#123","sample-org/atlas%2Fprivate",
+                      "sample-org/atlas\\local","sample-org/atlas+extra","sample-org/atlas=other",
+                      "sample-org/atlas&other","sample-org/atlas?foo","prefijo=sample-org/atlas",
+                      "prefijo%2Fsample-org/atlas","prefijo\\sample-org/atlas","prefijo?sample-org/atlas"]
+          other_bad=["https://github.com/sample-org/atlas?ref=dev","https://github.com/sample-org/atlas#123",
+                     "https://github.com/sample-org/atlas/releases","sample-org/atlas/extra","sample-org/atlas.git"]
+          def probe(text):
+              seen=[];reason.clear()
+              def blocked_resolver(owner,repo):
+                  seen.append((owner,repo))
+                  # Deliberately never call transport on suspect tokens.
+                  raise gh.ReleaseError("Synthetic resolver stopped before HTTP.")
+              with tempfile.TemporaryDirectory() as d:
+                  localroot=Path(d);owner_path=localroot/"owner";owner_path.write_text("42")
+                  bot=Mock()
+                  decisions=Mock();decisions.ordenar.side_effect=lambda tarea,candidatos,prior:list(candidatos)
+                  with patch.object(tl,"ROOT",localroot),patch.object(tl,"SEARCH_STATS_FILE",localroot/"stats.json"),patch.object(gh,"resolve",side_effect=blocked_resolver),patch.object(gh,"_peticion",side_effect=deny),patch.object(nav,"_peticion",side_effect=deny),patch.object(nav,"descargar_publico",side_effect=deny),patch.object(tl,"search_web",side_effect=deny),patch.object(tl,"_abrir_api",side_effect=deny),patch.object(socket,"socket",NoNetwork),patch.object(socket,"getaddrinfo",side_effect=deny),patch.object(socket,"create_connection",side_effect=deny):
+                      motor=tl.MotorIA({"LUNA_PROVIDERS":"openrouter","LUNA_AUTOCONTINUAR":"0"},solicitante=deny,rendimiento=_RendimientoFalso(),decisiones=decisions)
+                      app=tl.Aplicacion(bot,motor);app.propietario=tl.Propietario(owner_path)
+                      msg={"chat":{"id":42,"type":"private"},"from":{"id":42,"is_bot":False},"text":text}
+                      with patch.object(type(motor),"modo_motor",new_callable=PropertyMock,return_value="nube"),patch.object(motor,"responder",side_effect=deny) as model:
+                          app.manejar(msg)
+                          assert not model.called
+                  assert bot.enviar.call_count==1 and not bot.descargar_archivo.called
+                  ans=bot.enviar.call_args.args[1]
+              assert not reason,reason
+              return seen,ans
+          positive_tokens=["sample-org/atlas?","sample-org/atlas? Cita las fuentes oficiales.",
+                           "'sample-org/atlas'?","\"sample-org/atlas\"?","«sample-org/atlas»?",
+                           "(sample-org/atlas)?","sample-org/atlas, por favor.",
+                           "sample-org/atlas ?","sample-org/atlas? Dame las fuentes oficiales."]
+          
+          characters=[0x200B,0x200D,0xFEFF,0x00AD,0x202E,0x2066,0x0301,0xFE0F,0xFF03,0xFF05,0xFF0F,0xFF3C,0xFF1D,0xFF06,0xFF0B,0xFF1F,0x2044,0x2215]
+          unicode_tokens=[(code,side,("prefijo"+chr(code)+"sample-org/atlas") if side=="left" else ("sample-org/atlas"+chr(code)+"extra")) for code in characters for side in ("left","right")]
+          positive_tokens+=["\u00a0sample-org/atlas\u00a0?","sample-org/atlas?\u00a0Dame las fuentes oficiales.","\u202fsample-org/atlas\u202f?","¿sample-org/atlas?","sample-org/atlas; por favor.","sample-org/atlas!"]
+          observations=[]
+          for code,side,tok in unicode_tokens:
+              seen,ans=probe(prefix+tok+" ?")
+              observations.append(seen)
+              print("UNICODE_RAW_ACTUAL",mode,hex(code),side,json.dumps(seen),json.dumps(ans,ensure_ascii=False),flush=True)
+              if mode=="fixed":
+                  assert not seen and "No consulté" in ans and "v1.2.3" not in ans,(code,side,seen,ans)
+          if mode=="baseline":
+              (lab/"unicode-observations.json").write_text(json.dumps(observations))
+              print("UNICODE_RAW_BASELINE_DISPATCH_COUNT",sum(bool(x) for x in observations),flush=True)
+              accepted=[]
+              for tok in positive_tokens:
+                  try: parsed=gh.parse_repo(prefix+tok)==("sample-org","atlas")
+                  except gh.ReleaseError: parsed=False
+                  seen,ans=probe(prefix+tok)
+                  accepted.append((parsed,bool(seen)))
+                  print("UNICODE_RAW_BASELINE_VALID",json.dumps(tok),parsed,bool(seen),flush=True)
+              (lab/"unicode-positive-baseline.json").write_text(json.dumps(accepted))
+              raise SystemExit(0)
+          assert mode=="fixed"
+          for tok in bad_tokens+other_bad:
+              seen,ans=probe(prefix+tok+" ?")
+              assert not seen and "No consulté" in ans,(tok,seen,ans)
+              print("UNICODE_RAW_PRIOR_NEGATIVE_PASS",json.dumps(tok),flush=True)
+          accepted=json.loads((lab/"unicode-positive-baseline.json").read_text())
+          for tok,(parsed,prior) in zip(positive_tokens,accepted,strict=True):
+              try: current=gh.parse_repo(prefix+tok)==("sample-org","atlas")
+              except gh.ReleaseError: current=False
+              assert parsed==current,(tok,parsed,current)
+              if prior:run(prefix+tok)
+              else:
+                  seen,ans=probe(prefix+tok)
+                  assert not seen and "No consulté" in ans,(tok,seen,ans)
+              print("UNICODE_RAW_VALID_POLICY_PRESERVED",json.dumps(tok),prior,flush=True)
+          run(prefix+"sample-org/atlas-rev.2?",repo="atlas-rev.2")
+          canonical_url="https://github.com/termux/termux-app"
+          canonical=prefix+canonical_url+" ? Dame las fuentes oficiales."
+          entity={"type":"url","offset":len(prefix.encode("utf-16-le"))//2,"length":len(canonical_url.encode("utf-16-le"))//2}
+          run(canonical,owner="termux",repo="termux-app",meta={"entities":[entity]})
+          assert source_map()==json.loads((lab/"unicode-delta.json").read_text())
+          print("UNICODE_RAW_FIXED_36_NEGATIVE_17_PRIOR_NEGATIVE_17_VALID_POLICY_PASS_NO_RELEASE",flush=True)
+          PY
+          manifest="$GITHUB_WORKSPACE/termux/desarrollo/manifiesto-8.0.44-identidad-exacta-QA.json"
+          echo "e255a3c28b0bd48088ef7870e79c665aa63efa4f9e47521ed5329210a74860b0  $manifest" | sha256sum -c -
+          sudo unshare --net -- /bin/bash -c '
+            set -e
+            /usr/sbin/ip link set lo up
+            test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
+            if /usr/sbin/ip route get 192.0.2.1; then exit 1; fi
+            if /usr/sbin/ip -6 route get 2001:db8::1; then exit 1; fi
+            echo UNICODE_IDENTITY_LOOPBACK_ONLY_PASS
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" TMPDIR="$2/tmp" PATH="/usr/bin:/bin" LANG=C.UTF-8 /bin/bash -c "
+              set -euo pipefail
+              /usr/bin/python3 -B -I \"$2/repo_boundary.py\" \"$2\" apply
+              /usr/bin/python3 -B -I \"$2/unicode_boundary.py\" \"$2\" baseline \"$3\"
+              /usr/bin/python3 -B -I \"$2/unicode_boundary.py\" \"$2\" apply \"$3\"
+              /usr/bin/python3 -B -I \"$2/unicode_boundary.py\" \"$2\" fixed \"$3\"
+            "
+          ' _ "$(id -un)" "$lab" "$manifest"
