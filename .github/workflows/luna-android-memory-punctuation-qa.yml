@@ -1,4 +1,4 @@
-name: Luna · preserve exact user tail under local retry QA
+name: Luna · native completion versus truncation QA
 on:
   push:
     branches: [luna-android-device-status-qa-20261226]
@@ -6,7 +6,7 @@ on:
 permissions:
   contents: read
 jobs:
-  verify-retry-constraint-tail:
+  verify-native-completion:
     if: github.event.repository.private == false
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -53,146 +53,211 @@ jobs:
             "$LUNA_SDK_BIN/sdkmanager" --sdk_root="$ANDROID_HOME" 'platforms;android-35' 'build-tools;35.0.0'
           fi
       - uses: ./.github/actions/luna-android-exact-stage
-      - name: Reproduce loss of final request constraints, then verify narrow prompt patch
+      - name: Check production generation and JNI via deterministic sampler fixture
         shell: bash
         run: |
           set -euo pipefail
-          f="$RUNNER_TEMP/luna-retry-tail"
-          mkdir -m 700 "$f" "$f/before" "$f/after"
+          f="$RUNNER_TEMP/luna-completion"
+          mkdir -m 700 "$f" "$f/android" "$f/before" "$f/after"
           src=android-autonoma/app/src/main/java/org/luna/autonoma
+          cpp=android-autonoma/app/src/main/cpp
           stage="$RUNNER_TEMP/luna-android-exact-stage"
           echo "e260d9355d8ef862f164372109e18b33c325f4b16c0b8cf13b152fd50bc19559  $stage/manifest.json" | sha256sum -c -
           python3 "$stage/manifest.py" "$stage" verify
-          echo "25942302ecff9704c28626e3a416e9126af26d682ecd191abbe10531e0c26f3e  $src/LunaBrain.java" | sha256sum -c -
-          echo "79e0bdc1e6b958888ad1e41e3f37f2b2ca610071bf232238b935a1fa151dd774  $src/LunaContext.java" | sha256sum -c -
-          cat >"$f/RetryTailQa.java" <<'JAVA'
+          echo "019922f635f76b361374921168525811a0039a0db868b30d77df878db1ae2dbd  $cpp/luna_gguf.cpp" | sha256sum -c -
+          # Deterministic API double, not a model: execute exact production loop and JNI.
+          cat >"$f/llama.h" <<'CPP'
+          #pragma once
+          #include <atomic>
+          #include <cstdint>
+          #include <cstdio>
+          #include <cstring>
+          #include <string>
+          using llama_token=int;
+          using llama_pos=int;
+          enum ggml_log_level {dummy_log};
+          enum {LLAMA_LOAD_MODE_MMAP, LLAMA_PROCESS_TYPE_DECODE};
+          struct llama_vocab {};
+          struct llama_model {std::string mode; llama_vocab vocab;};
+          struct llama_model_params {int n_gpu_layers,load_mode; bool(*progress_callback)(float,void*); void* progress_callback_user_data;};
+          struct llama_context_params {int n_ctx,n_batch,n_ubatch,n_threads,n_threads_batch; bool offload_kqv; bool(*abort_callback)(void*); void* abort_callback_data;};
+          struct llama_context {std::string mode; void* cancelled; int sampled=0;};
+          struct llama_batch_ext {};
+          struct llama_sampler {};
+          inline void llama_log_set(void(*)(ggml_log_level,const char*,void*),void*) {}
+          inline void llama_backend_init() {}
+          inline llama_model_params llama_model_default_params(){return {};}
+          inline llama_context_params llama_context_default_params(){return {};}
+          inline llama_model* llama_model_load_from_file(const char* x,llama_model_params) {
+              std::string p=x; return new llama_model{p.substr(p.rfind('/')+1),{}};
+          }
+          inline llama_model* llama_model_load_from_file_ptr(FILE*,llama_model_params){return nullptr;}
+          inline void llama_model_free(llama_model* p){delete p;}
+          inline const llama_vocab* llama_model_get_vocab(llama_model* p){return &p->vocab;}
+          inline llama_context* llama_init_from_model(llama_model* p,llama_context_params c){return new llama_context{p->mode,c.abort_callback_data,0};}
+          inline void llama_free(llama_context* p){delete p;}
+          inline int llama_tokenize(const llama_vocab*,const char*,int32_t,llama_token* out,int32_t size,bool,bool){
+              if(size<1)return -1; out[0]=42; return 1;
+          }
+          inline llama_batch_ext* llama_batch_ext_init(llama_context*){return new llama_batch_ext{};}
+          inline void llama_batch_ext_free(llama_batch_ext* p){delete p;}
+          inline void llama_batch_ext_clear(llama_batch_ext*){}
+          inline int llama_batch_ext_add_token(llama_batch_ext*,int,llama_token){return 0;}
+          inline bool llama_batch_ext_set_pos(llama_batch_ext*,int,const llama_pos*){return true;}
+          inline void llama_batch_ext_set_output_logits(llama_batch_ext*,int,bool){}
+          inline int llama_process(llama_context* c,int,llama_batch_ext*){
+              return c->mode=="decode" && c->sampled>0 ? -1 : 0;
+          }
+          inline int llama_sampler_chain_default_params(){return 0;}
+          inline llama_sampler* llama_sampler_chain_init(int){return new llama_sampler{};}
+          inline llama_sampler* llama_sampler_init_penalties(int,int,float,float,float){return new llama_sampler{};}
+          inline llama_sampler* llama_sampler_init_greedy(){return new llama_sampler{};}
+          inline int llama_vocab_n_tokens(const llama_vocab*){return 100;}
+          inline void llama_sampler_chain_add(llama_sampler*,llama_sampler* p){delete p;}
+          inline void llama_sampler_free(llama_sampler* p){delete p;}
+          inline llama_token llama_sampler_sample(llama_sampler*,llama_context* c,int){
+              int i=c->sampled++;
+              if(c->mode=="empty")return 0;
+              if(c->mode=="cancel"&&i==1){static_cast<std::atomic_bool*>(c->cancelled)->store(true);return 0;}
+              if(c->mode=="bytes")return i<8?4:1;
+              if(i==0)return 1;
+              if(c->mode=="token")return 2;
+              if(c->mode=="piece")return 3;
+              return 0;
+          }
+          inline bool llama_vocab_is_eog(const llama_vocab*,llama_token t){return t==0;}
+          inline int llama_token_to_piece(const llama_vocab*,llama_token t,char* p,int32_t cap,int32_t,bool){
+              const char* text="La muestra contiene una explicación breve.";
+              if(t==1){int n=static_cast<int>(std::strlen(text));if(n>cap)return -n;std::memcpy(p,text,n);return n;}
+              if(t==2)return 0;
+              if(t==3)return -1025;
+              if(t==4){if(cap<1024)return -1024;std::memset(p,'x',1024);return 1024;}
+              return -1;
+          }
+          CPP
+          cat >"$f/android/log.h" <<'CPP'
+          #pragma once
+          #define ANDROID_LOG_INFO 4
+          inline int __android_log_print(int,const char*,const char*,...){return 0;}
+          CPP
+          cat >"$f/BuildConfig.java" <<'JAVA'
           package org.luna.autonoma;
-          import java.io.IOException;
+          final class BuildConfig {
+              static final boolean DEBUG=false,LUNA_COGNITIVE=false,LUNA_DIRECT_ASSET_QA=false,LUNA_DIRECT_ASSET_RELEASE_CANDIDATE=false;
+          }
+          JAVA
+          cat >"$f/CompletionQa.java" <<'JAVA'
+          package org.luna.autonoma;
+          import java.io.*;
           import java.util.*;
           import java.util.concurrent.atomic.AtomicInteger;
-          public final class RetryTailQa {
-              static final String TAIL=" Solo importes en euros; nunca USD. FIN🧭";
-              static final String SUCCESS="Resultado hipotético, únicamente en euros.";
-              static String user(int length, boolean unicode){
-                  String tail=unicode?TAIL:TAIL.replace("🧭","X");
-                  String prefix="Analiza la cuenta y sigue las restricciones finales. ";
-                  String fill=" detalle".repeat(220);
-                  return prefix+fill.substring(0,length-prefix.length()-tail.length())+tail;
-              }
+          public final class CompletionQa {
+              static final String REQUEST="Explica brevemente cómo se forma una nube.";
+              static final String ANSWER="La muestra contiene una explicación breve.";
               static void must(boolean v,String info){if(!v)throw new AssertionError(info);}
-              static void exercise(String name, String u, boolean patched)throws Exception{
-                  AtomicInteger calls=new AtomicInteger();
-                  List<String> prompts=new ArrayList<>();
-                  List<String[]> recent=List.<String[]>of(new String[]{"Un contexto anterior de cuenta.", "Lo anoté en euros."});
-                  LunaBrain.Result r=LunaBrain.answer(u,recent,p->{
-                      prompts.add(p);
-                      if(calls.incrementAndGet()==1)
-                          return switch(name){case "copy" -> u;case "loop" -> "repetición única ".repeat(40);
-                              case "empty" -> "";default -> "Hola";};
-                      return SUCCESS;
-                  },p->{throw new AssertionError("Unexpected external route");});
-                  must(calls.get()==2&&r.route==LunaBrain.Route.LOCAL&&SUCCESS.equals(r.text),"fixture route "+name);
-                  must(prompts.get(0).endsWith(u),"first call preserves complete valid request");
-                  String retry=prompts.get(1);
-                  boolean complete=retry.endsWith(u);
-                  int cp=retry.codePointCount(0,retry.length());
-                  must(cp<=2360,"original budget exceeded "+cp);
-                  if(patched) {
-                      must(complete,"lost final constraints "+name);
-                      must(retry.endsWith(u)&&retry.contains("Solicitud actual del usuario:\n"+u),"request must be separate from internal instructions");
-                      for(int i=0;i<retry.length();i++){
-                          char c=retry.charAt(i);
-                          if(Character.isHighSurrogate(c))must(i+1<retry.length()&&Character.isLowSurrogate(retry.charAt(++i)),"dangling high surrogate");
-                          else must(!Character.isLowSurrogate(c),"dangling low surrogate");
-                      }
-                  } else {
-                      boolean shouldLose=u.codePointCount(0,u.length())+(
-                          switch(name){case "copy" -> 63;case "loop" -> 65;case "generic" -> 70;default -> 53;})>1660;
-                      must(complete!=shouldLose,"baseline must reproduce exact truncation "+name);
+              static String invoke(String mode,boolean cancelled)throws IOException{
+                  long flag=BundledGguf.newFlag();
+                  try {
+                      if(cancelled)BundledGguf.stopFlag(flag);
+                      return BundledGguf.infer(new File(mode),REQUEST,1,flag);
+                  }finally{BundledGguf.releaseFlag(flag);}
+              }
+              static void incomplete(String mode,String contains,boolean patched)throws Exception{
+                  try {
+                      String ans=invoke(mode,false);
+                      must(!patched,"partial accepted after patch: "+mode);
+                      must(mode.equals("bytes")?ans.length()==8192:ans.equals(ANSWER),"unexpected prior result "+mode);
+                      System.out.println("LUNA_COMPLETION_BASELINE_PARTIAL "+mode+" length="+ans.length());
+                  }catch(IOException e){
+                      must(patched&&e.getClass().getSimpleName().equals("IncompleteAnswer")&&e.getMessage().contains(contains),"bad error "+mode+":"+e);
+                      System.out.println("LUNA_COMPLETION_PATCHED_REJECT "+mode+" "+e.getClass().getSimpleName());
                   }
-                  System.out.println("LUNA_RETRY_TAIL_"+(patched?"PATCHED":"BASELINE")+" "+name+" utf16="+u.length()+" cp="+u.codePointCount(0,u.length())+" preserved="+complete+" prompt_cp="+cp);
+              }
+              static void brain(String mode,boolean patched)throws Exception{
+                  AtomicInteger local=new AtomicInteger(),external=new AtomicInteger();
+                  try {
+                      var result=LunaBrain.answer(REQUEST,Collections.emptyList(),p->{local.incrementAndGet();return invoke(mode,false);},
+                          p->{external.incrementAndGet();throw new AssertionError("should not dispatch remote fallback");});
+                      must(!patched||mode.equals("eog"),"brain accepted incomplete output");
+                      must(result.route==LunaBrain.Route.LOCAL&&result.text.equals(ANSWER),"unexpected brain route");
+                      System.out.println("LUNA_COMPLETION_BRAIN_ACCEPT "+mode+" patched="+patched);
+                  }catch(IOException e){
+                      must(patched&&!mode.equals("eog")&&e.getClass().getSimpleName().equals("IncompleteAnswer"),"wrong brain error "+e);
+                      System.out.println("LUNA_COMPLETION_BRAIN_ABSTAIN "+mode);
+                  }
+                  must(local.get()==1&&external.get()==0,"unexpected retry/fallback");
               }
               public static void main(String[] args)throws Exception{
                   boolean patched=args[0].equals("patched");
-                  for(boolean unicode:new boolean[]{false,true}){
-                      String u=user(1600,unicode);must(u.length()==1600,"valid UI limit");
-                      for(String mode:List.of("copy","loop","generic","empty"))exercise(mode,u,patched);
-                  }
-                  if(patched){
-                      exercise("generic","Describe una herramienta sencilla.",true);
-                      exercise("empty","Explica una estrella.",true);
-                      // Oversized caller outside the Android input budget must not silently truncate on retry.
-                      try {
-                          var m=LunaContext.class.getDeclaredMethod("retryPrompt",String.class,List.class,String.class);
-                          m.invoke(null,"a".repeat(1661),List.of(),"Reintenta.");
-                          throw new AssertionError("oversized retry was accepted");
-                      } catch(java.lang.reflect.InvocationTargetException x){
-                          must(x.getCause() instanceof IOException&&x.getCause().getMessage().contains("borrador"),"honest failure");
-                      }
-                      System.out.println("LUNA_RETRY_OUTSIDE_CURRENT_LIMIT_REJECTED");
-                  }
+                  BundledGguf.ensureLibrary();
+                  must(invoke("eog",false).equals(ANSWER),"EOG lost");
+                  must(invoke("empty",false).isEmpty(),"empty EOG");
+                  must(invoke("eog",true).isEmpty(),"pre-cancel");
+                  String cancelled=invoke("cancel",false);
+                  must(patched?cancelled.isEmpty():cancelled.equals(ANSWER),"mid-sample cancellation contract");
+                  System.out.println("LUNA_COMPLETION_MID_CANCEL_PREFIX "+(!cancelled.isEmpty()));
+                  try{invoke("decode",false);throw new AssertionError("decode failure accepted");}
+                  catch(IOException e){must(e.getMessage().contains("evaluar"),"decode error wrong "+e);}
+                  incomplete("token","límite de generación",patched);
+                  incomplete("piece","fragmento",patched);
+                  incomplete("bytes","límite de texto",patched);
+                  for(String v:List.of("eog","token","piece"))brain(v,patched);
+                  System.out.println("LUNA_COMPLETION_EOG_EMPTY_CANCEL_DECODE_PASS patched="+patched);
               }
           }
           JAVA
-          common=(LunaBrain LunaContext LunaPlanShape GroundedComparison LocalTools ReferenceCheck)
+          jar="$ANDROID_HOME/platforms/android-35/android.jar"
+          common=(LunaBrain LunaContext LunaPlanShape GroundedComparison LocalTools ReferenceCheck BundledGguf)
           files=()
           for n in "${common[@]}"; do files+=("$src/$n.java"); done
-          "$JAVA_HOME/bin/javac" -encoding UTF-8 -d "$f/before" "${files[@]}" "$f/RetryTailQa.java"
-          sudo unshare -n -- "$JAVA_HOME/bin/java" -cp "$f/before" org.luna.autonoma.RetryTailQa baseline
-          python3 - "$src" "$stage/manifest.json" <<'PY'
+          compile() {
+            local dir="$1"
+            g++ -std=c++17 -O2 -Wall -shared -fPIC -D__ANDROID__ -I"$f" -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" \
+              "$cpp/luna_gguf.cpp" "$cpp/luna_gguf_jni.cpp" -o "$dir/libluna_gguf_jni.so"
+            "$JAVA_HOME/bin/javac" -encoding UTF-8 -cp "$jar" -d "$dir" "${files[@]}" "$f/BuildConfig.java" "$f/CompletionQa.java"
+          }
+          run_qa() {
+            sudo unshare -n -- bash -c 'set -e; test "$(ip -o link show | wc -l)" = 1; exec "$1/bin/java" -Djava.library.path="$2" -cp "$2:$3" org.luna.autonoma.CompletionQa "$4"' qa "$JAVA_HOME" "$1" "$jar" "$2"
+          }
+          compile "$f/before"
+          run_qa "$f/before" baseline
+          python3 - "$cpp" "$src" "$stage/manifest.json" <<'PY'
           import hashlib,json,pathlib,sys
-          p=pathlib.Path(sys.argv[1])
-          before=json.loads(pathlib.Path(sys.argv[2]).read_text())["after"]
+          p=pathlib.Path(sys.argv[1]);j=pathlib.Path(sys.argv[2])
+          before=json.loads(pathlib.Path(sys.argv[3]).read_text())["after"]
           def once(s,a,b):
               assert s.count(a)==1,(a,s.count(a))
               return s.replace(a,b,1)
-          c=p/"LunaContext.java"
-          s=c.read_text()
-          s=once(s,'import java.text.Normalizer;','import java.text.Normalizer;\nimport java.io.IOException;')
-          s=once(s,r'''        String current = clean(user, MAX_USER, true);
-                  String open = "\nSolicitud actual del usuario:\n";''',r'''        return assemblePrompt(clean(user, MAX_USER, true), recent, RULES);
-              }
-
-              /** Keep the original user segment intact when adding bounded internal repair guidance. */
-              static String retryPrompt(String user, List<String[]> recent, String instruction) throws IOException {
-                  String open = "\nSolicitud actual del usuario:\n";
-                  if (user == null || count(user) > MAX_USER || instruction == null
-                          || instruction.isBlank() || count(instruction) > 160)
-                      throw new IOException("La solicitud no cabe en el contexto de reintento. Conservé tu borrador.");
-                  String current = clean(user, MAX_USER, true);
-                  String prefix = RULES + clean(instruction, 160, true) + "\n";
-                  if (count(prefix) + count(open) + count(current) > MAX_PROMPT)
-                      throw new IOException("La solicitud no cabe en el contexto de reintento. Conservé tu borrador.");
-                  return assemblePrompt(current, recent, prefix);
-              }
-
-              private static String assemblePrompt(String current, List<String[]> recent, String prefix) {
-                  String open = "\nSolicitud actual del usuario:\n";''')
-          s=once(s,'MAX_PROMPT - count(RULES) - count(open) - count(current)','MAX_PROMPT - count(prefix) - count(open) - count(current)')
-          s=once(s,'return RULES + (history.isEmpty()','return prefix + (history.isEmpty()')
+          h=p/"luna_gguf.hpp";s=h.read_text()
+          s=once(s,"#include <string>","#include <string>\n#include <stdexcept>")
+          s=once(s,"constexpr int LUNA_CONTEXT_TOKENS","class luna_incomplete_error : public std::runtime_error {\npublic:\n    using std::runtime_error::runtime_error;\n};\n\nconstexpr int LUNA_CONTEXT_TOKENS")
+          h.write_text(s)
+          c=p/"luna_gguf.cpp";s=c.read_text()
+          s=once(s,"        if (llama_vocab_is_eog(vocab, token)) break;","        if (aborted(&cancelled)) return {};\n        if (llama_vocab_is_eog(vocab, token)) {\n            trace_asset(trace, \"decode_done\", start, generated);\n            return output;\n        }")
+          s=once(s,"        if (len < 0 || output.size() + static_cast<size_t>(len) > MAX_OUTPUT_BYTES) break;","        if (aborted(&cancelled)) return {};\n        if (len < 0 || static_cast<size_t>(len) > piece.size())\n            throw luna_incomplete_error(\"El modelo devolvió un fragmento inválido. Conservé tu borrador.\");\n        if (static_cast<size_t>(len) > MAX_OUTPUT_BYTES - output.size())\n            throw luna_incomplete_error(\"La respuesta superó el límite de texto. Conservé tu borrador.\");")
+          s=once(s,"    trace_asset(trace, \"decode_done\", start, generated);\n    return output;","    if (aborted(&cancelled)) return {};\n    throw luna_incomplete_error(\"La respuesta alcanzó el límite de generación sin terminar. Conservé tu borrador.\");")
           c.write_text(s)
-          b=p/"LunaBrain.java";s=b.read_text()
-          s=once(s,'LunaContext.prompt(repairRequest,modelRecent)','LunaContext.retryPrompt(user,modelRecent,"Responde de forma breve y concreta a esta solicitud:")')
-          s=once(s,'''String request=(copy
-                                 ?"Realiza esta tarea y da el resultado, sin copiar el enunciado: "
-                                 :loop?"Responde brevemente a la solicitud original, sin repetir frases: "
-                                 :"Da una respuesta concreta a esta pregunta, sin saludos ni plantillas: ")+user;''','''String repairInstruction=(copy
-                                 ?"Realiza esta tarea y da el resultado, sin copiar el enunciado: "
-                                 :loop?"Responde brevemente a la solicitud original, sin repetir frases: "
-                                 :"Da una respuesta concreta a esta pregunta, sin saludos ni plantillas: ");
-                            String request=repairInstruction+user;''')
-          s=once(s,'LunaContext.prompt(request,correctionHistory)','LunaContext.retryPrompt(user,correctionHistory,repairInstruction)')
+          n=p/"luna_gguf_jni.cpp";s=n.read_text()
+          s=once(s,"void fail(JNIEnv *env, const char *why)","void incomplete(JNIEnv *env, const char *why) {\n    if (env->ExceptionCheck()) return;\n    if (const auto ex = env->FindClass(\"org/luna/autonoma/LunaBrain$IncompleteAnswer\"))\n        env->ThrowNew(ex, why);\n}\nvoid fail(JNIEnv *env, const char *why)")
+          needle="    } catch (const std::runtime_error &why) {"
+          assert s.count(needle)==2
+          s=s.replace(needle,"    } catch (const luna_incomplete_error &why) {\n        incomplete(env, why.what());\n    } catch (const std::runtime_error &why) {")
+          n.write_text(s)
+          b=j/"LunaBrain.java";s=b.read_text()
+          s=once(s,"    private static final class PersistentCopy extends IOException {","    static final class IncompleteAnswer extends IOException {\n        IncompleteAnswer(String message){super(message);}\n    }\n    private static final class PersistentCopy extends IOException {")
+          s=once(s,"            catch(PersistentCopy copy){throw copy;}","            catch(PersistentCopy copy){throw copy;}\n            catch(IncompleteAnswer incomplete){throw incomplete;}")
           b.write_text(s)
           changed=set()
           for tree in before.values():
               for path,digest in tree.items():
                   actual=hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()
-                  if actual!=digest: changed.add(path);print("LUNA_RETRY_EXACT_SOURCE_DELTA",path,digest,actual,flush=True)
-          assert changed=={str(c),str(b)},changed
+                  if actual!=digest:
+                      changed.add(path);print("LUNA_COMPLETION_EXACT_SOURCE_DELTA",path,digest,actual,flush=True)
+          assert changed=={str(h),str(c),str(n),str(b)},changed
           PY
-          "$JAVA_HOME/bin/javac" -encoding UTF-8 -d "$f/after" "${files[@]}" "$f/RetryTailQa.java" android-autonoma/tests/LunaBrainTest.java android-autonoma/tests/LunaContextTest.java
-          sudo unshare -n -- "$JAVA_HOME/bin/java" -cp "$f/after" org.luna.autonoma.RetryTailQa patched
-          sudo unshare -n -- "$JAVA_HOME/bin/java" -cp "$f/after" org.luna.autonoma.LunaBrainTest
-          sudo unshare -n -- "$JAVA_HOME/bin/java" -cp "$f/after" org.luna.autonoma.LunaContextTest
-          sha256sum "$src/LunaBrain.java" "$src/LunaContext.java"
-          echo LUNA_RETRY_TAIL_HOST_ENTRY_POINT_PASS_NO_MODEL_NO_RELEASE
+          compile "$f/after"
+          run_qa "$f/after" patched
+          "$JAVA_HOME/bin/javac" -encoding UTF-8 -cp "$f/after:$jar" -d "$f/after" android-autonoma/tests/LunaBrainTest.java
+          sudo unshare -n -- "$JAVA_HOME/bin/java" -cp "$f/after:$jar" org.luna.autonoma.LunaBrainTest
+          sha256sum "$cpp/luna_gguf.hpp" "$cpp/luna_gguf.cpp" "$cpp/luna_gguf_jni.cpp" "$src/LunaBrain.java"
+          echo LUNA_COMPLETION_REAL_LOOP_JNI_FIXTURE_PASS_NO_WEIGHTS_NO_RELEASE
