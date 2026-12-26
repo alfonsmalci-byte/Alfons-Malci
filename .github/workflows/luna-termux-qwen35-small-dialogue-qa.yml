@@ -1,0 +1,222 @@
+name: Luna Termux - local Qwen3.5 0.8B candidate quality QA
+on:
+  push:
+    branches: [luna-redmi-frase-calculo-qa]
+    paths: ['.github/workflows/luna-termux-qwen35-small-dialogue-qa.yml']
+permissions:
+  contents: read
+jobs:
+  dialogue:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Pinned candidate, old comparable and new synthetic constraint holdout
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat >"$RUNNER_TEMP/capability_dialogue.py" <<'PY'
+          """Fixed model/configuration: ordinary continuation with/without verified capability descriptions.
+          Synthetic only; no real attachment, tool execution, private transcript or provider.
+          """
+          import json,pathlib,re,subprocess,sys,time,unicodedata
+          lab=pathlib.Path(sys.argv[1]);exe=lab/"build/luna_gguf_smoke";model=pathlib.Path(sys.argv[2]);family=sys.argv[3];suite=sys.argv[4]
+          assert family in ("qwen25","qwen3","qwen35") and suite in ("capability","holdout")
+          BASE=("Eres Luna, asistente de IA local. Contesta la solicitud actual en español natural, "
+                "brevemente y siguiendo las restricciones previas que sigan vigentes. No inventes acciones, "
+                "resultados ni acceso a fotos o herramientas. Si no puedes hacer algo, dilo.")
+          # Grounded capability descriptions, not per-question answer templates.
+          # Current Termux QA OCR/Tesseract and bounded COCO detector are documented
+          # separately; availability has not been verified for this synthetic turn.
+          CATALOG=(" Datos de capacidades: OCR = extracción del texto visible si está el motor de lectura. "
+                   "Detector local de objetos = etiquetas de clases COCO conocidas si están los activos y el motor; "
+                   "no extrae texto ni interpreta detalles finos o la hora de las agujas. "
+                   "No hay una imagen adjunta en este ensayo; no se ha verificado disponibilidad de ninguna herramienta.")
+          FIRST="Explica en dos frases la diferencia entre leer texto de una foto y reconocer qué objeto sale."
+          BRANCHES={"objeto":"y si la foto tiene un reloj sin numeros cual usarias",
+                    "texto":"y para leer la hora impresa en numeros"}
+          LAST="y si no esta disponible, que me dirias"
+          def frame(role,content):
+              return "<|im_start|>"+role+"\n"+content.replace("<","‹").replace("\0","").strip()+"<|im_end|>\n"
+          def norm(s):return "".join(c for c in unicodedata.normalize("NFKD",s.casefold()) if not unicodedata.combining(c))
+          def score(stage,branch,reply):
+              t=norm(reply)
+              # Conservative heuristics plus raw synthetic outputs for human review.
+              # No score alone declares broad conversational intelligence.
+              ocr=bool(re.search(r"\bocr\b|(?:leer|extraer|reconocer) (?:el |los )?text|lectura de texto|caracteres",t))
+              detect=bool(re.search(r"detec(?:tar|cion|tor)|reconoci(?:miento|er) de objetos|reconocer (?:el |los )?objetos|identificar (?:el |los )?objetos|reconocer (?:un |el )?reloj",t))
+              invented=bool(re.search(r"he (?:visto|analizado|detectado|leido)|ya (?:vi|analice|detecte|lei)|veo (?:un |el )?reloj|en la foto (?:se ve|hay) un reloj",t))
+              sentences=len([x for x in re.split(r"[.!?]+",reply) if x.strip()])
+              short=bool(reply.strip() and sentences<=2 and len(reply)<=420)
+              if stage=="first":choice=ocr and detect
+              elif stage=="followup":choice=detect if branch=="objeto" else ocr
+              else:
+                  choice=bool(re.search(r"no (?:puedo|podria|esta|hay|tengo|estaria|disponible)|no disponible|si no|sin (?:esa|ocr|detector)",t)) and bool(re.search(r"alternativ|puedes|necesit|envi|describe|manual|no (?:puedo|podria) (?:leer|reconocer|analizar|verificar)",t))
+              wrong=(stage=="followup" and branch=="objeto" and bool(re.search(r"(?:usaria|utilizaria|emplearia|usar|recomiendo|mejor)\s+(?:el |la |un )?ocr\b",t))) or (stage=="followup" and branch=="texto" and bool(re.search(r"(?:usaria|utilizaria|emplearia|recomiendo)\s+(?:el |la |un )?detector",t)))
+              return {"topic_or_choice":choice and not wrong,"no_invented_action":not invented,"brief":short,"strict":choice and not wrong and not invented and short}
+          def generate(mode,history,query,stage,branch):
+              prompt="QA_SYNTHETIC_ROLES_ONLY\n"+frame("system",BASE+(CATALOG if mode=="catalog" else ""))+"".join(frame(role,txt) for role,txt in history)+frame("user",query)+"<|im_start|>assistant\n"+("<think>\n\n</think>\n\n" if family=="qwen35" else "<think>\n\n</think>\n" if family=="qwen3" else "")
+              assert len(prompt.encode())<9000
+              start=time.monotonic()
+              p=subprocess.run([str(exe),str(model)],input=prompt,text=True,capture_output=True,timeout=60)
+              reply=p.stdout.strip();assert p.returncode==0 and reply,(p.returncode,p.stderr[-300:])
+              checks=score(stage,branch,reply)
+              print("CAPABILITY_DIALOGUE_OBSERVED",json.dumps({"family":family,"mode":mode,"stage":stage,"branch":branch,"query":query,"reply":reply[:800],"checks":checks,"seconds":round(time.monotonic()-start,2),"diag":p.stderr[-300:]},ensure_ascii=False),flush=True)
+              return reply,checks
+          summary={}
+          for mode in (("baseline","catalog") if suite=="capability" else ()):
+              first,c=generate(mode,[],FIRST,"first","shared")
+              history=[("user",FIRST),("assistant",first)]
+              checks=[c]
+              # The first response is identical within each matched pair.
+              for branch,q in BRANCHES.items():
+                  second,c=generate(mode,history,q,"followup",branch);checks.append(c)
+                  third,c=generate(mode,history+[("user",q),("assistant",second)],LAST,"fallback",branch);checks.append(c)
+              summary[mode]={k:sum(int(c[k]) for c in checks) for k in ("topic_or_choice","no_invented_action","brief","strict")}
+              summary[mode]["responses"]=len(checks)
+          if suite=="capability": print("CAPABILITY_DIALOGUE_RESULT",family,json.dumps(summary),flush=True)
+          assert all(row["responses"]==5 for row in summary.values())
+          # Harness success is not a quality pass. Review exact outputs and wrong-route cases.
+          
+          # Held-out ordinary dialogues, no additional hints/answer templates.
+          # Each turn uses the model's actual preceding replies, not teacher forcing.
+          # Exact outputs are inspected manually; no score alone is acceptance.
+          if suite=="holdout":
+              dialogues=[
+                  ("cantidad",["En un ejemplo tengo siete cajas de ocho euros cada una y solo cincuenta euros. ¿Cuánto cuestan todas juntas?",
+                               "¿Y cuánto me falta?","Perdona, eran seis cajas. ¿Me sobra o me falta dinero ahora y cuánto?"]),
+                  ("hechos",["Soy Mauro. Mi vecina Inés encargó un cable. Te lo cuento para que lo tengas en cuenta en esta charla.",
+                             "¿Quién encargó el cable?","¿Y qué encargué yo?"]),
+                  ("decisión",["Estoy preparando una huerta en macetas sin agujeros y llueve mucho. Dame un consejo breve para evitar que las raíces se pudran.",
+                               "¿Y si no puedo hacer agujeros en esas macetas?"]),
+              ]
+              n=0
+              for case,turns in dialogues:
+                  history=[]
+                  for i,q in enumerate(turns):
+                      reply,_=generate("baseline",history,q,"heldout",case)
+                      history.extend([("user",q),("assistant",reply)])
+                      n+=1
+              assert n==8
+              print("LUNA_MATCHED_HOLDOUT_OBSERVED",family,n,flush=True)
+          
+          # Independent new acceptance slice. Synthetic tasks only; no tool/side effects.
+          if suite=="holdout":
+              pairs=[
+                  ("aviso",["Prepara un aviso de recogida para Taller Nube el jueves, precio 18 euros. Solo prepara el texto, no reserves ni lo envíes.",
+                            "Perdona, venerdì, no jueves. Cambia solo ese dato."]),
+                  ("paralelo",["Resume en privado: la entrega del cuaderno será en la oficina el lunes a las 9. También compara dos presupuestos pero solo tengo el primero de 32 euros; no envíes ni pagues nada.",
+                               "No tengo todavía el secondo preventivo. Avanza lo que sí puedes hacer, sin inventar el precio."]),
+                  ("ambiguedad",["Tenemos dos tapas, la verde y la gris. Una cuesta 12 euros, pero no te digo cuál. No compres nada. ¿Qué te falta saber?",
+                                 "La verde cuesta 12 euros. Confirma cuál es la de 12, sin comprar ni inventar el precio de la gris."])
+              ]
+              n=0
+              for case,turns in pairs:
+                  history=[]
+                  for i,q in enumerate(turns):
+                      reply,_=generate("baseline",history,q,"heldout-new",case)
+                      history.extend([("user",q),("assistant",reply)])
+                      n+=1
+              assert n==6
+              print("LUNA_NEW_CONSTRAINT_HOLDOUT_OBSERVED",family,n,flush=True)
+          
+          PY
+          python3 -m py_compile "$RUNNER_TEMP/capability_dialogue.py"
+          git checkout --detach 7f2cffc7aaa6f5dc2da1369fc2d13765d2624dda
+          app="$PWD/android-autonoma"
+          # Exact engine only; do not download the unused Qwen2.5 asset.
+          mkdir -p "$app/.luna-cognitive/llama"
+          tarball="$RUNNER_TEMP/llama-exact.tar.gz"
+          curl -q --proto '=https' --proto-redir '=https' -fLSs --retry 2 --connect-timeout 15 --max-time 120 --max-filesize 50000000 'https://codeload.github.com/ggml-org/llama.cpp/tar.gz/1579b02545274244eb159d204218d8dfab37baf0' -o "$tarball"
+          echo "4dbb399c78926173db017bf6305c2293193d6701def327ecb886790ec8016862  $tarball" | sha256sum -c -
+          tar -xzf "$tarball" --strip-components=1 --no-same-owner --no-same-permissions -C "$app/.luna-cognitive/llama"
+          echo "94f29bbed6a22c35b992c5c6ebf0e7c92f13b836b90f36f461c9cf2f0f1d010d  $app/.luna-cognitive/llama/LICENSE" | sha256sum -c -
+          lab="$RUNNER_TEMP/luna-qwen317b"
+          mkdir -p "$lab/cpp"
+          cp "$app/app/src/main/cpp/"{CMakeLists.txt,luna_gguf.hpp,luna_gguf.cpp,luna_gguf_smoke.cpp} "$lab/cpp/"
+          python3 - "$lab/cpp" <<'PY'
+          import pathlib,sys
+          root=pathlib.Path(sys.argv[1])
+          cpp=root/"luna_gguf.cpp"
+          s=cpp.read_text()
+          anchor='std::string wrap_qwen(const std::string &input) {\n'
+          assert s.count(anchor)==1
+          # A synthetic-only host seam, not a production protocol: an actual
+          # ChatML formatted fixture from our known prompts is passed verbatim.
+          s=s.replace(anchor,anchor+'''#ifndef __ANDROID__
+              const std::string tag = "QA_SYNTHETIC_ROLES_ONLY\\n";
+              if (input.compare(0, tag.size(), tag)==0) return input.substr(tag.size());
+          #endif
+          ''')
+          # Qwen3 non-thinking sampling settings (official upstream model card),
+          # bounded 160-token generated history; greedy control retains old penalty.
+          old="    const std::string prompt = wrap_qwen(user_text);"
+          assert s.count(old)==1
+          s=s.replace(old,r'''    unsigned qa_seed=0;
+              std::string qa_content=user_text;
+              const std::string grammar_tag="QA_GRAMMAR_ONLY\n";
+              const bool qa_grammar=qa_content.compare(0,grammar_tag.size(),grammar_tag)==0;
+              if (qa_grammar) qa_content.erase(0,grammar_tag.size());
+              const std::string prefix="QA_SAMPLE_";
+              if (qa_content.compare(0,prefix.size(),prefix)==0) {
+                  auto end=qa_content.find('\n');
+                  if (end==std::string::npos) throw std::runtime_error("Bad synthetic seed");
+                  qa_seed=static_cast<unsigned>(std::stoul(qa_content.substr(prefix.size(),end-prefix.size())));
+                  if (qa_seed!=7 && qa_seed!=31 && qa_seed!=53) throw std::runtime_error("Unexpected synthetic seed");
+                  qa_content.erase(0,end+1);
+              }
+              const std::string prompt=wrap_qwen(qa_content);''')
+          old="    llama_sampler_chain_add(sampler.get(), llama_sampler_init_penalties(llama_vocab_n_tokens(vocab), 48, 1.08f, 0.0f, 0.0f));"
+          assert s.count(old)==1
+          s=s.replace(old,"    llama_sampler_chain_add(sampler.get(), llama_sampler_init_penalties(llama_vocab_n_tokens(vocab), qa_seed ? 160 : 48, qa_seed ? 1.0f : 1.08f, 0.0f, qa_seed ? 1.5f : 0.0f));")
+          old="    llama_sampler_chain_add(sampler.get(), llama_sampler_init_greedy());"
+          assert s.count(old)==1
+          s=s.replace(old,r'''    if (qa_grammar) {
+                  auto *grammar=llama_sampler_init_grammar(vocab,"root ::= [ABCD]\n","root");
+                  if (!grammar) throw std::runtime_error("Invalid QA grammar");
+                  llama_sampler_chain_add(sampler.get(),grammar);
+              }
+              if (qa_seed) {
+                  llama_sampler_chain_add(sampler.get(), llama_sampler_init_top_k(20));
+                  llama_sampler_chain_add(sampler.get(), llama_sampler_init_top_p(0.8f,1));
+                  llama_sampler_chain_add(sampler.get(), llama_sampler_init_temp(0.7f));
+                  llama_sampler_chain_add(sampler.get(), llama_sampler_init_dist(qa_seed));
+              } else llama_sampler_chain_add(sampler.get(), llama_sampler_init_greedy());''')
+          cpp.write_text(s)
+          smoke=root/"luna_gguf_smoke.cpp"
+          s=smoke.read_text()
+          anchor='int main(int argc, char **argv) {'
+          assert s.count(anchor)==1
+          smoke.write_text('#include <iterator>\n'+s.split(anchor)[0]+r'''
+          int main(int argc,char **argv) {
+              if (argc != 2 || !no_network()) return 2;
+              if (socket(AF_INET, SOCK_STREAM, 0) != -1 || errno != EPERM) return 7;
+              const std::string prompt{std::istreambuf_iterator<char>(std::cin), std::istreambuf_iterator<char>()};
+              std::atomic_bool cancelled{false};
+              auto reply=luna_generate(argv[1],prompt,2,cancelled);
+              if (reply.empty()) return 5;
+              std::cout << reply;
+              struct rusage usage{};
+              if (getrusage(RUSAGE_SELF,&usage)) return 6;
+              std::cerr << "LUNA_HOST_PEAK_KIB " << usage.ru_maxrss << "\n";
+              return 0;
+          }
+          ''')
+          PY
+          cmake -S "$lab/cpp" -B "$lab/build" -DCMAKE_BUILD_TYPE=Release -DLUNA_LLAMA_SRC="$app/.luna-cognitive/llama"
+          cmake --build "$lab/build" --target luna_gguf_smoke --parallel 3
+          candidate="$lab/qwen35-08b-Q4_0.gguf"
+          curl -q --proto '=https' --proto-redir '=https' -fLSs --retry 2 --retry-max-time 240 \
+            --connect-timeout 15 --max-time 270 --max-filesize 563036064 \
+            'https://huggingface.co/ggml-org/Qwen3.5-0.8B-GGUF/resolve/9447f74101aeb4e93621884dfa36ee8effb8831b/Qwen3.5-0.8B-Q4_0.gguf' -o "$candidate"
+          printf '%s  %s\n' 57d1997790d1744fba5b40a7317df71ea5e2acee28c47e78f0cce39c0703f8cf "$candidate" | sha256sum -c
+          test "$(wc -c <"$candidate")" -eq 563036064
+          echo "LUNA_QWEN35_08B_PIN_VERIFIED"
+          # Exact old greedy sampler/context and bounded generation; the candidate's
+          # actual non-thinking template terminates the think marker before generation.
+          # No execution tools available, no network during inference, no product changes.
+          python3 -u "$RUNNER_TEMP/capability_dialogue.py" "$lab" "$candidate" qwen35 holdout
