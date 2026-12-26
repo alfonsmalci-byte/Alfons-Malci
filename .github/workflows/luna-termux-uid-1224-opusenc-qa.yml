@@ -701,7 +701,9 @@ jobs:
               if len(text)>500:raise ReleaseError("Concreta la solicitud pública de GitHub en 500 caracteres. No consulté Internet.")
               if indicios_secreto(text):raise ReleaseError("No consulté GitHub: la solicitud contiene indicios de una credencial.")
               n=normal(text)
-              if re.search(r"\bno\s+(?:consultes|busques|uses|abras|accedas|navegues)(?:\s+en)?\s+github\b",n):
+              if re.search(r"\b(?:traduce|traducir|traduccion|transcribe|transcribir|repite|repetir|cita|citar)\b",n):
+                  raise ReleaseError("No consulté GitHub: la solicitud trata la pregunta como texto, no como una consulta pública inequívoca.")
+              if re.search(r"\b(?:no\s+(?:consultes|busques|uses|abras|accedas|navegues)(?:\s+(?:en|a|por))?\s+(?:github|internet|la web|web)|sin\s+(?:consultar|buscar|usar|abrir|acceder|navegar)(?:\s+(?:en|a|por))?\s+(?:github|internet|la web|web)|(?:sin|no\s+(?:hagas|realices))\s+busquedas?(?:\s+publicas?)?|sin\s+(?:internet|acceso a internet))\b",n):
                   raise ReleaseError("No consulté GitHub porque pediste que no lo hiciera.")
               urls=re.findall(r"https?://[^\s<>]+",text,re.I)
               if urls:
@@ -713,7 +715,8 @@ jobs:
                   if RAW.search(rest):raise ReleaseError("Indica un solo repositorio público exacto de GitHub. No consulté Internet.")
               else:
                   matches=list(RAW.finditer(text))
-                  if len(matches)!=1:raise ReleaseError("¿Cuál es el repositorio público exacto de GitHub (propietario/proyecto o su URL)? No consulté Internet.")
+                  if not matches:raise ReleaseError("¿Cuál es el repositorio público exacto de GitHub (propietario/proyecto o su URL)? No consulté Internet.")
+                  if len(matches)!=1:raise ReleaseError("Indica un solo repositorio público exacto de GitHub (propietario/proyecto). No consulté Internet.")
                   match=matches[0]
               owner,repo=match.groups()
               if repo.lower().endswith(".git") or ".." in repo or not PAIR.fullmatch(owner+"/"+repo):
@@ -801,7 +804,7 @@ jobs:
                       f"{comparison}\n"
                       f"Fuentes oficiales:\n{stable[5]}\n{first[5]}\nhttps://github.com/{owner}/{repo}/releases\n"
                       f"{base}/latest\n{base}?per_page=1\n"
-                      f"Consulta comprobada: {t2.strftime('%Y-%m-%d %H:%M:%S UTC')}. Solo GitHub; no descargué archivos ni usé un modelo.")
+                      f"Consulta comprobada: {t2.strftime('%Y-%m-%d %H:%M:%S UTC')}. Respuesta oficial recibida con cabeceras HTTP recientes; no descarta retrasos de caché. Solo GitHub; no descargué archivos ni usé un modelo.")
           PY
           cat >"$lab/apply_release_route.py" <<'PY'
           import hashlib,sys
@@ -964,8 +967,13 @@ jobs:
           assert "cuenta privada" in run(q,variant="none",meta={"entities":[{"type":"text_link","offset":0,"length":8,"url":"https://evil.example/"}]})
           assert "Modo local" in run(q,variant="none",local=True)
           assert "Borrador de transcripción" in run(q,variant="none",voice=True)
+          assert "No consulté GitHub" in run("Traduce al italiano la pregunta cuál es la última versión estable de sample-org/atlas en GitHub.",variant="none")
+          assert "No consulté GitHub" in run('Traduce: "En GitHub, ¿cuál es la última versión estable de sample-org/atlas?"',variant="none")
+          assert "No consulté GitHub porque" in run(q+" Sin consultar Internet.",variant="none")
+          assert "No consulté GitHub porque" in run(q+" No busques en Internet.",variant="none")
+          assert "No consulté GitHub porque" in run(q+" Sin búsqueda pública.",variant="none")
           assert not gh.release_intent("¿Qué es GitHub?")
-          print("GITHUB_RELEASE_HANDLER_28_CASES_PASS",flush=True)
+          print("GITHUB_RELEASE_HANDLER_33_CASES_PASS",flush=True)
           PY
           sudo unshare --net -- /bin/bash -c '
             set -e
