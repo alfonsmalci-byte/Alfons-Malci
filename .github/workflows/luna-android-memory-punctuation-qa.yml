@@ -132,7 +132,7 @@ jobs:
           }
           inline bool llama_vocab_is_eog(const llama_vocab*,llama_token t){return t==0;}
           inline int llama_token_to_piece(const llama_vocab*,llama_token t,char* p,int32_t cap,int32_t,bool){
-              const char* text="La muestra contiene una explicación breve.";
+              const char* text=qa_mode=="save"?"La rueda gira con ayuda del flujo de agua.":"La muestra contiene una explicación breve.";
               if(t==1){int n=static_cast<int>(std::strlen(text));if(n>cap)return -n;std::memcpy(p,text,n);return n;}
               if(t==2)return 0;
               if(t==3)return -1025;
@@ -368,6 +368,9 @@ jobs:
           assert set(changed)=={str(src/n) for n in ("InferenceResourcePolicy.java","LocalEngine.java","MainActivity.java")},changed
           print("LUNA_TURN_BUDGET_EXACT_THREE_SOURCE_DELTA",json.dumps(changed,sort_keys=True),flush=True)
           PY
+          echo "0ee6d87c8fb52ce44ad063e841c006e00a15f1ea71621f3efdb8a677f078e0d8  $src/InferenceResourcePolicy.java" | sha256sum -c -
+          echo "25df7c215ed7cd10fb057980b093accc9cb6f8e22fdf309f256818f5c0730b01  $src/LocalEngine.java" | sha256sum -c -
+          echo "54c482c55b0e29722409fb6037a6709351860f7179a8387cc0bac7b47c34ecdb  $src/MainActivity.java" | sha256sum -c -
           cat >"$f/TurnBudgetQa.java" <<'JAVA'
           package org.luna.autonoma;
           import java.io.*;
@@ -507,7 +510,7 @@ jobs:
           s=s.replace("const llama_vocab*,const char*,int32_t,llama_token* out","const llama_vocab*,const char* in,int32_t,llama_token* out")
           s=s.replace("if(size<1)return -1; out[0]=42; return 1;",'''if(size<1)return -1; out[0]=42;
               std::string request(in);
-              qa_mode="eog";
+              qa_mode=request.find("QA_SAVE")!=std::string::npos?"save":"eog";
               if(request.find("QA_TIEMPO")!=std::string::npos &&
                  request.find("Responde de forma breve y concreta a esta solicitud:")==std::string::npos)
                   qa_mode="empty";
