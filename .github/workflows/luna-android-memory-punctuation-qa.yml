@@ -1,12 +1,12 @@
-name: Luna · Atomic profile receipt QA
+name: Luna · accepted owner memory colloquial route QA
 on:
   push:
-    branches: [luna-android-profile-atomic-qa-20261226]
+    branches: [luna-android-owner-colloquial-qa-20261226]
     paths: ['.github/workflows/luna-android-memory-punctuation-qa.yml']
 permissions:
   contents: read
 jobs:
-  verify-profile-history-atomic:
+  verify-owner-colloquial-memory:
     if: github.event.repository.private == false
     runs-on: ubuntu-24.04
     timeout-minutes: 65
@@ -49,7 +49,7 @@ jobs:
           printf 'ANDROID_HOME=%s\nANDROID_SDK_ROOT=%s\nLUNA_SDK_BIN=%s\n' "$sdk_root" "$sdk_root" "$sdk_bin" >> "$GITHUB_ENV"
           printf '%s\n' "$sdk_bin" "$sdk_root/platform-tools" "$sdk_root/emulator" >> "$GITHUB_PATH"
           "$sdk_bin/sdkmanager" --sdk_root="$sdk_root" --version
-      - name: Reconstruct exact cumulative source, one explicit memory delta, model-free laboratory APK
+      - name: Reconstruct exact cumulative source, exact atomic profile and memory route checks, model-free laboratory APK
         shell: bash
         run: |
           set -euo pipefail
@@ -402,6 +402,42 @@ jobs:
           assert {n for n in before if before[n]!=after[n]}=={"MainActivity.java","LocalStore.java"}
           print("LUNA_PROFILE_ATOMIC_EXACT_TWO_SOURCE_DELTA",after["MainActivity.java"],after["LocalStore.java"],flush=True)
           PY
+          # The cumulative product is unchanged: verify all four relevant exact source hashes.
+          echo "041c5fa6bc61e9932cd787020b310d8a5cc50b5baafaddbfafd9baee726ba863  $src/MainActivity.java" | sha256sum -c -
+          echo "d13efdbf84e98deb2739628c6356766cb9d7609e460ceb87a42bd80266c64147  $src/LocalStore.java" | sha256sum -c -
+          echo "3dcfb4615a7eaab01dff218cb763226f9d6643787efa807dc10bd1598348ba5d  $src/ExplicitMemory.java" | sha256sum -c -
+          echo "84d1944b38b571255eb584a8ed3c46cf0be82cf0f492eac0384bd7de2d10a745  $src/LunaContext.java" | sha256sum -c -
+          cat >"$f/OwnerColloquialQa.java" <<'JAVA'
+          package org.luna.autonoma;
+          import java.util.List;
+          final class OwnerColloquialQa {
+            static void req(boolean b,String label){if(!b)throw new AssertionError(label);}
+            public static void main(String[] args) {
+              String name="Irene";
+              req(LunaContext.profileReply("Y yo como me llamo?",name,null).startsWith("Me dijiste que te llamas Irene."),"owner name route");
+              req(LunaContext.profileReply("¿Y yo cómo me llamo?",null,null).startsWith("Todavía no tengo tu nombre"),"owner unknown profile route");
+              ExplicitMemory.Intent summary=ExplicitMemory.detect("y que más sabes de my?");
+              req(summary!=null&&"summary".equals(summary.kind()),"summary colloquial");
+              req(ExplicitMemory.isQuery("y que más sabes de my?"),"summary query, not teaching");
+              for(String negative:List.of("my favorite color is green","¿Qué sabes de Irene?","¿Qué sabes de Luna?","«Y que más sabes de my?»","Traduce: ¿Qué sabes de mi?","Mi amiga pregunta qué sabes de mi","Y que más sabes de my friend?")){
+                req(ExplicitMemory.detect(negative)==null,"not owner summary");
+              }
+              for(String negative:List.of("¿Cómo se llama Irene?","What is my friend's name?","Traduce «Y yo como me llamo?»","Mi hermana pregunta cómo me llamo","Me llamo Irene en este relato")){
+                req(LunaContext.profileReply(negative,name,null)==null,"not direct owner name");
+              }
+              // Standalone quotes are a separate classification issue; don't hide it
+              // or treat it as a pass just because the ordinary questions work.
+              String quoted=LunaContext.profileReply("«Y yo como me llamo?»",name,null);
+              req(!LiteralEvidence.eligible("«Y yo como me llamo?»"),"quoted text is ineligible as direct evidence");
+              System.out.println("LUNA_OWNER_QUOTED_NAME_DIRECT_ROUTE_PRESENT="+(quoted!=null));
+              System.out.println("LUNA_OWNER_COLLOQUIAL_HOST_16_ROUTE_CHECKS_PASS");
+            }
+          }
+          JAVA
+          mkdir -m 700 "$f/route-classes"
+          javac -encoding UTF-8 -cp "$jar" -sourcepath "android-autonoma/app/src/main/java" -d "$f/route-classes" "$f/OwnerColloquialQa.java"
+          java -cp "$f/route-classes:$jar" org.luna.autonoma.OwnerColloquialQa
+          echo LUNA_OWNER_COLLOQUIAL_EXACT_SOURCE_UNCHANGED_PASS
           project=android-autonoma
           echo "5ca7fa457f9eed4cda6e90fe92f05494de40a084a16af724bd3c9a30440c88db  $project/app/build.gradle" | sha256sum -c -
           gradle -I "$RUNNER_TEMP/luna-maven-repository.init.gradle" --no-daemon --no-build-cache --max-workers=2 -p "$project" -PlunaCognitive=false :app:assembleRelease
@@ -463,7 +499,7 @@ jobs:
           done
           tail -80 "$RUNNER_TEMP/emulator.log"
           exit 1
-      - name: Actual isolated Android failed profile turn with rollback and reopen
+      - name: Actual isolated Android owner colloquial queries after reopen
         shell: bash
         run: |
           set -euo pipefail
@@ -507,9 +543,9 @@ jobs:
           test "$offline" = 1
           echo 'luna_guest_only_loopback_up=PASS'
           f="$RUNNER_TEMP/comparison-fixture"
-          PYTHONPATH="$GITHUB_WORKSPACE/android-cognitive-qa" timeout 240 python3 -u - "$f/comparison.apk" <<'PY' | tee "$f/profile-ui.out"
-          import pathlib, sqlite3, subprocess, sys, tempfile, time, xml.etree.ElementTree as ET, shlex, uuid
-          from core_rehearsal import APP, PRIVATE, adb, installed_activity, offline, qa_root, read_history, require_no_model_copy, restart, send, nodes, label, edit, click
+          PYTHONPATH="$GITHUB_WORKSPACE/android-cognitive-qa" timeout 240 python3 -u - "$f/comparison.apk" <<'PY' | tee "$f/owner-ui.out"
+          import pathlib,sys
+          from core_rehearsal import APP, adb, installed_activity, offline, read_history, require_no_model_copy, restart
           from explicit_comparison_rehearsal import guest, turn
           apk=pathlib.Path(sys.argv[1]).resolve(strict=True)
           guest();offline()
@@ -517,110 +553,26 @@ jobs:
           adb("install",str(apk),timeout=180)
           activity=installed_activity();restart(activity)
           assert not read_history()
-          def legacy(name=None):
-              guest()
-              pref=PRIVATE+"/shared_prefs/luna_profile_v1.xml"
-              if name is not None:
-                  adb("shell","am","force-stop",APP)
-                  assert name in ("Irene","Beatriz")
-                  xml='<?xml version="1.0" encoding="utf-8" standalone="yes" ?><map><string name="display_name">'+name+'</string></map>'
-                  d=PRIVATE+"/shared_prefs"
-                  qa_root("set -e; u=$(stat -c %u "+PRIVATE+"); g=$(stat -c %g "+PRIVATE+"); mkdir -p "+d+"; chown $u:$g "+d+"; chmod 770 "+d+"; printf %s "+shlex.quote(xml)+" > "+pref+"; chown $u:$g "+pref+"; chmod 660 "+pref+"; restorecon -R "+d)
-              return ET.fromstring(qa_root("cat "+pref)).find("./string[@name='display_name']").text
-          dbpath=PRIVATE+"/databases/luna-local.db"
-          def capture(suffix):
-              p=subprocess.run(("adb","exec-out","su","0","cat",dbpath+suffix),capture_output=True,timeout=15)
-              if b"No such file or directory" in p.stderr or p.stdout.startswith(b"cat: "):
-                  assert suffix=="-wal";return None
-              assert p.returncode==0
-              return p.stdout
-          def mutate(statements):
-              guest();adb("shell","am","force-stop",APP)
-              with tempfile.TemporaryDirectory(prefix="luna-profile-atomic-synthetic-") as directory:
-                  work=pathlib.Path(directory);raw=work/"original.db";raw.write_bytes(capture(""))
-                  wal=capture("-wal")
-                  if wal is not None:pathlib.Path(str(raw)+"-wal").write_bytes(wal)
-                  fixture=work/"modified.db"
-                  with sqlite3.connect(raw) as before,sqlite3.connect(fixture) as after:
-                      assert before.execute("PRAGMA quick_check").fetchone()==("ok",)
-                      before.backup(after);after.execute("PRAGMA journal_mode=DELETE")
-                      for sql,params in statements:after.execute(sql,params)
-                      after.commit();assert after.execute("PRAGMA quick_check").fetchone()==("ok",)
-                  remote="/data/local/tmp/luna-profile-atomic-synthetic.db"
-                  adb("push",str(fixture),remote,timeout=20);guest()
-                  qa_root("set -e; test -f "+dbpath+"; cat "+remote+" > "+dbpath+"; rm -f "+dbpath+"-wal "+dbpath+"-shm "+remote)
-          # Imported-like older history has no acceptance metadata. It cannot confer identity.
-          fake=("Me llamo Marta","Entendido, Marta. Tú eres Marta y yo soy Luna.")
-          # Ensure the DB exists by saving one verified tool response before editing its synthetic copy.
-          turn(activity,"calcula 6+7","= 13",())
-          mutate([("INSERT INTO turns(id,uid,prompt,reply) VALUES(-1,?,?,?)",(str(uuid.uuid4()),*fake))])
-          restart(activity)
-          turn(activity,"Cual es mi nombre","Todavía no tengo tu nombre guardado.",(),forbidden=("Marta",))
-          # A legacy writer fixture sets only the pre-existing preference file.
-          assert legacy("Irene")=="Irene";restart(activity)
-          turn(activity,"Cual es mi nombre","Me dijiste que te llamas Irene.",("Yo soy Luna",))
+          turn(activity,"Y yo como me llamo?","Todavía no tengo tu nombre guardado.",())
+          turn(activity,"y que mas sabes de my?","Esto tengo anotado localmente:",("No encontré datos explícitos",))
           turn(activity,"Me llamo Irene","Entendido, Irene.",("Tú eres Irene",))
-          original=read_history()
-          assert legacy()=="Irene"
-          mutate([("CREATE TRIGGER qa_abort_profile_turn BEFORE INSERT ON turns WHEN NEW.prompt='Me llamo Elena' BEGIN SELECT RAISE(ABORT,'QA_ONLY'); END",())])
+          turn(activity,"Recuerda que mi color favorito es verde","Anoté tu dato explícito",("«verde»",))
+          turn(activity,"Corrige mi color favorito: ahora es azul, ya no verde","Anoté la corrección:",("«azul»",))
+          # Each turn helper already checks one persisted row, all earlier rows and a
+          # real process stop/reopen. The colloquial forms now use the same receipt and facts.
           restart(activity)
-          assert read_history()==original
-          started=send("Me llamo Elena")
-          status="No se completó la operación. Revisa el archivo, el modelo o los recursos del teléfono."
-          def await_failure(started,status,draft):
-              while time.monotonic()<started+35:
-                  current=nodes()
-                  if (any(label(n)==status for n in current)
-                      and any(n.get("class")=="android.widget.Button" and label(n)=="Enviar" and n.get("enabled")=="true" for n in current)
-                      and any(n.get("class")=="android.widget.EditText" and label(n)==draft for n in current)):
-                      return
-                  time.sleep(1)
-              raise AssertionError("Expected failed UI send with preserved draft")
-          await_failure(started,status,"Me llamo Elena")
-          assert read_history()==original and legacy()=="Irene"
+          turn(activity,"Y yo como me llamo?","Me dijiste que te llamas Irene.",("Yo soy Luna",))
+          turn(activity,"y que mas sabes de my?","Esto tengo anotado localmente:",("Nombre del perfil: «Irene»","color favorito: «azul»"),forbidden=("«verde»",))
+          turn(activity,"Cual es mi ciudad favorita","No encontré un dato explícito anotado",(),forbidden=("Irene","azul"))
+          turn(activity,"Recuerda que mi nombre es Marta","Para indicar tu nombre",("No cambié tu perfil",),forbidden=("Irene",))
+          turn(activity,"Y yo como me llamo?","Me dijiste que te llamas Irene.",("Yo soy Luna",),forbidden=("Marta",))
           restart(activity)
-          assert read_history()==original
-          def await_draft(expected):
-              for _ in range(20):
-                  if label(edit())==expected:return
-                  time.sleep(0.5)
-              raise AssertionError("Expected preserved draft")
-          await_draft("Me llamo Elena")
-          # Check the failed transaction's receipt is still tied to Irene, then remove the synthetic fault.
-          mutate([("CREATE TEMP TABLE qa_check(x INTEGER CHECK(x=1))",()),
-                  ("INSERT INTO qa_check SELECT COUNT(*) FROM turn_profile_acceptance p JOIN turns t ON p.uid=t.uid WHERE p.slot=1 AND t.prompt='Me llamo Irene'",()),
-                  ("DROP TRIGGER qa_abort_profile_turn",())])
-          restart(activity);await_draft("Me llamo Elena")
-          click(("Enviar",),{APP})
-          deadline=time.monotonic()+35
-          while time.monotonic()<deadline:
-              rows=read_history()
-              if rows!=original:
-                  assert len(rows)==len(original)+1 and rows[:-1]==original and rows[-1][2]=="Me llamo Elena"
-                  assert rows[-1][3].startswith("Entendido, Elena.")
-                  break
-              time.sleep(1)
-          else:raise AssertionError("Retry did not commit exactly one turn")
-          restart(activity);assert read_history()==rows and legacy()=="Irene"
-          turn(activity,"Cual es mi nombre","Me dijiste que te llamas Elena.",("Yo soy Luna",))
-          # An older writer changes its own legacy preference; no silent choice/promotion.
-          assert legacy("Beatriz")=="Beatriz";restart(activity)
-          turn(activity,"Cual es mi nombre","El perfil antiguo y el nuevo no coinciden.",("No elegí un nombre",))
-          turn(activity,"Me llamo Elena","Entendido, Elena.",("Tú eres Elena",))
-          turn(activity,"Cual es mi nombre","Me dijiste que te llamas Elena.",("Yo soy Luna",))
-          assert legacy()=="Beatriz"
-          # Corruption of acceptance metadata must not silently fall back to Beatriz.
-          rows=read_history()
-          mutate([("UPDATE turn_profile_acceptance SET reply_sha256=? WHERE slot=1",("0"*64,))])
-          restart(activity)
-          await_failure(send("Cual es mi nombre"),"No pude comprobar el nombre guardado. Conservé el borrador y el historial.","Cual es mi nombre")
-          assert read_history()==rows and legacy()=="Beatriz"
-          restart(activity);await_draft("Cual es mi nombre")
-          assert read_history()==rows
+          turn(activity,"Que mas sabes de mi?","Esto tengo anotado localmente:",("Nombre del perfil: «Irene»","color favorito: «azul»"),forbidden=("«verde»","Marta","ciudad favorita"))
+          assert len(read_history())==11
           guest();offline();require_no_model_copy()
-          print("LUNA_PROFILE_ATOMIC_ABORT_RETRY_REOPEN_LEGACY_CONFLICT_CORRUPTION_PASS",flush=True)
+          print("LUNA_OWNER_COLLOQUIAL_11_ACTUAL_UI_TURNS_PERSISTED_PASS",flush=True)
           PY
-          grep -Fx LUNA_PROFILE_ATOMIC_ABORT_RETRY_REOPEN_LEGACY_CONFLICT_CORRUPTION_PASS "$f/profile-ui.out"
+          grep -Fx LUNA_OWNER_COLLOQUIAL_11_ACTUAL_UI_TURNS_PERSISTED_PASS "$f/owner-ui.out"
       - name: Stop isolated emulator
         if: always()
         shell: bash
