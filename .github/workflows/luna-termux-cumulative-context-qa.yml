@@ -1,0 +1,376 @@
+name: Luna Termux cumulative context and budget QA
+on:
+  push:
+    branches: [luna-termux-release-clarification-qa-20261226]
+    paths: ['.github/workflows/luna-termux-cumulative-context-qa.yml']
+permissions:
+  contents: read
+jobs:
+  exact-source:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify unchanged public applicators and exact reusable stage
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=dbabb99d26753f3c912c79eac3377b39d4d5e4a9
+          if ! git cat-file -e "$base^{commit}" 2>/dev/null; then git fetch --no-tags --depth=1 origin "$base"; fi
+          test "$(git rev-parse "$base^{commit}")" = "$base"
+          git diff --exit-code "$base" HEAD -- termux/desarrollo/qa
+          test "$(git hash-object .github/actions/luna-termux-exact-stage/action.yml)" = 8659af17b660c1b257ab5af066518b9af35d16ae
+          echo STAGE_IMMUTABLE_PUBLIC_INPUTS_PASS
+      - name: Use reusable exact-source reconstruction
+        uses: ./.github/actions/luna-termux-exact-stage
+      - name: Reconstruct exact prior context, then integrate acknowledged local continuation and dialogue checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$LUNA_RUNIT_LAB"
+          manifest="$GITHUB_WORKSPACE/termux/desarrollo/manifiesto-8.0.44-QA.json"
+          echo "8bff99c716a53aed0d1c39060bc9323232b6c7299e960bbed7486e9951b319ee  $manifest" | sha256sum -c -
+          cp "$manifest" "$lab/speed-base-manifest.json"
+          speed_workflow="$GITHUB_WORKSPACE/.github/workflows/luna-termux-speed-local-qa.yml"
+          test "$(git hash-object "$speed_workflow")" = 87152a291493342de63112a4a3b14d75d3a45502
+          python3 -I - "$lab" "$speed_workflow" <<'PY'
+          from pathlib import Path
+          import sys
+          lab=Path(sys.argv[1])
+          s=Path(sys.argv[2]).read_text()
+          for n in ("luna_conversion_velocidad.py","speed_case.py"):
+              anchor='          cat >"$lab/'+n+'" <<\'PY\'\n'
+              assert s.count(anchor)==1
+              part=s.split(anchor,1)[1].split("\n          PY\n",1)[0]
+              code="\n".join(line[10:] for line in part.split("\n"))+"\n"
+              compile(code,n,"exec")
+              (lab/n).write_text(code)
+          PY
+          context_workflow="$GITHUB_WORKSPACE/.github/workflows/luna-termux-speed-context-qa.yml"
+          test "$(git hash-object "$context_workflow")" = 2d60d80c265442bd2c6c1e2bfcc843f2e9240dc1
+          python3 -I - "$lab" "$context_workflow" <<'PY'
+          from pathlib import Path
+          import sys
+          lab=Path(sys.argv[1]);s=Path(sys.argv[2]).read_text();n="speed_context_case.py"
+          anchor='          cat >"$lab/'+n+'" <<\'PY\'\n'
+          assert s.count(anchor)==1
+          part=s.split(anchor,1)[1].split("\n          PY\n",1)[0]
+          code="\n".join(line[10:] for line in part.split("\n"))+"\n"
+          compile(code,n,"exec");(lab/n).write_text(code)
+          PY
+          ack_workflow="$GITHUB_WORKSPACE/.github/workflows/luna-termux-acknowledged-local-context-qa.yml"
+          test "$(git hash-object "$ack_workflow")" = 5c78a6a5ed8fffd720fa3a333f565c53a1efb18b
+          python3 -I - "$lab" "$ack_workflow" <<'PY'
+          from pathlib import Path
+          import sys
+          lab=Path(sys.argv[1]);s=Path(sys.argv[2]).read_text();n="local_ack_case.py"
+          anchor='          cat >"$lab/'+n+'" <<\'PY\'\n'
+          assert s.count(anchor)==1
+          part=s.split(anchor,1)[1].split("\n          PY\n",1)[0]
+          code="\n".join(line[10:] for line in part.split("\n"))+"\n"
+          compile(code,n,"exec");(lab/n).write_text(code)
+          PY
+          cat >"$lab/dialogue_case.py" <<'PY'
+          import hashlib,json,sys
+          from pathlib import Path
+          lab=Path(sys.argv[1]);root=lab/"quietQA";sys.path.insert(0,str(root))
+          def sha(p):return hashlib.sha256(p.read_bytes()).hexdigest()
+          def source_map():return {p.name:sha(p) for p in root.glob("*.py")}
+          expected=json.loads((lab/"local-ack-delta.json").read_text())
+          assert len(expected)==204 and expected["telegram_luna.py"]=="d5fb7f88f7e28d67521fcededac0313d0e4d595bff704b6ae5929ab4464403b9" and expected["luna_conversion_velocidad.py"]=="9040f2f894497cb0c7cb6e837f8eed6d5f5862c16e112e96c87f13b803ffe109"
+          mode=sys.argv[2]
+          if mode in ("baseline","apply"):
+              assert source_map()==expected
+              print("CUMULATIVE_CONTEXT_EXACT_204_BASE_PASS",flush=True)
+          BUDGET_CASES=["budget-positive","budget-topic","budget-uncertain","budget-derived","budget-restart","budget-fresh"]
+          if mode=="apply":
+              status=json.loads((lab/"dialogue-baseline.json").read_text())
+              p=root/"telegram_luna.py";s=p.read_text()
+              if status["budget"]:
+                  h=root/"luna_presupuesto_dialogo.py";src=h.read_text()
+                  extra='''
+          def acknowledged_reply(root,text,prior,redact):
+              """Use only the immediately prior typed budget fact after acknowledged delivery.
+              Return the reply and the next typed fact (never raw historical text)."""
+              action,arg=intent(text)
+              if action=="initial":
+                  budget=arg
+                  previous=[]
+              else:
+                  if not (isinstance(prior,tuple) and len(prior)==5 and prior[0]=="budget"
+                          and all(isinstance(v,str) for v in prior[1:]) and prior[3] in UNITS.values()):
+                      return ("No pude comprobar los datos del cálculo anterior. Indica cantidad, precio por unidad y presupuesto; no los sustituiré por suposición.",None)
+                  budget=Budget(*prior[1:])
+                  previous=[f"Tengo {budget.p} EUR y compro {budget.n} {budget.u} a {budget.c} EUR cada una"]
+                  if action=="correction" and arg[1]==budget.u:
+                      budget=Budget(budget.p,arg[0],budget.u,budget.c)
+              answer=reply(root,text,previous,redact)
+              if answer is None:
+                  return ("No pude comprobar los datos del cálculo anterior. Indica cantidad, precio por unidad y presupuesto; no los sustituiré por suposición.",None)
+              # This is the deterministic calculator's result, not an assistant/model assertion.
+              # A refused/ambiguous result cannot become a new contextual fact.
+              fact=("budget",budget.p,budget.n,budget.u,budget.c) if "Coste:" in answer and "Saldo:" in answer else None
+              return answer,fact
+          '''
+                  compile(src+extra,str(h),"exec");h.write_text(src+extra)
+                  anchor="""                    previas=(historial_guard.recent_direct_users(self.memoria_chat.ruta,chat_id)
+                                       if consulta_presupuesto[0]!="initial" else [])
+                              salida=presupuesto_dialogo.reply(ROOT,texto_comando,previas,proteger_secretos)"""
+                  assert s.count(anchor)==1
+                  replacement="""                    turno=getattr(self,"_local_turno",None)
+                              transporte_real=type(self.telegram) is TelegramBot
+                              turno_validado=(isinstance(turno,dict) and turno.get("chat")==chat_id
+                                             and turno.get("message")==original_mensaje)
+                              fact=None
+                              if transporte_real:
+                                  salida,fact=presupuesto_dialogo.acknowledged_reply(
+                                      ROOT,texto_comando,turno.get("previous") if turno_validado else None,proteger_secretos)
+                              else:
+                                  # Historical isolated direct-handler fixtures have no delivery receipt.
+                                  previas=(historial_guard.recent_direct_users(self.memoria_chat.ruta,chat_id)
+                                           if consulta_presupuesto[0]!="initial" else [])
+                                  salida=presupuesto_dialogo.reply(ROOT,texto_comando,previas,proteger_secretos)"""
+                  s=s.replace(anchor,replacement,1)
+                  anchor="""                if salida is not None:
+                              try:
+                                  guardado=self.memoria_chat.agregar(chat_id,texto_comando,salida,owner_text=True)
+                              except (OSError,historial_guard.HistorialError):
+                                  guardado=False
+                              if guardado is not True:salida+=" No pude confirmar conservar esta respuesta en el historial."
+                              self.telegram.enviar(chat_id,salida)
+                              return
+                      import luna_capacidades_dialogo as consulta_capacidad"""
+                  assert s.count(anchor)==1
+                  replacement="""                if salida is not None:
+                              # An unbound clarification is not reusable direct-source evidence.
+                              if transporte_real and fact is None:
+                                  self.telegram.enviar(chat_id,salida)
+                                  return
+                              try:
+                                  guardado=self.memoria_chat.agregar(chat_id,texto_comando,salida,owner_text=True)
+                              except (OSError,historial_guard.HistorialError):
+                                  guardado=False
+                              if guardado is not True:salida+=" No pude confirmar conservar esta respuesta en el historial."
+                              self.telegram.enviar(chat_id,salida)
+                              if transporte_real and turno_validado and guardado is True:
+                                  turno["fact"]=fact
+                              return
+                      import luna_capacidades_dialogo as consulta_capacidad"""
+                  s=s.replace(anchor,replacement,1)
+              if status["web"]:
+                  anchor="        solicitud_web = bool(entrada.texto_web) and necesita_web(entrada.texto_web)\n"
+                  assert s.count(anchor)==1
+                  delta='''        # A capability question with no search subject isn't an operation.
+                  if owner_text:
+                      import unicodedata as _webnorm
+                      _webq="".join(c for c in _webnorm.normalize("NFKD",original_mensaje.get('text','').casefold()) if not _webnorm.combining(c))
+                      _webq=" ".join(re.sub(r"[^a-z0-9 ]"," ",_webq).split())
+                      if re.fullmatch(r"(?:me )?(?:puedes|podrias) (?:hacer|haser|realizar) (?:una )?(?:busqueda|busceda|busqueda[s]?) (?:en|por) internet(?: en tiempo real)?",_webq):
+                          self.telegram.enviar(chat_id,"Puedo intentar consultar fuentes públicas cuando el modo lo permita y el tema esté claro. No he buscado nada todavía. ¿Qué tema quieres que busque?")
+                          return
+          '''
+                  # Match only direct text; text command's provenance is already checked by owner_text.
+                  s=s.replace(anchor,delta+anchor,1)
+              compile(s,str(p),"exec");p.write_text(s)
+              after=source_map()
+              permitted=({"telegram_luna.py","luna_presupuesto_dialogo.py"} if status["budget"] else ({"telegram_luna.py"} if status["web"] else set()))
+              assert set(after)==set(expected) and {k for k in expected if expected[k]!=after[k]}==permitted
+              (lab/"dialogue-delta.json").write_text(json.dumps(after,sort_keys=True))
+              print("CUMULATIVE_DIALOGUE_DELTA",status,after["telegram_luna.py"],after["luna_presupuesto_dialogo.py"],flush=True)
+              raise SystemExit(0)
+          
+          # Reuse actual reserved-loop fixture setup, replacing only scenario assertions.
+          src=(lab/"local_ack_case.py").read_text();i=src.index("import telegram_luna as tl\n")
+          # Derive indentation from line start.
+          idx=src.index('if case=="baseline":',src.index("def scenario(case):"))
+          line_start=src.rfind("\n",0,idx)+1
+          indent=src[line_start:idx]
+          assert indent.strip()=="" and len(indent)>=12
+          fixture=src[i:line_start]
+          logic='''FIRST="Tengo 50 euros y compro 7 cajas a 8 euros cada una"
+          NEW="Tengo 10 euros y compro 2 cajas a 3 euros cada una"
+          FOLLOW="¿Y cuánto me falta?"
+          CORRECT="Perdona, eran seis cajas. ¿Me sobra o me falta dinero ahora y cuánto?"
+          def ask_budget(out):
+              return "Indica cantidad, precio por unidad y presupuesto" in out and "56 €" not in out and "6 €" not in out and "4 €" not in out
+          assert "56 €" in one(FIRST)
+          if case=="budget-positive":
+              assert "56 €" in one(FOLLOW)
+              assert "48 €" in one(CORRECT)
+              assert "48 €" in one("¿Y cuánto me sobra?")
+              return False
+          if case=="budget-topic":
+              assert "87" in one("17+35×2")
+          elif case=="budget-uncertain":
+              fail.append("3 EUR por unidad")
+              rows,item=send(NEW)
+              assert not fail and len(rows)==2 and "No pude confirmar" in rows[-1][1]
+              prior=len(sends);reg.confirmar_sondeo(None,[item]);tl.procesar_lote(reg,app,bot,[item])
+              assert len(sends)==prior
+          elif case=="budget-derived":
+              one(NEW,meta={"forward_origin":{"type":"user"}})
+          elif case=="budget-restart":
+              app,reg=make()
+          elif case=="budget-fresh":
+              one("17+35×2")
+              first_reply=one(FOLLOW)
+              assert ask_budget(first_reply),first_reply
+              assert ask_budget(one(FOLLOW))
+              assert "6 €" in one(NEW)
+              assert "6 €" in one("¿Y cuánto me sobra?")
+              assert all(n==0 for n in models)
+              return False
+          else:raise AssertionError(case)
+          out=one(FOLLOW)
+          print("BUDGET_CONTEXT_ACTUAL",case,json.dumps(out,ensure_ascii=False),flush=True)
+          if mode=="fixed":
+              assert ask_budget(out),out
+              assert ask_budget(one(FOLLOW))
+              assert all(n==0 for n in models)
+              return False
+          return bool(not ask_budget(out))
+          '''
+          fixture += "".join(indent+line+"\n" for line in logic.splitlines())
+          # Existing script uses global lab and mode; separate exec namespace retains actual imports.
+          ns=dict(globals())
+          exec(compile(fixture,str(lab/"local_ack_case.py"),"exec"),ns)
+          scenario=ns["scenario"]
+          if mode=="baseline":
+              scenario("budget-positive")
+              bad=[scenario(c) for c in BUDGET_CASES[1:5]]
+              print("BUDGET_ACTUAL_BASELINE_STALE",bad,flush=True)
+          else:
+              for c in BUDGET_CASES:
+                  assert scenario(c) is False
+                  print("BUDGET_CONTEXT_FIXED_PASS",c,flush=True)
+          # Reuse pinned release fixture's actual handler and mocked resolver. External
+          # search/model calls are denied, and a denied attempt is recorded before raising.
+          release_src=(lab/"release_fixture.py").read_text()
+          anchor='q="En GitHub, ¿cuál es la última versión estable de sample-org/atlas? Dame las fuentes oficiales."'
+          assert release_src.count(anchor)==1
+          release_ns=dict(globals())
+          exec(compile(release_src[:release_src.index(anchor)],str(lab/"release_fixture.py"),"exec"),release_ns)
+          run=release_ns["run"]
+          historic="Me puedes haser busceda en internet en tiempo real?"
+          try:
+              n,out=run(historic,variant="none",observe=True)
+              reason=release_ns["reason"]
+              web_ok=(n==0 and not reason and "buscar" in out.casefold() and "?" in out and
+                      any(t in out.casefold() for t in ("no he buscado","no consulté","no realicé","no hice","todavía no")) and
+                      not any(t in out.casefold() for t in ("búsqueda ejecutada","he realizado una búsqueda")))
+          except AssertionError:
+              reason=release_ns["reason"]
+              if not reason:raise
+              web_ok=False
+              out="denied synthetic route"
+          print("WEB_CAPABILITY_ACTUAL",mode,web_ok,json.dumps(out,ensure_ascii=False),"denied_calls",len(reason),flush=True)
+          reason.clear()
+          positive=run("En GitHub, ¿cuál es la última versión estable de termux/termux-app?",owner="termux",repo="termux-app")
+          assert "última versión estable de termux/termux-app" in positive
+          print("WEB_CONCRETE_RELEASE_MOCKED_RESOLVER_PASS",flush=True)
+          if mode=="baseline":
+              (lab/"dialogue-baseline.json").write_text(json.dumps({"budget":any(bad),"web":not web_ok},sort_keys=True))
+          else:
+              assert web_ok
+              assert source_map()==json.loads((lab/"dialogue-delta.json").read_text())
+              print("CUMULATIVE_DIALOGUE_CONTEXT_ACTUAL_PASS",flush=True)
+          
+          PY
+          cat >"$lab/stage_manifest.py" <<'PY'
+          import hashlib,json,re,sys
+          from pathlib import Path
+          lab=Path(sys.argv[1])
+          sha=lambda f:hashlib.sha256(f.read_bytes()).hexdigest()
+          def collect(root):
+              result={}
+              for f in sorted(root.glob("*.py")):
+                  assert re.fullmatch(r"[A-Za-z0-9_]+\.py",f.name) and f.is_file() and not f.is_symlink(),f.name
+                  raw=f.read_bytes()
+                  compile(raw,str(f),"exec")
+                  result[f.name]=hashlib.sha256(raw).hexdigest()
+              assert result
+              return result
+          old=collect(lab/"exact43")
+          final=collect(lab/"quietQA")
+          m=json.loads((lab/"manual_1205_installed_maps.json").read_text())
+          assert old==m["old"] and len(old)==112
+          product=lambda d:{k:v for k,v in d.items() if not k.startswith("test_")}
+          expected=set(product(m["new"]))|{"luna_comprobar_referencia.py","luna_producto_jsonld.py","luna_github_releases.py","luna_audio_local.py","luna_conversion_velocidad.py"}
+          assert set(product(final))==expected,(set(product(final))-expected,expected-set(product(final)))
+          pins={"luna_conversion_velocidad.py":"9040f2f894497cb0c7cb6e837f8eed6d5f5862c16e112e96c87f13b803ffe109",
+                "luna_audio_local.py":"11ef85ec4b556a90149aeab5cc8e6ffad0d3d004bd1e8da883919e1b09cda14b",
+                "luna_github_releases.py":"90de046ea59c27122c554244f9a3d0649ddac67304115058bcee6348aa4395f8"}
+          assert all(final.get(k)==v for k,v in pins.items())
+          assert final==json.loads((lab/"dialogue-delta.json").read_text())
+          def partition(o,n):
+              return {"added":sorted(n.keys()-o.keys()),"deleted":sorted(o.keys()-n.keys()),
+                      "changed":sorted(k for k in o.keys()&n.keys() if o[k]!=n[k]),
+                      "unchanged":sorted(k for k in o.keys()&n.keys() if o[k]==n[k])}
+          def tests(d):return {k:v for k,v in d.items() if k.startswith("test_")}
+          payload={"schema":"luna-p1-qa-source-stage-v1","candidate":"8.0.44-held-qa",
+                   "accepted_baseline":"8.0.43",
+                   "reconstruction_base_commit":"dbabb99d26753f3c912c79eac3377b39d4d5e4a9",
+                   "reusable_stage_git_blob":"8659af17b660c1b257ab5af066518b9af35d16ae",
+                   "before":{"product":product(old),"test_fixture":tests(old)},
+                   "after":{"product":product(final),"test_fixture":tests(final)},
+                   "delta":{"product":partition(product(old),product(final)),"test_fixture":partition(tests(old),tests(final))},
+                   "context_deltas":{"speed":"87152a291493342de63112a4a3b14d75d3a45502","explicit":"2d60d80c265442bd2c6c1e2bfcc843f2e9240dc1","ack":"5c78a6a5ed8fffd720fa3a333f565c53a1efb18b","dialogue":json.loads((lab/"dialogue-baseline.json").read_text())},
+                   "activation":"none; source QA only; not an installation manifest or release; Albanian ASR held"}
+          data=(json.dumps(payload,ensure_ascii=True,sort_keys=True,indent=2)+"\n").encode()
+          dest=lab/"stage-manifest.json"
+          if sys.argv[2]=="before":
+              assert not dest.exists()
+              dest.write_bytes(data)
+              print("STAGE_MANIFEST_PRETEST",len(old),len(final),len(product(final)),len(tests(final)),sha(dest),flush=True)
+          else:
+              assert sys.argv[2]=="after" and dest.read_bytes()==data
+              print("STAGE_MANIFEST_STABLE_AFTER_TESTS",sha(dest),flush=True)
+              print("STAGE_MANIFEST_BEGIN",flush=True)
+              print(data.decode(),end="",flush=True)
+              print("STAGE_MANIFEST_END",flush=True)
+          PY
+          sudo unshare --net -- /bin/bash -c '
+            set -e
+            /usr/sbin/ip link set lo up
+            test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
+            if /usr/sbin/ip route get 192.0.2.1; then exit 1; fi
+            if /usr/sbin/ip -6 route get 2001:db8::1; then exit 1; fi
+            echo STAGE_PROOF_NO_EGRESS_PASS
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" TMPDIR="$2/tmp" PATH="/usr/bin:/bin" LANG=C.UTF-8 /bin/bash -c "
+              set -euo pipefail
+              /usr/bin/python3 -B -I \"$2/speed_case.py\" \"$2\" apply
+              /usr/bin/python3 -B -I \"$2/speed_context_case.py\" \"$2\" apply
+              /usr/bin/python3 -B -I \"$2/local_ack_case.py\" \"$2\" apply
+              /usr/bin/python3 -B -I \"$2/dialogue_case.py\" \"$2\" baseline
+              /usr/bin/python3 -B -I \"$2/dialogue_case.py\" \"$2\" apply
+              /usr/bin/python3 -B -I \"$2/dialogue_case.py\" \"$2\" fixed
+              /usr/bin/python3 -B -I \"$2/stage_manifest.py\" \"$2\" before
+              /usr/bin/python3 -B -I \"$2/clarification_fixture.py\" \"$2\" fixed
+              cd \"$2/quietQA\"
+              /usr/bin/python3 -B -m unittest discover -v 2>&1 | tee \"$2/cumulative-tests.log\"
+              /usr/bin/python3 -B -I \"$2/stage_manifest.py\" \"$2\" after
+            "
+          ' _ "$(id -un)" "$lab"
+          /usr/bin/python3 - "$lab/cumulative-tests.log" <<'PY'
+          import sys,re,collections
+          from pathlib import Path
+          s=Path(sys.argv[1]).read_text()
+          match=re.search(r"Ran ([0-9]+) tests in ([0-9.]+)s",s)
+          ok=re.search(r"^OK(?: \(skipped=([0-9]+)\))?$",s,re.M)
+          assert match and int(match.group(1))==1224 and ok,(match,ok)
+          skipped=int(ok.group(1) or "0")
+          assert skipped==22,skipped
+          assert re.search(r"^test_voice_without_public_caption_not_searched .* \.\.\. ok$",s,re.M)
+          assert re.search(r"^test_attachment_origins_are_unknown_even_for_matching_caption .* \.\.\. ok$",s,re.M)
+          for name,count in (("test_luna_producto_jsonld_qa",9),("test_luna_sonda_cerrada_qa",5),("test_luna_comprobar_referencia_qa",5),("test_luna_autoconfiguracion_842",6)):
+              actual=sum(1 for line in s.splitlines() if f"({name}." in line and line.endswith("... ok"))
+              assert actual==count,(name,actual,count)
+              print("STAGE_ENTRYPOINT_RESULTS",name,actual,flush=True)
+          for reason,count in collections.Counter(re.findall(r" \.\.\. skipped '(.*)'$",s,re.M)).items():
+              print("STAGE_SKIP_REASON",count,reason)
+          print("STAGE_FULL_OFFLINE_REGRESSION",match.group(1),skipped,match.group(2),flush=True)
+          PY
+          echo LUNA_EXACT_STAGED_SOURCE_QA_PASS_NO_RELEASE
