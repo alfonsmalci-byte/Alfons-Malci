@@ -1,4 +1,4 @@
-name: Luna · exact Android contextual local speed distance QA
+name: Luna · exact Android budget context last-attempt QA
 on:
   push:
     branches: [luna-android-device-status-qa-20261226]
@@ -6,7 +6,7 @@ on:
 permissions:
   contents: read
 jobs:
-  verify-contextual-distance:
+  verify-budget-last-attempt:
     if: github.event.repository.private == false
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -58,7 +58,7 @@ jobs:
             "$LUNA_SDK_BIN/sdkmanager" --sdk_root="$ANDROID_HOME" 'platforms;android-35' 'build-tools;35.0.0'
           fi
       - uses: ./.github/actions/luna-android-exact-stage
-      - name: Build exact speed baseline and contextual distance candidate
+      - name: Build exact continuity baseline and guarded budget candidate
         shell: bash
         run: |
           set -euo pipefail
@@ -169,9 +169,6 @@ jobs:
           PY
           echo "8eeb64edab1f50db527b3674046ca7640f945fa7fce9667d66ea235d83109bdb  $src/MainActivity.java" | sha256sum -c -
           echo "d9abdad7d8cdbff3d92cef7b79a94121839722659ca8b9b75c2a7dd40cbd4212  $src/SpeedConversion.java" | sha256sum -c -
-          gradle -I "$RUNNER_TEMP/luna-maven-repository.init.gradle" --no-daemon --no-build-cache --max-workers=2 -p "$project" -PlunaCognitive=false :app:assembleRelease
-          "$bt/apksigner" sign --ks "$f/lab.p12" --ks-key-alias qa --ks-pass env:QA_ONLY_PASS \
-            --out "$f/baseline.apk" "$project/app/build/outputs/apk/release/app-release-unsigned.apk"
           python3 - "$src" <<'PY'
           import hashlib,pathlib,sys
           root=pathlib.Path(sys.argv[1])
@@ -278,6 +275,64 @@ jobs:
           assert {n for n in before if before[n]!=after[n]}=={"MainActivity.java","SpeedConversion.java"}
           print("LUNA_CONTEXT_DISTANCE_EXACT_TWO_SOURCE_DELTA",after["MainActivity.java"],after["SpeedConversion.java"],flush=True)
           PY
+          echo "58c4cfc7956b0e9e689916f4de091ad123a83e46bd734e3d36c96378931f427e  $src/MainActivity.java" | sha256sum -c -
+          echo "60b695bee962a7f3d4a8a074375d4c70284961a6d85a57b2b2c0bd0bb6fc8a51  $src/SpeedConversion.java" | sha256sum -c -
+          echo "aa196bdf77cd72abd9ac13e134a8c899c366bc254f2eb546448874af4ef31443  $src/BudgetDialogue.java" | sha256sum -c -
+          gradle -I "$RUNNER_TEMP/luna-maven-repository.init.gradle" --no-daemon --no-build-cache --max-workers=2 -p "$project" -PlunaCognitive=false :app:assembleRelease
+          "$bt/apksigner" sign --ks "$f/lab.p12" --ks-key-alias qa --ks-pass env:QA_ONLY_PASS \
+            --out "$f/baseline.apk" "$project/app/build/outputs/apk/release/app-release-unsigned.apk"
+          python3 - "$src" <<'PY'
+          import hashlib,pathlib,sys
+          root=pathlib.Path(sys.argv[1])
+          before={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in root.glob("*.java")}
+          p=root/"MainActivity.java";s=p.read_text()
+          def once(s,a,b):
+              assert s.count(a)==1,(a,s.count(a))
+              return s.replace(a,b,1)
+          # Extend the already authenticated last-attempt input proof, without changing
+          # the stored draft, source chain, schema, retention or speed follow-up.
+          s=once(s,'if(SpeedConversion.distanceIntent(text)&&!containsAttachment&&LiteralEvidence.eligible(text)){',
+                   'if((SpeedConversion.distanceIntent(text)||BudgetDialogue.intent(text)!=null)&&!containsAttachment&&LiteralEvidence.eligible(text)){')
+          s=once(s,'            BudgetDialogue.Intent budgetDialogue=BudgetDialogue.intent(text);',
+                   '            BudgetDialogue.Intent budgetDialogue=BudgetDialogue.intent(text);\n            boolean budgetEvidence=true;')
+          # Replace by exact branch boundaries, verify original logic to rule out drift.
+          start=s.index('            }else if(budgetDialogue!=null&&!containsAttachment){')
+          end=s.index('            }else if(capabilityDialogue!=null&&!containsAttachment){',start)
+          old=s[start:end]
+          assert 'List<String> previous=budgetDialogue.kind().equals("initial")?List.of():store.recentDirectBudgetSubmissions();' in old,old
+          assert 'literal=BudgetDialogue.reply(text,previous);' in old,old
+          new='''            }else if(budgetDialogue!=null){
+                          if(containsAttachment||!LiteralEvidence.eligible(text)){
+                              literal="No consulté el cálculo: necesito un texto directo sin adjuntos, citas ni datos sensibles.";
+                              budgetEvidence=false;
+                          }else {
+                              try {
+                                  boolean initial=budgetDialogue.kind().equals("initial");
+                                  List<String> previous=List.of();
+                                  if(!initial&&previousLocalInput!=null){
+                                      List<String> direct=store.recentDirectBudgetSubmissions();
+                                      if(!direct.isEmpty()&&direct.get(direct.size()-1).equals(previousLocalInput))previous=direct;
+                                  }
+                                  literal=BudgetDialogue.reply(text,previous);
+                                  if(literal==null){
+                                      literal="Indica de nuevo la cantidad, el precio por unidad y el presupuesto; no voy a suponerlos.";
+                                      budgetEvidence=false; // Clarification is a barrier, never a new anchor.
+                                  }
+                              }catch(IllegalStateException issue){
+                                  literal="No pude comprobar el contexto guardado. Indica cantidad, precio por unidad y presupuesto; conservé el historial.";
+                                  budgetEvidence=false;
+                              }
+                          }
+          '''
+          s=s[:start]+new+s[end:]
+          s=once(s,'answer.text,!draft.attachment && !speedDistance && speedResult==null',
+                   'answer.text,!draft.attachment && budgetEvidence && !speedDistance && speedResult==null')
+          p.write_text(s)
+          after={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in root.glob("*.java")}
+          assert set(after)==set(before)
+          assert {n for n in before if before[n]!=after[n]}=={"MainActivity.java"}
+          print("LUNA_BUDGET_CONTEXT_EXACT_ONE_SOURCE_DELTA",after["MainActivity.java"],flush=True)
+          PY
           gradle -I "$RUNNER_TEMP/luna-maven-repository.init.gradle" --no-daemon --no-build-cache --max-workers=2 -p "$project" -PlunaCognitive=false :app:assembleRelease
           "$bt/apksigner" sign --ks "$f/lab.p12" --ks-key-alias qa --ks-pass env:QA_ONLY_PASS \
             --out "$f/candidate.apk" "$project/app/build/outputs/apk/release/app-release-unsigned.apk"
@@ -290,13 +345,13 @@ jobs:
             if grep -E '\.(gguf|litertlm)$|libluna_gguf_jni\.so$' "$f/$variant.entries"; then exit 1; fi
             sha256sum "$f/$variant.apk"
           done
-          echo LUNA_SPEED_NO_MODEL_ASSETS_BOTH_PASS
+          echo LUNA_BUDGET_CONTEXT_NO_MODEL_ASSETS_BOTH_PASS
           mkdir -p "$f/device-test/classes" "$f/device-test/dex"
           cat >"$f/device-test/AndroidManifest.xml" <<'XML'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.luna.qa.device">
             <uses-sdk android:minSdkVersion="35" android:targetSdkVersion="35"/>
-            <application android:label="Luna speed conversion QA"/>
-            <instrumentation android:name=".DeviceTest" android:targetPackage="org.luna.autonoma" android:label="Local speed conversion QA"/>
+            <application android:label="Luna budget context QA"/>
+            <instrumentation android:name=".DeviceTest" android:targetPackage="org.luna.autonoma" android:label="Local budget context QA"/>
           </manifest>
           XML
           cat >"$f/device-test/DeviceTest.java" <<'JAVA'
@@ -309,9 +364,13 @@ jobs:
           import java.util.*;
           import java.util.regex.*;
           public final class DeviceTest extends Instrumentation {
-              static final String RAM="Quando kilómetros son 160mph";
-              static final String FOLLOW="¿Y cuánto recorrería en 20 minutos a esa velocidad?";
-              static final String NEED="¿A qué velocidad? Indica el valor y la unidad (mph o km/h); no voy a suponerlos.";
+              static final String INITIAL="Tengo 50 euros y compro 7 cajas a 8 euros cada una";
+              static final String OTHER="Tengo 10 euros y compro 2 cajas a 3 euros cada una";
+              static final String QUOTED="«"+OTHER+"»";
+              static final String FOLLOW="¿Y cuánto me falta?";
+              static final String CORRECT="Perdona, eran seis cajas. ¿Me sobra o me falta dinero ahora y cuánto?";
+              static final String SURPLUS="¿Y cuánto me sobra?";
+              static final String NEED="Indica de nuevo la cantidad, el precio por unidad y el presupuesto; no voy a suponerlos.";
               static final String SEED="¿Qué día es hoy?";
               Bundle args;
               Activity a;
@@ -372,61 +431,49 @@ jobs:
                       a=startActivitySync(i);waitForIdleSync();ready();
                       require(!((Boolean)field(a,"bundledModel")),"no bundled model");
                       String mode=args.getString("mode");
-                      String conversion="Velocidad: 160 mph = 257,49504 km/h. No es una distancia.";
                       if("baseline".equals(mode)){
-                          String[] speed=send(RAM,false);tool(speed,"baseline speed");
-                          require(speed[2].equals(conversion),"baseline actual conversion");
-                          String[] gap=send(FOLLOW,false);
-                          require(FOLLOW.equals(gap[0]),"baseline preserved real unanswered follow-up draft");
-                          require(gap[1].contains("modelo")&&gap[1].contains("respuesta"),"baseline no-model status "+gap[1]);
-                          require(gap[2].equals(speed[2]),"baseline did not create follow-up answer");
-                          out.putString("baseline","LUNA_CONTEXT_DISTANCE_ACTUAL_BASELINE_GAP_PASS");
-                      }else if("candidate".equals(mode)){
-                          require(FOLLOW.equals(ui()[0]),"baseline encrypted failed draft restored after same-signer update");
-                          require(!((Boolean)field(a,"draftHasAttachment")),"recovered direct provenance");
-                          // Last attempted draft is unanswered, although the previous conversion is still in history.
-                          String[] missing=send(null,false);tool(missing,"failed prior attempt clarification");
-                          require(missing[2].equals(NEED),"no skip across uncommitted attempt");
-                          String[] speed=send(RAM,false);tool(speed,"new speed");
-                          require(speed[2].equals(conversion),"same exact conversion");
-                          out.putString("candidate","LUNA_CONTEXT_DISTANCE_RECOVERED_FAILED_DRAFT_REFUSED_PASS");
+                          String[] budget=send(INITIAL,false);tool(budget,"baseline direct budget");
+                          require(budget[2].contains("56 €")&&budget[2].contains("Faltan 6 €"),"baseline actual budget");
+                          String[] legitimate=send(FOLLOW,false);tool(legitimate,"baseline legitimate followup");
+                          require(legitimate[2].contains("Faltan 6 €"),"baseline local continuity");
+                          String[] failed=send(QUOTED,false);
+                          require(QUOTED.equals(failed[0])&&failed[1].contains("modelo"),"intervening quoted budget failed before commit");
+                          String[] stale=send(FOLLOW,false);tool(stale,"baseline stale followup");
+                          require(stale[2].contains("56 €")&&stale[2].contains("Faltan 6 €"),"reproduced stale prior budget despite failed intervening Send");
+                          out.putString("baseline","LUNA_BUDGET_CONTEXT_ACTUAL_STALE_BASELINE_REPRODUCED");
+                          budget=send(INITIAL,false);tool(budget,"fresh seed for update");
+                          require(budget[2].contains("Faltan 6 €"),"fresh seed");
+                          failed=send(QUOTED,false);
+                          require(QUOTED.equals(failed[0])&&failed[1].contains("modelo"),"preserve failed draft for update");
                       }else{
-                          require(ui()[0].isEmpty(),"successful anchor draft not restored as unanswered");
-                          String[] positive=send(FOLLOW,false);tool(positive,"reopened positive");
-                          require(positive[2].equals("A velocidad constante de 257,49504 km/h durante 20 minutos: 85,83168 km. Es una distancia calculada."),"exact two-turn answer "+positive[2]);
-                          out.putString("positive","LUNA_CONTEXT_DISTANCE_REOPENED_ACTUAL_SEND_PASS");
+                          require(QUOTED.equals(ui()[0]),"encrypted failed draft restored after same-signer update");
+                          require(!((Boolean)field(a,"draftHasAttachment")),"recovered direct provenance");
+                          String[] missing=send(FOLLOW,false);tool(missing,"failed prior attempt clarification");
+                          require(missing[2].equals(NEED),"no skip across uncommitted attempt");
+                          missing=send(FOLLOW,false);tool(missing,"repeat missing clarification");
+                          require(missing[2].equals(NEED),"clarification must not promote old budget");
+                          String[] budget=send(INITIAL,false);tool(budget,"fresh budget");
+                          require(budget[2].contains("56 €")&&budget[2].contains("Faltan 6 €"),"fresh complete request resets safely");
+                          String[] corrected=send(CORRECT,false);tool(corrected,"legitimate correction");
+                          require(corrected[2].contains("48 €")&&corrected[2].contains("sobran 2 €"),"exact correction");
+                          String[] follow=send(SURPLUS,false);tool(follow,"legitimate followup after correction");
+                          require(follow[2].contains("48 €")&&follow[2].contains("sobran 2 €"),"multi-turn chain retained");
+                          String[] derived=send(OTHER,true);tool(derived,"derived budget refusal");
+                          require(derived[2].startsWith("No consulté el cálculo:"),"derived not used as budget");
+                          missing=send(FOLLOW,false);tool(missing,"derived prior refused");
+                          require(missing[2].equals(NEED),"derived attempt cannot anchor");
+                          budget=send(OTHER,false);tool(budget,"new explicit budget");
+                          require(budget[2].contains("6 €")&&budget[2].contains("sobran 4 €"),"new budget exact");
                           String[] topic=send(SEED,false);tool(topic,"different topic");
                           require(topic[2].startsWith("Hoy es "),"date local result");
-                          String[] stale=send(FOLLOW,false);tool(stale,"topic change");
-                          require(stale[2].equals(NEED),"unrelated latest committed topic refuses");
-                          String[] speed=send(RAM,false);tool(speed,"anchor before failed quote");
-                          require(speed[2].equals(conversion),"ordinary route retained");
-                          String quoted="«"+RAM+"»";
-                          String[] failed=send(quoted,false);
-                          require(quoted.equals(failed[0])&&failed[1].contains("modelo"),"quoted intervening attempt not persisted");
-                          String[] afterFailure=send(FOLLOW,false);tool(afterFailure,"intervening failed attempt");
-                          require(afterFailure[2].equals(NEED),"failed draft prevents stale binding");
-                          String[] refused=send(RAM,true);tool(refused,"derived prior");
-                          require(refused[2].equals("No hice la conversión. Escribe la pregunta directamente, sin adjuntos ni dictado."),"derived no conversion");
-                          String[] derived=send(FOLLOW,false);tool(derived,"derived anchor");
-                          require(derived[2].equals(NEED),"derived attempt cannot anchor");
-                          String[] anchor=send("Convierte 100 km/h a mph",false);tool(anchor,"reverse anchor");
-                          require(anchor[2].contains("62,137119"),"reverse route preserved");
-                          String[] reverse=send("¿Cuánto recorrería en 30 minutos a esa velocidad?",false);tool(reverse,"reverse anchor follow");
-                          require(reverse[2].equals("A velocidad constante de 100 km/h durante 30 minutos: 50 km. Es una distancia calculada."),"reparse source km/h not rounded reply");
-                          Class<?> c=Class.forName("org.luna.autonoma.SpeedConversion",true,a.getClassLoader());
-                          Method distance=c.getDeclaredMethod("distance",String.class,String.class);distance.setAccessible(true);
-                          require(distance.invoke(null,FOLLOW,null).equals(NEED),"missing prior");
-                          require(distance.invoke(null,FOLLOW,"«"+RAM+"»").equals(NEED),"quoted prior");
-                          require(distance.invoke(null,FOLLOW,"160 mph a mph").equals(NEED),"invalid prior");
-                          require(distance.invoke(null,FOLLOW,"1.200 mph a km/h").equals(NEED),"ambiguous prior");
-                          require(distance.invoke(null,"¿Cuánto recorrería en -1 minuto a esa velocidad?",RAM).toString().contains("entre 0"),"negative duration");
-                          require(distance.invoke(null,"¿Cuánto recorrería en 0 minutos a esa velocidad?",RAM).toString().contains(": 0 km."),"zero duration");
-                          Object store=field(a,"store");
-                          Method sources=store.getClass().getDeclaredMethod("recentDirectSubmissions");sources.setAccessible(true);
-                          List<?> direct=(List<?>)sources.invoke(store);
-                          require(!direct.contains(RAM)&&!direct.contains(FOLLOW)&&!direct.contains("Convierte 100 km/h a mph"),"local speed queries never promoted to general evidence");
-                          out.putString("guard","LUNA_CONTEXT_DISTANCE_TOPIC_FAILED_DERIVED_QUOTE_REVERSE_GUARD_PASS");
+                          missing=send(FOLLOW,false);tool(missing,"topic change");
+                          require(missing[2].equals(NEED),"unrelated latest committed topic refuses");
+                          budget=send(INITIAL,false);tool(budget,"fresh seed before derived current");
+                          derived=send(FOLLOW,true);tool(derived,"derived follow refused");
+                          require(derived[2].startsWith("No consulté el cálculo:"),"derived current cannot apply old budget");
+                          missing=send(FOLLOW,false);tool(missing,"derived prior barrier");
+                          require(missing[2].equals(NEED),"derived current cannot promote or revive context");
+                          out.putString("candidate","LUNA_BUDGET_CONTEXT_ACTUAL_FAILED_DERIVED_TOPIC_AND_FRESH_CHAIN_PASS");
                       }
                       main(a::finish);finish(Activity.RESULT_OK,out);
                   }catch(Throwable e){out.putString("failure",android.util.Log.getStackTraceString(e));finish(Activity.RESULT_CANCELED,out);}
@@ -488,7 +535,7 @@ jobs:
           done
           tail -80 "$RUNNER_TEMP/emulator.log"
           exit 1
-      - name: Actual isolated Android baseline, same-signer update, local speed conversion and manual Send
+      - name: Actual isolated Android baseline and guarded budget Send after update
         shell: bash
         run: |
           set -euo pipefail
@@ -536,45 +583,37 @@ jobs:
           adb install "$f/baseline.apk"
           adb install "$f/device-test/test.apk"
           timeout 90 adb shell am instrument -w -e mode baseline org.luna.qa.device/.DeviceTest | tee "$f/device-test/baseline"
-          grep -F 'LUNA_CONTEXT_DISTANCE_ACTUAL_BASELINE_GAP_PASS' "$f/device-test/baseline"
+          grep -F 'LUNA_BUDGET_CONTEXT_ACTUAL_STALE_BASELINE_REPRODUCED' "$f/device-test/baseline"
           grep -F 'INSTRUMENTATION_CODE: -1' "$f/device-test/baseline"
           PYTHONPATH="$GITHUB_WORKSPACE/android-cognitive-qa" timeout 60 python3 -u - <<'PY'
           import json,os
           from core_rehearsal import read_history,offline,require_no_model_copy
           rows=read_history()
-          assert len(rows)==1 and rows[0][2]=="Quando kilómetros son 160mph" and rows[0][3]=="Velocidad: 160 mph = 257,49504 km/h. No es una distancia.",rows
+          assert len(rows)==4 and "Faltan 6 €" in rows[2][3],rows
+          assert rows[2][2]=="¿Y cuánto me falta?" and rows[3][2]=="Tengo 50 euros y compro 7 cajas a 8 euros cada una",rows
           with open(os.environ["RUNNER_TEMP"]+"/comparison-fixture/device-test/seed.json","w") as f:json.dump(rows,f)
           offline();require_no_model_copy()
-          print("LUNA_CONTEXT_DISTANCE_BASELINE_ONE_COMMITTED_SPEED_ROW_PASS",flush=True)
+          print("LUNA_BUDGET_CONTEXT_BASELINE_FOUR_ROWS_STALE_PROOF_PASS",flush=True)
           PY
           adb shell am force-stop org.luna.autonoma
           adb install -r "$f/candidate.apk"
           timeout 90 adb shell am instrument -w -e mode candidate org.luna.qa.device/.DeviceTest | tee "$f/device-test/candidate"
-          grep -F 'LUNA_CONTEXT_DISTANCE_RECOVERED_FAILED_DRAFT_REFUSED_PASS' "$f/device-test/candidate"
+          grep -F 'LUNA_BUDGET_CONTEXT_ACTUAL_FAILED_DERIVED_TOPIC_AND_FRESH_CHAIN_PASS' "$f/device-test/candidate"
           grep -F 'INSTRUMENTATION_CODE: -1' "$f/device-test/candidate"
-          adb shell am force-stop org.luna.autonoma
-          timeout 90 adb shell am instrument -w -e mode reopen org.luna.qa.device/.DeviceTest | tee "$f/device-test/reopen"
-          grep -F 'LUNA_CONTEXT_DISTANCE_REOPENED_ACTUAL_SEND_PASS' "$f/device-test/reopen"
-          grep -F 'LUNA_CONTEXT_DISTANCE_TOPIC_FAILED_DERIVED_QUOTE_REVERSE_GUARD_PASS' "$f/device-test/reopen"
-          grep -F 'INSTRUMENTATION_CODE: -1' "$f/device-test/reopen"
           PYTHONPATH="$GITHUB_WORKSPACE/android-cognitive-qa" timeout 60 python3 -u - <<'PY'
           import json,os
           from core_rehearsal import read_history,offline,require_no_model_copy
           rows=read_history()
           with open(os.environ["RUNNER_TEMP"]+"/comparison-fixture/device-test/seed.json") as f:seed=json.load(f)
-          need="¿A qué velocidad? Indica el valor y la unidad (mph o km/h); no voy a suponerlos."
-          follow="¿Y cuánto recorrería en 20 minutos a esa velocidad?"
-          speed="Quando kilómetros son 160mph"
-          assert len(rows)==12 and list(rows[0])==seed[0],rows
-          assert rows[1][2:]==(follow,need) or list(rows[1][2:])==[follow,need],rows
-          assert rows[2][2]==speed and rows[2][3]==rows[0][3],rows
-          assert rows[3][2]==follow and "85,83168 km." in rows[3][3],rows
-          assert rows[4][3].startswith("Hoy es "),rows
-          assert rows[5][3]==need and rows[6][2]==speed and rows[7][3]==need,rows
-          assert rows[8][2]==speed and rows[8][3].startswith("No hice la conversión."),rows
-          assert rows[9][3]==need and rows[10][2]=="Convierte 100 km/h a mph" and rows[11][3].endswith("50 km. Es una distancia calculada."),rows
+          need="Indica de nuevo la cantidad, el precio por unidad y el presupuesto; no voy a suponerlos."
+          assert len(rows)==17 and [list(row) for row in rows[:4]]==seed,rows
+          assert rows[4][3]==rows[5][3]==need,rows
+          assert "Faltan 6 €" in rows[6][3] and "sobran 2 €" in rows[7][3] and "sobran 2 €" in rows[8][3],rows
+          assert rows[9][3].startswith("No consulté") and rows[10][3]==need,rows
+          assert "sobran 4 €" in rows[11][3] and rows[12][3].startswith("Hoy es ") and rows[13][3]==need,rows
+          assert "Faltan 6 €" in rows[14][3] and rows[15][3].startswith("No consulté") and rows[16][3]==need,rows
           offline();require_no_model_copy()
-          print("LUNA_CONTEXT_DISTANCE_HISTORY_PRESERVED_EXACT_TWELVE_ROWS_PASS",flush=True)
+          print("LUNA_BUDGET_CONTEXT_HISTORY_PRESERVED_EXACT_SEVENTEEN_ROWS_PASS",flush=True)
           PY
       - name: Stop isolated emulator
         if: always()
