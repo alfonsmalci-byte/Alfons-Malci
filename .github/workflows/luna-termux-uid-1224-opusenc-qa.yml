@@ -620,8 +620,38 @@ jobs:
                   self.assertIn('Escribe el texto',app.telegram.enviados[-1][1])
                   self.assertIn(MARKER,app.telegram.enviados[-1][1])"""
           s=s.replace(old,new,1);compile(s,str(f),"exec");f.write_text(s)
+          prov=root/"test_luna_procedencia_qa.py"
+          assert before[prov.name]=="c49d9695b69d59443c4a0797a7e0b42b16b1d653a483396e9644b032bdb094ec"
+          p=prov.read_text()
+          old="""        self.app.manejar({**self.message("Compré una planta."),"voice":{"file_id":"A","file_size":9}})
+                  self.assertEqual(self.texts(),[])
+                  self.assertIn("[Imagen]",self.path.read_text())
+                  self.assertIn("[Audio]",self.path.read_text())"""
+          new="""        self.assertEqual(self.texts(),[])
+                  self.assertIn("[Imagen]",self.path.read_text())
+                  before_primary=self.path.read_bytes()
+                  before_reserve=self.reserve.read_bytes()
+                  self.motor.reset_mock()
+                  self.bot.reset_mock()
+                  with patch.object(self.app,"_guardar_conversacion",side_effect=AssertionError("derived audio must not persist")),patch.object(self.app.memoria_chat,"agregar",side_effect=AssertionError("derived audio must not teach history")):
+                      self.app.manejar({**self.message("Compré una planta."),"voice":{"file_id":"A","file_size":9}})
+                  self.motor.transcribir_audio.assert_called_once()
+                  self.motor.responder.assert_not_called()
+                  self.motor.responder_imagen.assert_not_called()
+                  self.bot.enviar.assert_called_once()
+                  self.assertIn("Borrador de transcripción",self.reply())
+                  self.assertIn("Compré una planta verde.",self.reply())
+                  self.assertIn("Escribe el texto",self.reply())
+                  self.assertEqual(self.path.read_bytes(),before_primary)
+                  self.assertEqual(self.reserve.read_bytes(),before_reserve)
+                  self.assertEqual(self.texts(),[])
+                  self.assertIn("[Imagen]",self.path.read_text())
+                  self.assertNotIn("[Audio]",self.path.read_text())"""
+          assert p.count(old)==1,"old provenance fixture changed"
+          p=p.replace(old,new,1);compile(p,str(prov),"exec");prov.write_text(p)
           after={p.name:sha(p) for p in root.glob("*.py")}
-          assert set(after)==set(before) and {n for n in before if before[n]!=after[n]}=={f.name}
+          assert set(after)==set(before) and {n for n in before if before[n]!=after[n]}=={f.name,prov.name}
+          print("AUDIO_DRAFT_EXACT_PROVENANCE_TEST_ADAPTATION",before[prov.name],after[prov.name],flush=True)
           assert after["telegram_luna.py"]=="9e73dbef575d190de62b571d359614240a096dc3f6e38ec9fe2567820e6af8b0"
           assert after["luna_voz_local.py"]=="053bb788739c59097a4b16dda1798918e8b4a5b48a841142eb03cbc1edc34639"
           print("AUDIO_DRAFT_EXACT_TEST_ADAPTATION",before[f.name],after[f.name],flush=True)
@@ -654,6 +684,7 @@ jobs:
           skipped=int(ok.group(1) or "0")
           assert skipped==22,skipped
           assert re.search(r"^test_voice_without_public_caption_not_searched .* \.\.\. ok$",s,re.M)
+          assert re.search(r"^test_attachment_origins_are_unknown_even_for_matching_caption .* \.\.\. ok$",s,re.M)
           for name,count in (("test_luna_producto_jsonld_qa",9),("test_luna_sonda_cerrada_qa",5),("test_luna_comprobar_referencia_qa",5),("test_luna_autoconfiguracion_842",6)):
               actual=sum(1 for line in s.splitlines() if f"({name}." in line and line.endswith("... ok"))
               assert actual==count,(name,actual,count)
