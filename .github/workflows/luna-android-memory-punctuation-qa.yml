@@ -577,7 +577,59 @@ jobs:
               boxes=[n for n in snapshot() if n.get("package")==APP and n.get("class")=="android.widget.EditText" and n.get("password")=="true"]
               assert len(boxes)==1
               tap(boxes[0]);adb("shell","input","text",password)
-              click(("Continuar",),{APP})
+              if title!="Contraseña de la copia":
+                  click(("Continuar",),{APP})
+                  return
+              # The restoration dialog has a substantially longer message than export;
+              # the IME can cover/reposition its positive button. A reported tap is not
+              # proof of callback: the callback must clear and dismiss a valid dialog
+              # before any crypto operation starts. Observe its actual transition.
+              def ime_shown():
+                  found=set(re.findall(r"\bmInputShown=(true|false)\b",adb("shell","dumpsys","input_method",timeout=15)))
+                  assert len(found)==1,"No unique API35 IME visibility boolean"
+                  return found=={"true"}
+              def dialog_controls():
+                  end=time.monotonic()+12
+                  while time.monotonic()<end:
+                      current=[n for n in snapshot() if n.get("package")==APP and n.get("enabled")=="true"]
+                      titles=[n for n in current if label(n)==title]
+                      fields=[n for n in current if n.get("class")=="android.widget.EditText" and n.get("password")=="true"]
+                      buttons=[n for n in current if n.get("resource-id")=="android:id/button1"
+                               and n.get("class")=="android.widget.Button" and n.get("clickable")=="true"
+                               and label(n).casefold()=="continuar"]
+                      if len(titles)==len(fields)==len(buttons)==1:
+                          masked=label(fields[0])
+                          if len(masked)==len(password) and all(c in "•●" for c in masked):
+                              return buttons[0]
+                      time.sleep(.25)
+                  raise AssertionError("Restore password dialog did not have exact masked length and unique positive control")
+              button=dialog_controls()
+              before_ime=ime_shown()
+              print("LUNA_PROFILE_RESTORE_DIALOG_BEFORE", "ime_shown="+str(before_ime),
+                    "masked_length="+str(len(password)), "button_bounds="+button.get("bounds",""),flush=True)
+              if before_ime:
+                  adb("shell","input","keyevent","KEYCODE_BACK")
+                  deadline=time.monotonic()+8
+                  while time.monotonic()<deadline:
+                      if not ime_shown():break
+                      time.sleep(.25)
+                  assert not ime_shown(),"Restore IME did not hide"
+                  button=dialog_controls() # same title + masked entry, remeasure bounds
+              print("LUNA_PROFILE_RESTORE_DIALOG_READY", "ime_shown="+str(ime_shown()),
+                    "button_bounds="+button.get("bounds",""),flush=True)
+              tap(button)
+              deadline=time.monotonic()+12
+              consecutive=0
+              while time.monotonic()<deadline:
+                  current=snapshot()
+                  if current and not any(n.get("package")==APP and
+                      (label(n)==title or n.get("password")=="true") for n in current):
+                      consecutive+=1
+                      if consecutive==2:break
+                  else:consecutive=0
+                  time.sleep(.3)
+              assert consecutive==2,"Positive restore button did not dismiss password dialog; no archive result asserted"
+              print("LUNA_PROFILE_RESTORE_DIALOG_DISMISSED",flush=True)
           def go_archive_directory():
               if find(("Files in "+folder,),DOCS,timeout=3) is not None:return
               item=find((folder,),DOCS,timeout=3)
@@ -681,6 +733,7 @@ jobs:
           PY
           grep -F 'LUNA_PROFILE_ARCHIVE_ACTUAL_EXPORT_PASS 1 ' "$f/profile-archive-ui.out"
           grep -F 'LUNA_PROFILE_ARCHIVE_ACTUAL_EXPORT_PASS 2 ' "$f/profile-archive-ui.out"
+          test "$(grep -Fxc LUNA_PROFILE_RESTORE_DIALOG_DISMISSED "$f/profile-archive-ui.out")" = 4
           grep -Fx LUNA_PROFILE_ARCHIVES_KEEP_EXISTING_ACCEPTANCE_PASS "$f/profile-archive-ui.out"
           grep -Fx LUNA_PROFILE_REAL_OLDER_WRITER_REPLACEMENT_CONFLICT_PASS "$f/profile-archive-ui.out"
           grep -Fx LUNA_PROFILE_FRESH_V1_V2_NO_IDENTITY_PROMOTION_PASS "$f/profile-archive-ui.out"
