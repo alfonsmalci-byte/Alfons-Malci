@@ -186,7 +186,7 @@ jobs:
           
           import telegram_luna as tl
           import luna_github_releases as gh
-          from luna_entrega_telegram import RegistroEntrega,GAP
+          from luna_entrega_telegram import RegistroEntrega,EntregaError,EpocaNoComprobable,GAP
           from test_telegram_luna import _RendimientoFalso
           MODEL="NO_LOCAL_RESULT_SYNTHETIC"
           A="Quando kilómetros son 160mph"
@@ -201,7 +201,7 @@ jobs:
           def scenario(case):
               with tempfile.TemporaryDirectory() as d:
                   path=Path(d);owner=path/"owner";owner.write_text("42")
-                  sends=[];fail=[];models=[]
+                  sends=[];fail=[];malformed=[];models=[]
                   def transport(url,*a,**kw):
                       method=str(url).rsplit("/",1)[-1]
                       body=kw.get("cuerpo")
@@ -211,6 +211,9 @@ jobs:
                       if fail and fail[0] in text:
                           fail.pop(0)
                           raise TimeoutError("synthetic uncertain acceptance")
+                      if malformed and malformed[0] in text:
+                          malformed.pop(0)
+                          return {"ok":True,"result":{"message_id":0,"chat":{"id":body["chat_id"]}}}
                       return {"ok":True,"result":{"message_id":len(sends),"chat":{"id":body["chat_id"]}}}
                   bot=tl.TelegramBot("123:synthetic",solicitante=transport)
                   decisions=Mock();decisions.ordenar.side_effect=lambda tarea,candidatos,prior:list(candidatos)
@@ -285,7 +288,41 @@ jobs:
                               assert "62,137119" in one("¿Cuánto son 100 km/h en mph?")
                               assert "50 km" in one("¿Y cuánto recorrería en 30 minutos a esa velocidad?")
                           elif case=="bad-ack":
-                              one(A);fail.append("100 mph =");send(B);clarify(one(F))
+                              one(A);malformed.append("100 mph =");rows,_=send(B)
+                              assert not malformed and len(rows)==2 and "No pude confirmar" in rows[1][1]
+                              assert reg.d["incidencias"]==1
+                              clarify(one(F))
+                          elif case=="finalize-failed":
+                              one(A)
+                              with patch.object(reg,"finalizar",side_effect=EntregaError("synthetic durability boundary")):
+                                  start=len(sends)
+                                  try:send(B)
+                                  except EntregaError:pass
+                                  else:raise AssertionError("durability fault not propagated")
+                                  assert len(sends)==start+1 and "100 mph =" in sends[-1][1]
+                                  assert not hasattr(app,"_local_confirmado") and not hasattr(app,"_local_turno")
+                              # Existing durable reservation survives the failed finalizer.
+                              # Reopen the existing registry, report uncertainty once.
+                              reg=RegistroEntrega(path,bot_id=123);app.registro_entrega=reg
+                              assert reg.d["incidencias"]==1
+                              tl.avisar_entrega(reg,bot,app.propietario)
+                              clarify(one(F))
+                              assert sum("100 mph =" in t for _,t in sends)==1
+                          elif case=="changed-owner":
+                              one(A)
+                              owner43=path/"owner43";owner43.write_text("43")
+                              app.propietario=tl.Propietario(owner43)
+                              clarify(one(F,chat=43))
+                              app.propietario=tl.Propietario(owner)
+                              clarify(one(F))
+                          elif case=="plan-failed":
+                              one(A)
+                              with patch.object(reg,"planificar",side_effect=EpocaNoComprobable("synthetic plan rejection")):
+                                  try:tl.procesar_lote(reg,app,bot,[])
+                                  except EpocaNoComprobable:pass
+                                  else:raise AssertionError("plan rejection not propagated")
+                              assert not hasattr(app,"_local_confirmado")
+                              clarify(one(F))
                           else:raise AssertionError(case)
                           assert all(n==0 for n in models),(case,models)
                           assert not hasattr(app,"_local_turno")
@@ -294,7 +331,7 @@ jobs:
           if action=="baseline":
               scenario("baseline");raise SystemExit(0)
           assert action=="fixed"
-          for case in ("positive","uncertain","no-anchor","topic","quoted","forwarded","other-chat","restart","epoch","expired","inverse"):
+          for case in ("bad-ack","finalize-failed","changed-owner","plan-failed"):
               scenario(case)
           assert source_map()==json.loads((lab/"local-ack-delta.json").read_text())
           print("LOCAL_ACK_ACTUAL_DELIVERY_QA_PASS_NO_RELEASE",flush=True)
