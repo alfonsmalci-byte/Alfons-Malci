@@ -1,0 +1,210 @@
+name: Luna Termux current candidate verified preflight QA
+on:
+  push:
+    branches: [luna-termux-release-clarification-qa-20261226]
+    paths: ['.github/workflows/luna-termux-current-candidate-preflight-qa.yml']
+permissions:
+  contents: read
+jobs:
+  exact-source:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify unchanged public applicators and exact reusable stage
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=dbabb99d26753f3c912c79eac3377b39d4d5e4a9
+          if ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+            git fetch --no-tags --depth=1 origin "$base"
+          fi
+          test "$(git rev-parse "$base^{commit}")" = "$base"
+          git diff --exit-code "$base" HEAD -- termux/desarrollo/qa
+          test "$(git hash-object .github/actions/luna-termux-exact-stage/action.yml)" = 8659af17b660c1b257ab5af066518b9af35d16ae
+          echo STAGE_IMMUTABLE_PUBLIC_INPUTS_PASS
+      - name: Use one reusable exact-source reconstruction
+        uses: ./.github/actions/luna-termux-exact-stage
+      - name: Reconstruct the verified cumulative context source without rerunning host tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$LUNA_RUNIT_LAB"
+          recipe="$GITHUB_WORKSPACE/.github/workflows/luna-termux-cumulative-context-qa.yml"
+          manifest="$GITHUB_WORKSPACE/termux/desarrollo/manifiesto-8.0.44-contexto-QA.json"
+          test "$(git hash-object "$recipe")" = 8256d43de598cb73b5bfd2458b2fb82bc152292c
+          echo "bd665c4e8956a8fdf1a8d7c9cf10585b5f5a10de8f5e9cc38610d08cde3b6ef0  $manifest" | sha256sum -c -
+          # Reuse the pinned reconstruction recipe's fixture definitions only.
+          # Run the same applicators under a loopback-only namespace and use the
+          # verified baseline decisions from the exact published QA source map.
+          /usr/bin/python3 -I - "$lab" "$recipe" "$manifest" <<'PY'
+          import json,sys
+          from pathlib import Path
+          lab,recipe,manifest=map(Path,sys.argv[1:])
+          s=recipe.read_text()
+          anchor='      - name: Reconstruct exact prior context, then integrate acknowledged local continuation and dialogue checks\n        shell: bash\n        run: |\n'
+          end='          sudo unshare --net -- /bin/bash -c '
+          assert s.count(anchor)==1 and s.count(end)==1
+          part=s.split(anchor,1)[1].split(end,1)[0].rstrip("\n")
+          assert all(l.startswith("          ") or not l for l in part.splitlines())
+          (lab/"context-recipe-definitions.sh").write_text("\n".join(l[10:] for l in part.splitlines())+"\n")
+          m=json.loads(manifest.read_text())
+          assert m["context_deltas"]["dialogue"]=={"budget":True,"web":True}
+          (lab/"dialogue-baseline.json").write_text(json.dumps(m["context_deltas"]["dialogue"],sort_keys=True))
+          PY
+          bash -n "$lab/context-recipe-definitions.sh"
+          bash "$lab/context-recipe-definitions.sh"
+          sudo unshare --net -- /bin/bash -c '
+            set -e
+            /usr/sbin/ip link set lo up
+            test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
+            if /usr/sbin/ip route get 192.0.2.1; then exit 1; fi
+            if /usr/sbin/ip -6 route get 2001:db8::1; then exit 1; fi
+            echo STAGE_CONTEXT_RECONSTRUCTION_NO_EGRESS_PASS
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" TMPDIR="$2/tmp" PATH="/usr/bin:/bin" LANG=C.UTF-8 /bin/bash -c "
+              set -euo pipefail
+              /usr/bin/python3 -B -I \"$2/speed_case.py\" \"$2\" apply
+              /usr/bin/python3 -B -I \"$2/speed_context_case.py\" \"$2\" apply
+              /usr/bin/python3 -B -I \"$2/local_ack_case.py\" \"$2\" apply
+              /usr/bin/python3 -B -I \"$2/dialogue_case.py\" \"$2\" apply
+              /usr/bin/python3 -B -I \"$2/stage_manifest.py\" \"$2\" before
+            "
+          ' _ "$(id -un)" "$lab"
+          cmp "$lab/stage-manifest.json" "$manifest"
+          echo EXACT_CUMULATIVE_CONTEXT_SOURCE_MANIFEST_MATCH_PASS
+      - name: Apply exact verified helper and check original motor verify-only on synthetic 43
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$LUNA_RUNIT_LAB"
+          recipe="$GITHUB_WORKSPACE/.github/workflows/luna-termux-release-identity-boundary-qa.yml"
+          test "$(git hash-object "$recipe")" = 1941a5448a5c87b4edf8b922928dcb325b3dfabd
+          /usr/bin/python3 -I - "$lab" "$recipe" <<'PY'
+          import json,sys
+          from pathlib import Path
+          lab,recipe=map(Path,sys.argv[1:])
+          s=recipe.read_text();start='          cat >"$lab/repo_boundary.py" <<\'PY\'\n'
+          assert s.count(start)==1
+          body=s.split(start,1)[1].split("\n          PY\n",1)[0]
+          assert all(x.startswith("          ") or not x for x in body.splitlines())
+          (lab/"repo_boundary.py").write_text("\n".join(x[10:] for x in body.splitlines())+"\n")
+          # Actual 51983190890 reproduced all 12 partial tokens. The pinned
+          # prior applicator only requires that fact; do not rerun its fixtures.
+          (lab/"repo-boundary-observations.json").write_text(json.dumps([[["synthetic","confirmed"]]]))
+          PY
+          cat >"$lab/current-preflight.py" <<'PY'
+          import ast,difflib,hashlib,json,sys,types,shutil
+          from pathlib import Path
+          assert sys.flags.isolated and len(sys.argv)==2
+          root=Path(sys.argv[1]).resolve(strict=True)
+          assert Path.home().resolve(strict=True)==root/"home"
+          old=root/"exact43";new=root/"quietQA"
+          digest=lambda b:hashlib.sha256(b).hexdigest()
+          def code(p):return {x.name:digest(x.read_bytes()) for x in sorted(p.glob("*.py"))}
+          mf=root/"stage-manifest.json"
+          assert digest(mf.read_bytes())=="bd665c4e8956a8fdf1a8d7c9cf10585b5f5a10de8f5e9cc38610d08cde3b6ef0"
+          m=json.loads(mf.read_bytes())
+          prior={**m["after"]["product"],**m["after"]["test_fixture"]}
+          before={**m["before"]["product"],**m["before"]["test_fixture"]}
+          assert code(old)==before and len(before)==112 and len(prior)==204
+          name="luna_github_releases.py"; assert prior[name]=="90de046ea59c27122c554244f9a3d0649ddac67304115058bcee6348aa4395f8"
+          after=dict(prior);after[name]="511254d96526098dacf30603e1da7e84cf5bee7f1516cc2b28523c27f22cb3f3"
+          assert code(new)==after
+          # Derive a compact exact-delta receipt, not an installer manifest.
+          receipt={"schema":"luna-current-preflight-qa-v1","base_manifest_sha256":digest(mf.read_bytes()),
+                   "base_manifest_commit":"1160cf9cff1631936daa4c6d33cea57f17fd689f",
+                   "helper_qa_commit":"9c5e13a7e305d112a86889a41081e0d27935361e",
+                   "old":m["before"],"new":{**m["after"],"product":{**m["after"]["product"],name:after[name]}},
+                   "only_delta":{"path":name,"old":prior[name],"new":after[name]},
+                   "activation":"none; QA receipt, not installer or release"}
+          rb=(json.dumps(receipt,sort_keys=True,ensure_ascii=False,indent=2)+"\n").encode()
+          (root/"current-preflight-source-map.json").write_bytes(rb)
+          print("CURRENT_SOURCE_EXACT_MAP",len(before),len(after),digest(rb),flush=True)
+          # The unchanged .43 motor expects text-edition descriptors. Keep it
+          # in memory only; never build a user package, publish or mutate a channel.
+          def norm(s):return s.rstrip("\n")+"\n"
+          def sha(s):return digest(norm(s).encode())
+          changes={}
+          for p in sorted(new.glob("*.py")):
+              x=old/p.name;b=norm(p.read_text())
+              assert sha(b)==after[p.name],("normalisation target mismatch",p.name)
+              if x.exists():
+                  a=norm(x.read_text())
+                  assert sha(a)==before[p.name],("normalisation base mismatch",p.name)
+                  if a==b:continue
+                  assert p.name not in {"luna_actualizador_motor.py","luna_canal_entrega.py"}
+                  left,right=a.splitlines(keepends=True),b.splitlines(keepends=True)
+                  edits=[(i,j,"".join(right[k:l])) for tag,i,j,k,l in difflib.SequenceMatcher(None,left,right,autojunk=False).get_opcodes() if tag!="equal"]
+                  changes[p.name]={"base":sha(a),"final":sha(b),"ediciones":edits}
+              else:changes[p.name]={"base":None,"final":sha(b),"nuevo":b}
+          assert set(before)<=set(after) and len(changes)==sum(before.get(n)!=v for n,v in after.items())
+          package="BASES = "+repr({sha((old/"sabiduria_luna.py").read_text()):changes})+"\n"
+          print("CURRENT_DELTA_IN_MEMORY",len(changes),digest(package.encode()),flush=True)
+          dest=root/"home/luna";assert not dest.exists()
+          shutil.copytree(old,dest,ignore=shutil.ignore_patterns("__pycache__"))
+          seal=dest/".luna_last_good";seal.mkdir(mode=0o700)
+          for n in before:shutil.copy2(dest/n,seal/n)
+          (seal/"manifest.json").write_text(json.dumps({"version":"8.0.43","files":before}))
+          values={".env":b"TELEGRAM_TOKEN=123:SYNTHETIC_TELEGRAM_QA\n",
+                  ".telegram_owner":b"123\n","memoria_telegram.json":b'{"123":[]}',"memoria.json":b'{"synthetic":"history"}',
+                  "memoria_telegram_offset.json":b"42\n"}
+          for n,b in values.items():(dest/n).write_bytes(b);(dest/n).chmod(0o600)
+          seal_before={x.name:digest(x.read_bytes()) for x in seal.iterdir()}
+          def intact():
+              assert code(dest)==before
+              assert {x.name:digest(x.read_bytes()) for x in seal.iterdir()}==seal_before
+              assert all((dest/n).read_bytes()==v for n,v in values.items())
+              assert not (dest/".luna_manual_lifecycle_qa.json").exists()
+              assert not (dest/".luna_transaccion_actualizacion.json").exists()
+              assert code(old)==before and code(new)==after
+          raw=(dest/"luna_actualizador_motor.py").read_bytes()
+          assert digest(raw)=="2dca2696ba3b7abc3b6809c680befa12b8cf2cd718d073cf690e9f8f6e277c7e"
+          motor=types.ModuleType("luna_actualizador_motor")
+          motor.__file__=str(dest/"luna_actualizador_motor.py")
+          exec(compile(raw,motor.__file__,"exec"),motor.__dict__)
+          intact()
+          # Verify exact map using the unchanged motor itself before invoking
+          # the inherent test suite exactly once.
+          motor.BASES=ast.literal_eval(package.split("=",1)[1].strip())
+          rebuilt=dict(before)
+          for n,v in motor.preparar(dest).items():rebuilt[n]=digest(v.encode())
+          assert rebuilt==after
+          print("CURRENT_ORIGINAL_MOTOR_PREPARAR_EXACT_PASS",flush=True)
+          try:
+              motor.aplicar(dest,package,"8.0.44",verificar=True)
+              intact()
+              print("CURRENT_ORIGINAL_MOTOR_VERIFY_ONLY_PASS",flush=True)
+          finally:
+              intact()
+              print("CURRENT_BASE43_SEAL_AND_SYNTHETIC_DATA_PRESERVED",flush=True)
+          # One base tamper probe. Test only preparar, no second host suite,
+          # and do not accept data/unknown code in the staged descriptor.
+          victim=next(n for n,v in changes.items() if v["base"] is not None and n!="sabiduria_luna.py")
+          p=dest/victim;original=p.read_bytes()
+          try:
+              p.write_bytes(original+b"# synthetic changed base\n")
+              refused=False
+              try:motor.preparar(dest)
+              except Exception:refused=True
+              assert refused,"original motor accepted wrong base"
+              assert p.read_bytes()==original+b"# synthetic changed base\n"
+          finally:p.write_bytes(original)
+          intact()
+          print("CURRENT_ORIGINAL_MOTOR_BASE_MISMATCH_REFUSED_PASS",flush=True)
+          print("CURRENT_CANDIDATE_PREPARATION_QA_PASS_NO_INSTALLER_NO_RELEASE",flush=True)
+          PY
+          sudo unshare --net -- /bin/bash -c '
+            set -e
+            /usr/sbin/ip link set lo up
+            test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
+            if /usr/sbin/ip route get 192.0.2.1; then exit 1; fi
+            if /usr/sbin/ip -6 route get 2001:db8::1; then exit 1; fi
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" TMPDIR="$2/tmp" PATH="/usr/bin:/bin" LANG=C.UTF-8 /bin/bash -c "
+              set -euo pipefail
+              /usr/bin/python3 -B -I \"$2/repo_boundary.py\" \"$2\" apply
+              /usr/bin/python3 -B -I -u \"$2/current-preflight.py\" \"$2\"
+            "
+          ' _ "$(id -un)" "$lab"
