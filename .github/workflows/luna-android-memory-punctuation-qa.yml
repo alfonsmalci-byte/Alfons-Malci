@@ -1,12 +1,12 @@
-name: Luna · exact local dictation provenance QA
+name: Luna · exact Android current device status QA
 on:
   push:
-    branches: [luna-android-dictation-provenance-qa-20261226]
+    branches: [luna-android-device-status-qa-20261226]
     paths: ['.github/workflows/luna-android-memory-punctuation-qa.yml']
 permissions:
   contents: read
 jobs:
-  verify-dictation-provenance:
+  verify-device-status:
     if: github.event.repository.private == false
     runs-on: ubuntu-24.04
     timeout-minutes: 65
@@ -49,7 +49,7 @@ jobs:
           printf 'ANDROID_HOME=%s\nANDROID_SDK_ROOT=%s\nLUNA_SDK_BIN=%s\n' "$sdk_root" "$sdk_root" "$sdk_bin" >> "$GITHUB_ENV"
           printf '%s\n' "$sdk_bin" "$sdk_root/platform-tools" "$sdk_root/emulator" >> "$GITHUB_PATH"
           "$sdk_bin/sdkmanager" --sdk_root="$sdk_root" --version
-      - name: Reconstruct exact cumulative source, exact atomic profile and memory route checks, model-free laboratory APK
+      - name: Reconstruct exact cumulative source and compare model-free baseline and device-status lab APKs
         shell: bash
         run: |
           set -euo pipefail
@@ -517,116 +517,256 @@ jobs:
           print("LUNA_DICTATION_EXACT_ONE_SOURCE_DELTA",after[p.name],flush=True)
           PY
           project=android-autonoma
+          echo "356e6a5e4620c4e1b0e7d7aa1a592452a138fa53b0166de6c8df59dcaaf5c439  $src/MainActivity.java" | sha256sum -c -
           echo "5ca7fa457f9eed4cda6e90fe92f05494de40a084a16af724bd3c9a30440c88db  $project/app/build.gradle" | sha256sum -c -
+          # Build the exact previously verified source once; do not mock the baseline.
           gradle -I "$RUNNER_TEMP/luna-maven-repository.init.gradle" --no-daemon --no-build-cache --max-workers=2 -p "$project" -PlunaCognitive=false :app:assembleRelease
           "$bt/apksigner" sign --ks "$f/lab.p12" --ks-key-alias qa --ks-pass env:QA_ONLY_PASS \
-            --out "$f/comparison.apk" "$project/app/build/outputs/apk/release/app-release-unsigned.apk"
-          "$bt/apksigner" verify --min-sdk-version 35 --max-sdk-version 35 "$f/comparison.apk"
-          "$bt/aapt" dump badging "$f/comparison.apk" > "$f/badge"
-          grep -F "package: name='org.luna.autonoma'" "$f/badge"
-          if grep -Fq 'application-debuggable' "$f/badge"; then exit 1; fi
-          unzip -Z1 "$f/comparison.apk" >"$f/entries"
-          if grep -E '\.(gguf|litertlm)$|libluna_gguf_jni\.so$' "$f/entries"; then exit 1; fi
-          echo LUNA_MEMORY_APK_NO_MODEL_ASSETS_PASS
-          sha256sum "$f/comparison.apk"
-
-          # A same-disposable-signer instrumentation fixture exercises the actual
-          # compiled callback without capturing any microphone audio.
-          mkdir -p "$f/dictation-test/classes" "$f/dictation-test/dex"
-          cat >"$f/dictation-test/AndroidManifest.xml" <<'XML'
-          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.luna.qa.dictation">
+            --out "$f/baseline.apk" "$project/app/build/outputs/apk/release/app-release-unsigned.apk"
+          # Only the existing dispatch and one read-only helper are modified.
+          python3 - "$src" "$f/source-before.sha256" <<'PY'
+          import hashlib,pathlib,sys
+          root=pathlib.Path(sys.argv[1])
+          before={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in root.glob("*.java")}
+          p=root/"MainActivity.java";old=p.read_text()
+          def once(s,a,b):
+              assert s.count(a)==1,(a,s.count(a))
+              return s.replace(a,b,1)
+          new=once(old,'            boolean memorySource=false;\n            String literal=null;\n            if(actorNote!=null){',
+          '''            DeviceStatus.Kind deviceHealth=DeviceStatus.intent(text);
+                      boolean memorySource=false;
+                      String literal=null;
+                      if(deviceHealth!=null){
+                          literal=containsAttachment||!LiteralEvidence.eligible(text)
+                              ?"No consulté el estado del móvil. Escribe la pregunta directamente, sin adjuntos ni dictado."
+                              :DeviceStatus.read(getApplicationContext(),deviceHealth);
+                      }else if(actorNote!=null){'''.replace("                      ","            ").replace("                          ","                "))
+          # Do not let a measurement request enter accepted literal evidence.
+          new=once(new,"answer.text,!draft.attachment && topic==null","answer.text,!draft.attachment && deviceHealth==null && topic==null")
+          assert "dictation=new LunaDictation(this,status::setText,this::appendPrivateDraft);" in new
+          p.write_text(new)
+          pathlib.Path(sys.argv[2]).write_text("\n".join(f"{h}  {n}" for n,h in sorted(before.items()))+"\n")
+          PY
+          test ! -e "$src/DeviceStatus.java"
+          cat >"$src/DeviceStatus.java" <<'JAVA'
+          package org.luna.autonoma;
+          
+          import android.app.ActivityManager;
+          import android.content.Context;
+          import android.os.BatteryManager;
+          import java.text.Normalizer;
+          import java.util.Locale;
+          import java.util.regex.Pattern;
+          
+          /** Direct read-only device status requests. No model, settings change or extra permission. */
+          final class DeviceStatus {
+              enum Kind { RAM, BATTERY }
+              private static final Pattern TEXT=Pattern.compile("^[¿]?\\p{L}[\\p{L}\\p{M} ]{0,118}[?]?$");
+              private static final Pattern RAM=Pattern.compile("cuanta ram (?:libre|disponible) (?:tengo|tiene (?:mi|el) movil)");
+              private static final Pattern BATTERY=Pattern.compile("(?:cuanta bateria (?:me queda|tiene (?:mi|el) movil)|que porcentaje de bateria tiene (?:mi|el) movil)");
+              private DeviceStatus(){}
+              static Kind intent(String raw){
+                  if(raw==null||raw.length()>120)return null;
+                  String t=raw.strip();
+                  if(!TEXT.matcher(t).matches())return null;
+                  t=Normalizer.normalize(t.toLowerCase(Locale.ROOT),Normalizer.Form.NFD)
+                      .replaceAll("\\p{M}+","").replaceFirst("^¿","").replaceFirst("\\?$","")
+                      .replaceAll(" +"," ").strip();
+                  if(RAM.matcher(t).matches())return Kind.RAM;
+                  if(BATTERY.matcher(t).matches())return Kind.BATTERY;
+                  return null;
+              }
+              private static final String NO_RAM="Android no entregó una lectura válida de la RAM disponible. No pude comprobarla.";
+              private static final String NO_BATTERY="Android no entregó un porcentaje válido de batería. No pude comprobarlo.";
+              static String ram(long total,long available){
+                  if(total<=0||available<0||available>total)return NO_RAM;
+                  return "RAM disponible: "+(available/1048576)+" MiB de "+(total/1048576)
+                      +" MiB de RAM total visible por Android. Lectura local de este momento; la memoria cambia.";
+              }
+              static String battery(int percent){
+                  if(percent<0||percent>100)return NO_BATTERY;
+                  return "Batería: "+percent+" % (lectura local de Android en este momento).";
+              }
+              static String read(Context context,Kind kind){
+                  try {
+                      if(kind==Kind.RAM){
+                          ActivityManager manager=context.getSystemService(ActivityManager.class);
+                          if(manager==null)return NO_RAM;
+                          ActivityManager.MemoryInfo info=new ActivityManager.MemoryInfo();
+                          manager.getMemoryInfo(info);
+                          return ram(info.totalMem,info.availMem);
+                      }
+                      if(kind==Kind.BATTERY){
+                          BatteryManager manager=context.getSystemService(BatteryManager.class);
+                          return manager==null?NO_BATTERY:battery(manager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY));
+                      }
+                  }catch(RuntimeException unavailable){
+                      return kind==Kind.RAM?NO_RAM:NO_BATTERY;
+                  }
+                  throw new IllegalArgumentException("Unknown device status");
+              }
+          }
+          JAVA
+          python3 - "$src" "$f/source-before.sha256" <<'PY'
+          import hashlib,pathlib,sys
+          root=pathlib.Path(sys.argv[1]);before={line.split("  ")[1]:line.split("  ")[0] for line in pathlib.Path(sys.argv[2]).read_text().splitlines()}
+          after={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in root.glob("*.java")}
+          assert set(after)-set(before)=={"DeviceStatus.java"} and not set(before)-set(after)
+          assert {n for n in before if before[n]!=after[n]}=={"MainActivity.java"}
+          print("LUNA_DEVICE_STATUS_EXACT_TWO_SOURCE_DELTA",after["MainActivity.java"],after["DeviceStatus.java"],flush=True)
+          PY
+          gradle -I "$RUNNER_TEMP/luna-maven-repository.init.gradle" --no-daemon --no-build-cache --max-workers=2 -p "$project" -PlunaCognitive=false :app:assembleRelease
+          "$bt/apksigner" sign --ks "$f/lab.p12" --ks-key-alias qa --ks-pass env:QA_ONLY_PASS \
+            --out "$f/candidate.apk" "$project/app/build/outputs/apk/release/app-release-unsigned.apk"
+          for variant in baseline candidate; do
+            "$bt/apksigner" verify --min-sdk-version 35 --max-sdk-version 35 "$f/$variant.apk"
+            "$bt/aapt" dump badging "$f/$variant.apk" > "$f/$variant.badge"
+            grep -F "package: name='org.luna.autonoma'" "$f/$variant.badge"
+            if grep -Fq 'application-debuggable' "$f/$variant.badge"; then exit 1; fi
+            unzip -Z1 "$f/$variant.apk" >"$f/$variant.entries"
+            if grep -E '\.(gguf|litertlm)$|libluna_gguf_jni\.so$' "$f/$variant.entries"; then exit 1; fi
+            sha256sum "$f/$variant.apk"
+          done
+          echo LUNA_DEVICE_STATUS_NO_MODEL_ASSETS_BOTH_PASS
+          mkdir -p "$f/device-test/classes" "$f/device-test/dex"
+          cat >"$f/device-test/AndroidManifest.xml" <<'XML'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.luna.qa.device">
             <uses-sdk android:minSdkVersion="35" android:targetSdkVersion="35"/>
-            <application android:label="Luna synthetic dictation QA"/>
-            <instrumentation android:name=".CallbackTest" android:targetPackage="org.luna.autonoma" android:label="Synthetic callback only"/>
+            <application android:label="Luna device-status QA"/>
+            <instrumentation android:name=".DeviceTest" android:targetPackage="org.luna.autonoma" android:label="Local measurement QA"/>
           </manifest>
           XML
-          cat >"$f/dictation-test/CallbackTest.java" <<'JAVA'
-          package org.luna.qa.dictation;
+          cat >"$f/device-test/DeviceTest.java" <<'JAVA'
+          package org.luna.qa.device;
           import android.app.*;
           import android.content.*;
-          import android.content.pm.PackageManager;
           import android.os.*;
-          import android.speech.SpeechRecognizer;
           import android.widget.*;
           import java.lang.reflect.*;
-          import java.util.function.Consumer;
-          public final class CallbackTest extends Instrumentation {
-            private static void require(boolean value,String what){if(!value)throw new AssertionError(what);}
-            private static Object field(Object o,String n)throws Exception{
-              Field f=o.getClass().getDeclaredField(n);f.setAccessible(true);return f.get(o);
-            }
-            @Override public void onCreate(Bundle b){super.onCreate(b);start();}
-            @Override public void onStart(){
-              Bundle out=new Bundle();
-              try{
-                Intent i=getTargetContext().getPackageManager().getLaunchIntentForPackage("org.luna.autonoma");
-                require(i!=null,"launch");i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                Activity a=startActivitySync(i);waitForIdleSync();
-                Throwable[] fail={null};
-                runOnMainSync(()->{
-                  try{
-                    EditText p=(EditText)field(a,"prompt");
-                    TextView status=(TextView)field(a,"status");
-                    Button button=(Button)field(a,"dictationButton");
-                    Object d=field(a,"dictation");
-                    require(!((Boolean)field(a,"draftHasAttachment")),"clean provenance");
-                    p.setText("Borrador");
-                    if(!SpeechRecognizer.isOnDeviceRecognitionAvailable(a)){
-                      button.performClick();
-                      require(status.getText().toString().contains("no ofrece dictado local"),"no-service status");
-                      require(p.getText().toString().equals("Borrador"),"no-service keeps draft");
-                      require(a.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_DENIED,"no-service no permission request");
-                      out.putString("availability","LUNA_DICTAR_NO_SERVICE_FAIL_CLOSED_PASS");
-                    }else out.putString("availability","LUNA_DICTAR_SERVICE_PRESENT_NOT_USED");
-                    p.setText("");
-                    @SuppressWarnings("unchecked") Consumer<String> result=(Consumer<String>)field(d,"result");
-                    result.accept("Me llamo Irene");
-                    require(p.getText().toString().equals("Me llamo Irene"),"callback populates editable draft");
-                    require((Boolean)field(a,"draftHasAttachment"),"derived provenance");
-                    require(status.getText().toString().contains("Revísalo antes de enviar"),"review status");
-                    Class<?> ctx=Class.forName("org.luna.autonoma.LunaContext",true,a.getClassLoader());
-                    Method intro=ctx.getDeclaredMethod("introducedNameFromDraft",String.class,boolean.class);
-                    intro.setAccessible(true);
-                    require("Irene".equals(intro.invoke(null,p.getText().toString(),false)),"typed name positive control");
-                    require(intro.invoke(null,p.getText().toString(),true)==null,"derived name rejected");
-                    p.append(" revisado");
-                    require(p.getText().toString().endsWith("revisado"),"remains editable");
-                    require((Boolean)field(a,"draftHasAttachment"),"derived flag survives edit");
-                    p.setText(new String(new char[1600]).replace((char)0, 'x')); result.accept("extra"); 
-                    require(p.getText().length()==1600 && status.getText().toString().contains("Conservé"),"bounded draft retained");
-                    p.setText("");result.accept("17+35×2");
-                    require((Boolean)field(a,"draftHasAttachment"),"manual send remains derived");
-                    ((Button)field(a,"send")).performClick();
-                    out.putString("callback","LUNA_DICTATION_ACTUAL_COMPILED_CALLBACK_DERIVED_PASS");
-                  }catch(Throwable e){fail[0]=e;}
-                });
-                if(fail[0]!=null)throw new AssertionError(fail[0]);
-                boolean[] clear={false};
-                for(int n=0;n<100;n++){
-                  runOnMainSync(()->{
-                    try{clear[0]=((EditText)field(a,"prompt")).getText().length()==0 &&
-                        !((Boolean)field(a,"draftHasAttachment"));}
-                    catch(Exception e){fail[0]=e;}
+          import java.util.*;
+          import java.util.regex.*;
+          public final class DeviceTest extends Instrumentation {
+              static final String RAM="¿Cuánta RAM disponible tiene el móvil?";
+              static final String BAT="¿Cuánta batería me queda?";
+              static final String SEED="¿Qué día es hoy?";
+              Bundle args;
+              Activity a;
+              private static void require(boolean value,String what){if(!value)throw new AssertionError(what);}
+              private static Object field(Object o,String n)throws Exception{
+                  Field f=o.getClass().getDeclaredField(n);f.setAccessible(true);return f.get(o);
+              }
+              @Override public void onCreate(Bundle b){super.onCreate(b);args=b;start();}
+              private void main(RunnableThrows task)throws Exception{
+                  Throwable[] errors={null};
+                  runOnMainSync(()->{try{task.run();}catch(Throwable e){errors[0]=e;}});
+                  if(errors[0]!=null)throw new AssertionError(errors[0]);
+              }
+              interface RunnableThrows{void run()throws Exception;}
+              private String[] ui()throws Exception{
+                  String[] result={null,null,null,null};
+                  main(()->{
+                      result[0]=((EditText)field(a,"prompt")).getText().toString();
+                      result[1]=((TextView)field(a,"status")).getText().toString();
+                      result[2]=(String)field(a,"lastAnswer");
+                      result[3]=String.valueOf(field(a,"busy"));
                   });
-                  if(fail[0]!=null)throw new AssertionError(fail[0]);
-                  if(clear[0])break;
-                  Thread.sleep(200);
-                }
-                require(clear[0],"manual local send persisted, then reset provenance");
-                runOnMainSync(a::finish);
-                out.putString("manual_send","LUNA_DICTATION_MANUAL_LOCAL_SEND_PASS");
-                finish(Activity.RESULT_OK,out);
-              }catch(Throwable e){out.putString("failure",e.toString());finish(Activity.RESULT_CANCELED,out);}
-            }
+                  return result;
+              }
+              private String[] ready()throws Exception{
+                  for(int i=0;i<150;i++){
+                      String[] s=ui();
+                      if("false".equals(s[3]))return s;
+                      Thread.sleep(100);
+                  }
+                  throw new AssertionError("busy timeout");
+              }
+              private String[] send(String text,boolean derived)throws Exception{
+                  main(()->{
+                      EditText p=(EditText)field(a,"prompt");
+                      require(!((Boolean)field(a,"busy")),"not busy before click");
+                      if(text!=null){
+                          p.setText("");
+                          if(derived){
+                              Method d=a.getClass().getDeclaredMethod("appendPrivateDraft",String.class);
+                              d.setAccessible(true);d.invoke(a,text);
+                              require((Boolean)field(a,"draftHasAttachment"),"actual derived path");
+                          }else p.setText(text);
+                      }
+                      require(((Button)field(a,"send")).performClick(),"actual Send");
+                  });
+                  return ready();
+              }
+              private void tool(String[] s,String what){
+                  require(s[0].isEmpty(),"draft cleared only after local result "+what);
+                  require(s[1].contains("Herramienta local"),"local tool label "+what+" "+s[1]);
+              }
+              @Override public void onStart(){
+                  Bundle out=new Bundle();
+                  try{
+                      Intent i=getTargetContext().getPackageManager().getLaunchIntentForPackage("org.luna.autonoma");
+                      require(i!=null,"launch");i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                      a=startActivitySync(i);waitForIdleSync();ready();
+                      require(!((Boolean)field(a,"bundledModel")),"no bundled model");
+                      if("baseline".equals(args.getString("mode"))){
+                          String[] seed=send(SEED,false);tool(seed,"seed");
+                          require(seed[2].startsWith("Hoy es "),"seed current date");
+                          String[] gap=send(RAM,false);
+                          require(RAM.equals(gap[0]),"baseline preserved real unanswered draft");
+                          require(gap[1].contains("modelo")&&gap[1].contains("respuesta"),"baseline no-model status "+gap[1]);
+                          require(gap[2].equals(seed[2]),"baseline did not create device answer");
+                          out.putString("baseline","LUNA_NO_MODEL_DEVICE_QUESTION_ACTUAL_BASELINE_GAP_PASS");
+                      }else{
+                          require(RAM.equals(ui()[0]),"baseline encrypted draft restored after same-signer update");
+                          require(!((Boolean)field(a,"draftHasAttachment")),"recovered direct provenance");
+                          ActivityManager manager=a.getSystemService(ActivityManager.class);
+                          ActivityManager.MemoryInfo measured=new ActivityManager.MemoryInfo();manager.getMemoryInfo(measured);
+                          require(measured.totalMem>0&&measured.availMem>=0,"actual Android memory");
+                          String[] ram=send(null,false);tool(ram,"RAM");
+                          Matcher m=Pattern.compile("RAM disponible: ([0-9]+) MiB de ([0-9]+) MiB de RAM total visible por Android\\. Lectura local de este momento; la memoria cambia\\.").matcher(ram[2]);
+                          require(m.matches(),"RAM format "+ram[2]);
+                          long av=Long.parseLong(m.group(1)), total=Long.parseLong(m.group(2));
+                          require(total==measured.totalMem/1048576&&av>=0&&av<=total,"SDK total and valid available");
+                          out.putString("ram","LUNA_NATIVE_ACTUAL_SDK_RAM_SEND_PASS total_mib="+total+" available_mib="+av);
+                          BatteryManager battery=a.getSystemService(BatteryManager.class);
+                          int before=battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY);
+                          String[] batt=send(BAT,false);tool(batt,"battery");
+                          int after=battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY);
+                          require(before>=0&&before<=100&&after>=0&&after<=100,"emulator has an actual battery reading");
+                          require(batt[2].equals("Batería: "+before+" % (lectura local de Android en este momento).")||
+                              batt[2].equals("Batería: "+after+" % (lectura local de Android en este momento)."),"battery equals observed SDK value");
+                          out.putString("battery","LUNA_NATIVE_ACTUAL_SDK_BATTERY_SEND_PASS before="+before+" after="+after);
+                          String[] refused=send(RAM,true);tool(refused,"derived refusal");
+                          require(refused[2].equals("No consulté el estado del móvil. Escribe la pregunta directamente, sin adjuntos ni dictado."),"derived no snapshot");
+                          require(!((Boolean)field(a,"draftHasAttachment")),"derived flag reset after send");
+                          Class<?> c=Class.forName("org.luna.autonoma.DeviceStatus",true,a.getClassLoader());
+                          Method intent=c.getDeclaredMethod("intent",String.class);intent.setAccessible(true);
+                          for(String neg:new String[]{"«"+RAM+"»","Repite: "+RAM, "No consultes cuánta RAM libre tengo",
+                              "Cuánta RAM disponible tiene otro móvil", "Cuánta batería me queda y envíala",
+                              "Cuánta RAM libre tengo\notra pregunta","¿Qué puedes hacer?","RAM", "¿Cuánta RAM total tengo?"}){
+                              require(intent.invoke(null,neg)==null,"not direct: "+neg);
+                          }
+                          Method r=c.getDeclaredMethod("ram",long.class,long.class);r.setAccessible(true);
+                          Method b=c.getDeclaredMethod("battery",int.class);b.setAccessible(true);
+                          for(Object[] bad:new Object[][]{{0L,0L},{1024L,-1L},{1024L,1025L}})require(r.invoke(null,bad).toString().contains("No pude comprobarla"),"invalid RAM refuses");
+                          for(int bad:new int[]{Integer.MIN_VALUE,-1,101})require(b.invoke(null,bad).toString().contains("No pude comprobarlo"),"invalid battery refuses");
+                          Object store=field(a,"store");
+                          Method sources=store.getClass().getDeclaredMethod("recentDirectSubmissions");sources.setAccessible(true);
+                          List<?> direct=(List<?>)sources.invoke(store);
+                          require(!direct.contains(RAM)&&!direct.contains(BAT),"health requests not direct teaching evidence");
+                          out.putString("guard","LUNA_NATIVE_DEVICE_STATUS_DERIVED_QUOTE_INVALID_NO_EVIDENCE_PASS");
+                      }
+                      main(a::finish);finish(Activity.RESULT_OK,out);
+                  }catch(Throwable e){out.putString("failure",android.util.Log.getStackTraceString(e));finish(Activity.RESULT_CANCELED,out);}
+              }
           }
           JAVA
           androidjar="$ANDROID_HOME/platforms/android-35/android.jar"
-          javac -source 8 -target 8 -cp "$androidjar" -d "$f/dictation-test/classes" "$f/dictation-test/CallbackTest.java"
-          "$bt/d8" --min-api 35 --lib "$androidjar" --output "$f/dictation-test/dex" "$f/dictation-test/classes/org/luna/qa/dictation/CallbackTest.class"
-          "$bt/aapt" package -f -M "$f/dictation-test/AndroidManifest.xml" -I "$androidjar" -F "$f/dictation-test/unsigned.apk"
-          (cd "$f/dictation-test/dex"; "$bt/aapt" add "$f/dictation-test/unsigned.apk" classes.dex)
-          "$bt/zipalign" -f 4 "$f/dictation-test/unsigned.apk" "$f/dictation-test/aligned.apk"
-          "$bt/apksigner" sign --ks "$f/lab.p12" --ks-key-alias qa --ks-pass env:QA_ONLY_PASS --out "$f/dictation-test/test.apk" "$f/dictation-test/aligned.apk"
+          javac -source 8 -target 8 -cp "$androidjar" -d "$f/device-test/classes" "$f/device-test/DeviceTest.java"
+          "$bt/d8" --min-api 35 --lib "$androidjar" --output "$f/device-test/dex" "$f/device-test/classes/org/luna/qa/device/"*.class
+          "$bt/aapt" package -f -M "$f/device-test/AndroidManifest.xml" -I "$androidjar" -F "$f/device-test/unsigned.apk"
+          (cd "$f/device-test/dex"; "$bt/aapt" add "$f/device-test/unsigned.apk" classes.dex)
+          "$bt/zipalign" -f 4 "$f/device-test/unsigned.apk" "$f/device-test/aligned.apk"
+          "$bt/apksigner" sign --ks "$f/lab.p12" --ks-key-alias qa --ks-pass env:QA_ONLY_PASS --out "$f/device-test/test.apk" "$f/device-test/aligned.apk"
       - name: Boot a clean Android 15 emulator
         shell: bash
         run: |
@@ -675,7 +815,7 @@ jobs:
           done
           tail -80 "$RUNNER_TEMP/emulator.log"
           exit 1
-      - name: Actual isolated Android synthetic callback and manual local Send
+      - name: Actual isolated Android baseline, same-signer update, current SDK results and manual Send
         shell: bash
         run: |
           set -euo pipefail
@@ -720,20 +860,38 @@ jobs:
           echo 'luna_guest_only_loopback_up=PASS'
           f="$RUNNER_TEMP/comparison-fixture"
 
-          adb install "$f/comparison.apk"
-          adb install "$f/dictation-test/test.apk"
-          timeout 90 adb shell am instrument -w org.luna.qa.dictation/.CallbackTest | tee "$f/dictation-test/result"
-          grep -F 'LUNA_DICTATION_ACTUAL_COMPILED_CALLBACK_DERIVED_PASS' "$f/dictation-test/result"
-          grep -F 'INSTRUMENTATION_CODE: -1' "$f/dictation-test/result"
-
-          grep -F 'LUNA_DICTATION_MANUAL_LOCAL_SEND_PASS' "$f/dictation-test/result"
+          adb install "$f/baseline.apk"
+          adb install "$f/device-test/test.apk"
+          timeout 90 adb shell am instrument -w -e mode baseline org.luna.qa.device/.DeviceTest | tee "$f/device-test/baseline"
+          grep -F 'LUNA_NO_MODEL_DEVICE_QUESTION_ACTUAL_BASELINE_GAP_PASS' "$f/device-test/baseline"
+          grep -F 'INSTRUMENTATION_CODE: -1' "$f/device-test/baseline"
           PYTHONPATH="$GITHUB_WORKSPACE/android-cognitive-qa" timeout 60 python3 -u - <<'PY'
-          from core_rehearsal import read_history, offline, require_no_model_copy
+          import json,os
+          from core_rehearsal import read_history,offline,require_no_model_copy
           rows=read_history()
-          assert len(rows)==1,rows
-          assert rows[0][2]=="17+35×2" and "87" in rows[0][3],rows
+          assert len(rows)==1 and rows[0][2]=="¿Qué día es hoy?" and rows[0][3].startswith("Hoy es "),rows
+          with open(os.environ["RUNNER_TEMP"]+"/comparison-fixture/device-test/seed.json","w") as f:json.dump(rows,f)
           offline();require_no_model_copy()
-          print("LUNA_DICTATION_ONLY_MANUAL_LOCAL_TURN_PERSISTED_PASS",flush=True)
+          print("LUNA_NATIVE_BASELINE_ONE_OLD_ROW_NO_DEVICE_ANSWER_PASS",flush=True)
+          PY
+          adb shell am force-stop org.luna.autonoma
+          adb install -r "$f/candidate.apk"
+          timeout 90 adb shell am instrument -w -e mode candidate org.luna.qa.device/.DeviceTest | tee "$f/device-test/candidate"
+          grep -F 'LUNA_NATIVE_ACTUAL_SDK_RAM_SEND_PASS' "$f/device-test/candidate"
+          grep -F 'LUNA_NATIVE_ACTUAL_SDK_BATTERY_SEND_PASS' "$f/device-test/candidate"
+          grep -F 'LUNA_NATIVE_DEVICE_STATUS_DERIVED_QUOTE_INVALID_NO_EVIDENCE_PASS' "$f/device-test/candidate"
+          grep -F 'INSTRUMENTATION_CODE: -1' "$f/device-test/candidate"
+          PYTHONPATH="$GITHUB_WORKSPACE/android-cognitive-qa" timeout 60 python3 -u - <<'PY'
+          import json,os,re
+          from core_rehearsal import read_history,offline,require_no_model_copy
+          rows=read_history()
+          with open(os.environ["RUNNER_TEMP"]+"/comparison-fixture/device-test/seed.json") as f:seed=json.load(f)
+          assert len(rows)==4 and list(rows[0])==seed[0],rows
+          assert rows[1][2]=="¿Cuánta RAM disponible tiene el móvil?" and re.fullmatch(r"RAM disponible: [0-9]+ MiB de [0-9]+ MiB de RAM total visible por Android\. Lectura local de este momento; la memoria cambia\.",rows[1][3]),rows
+          assert rows[2][2]=="¿Cuánta batería me queda?" and rows[2][3].startswith("Batería: "),rows
+          assert rows[3][2]==rows[1][2] and rows[3][3]=="No consulté el estado del móvil. Escribe la pregunta directamente, sin adjuntos ni dictado.",rows
+          offline();require_no_model_copy()
+          print("LUNA_NATIVE_DEVICE_STATUS_HISTORY_PRESERVED_EXACT_FOUR_ROWS_PASS",flush=True)
           PY
       - name: Stop isolated emulator
         if: always()
