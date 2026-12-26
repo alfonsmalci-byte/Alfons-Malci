@@ -1,7 +1,7 @@
-name: Luna · reserved name query delegation (host QA only)
+name: Luna · explicit case-sensitive value correction (host QA only)
 on:
   push:
-    branches: [luna-android-reserved-name-query-qa-20261226]
+    branches: [luna-android-memory-case-value-qa-20261226]
     paths: ['.github/workflows/luna-android-memory-punctuation-qa.yml']
 permissions:
   contents: read
@@ -535,3 +535,86 @@ jobs:
           sudo unshare --net -- runuser -u "$(id -un)" -- "$JAVA_HOME/bin/java" -cp "$f/reserved-classes-after:$jar" org.luna.autonoma.OwnerColloquialQa patched
           echo LUNA_RESERVED_NAME_QUERY_HOST_ONLY_PASS
 
+
+          # Explicit corrections can modify case-sensitive literal values (MB vs Mb).
+          echo "79e0bdc1e6b958888ad1e41e3f37f2b2ca610071bf232238b935a1fa151dd774  $src/LunaContext.java" | sha256sum -c -
+          echo "3dcfb4615a7eaab01dff218cb763226f9d6643787efa807dc10bd1598348ba5d  $src/ExplicitMemory.java" | sha256sum -c -
+          cat >"$f/MemoryCaseValueQa.java" <<'JAVA'
+          package org.luna.autonoma;
+          import java.util.List;
+          final class MemoryCaseValueQa {
+            static void req(boolean b,String label){if(!b)throw new AssertionError(label);}
+            static ExplicitMemory.Result ask(String s,List<String> evidence){
+              ExplicitMemory.Intent intent=ExplicitMemory.detect(s);
+              req(intent!=null,"recognition");
+              return ExplicitMemory.answer(intent,evidence,null);
+            }
+            public static void main(String[] args){
+              boolean patched=args.length==1&&args[0].equals("patched");
+              String first="Recuerda que mi tamaño de archivo es 100 MB.";
+              String change="Corrige mi tamaño de archivo: ahora es 100 Mb, ya no 100 MB.";
+              String query="¿Qué sabes de mi tamaño de archivo?";
+              req(ask(first,List.of()).directSource(),"literal first teaching");
+              req(ask(query,List.of(first)).reply().contains("«100 MB»"),"stored original uppercase B");
+              ExplicitMemory.Result result=ask(change,List.of(first));
+              if(!patched){
+                req(!result.directSource()&&result.reply().contains("Ese valor ya está anotado"),"baseline did not accept different literal");
+                req(ask(query,List.of(first)).reply().contains("«100 MB»"),"baseline retained previous value");
+                System.out.println("LUNA_EXPLICIT_VALUE_CASE_CORRECTION_GAP_REPRODUCED");
+                return;
+              }
+              req(result.directSource()&&result.reply().contains("«100 Mb»"),"explicit case-only correction accepted");
+              // The exact accepted prompt sequence is the input consumed by replay and receipt validation.
+              String answer=ask(query,List.of(change,first)).reply();
+              req(answer.contains("«100 Mb»")&&!answer.contains("«100 MB»"),"current case-sensitive correction only");
+              boolean conflict=ask("Recuerda que mi tamaño de archivo es 100 MB.",List.of(change,first)).reply().contains("No lo cambié");
+              req(conflict&&!ask("Recuerda que mi tamaño de archivo es 100 MB.",List.of(change,first)).directSource(),"different casing is not an implicit re-teaching");
+              req(!ask(change,List.of(change,first)).directSource(),"exact duplicate not accepted twice");
+              req(!ask("Corrige mi tamaño de archivo: ahora es 10 Mb, ya no 200 MB.",List.of(change,first)).directSource(),"different prior amount rejected");
+              String green="Recuerda que mi color favorito es verde.";
+              String blue="Corrige mi color favorito: ahora es azul, ya no VERDE.";
+              ExplicitMemory.Result older=ask(blue,List.of(green));
+              req(older.directSource()&&older.reply().equals("Anoté la corrección: tu color favorito es «azul». El mensaje anterior se conserva en tu historial."),"legacy case-insensitive prior-value matching unchanged");
+              req(ask("¿Cuál es mi color favorito?",List.of(blue,green)).reply().contains("«azul»"),"legacy accepted sequence replay");
+              for(String negative:List.of("«"+change+"»","Traduce: "+change,"Mi amiga dijo: "+change)){
+                req(!ExplicitMemory.isLearning(ExplicitMemory.detect(negative)),"quoted or third-party correction not taught");
+              }
+              System.out.println("LUNA_EXPLICIT_VALUE_CASE_CORRECTION_AND_LEGACY_REPLAY_PASS");
+              ExplicitMemoryQa.main(new String[0]);
+            }
+          }
+          JAVA
+          mkdir -m 700 "$f/value-case-before"
+          javac -encoding UTF-8 -cp "$jar" -sourcepath "android-autonoma/app/src/main/java:android-cognitive-qa" -d "$f/value-case-before" "$f/MemoryCaseValueQa.java" android-cognitive-qa/ExplicitMemoryQa.java
+          sudo unshare --net -- runuser -u "$(id -un)" -- "$JAVA_HOME/bin/java" -cp "$f/value-case-before:$jar" org.luna.autonoma.MemoryCaseValueQa
+          python3 - "$src" <<'PY'
+          import hashlib,pathlib,sys
+          root=pathlib.Path(sys.argv[1])
+          before={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in root.glob("*.java")}
+          p=root/"ExplicitMemory.java"
+          old=p.read_text()
+          assert before[p.name]=="3dcfb4615a7eaab01dff218cb763226f9d6643787efa807dc10bd1598348ba5d"
+          # Keep previous-value matching and field normalization unchanged so
+          # already-accepted legacy receipts replay with the same exact replies.
+          anchor=r'private static String key(String text){return Normalizer.normalize(text.strip().replaceAll("\\s+"," "),Normalizer.Form.NFC).toLowerCase(Locale.ROOT);}'
+          replacement=r'''private static String valueKey(String text){return Normalizer.normalize(text.strip().replaceAll("\\s+"," "),Normalizer.Form.NFC);}
+              private static String key(String text){return valueKey(text).toLowerCase(Locale.ROOT);}'''
+          replacement=replacement.replace("              private","    private")
+          assert old.count(anchor)==1
+          new=old.replace(anchor,replacement,1)
+          comparison="if(key(current).equals(key(i.value())))"
+          exact="if(valueKey(current).equals(valueKey(i.value())))"
+          assert new.count(comparison)==2
+          new=new.replace(comparison,exact)
+          assert new.replace(exact,comparison).replace(replacement,anchor,1)==old
+          p.write_text(new)
+          after={q.name:hashlib.sha256(q.read_bytes()).hexdigest() for q in root.glob("*.java")}
+          assert set(before)==set(after)
+          assert {n for n in before if before[n]!=after[n]}=={"ExplicitMemory.java"}
+          print("LUNA_EXPLICIT_VALUE_CASE_EXACT_ONE_SOURCE_DELTA",after[p.name],flush=True)
+          PY
+          mkdir -m 700 "$f/value-case-after"
+          javac -encoding UTF-8 -cp "$jar" -sourcepath "android-autonoma/app/src/main/java:android-cognitive-qa" -d "$f/value-case-after" "$f/MemoryCaseValueQa.java" android-cognitive-qa/ExplicitMemoryQa.java "$f/ReservedNameQueryQa.java"
+          sudo unshare --net -- runuser -u "$(id -un)" -- "$JAVA_HOME/bin/java" -cp "$f/value-case-after:$jar" org.luna.autonoma.MemoryCaseValueQa patched
+          sudo unshare --net -- runuser -u "$(id -un)" -- "$JAVA_HOME/bin/java" -cp "$f/value-case-after:$jar" org.luna.autonoma.ReservedNameQueryQa patched
+          echo LUNA_EXPLICIT_VALUE_CASE_HOST_ONLY_PASS
