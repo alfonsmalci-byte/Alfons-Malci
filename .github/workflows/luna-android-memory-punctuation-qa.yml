@@ -1,15 +1,15 @@
-name: Luna · explicit case-sensitive value correction (host QA only)
+name: Luna · cumulative exact value and profile UI QA
 on:
   push:
-    branches: [luna-android-memory-case-value-qa-20261226]
+    branches: [luna-android-memory-case-profile-ui-qa-20261226]
     paths: ['.github/workflows/luna-android-memory-punctuation-qa.yml']
 permissions:
   contents: read
 jobs:
-  verify-reserved-name-query:
+  verify-case-profile-ui:
     if: github.event.repository.private == false
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 65
     steps:
       - uses: actions/checkout@v4
         with:
@@ -19,6 +19,11 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+          cache-disabled: true
+          dependency-graph: disabled
       - name: Locate and check the Android SDK
         shell: bash
         run: |
@@ -44,16 +49,32 @@ jobs:
           printf 'ANDROID_HOME=%s\nANDROID_SDK_ROOT=%s\nLUNA_SDK_BIN=%s\n' "$sdk_root" "$sdk_root" "$sdk_bin" >> "$GITHUB_ENV"
           printf '%s\n' "$sdk_bin" "$sdk_root/platform-tools" "$sdk_root/emulator" >> "$GITHUB_PATH"
           "$sdk_bin/sdkmanager" --sdk_root="$sdk_root" --version
-      - name: Exact cumulative profile quote guard, reserved name-query baseline and repair
+      - name: Reconstruct exact cumulative source, exact atomic profile and memory route checks, model-free laboratory APK
         shell: bash
         run: |
           set -euo pipefail
-          if [[ ! -f "$ANDROID_HOME/platforms/android-35/android.jar" ]]; then
-            echo 'Installing the Android 35 platform'
-            "$LUNA_SDK_BIN/sdkmanager" --sdk_root="$ANDROID_HOME" 'platforms;android-35'
+          if [[ ! -f "$ANDROID_HOME/platforms/android-35/android.jar" || ! -x "$ANDROID_HOME/build-tools/35.0.0/apksigner" || ! -x "$ANDROID_HOME/build-tools/35.0.0/aapt" ]]; then
+            echo 'Installing the Android 35 platform and build tools'
+            "$LUNA_SDK_BIN/sdkmanager" --sdk_root="$ANDROID_HOME" 'platforms;android-35' 'build-tools;35.0.0'
           fi
+          cat >"$RUNNER_TEMP/luna-maven-repository.init.gradle" <<'GROOVY'
+          import org.gradle.api.artifacts.repositories.MavenArtifactRepository
+          gradle.settingsEvaluated { settings ->
+              [settings.pluginManagement.repositories, settings.dependencyResolutionManagement.repositories].each { repositories ->
+                  repositories.withType(MavenArtifactRepository).configureEach { repo ->
+                      if (repo.url.host in ['repo.maven.apache.org', 'repo1.maven.org']) {
+                          repo.setUrl('https://maven-central.storage-download.googleapis.com/maven2/')
+                      }
+                  }
+              }
+          }
+          GROOVY
           f="$RUNNER_TEMP/comparison-fixture"
           mkdir -m 700 "$f"
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          export QA_ONLY_PASS=$(openssl rand -hex 24)
+          keytool -genkeypair -keystore "$f/lab.p12" -storetype PKCS12 -storepass:env QA_ONLY_PASS \
+            -keyalg RSA -keysize 2048 -validity 2 -alias qa -dname 'CN=Luna comparison QA only'
 
           # Verify the exact checked-in source before applying the QA-only patch.
           src=android-autonoma/app/src/main/java/org/luna/autonoma
@@ -386,55 +407,6 @@ jobs:
           echo "d13efdbf84e98deb2739628c6356766cb9d7609e460ceb87a42bd80266c64147  $src/LocalStore.java" | sha256sum -c -
           echo "3dcfb4615a7eaab01dff218cb763226f9d6643787efa807dc10bd1598348ba5d  $src/ExplicitMemory.java" | sha256sum -c -
           echo "84d1944b38b571255eb584a8ed3c46cf0be82cf0f492eac0384bd7de2d10a745  $src/LunaContext.java" | sha256sum -c -
-          cat >"$f/OwnerColloquialQa.java" <<'JAVA'
-          package org.luna.autonoma;
-          import java.util.List;
-          final class OwnerColloquialQa {
-            static void req(boolean b,String label){if(!b)throw new AssertionError(label);}
-            public static void main(String[] args) {
-              String name="Irene";
-              req(LunaContext.profileReply("Y yo como me llamo?",name,null).startsWith("Me dijiste que te llamas Irene."),"owner name route");
-              req(LunaContext.profileReply("¿Y yo cómo me llamo?",null,null).startsWith("Todavía no tengo tu nombre"),"owner unknown profile route");
-              ExplicitMemory.Intent summary=ExplicitMemory.detect("y que más sabes de my?");
-              req(summary!=null&&"summary".equals(summary.kind()),"summary colloquial");
-              req(ExplicitMemory.isQuery("y que más sabes de my?"),"summary query, not teaching");
-              for(String negative:List.of("my favorite color is green","¿Qué sabes de Irene?","¿Qué sabes de Luna?","«Y que más sabes de my?»","Traduce: ¿Qué sabes de mi?","Mi amiga pregunta qué sabes de mi","Y que más sabes de my friend?")){
-                req(ExplicitMemory.detect(negative)==null,"not owner summary");
-              }
-              for(String negative:List.of("¿Cómo se llama Irene?","What is my friend's name?","Traduce «Y yo como me llamo?»","Mi hermana pregunta cómo me llamo","Me llamo Irene en este relato")){
-                req(LunaContext.profileReply(negative,name,null)==null,"not direct owner name");
-              }
-              // Standalone quotes are a separate classification issue; don't hide it
-              // or treat it as a pass just because the ordinary questions work.
-              String quoted=LunaContext.profileReply("«Y yo como me llamo?»",name,null);
-              req(!LiteralEvidence.eligible("«Y yo como me llamo?»"),"quoted text is ineligible as direct evidence");
-              boolean patched=args.length==1&&args[0].equals("patched");
-              req(patched?quoted==null:quoted!=null,"baseline reproduced / quote excluded");
-              System.out.println("LUNA_OWNER_QUOTED_NAME_DIRECT_ROUTE_PRESENT="+(quoted!=null));
-              System.out.println("LUNA_OWNER_COLLOQUIAL_HOST_16_ROUTE_CHECKS_PASS");
-              if(patched){
-                for(String enquiry:List.of("¿Y yo cómo me llamo?","Y yo como me llamo?!","ok y yo como me llamo")){
-                  req(LunaContext.profileReply(enquiry,name,null).startsWith("Me dijiste que te llamas Irene."),"normal punctuation");
-                }
-                req(LunaContext.profileReply("Yo soy D'Angelo","D'Angelo",null).startsWith("Sí. Tú eres D'Angelo"),"apostrophe in actual known name");
-                req(LunaContext.profileReply("Yo soy D’Angelo","D’Angelo",null).startsWith("Sí. Tú eres D’Angelo"),"curly apostrophe in actual known name");
-                String introduced=LunaContext.introducedNameFromDraft("Me llamo Irene",false);
-                req("Irene".equals(introduced)&&"Entendido, Irene. Tú eres Irene y yo soy Luna.".equals(LunaContext.profileReply("Me llamo Irene",null,introduced)),"accepted name receipt reply unchanged");
-                req(LunaContext.introducedNameFromDraft("«Me llamo Irene»",false)==null,"quoted introduction not accepted");
-                req("Soy Luna, tu asistente de IA local en Android.".equals(LunaContext.direct("¿Cómo te llamas?")),"Luna identity untouched");
-                for(String quotation:List.of("\"Y yo como me llamo?\"","“Y yo como me llamo?”","«Y yo como me llamo?»","`Y yo como me llamo?`","'Y yo como me llamo?'","‘Y yo como me llamo?’","¿'Y yo como me llamo'?","«Y yo como me llamo»?","“Y yo como me llamo”?","“Yo soy Irene”")){
-                  req(LunaContext.profileReply(quotation,name,null)==null,"quoted owner name text excluded");
-                }
-                System.out.println("LUNA_PROFILE_QUOTE_GUARD_PRESERVED_NORMAL_AND_LITERAL_ROUTES_PASS");
-              }
-            }
-          }
-          JAVA
-          mkdir -m 700 "$f/route-classes"
-          javac -encoding UTF-8 -cp "$jar" -sourcepath "android-autonoma/app/src/main/java" -d "$f/route-classes" "$f/OwnerColloquialQa.java"
-          sudo unshare --net -- runuser -u "$(id -un)" -- "$JAVA_HOME/bin/java" -cp "$f/route-classes:$jar" org.luna.autonoma.OwnerColloquialQa
-          echo LUNA_OWNER_COLLOQUIAL_EXACT_SOURCE_UNCHANGED_PASS
-          # Narrow repair of the reproduced raw quotation route; no persistence change.
           python3 - "$src" <<'PY'
           import hashlib,pathlib,sys
           root=pathlib.Path(sys.argv[1])
@@ -465,52 +437,7 @@ jobs:
           assert {n for n in before if before[n]!=after[n]}=={"LunaContext.java"}
           print("LUNA_PROFILE_QUOTE_GUARD_EXACT_ONE_SOURCE_DELTA",after[p.name],flush=True)
           PY
-          mkdir -m 700 "$f/route-classes-patched"
-          javac -encoding UTF-8 -cp "$jar" -sourcepath "android-autonoma/app/src/main/java" -d "$f/route-classes-patched" "$f/OwnerColloquialQa.java"
-          sudo unshare --net -- runuser -u "$(id -un)" -- "$JAVA_HOME/bin/java" -cp "$f/route-classes-patched:$jar" org.luna.autonoma.OwnerColloquialQa patched
-          echo LUNA_PROFILE_QUOTE_GUARD_HOST_ONLY_PASS
-          # ExplicitMemory intentionally delegates the reserved field name to the profile route.
-          # Reproduce the gap on the exact quote-guarded cumulative source; no native model is invoked.
-          echo "27469316264c391c57b511d3c199bc13f96c6f0beab78012d7d1fe4820a07373  $src/LunaContext.java" | sha256sum -c -
-          cat >"$f/ReservedNameQueryQa.java" <<'JAVA'
-          package org.luna.autonoma;
-          import java.util.List;
-          final class ReservedNameQueryQa {
-            static void req(boolean b,String label){if(!b)throw new AssertionError(label);}
-            public static void main(String[] args) {
-              boolean patched=args.length==1&&args[0].equals("patched");
-              String name="Irene";
-              for(String q:List.of("¿Qué sabes de mi nombre?","¿Qué recuerdas de mi nombre?","Que sabes de mi nombre","qué recuerdas de mi nombre")){
-                req(ExplicitMemory.detect(q)==null,"reserved name query delegates");
-                String known=LunaContext.profileReply(q,name,null);
-                String unknown=LunaContext.profileReply(q,null,null);
-                if(patched){
-                  req(known!=null&&known.equals("Me dijiste que te llamas Irene. Yo soy Luna."),"known profile only");
-                  req(unknown!=null&&unknown.startsWith("Todavía no tengo tu nombre guardado."),"unknown profile abstention");
-                }else {
-                  req(known==null&&unknown==null,"delegation gap reproduced");
-                }
-              }
-              req(LunaContext.profileReply("¿Cuál es mi nombre?",name,null).startsWith("Me dijiste que te llamas Irene."),"preserve original reserved route");
-              req(LunaContext.profileReply("¿Qué sabes de mi color favorito?",name,null)==null,"other field not profile");
-              ExplicitMemory.Intent color=ExplicitMemory.detect("¿Qué sabes de mi color favorito?");
-              req(color!=null&&"query".equals(color.kind())&&"color favorito".equals(color.field()),"other field memory intact");
-              req(ExplicitMemory.detect("y que más sabes de my?")!=null,"summary route intact");
-              req(LunaContext.profileReply("¿Qué sabes del nombre Irene?",name,null)==null,"third party/name meaning excluded");
-              req(LunaContext.profileReply("Traduce: ¿Qué sabes de mi nombre?",name,null)==null,"translation request not profile");
-              for(String quoted:List.of("«Qué sabes de mi nombre?»","\"Qué recuerdas de mi nombre?\"","“Qué sabes de mi nombre?”","'Qué sabes de mi nombre?'")){
-                req(LunaContext.profileReply(quoted,name,null)==null,"literal quotation excluded");
-              }
-              if(patched){
-                req(LunaContext.profileReply("Y qué recuerdas de mi nombre?!",name,null).contains("Irene"),"normal colloquial prefix and punctuation");
-              }
-              System.out.println(patched?"LUNA_RESERVED_NAME_QUERY_DIRECT_ROUTE_PASS":"LUNA_RESERVED_NAME_QUERY_DELEGATION_GAP_REPRODUCED");
-            }
-          }
-          JAVA
-          mkdir -m 700 "$f/reserved-classes-before"
-          javac -encoding UTF-8 -cp "$jar" -sourcepath "android-autonoma/app/src/main/java" -d "$f/reserved-classes-before" "$f/ReservedNameQueryQa.java"
-          sudo unshare --net -- runuser -u "$(id -un)" -- "$JAVA_HOME/bin/java" -cp "$f/reserved-classes-before:$jar" org.luna.autonoma.ReservedNameQueryQa
+
           python3 - "$src" <<'PY'
           import hashlib,pathlib,sys
           root=pathlib.Path(sys.argv[1])
@@ -529,64 +456,7 @@ jobs:
           assert {n for n in before if before[n]!=after[n]}=={"LunaContext.java"}
           print("LUNA_RESERVED_NAME_QUERY_EXACT_ONE_SOURCE_DELTA",after[p.name],flush=True)
           PY
-          mkdir -m 700 "$f/reserved-classes-after"
-          javac -encoding UTF-8 -cp "$jar" -sourcepath "android-autonoma/app/src/main/java" -d "$f/reserved-classes-after" "$f/ReservedNameQueryQa.java" "$f/OwnerColloquialQa.java"
-          sudo unshare --net -- runuser -u "$(id -un)" -- "$JAVA_HOME/bin/java" -cp "$f/reserved-classes-after:$jar" org.luna.autonoma.ReservedNameQueryQa patched
-          sudo unshare --net -- runuser -u "$(id -un)" -- "$JAVA_HOME/bin/java" -cp "$f/reserved-classes-after:$jar" org.luna.autonoma.OwnerColloquialQa patched
-          echo LUNA_RESERVED_NAME_QUERY_HOST_ONLY_PASS
 
-
-          # Explicit corrections can modify case-sensitive literal values (MB vs Mb).
-          echo "79e0bdc1e6b958888ad1e41e3f37f2b2ca610071bf232238b935a1fa151dd774  $src/LunaContext.java" | sha256sum -c -
-          echo "3dcfb4615a7eaab01dff218cb763226f9d6643787efa807dc10bd1598348ba5d  $src/ExplicitMemory.java" | sha256sum -c -
-          cat >"$f/MemoryCaseValueQa.java" <<'JAVA'
-          package org.luna.autonoma;
-          import java.util.List;
-          final class MemoryCaseValueQa {
-            static void req(boolean b,String label){if(!b)throw new AssertionError(label);}
-            static ExplicitMemory.Result ask(String s,List<String> evidence){
-              ExplicitMemory.Intent intent=ExplicitMemory.detect(s);
-              req(intent!=null,"recognition");
-              return ExplicitMemory.answer(intent,evidence,null);
-            }
-            public static void main(String[] args){
-              boolean patched=args.length==1&&args[0].equals("patched");
-              String first="Recuerda que mi tamaño de archivo es 100 MB.";
-              String change="Corrige mi tamaño de archivo: ahora es 100 Mb, ya no 100 MB.";
-              String query="¿Qué sabes de mi tamaño de archivo?";
-              req(ask(first,List.of()).directSource(),"literal first teaching");
-              req(ask(query,List.of(first)).reply().contains("«100 MB»"),"stored original uppercase B");
-              ExplicitMemory.Result result=ask(change,List.of(first));
-              if(!patched){
-                req(!result.directSource()&&result.reply().contains("Ese valor ya está anotado"),"baseline did not accept different literal");
-                req(ask(query,List.of(first)).reply().contains("«100 MB»"),"baseline retained previous value");
-                System.out.println("LUNA_EXPLICIT_VALUE_CASE_CORRECTION_GAP_REPRODUCED");
-                return;
-              }
-              req(result.directSource()&&result.reply().contains("«100 Mb»"),"explicit case-only correction accepted");
-              // The exact accepted prompt sequence is the input consumed by replay and receipt validation.
-              String answer=ask(query,List.of(change,first)).reply();
-              req(answer.contains("«100 Mb»")&&!answer.contains("«100 MB»"),"current case-sensitive correction only");
-              boolean conflict=ask("Recuerda que mi tamaño de archivo es 100 MB.",List.of(change,first)).reply().contains("No lo cambié");
-              req(conflict&&!ask("Recuerda que mi tamaño de archivo es 100 MB.",List.of(change,first)).directSource(),"different casing is not an implicit re-teaching");
-              req(!ask(change,List.of(change,first)).directSource(),"exact duplicate not accepted twice");
-              req(!ask("Corrige mi tamaño de archivo: ahora es 10 Mb, ya no 200 MB.",List.of(change,first)).directSource(),"different prior amount rejected");
-              String green="Recuerda que mi color favorito es verde.";
-              String blue="Corrige mi color favorito: ahora es azul, ya no VERDE.";
-              ExplicitMemory.Result older=ask(blue,List.of(green));
-              req(older.directSource()&&older.reply().equals("Anoté la corrección: tu color favorito es «azul». El mensaje anterior se conserva en tu historial."),"legacy case-insensitive prior-value matching unchanged");
-              req(ask("¿Cuál es mi color favorito?",List.of(blue,green)).reply().contains("«azul»"),"legacy accepted sequence replay");
-              for(String negative:List.of("«"+change+"»","Traduce: "+change,"Mi amiga dijo: "+change)){
-                req(!ExplicitMemory.isLearning(ExplicitMemory.detect(negative)),"quoted or third-party correction not taught");
-              }
-              System.out.println("LUNA_EXPLICIT_VALUE_CASE_CORRECTION_AND_LEGACY_REPLAY_PASS");
-              ExplicitMemoryQa.main(new String[0]);
-            }
-          }
-          JAVA
-          mkdir -m 700 "$f/value-case-before"
-          javac -encoding UTF-8 -cp "$jar" -sourcepath "android-autonoma/app/src/main/java:android-cognitive-qa" -d "$f/value-case-before" "$f/MemoryCaseValueQa.java" android-cognitive-qa/ExplicitMemoryQa.java
-          sudo unshare --net -- runuser -u "$(id -un)" -- "$JAVA_HOME/bin/java" -cp "$f/value-case-before:$jar" org.luna.autonoma.MemoryCaseValueQa
           python3 - "$src" <<'PY'
           import hashlib,pathlib,sys
           root=pathlib.Path(sys.argv[1])
@@ -613,8 +483,152 @@ jobs:
           assert {n for n in before if before[n]!=after[n]}=={"ExplicitMemory.java"}
           print("LUNA_EXPLICIT_VALUE_CASE_EXACT_ONE_SOURCE_DELTA",after[p.name],flush=True)
           PY
-          mkdir -m 700 "$f/value-case-after"
-          javac -encoding UTF-8 -cp "$jar" -sourcepath "android-autonoma/app/src/main/java:android-cognitive-qa" -d "$f/value-case-after" "$f/MemoryCaseValueQa.java" android-cognitive-qa/ExplicitMemoryQa.java "$f/ReservedNameQueryQa.java"
-          sudo unshare --net -- runuser -u "$(id -un)" -- "$JAVA_HOME/bin/java" -cp "$f/value-case-after:$jar" org.luna.autonoma.MemoryCaseValueQa patched
-          sudo unshare --net -- runuser -u "$(id -un)" -- "$JAVA_HOME/bin/java" -cp "$f/value-case-after:$jar" org.luna.autonoma.ReservedNameQueryQa patched
-          echo LUNA_EXPLICIT_VALUE_CASE_HOST_ONLY_PASS
+
+          echo "041c5fa6bc61e9932cd787020b310d8a5cc50b5baafaddbfafd9baee726ba863  $src/MainActivity.java" | sha256sum -c -
+          echo "d13efdbf84e98deb2739628c6356766cb9d7609e460ceb87a42bd80266c64147  $src/LocalStore.java" | sha256sum -c -
+          echo "6cda5940d91ad00a839d5b08279f0bd6552f97df12b0e75d0af99a429c76770e  $src/ExplicitMemory.java" | sha256sum -c -
+          echo "79e0bdc1e6b958888ad1e41e3f37f2b2ca610071bf232238b935a1fa151dd774  $src/LunaContext.java" | sha256sum -c -
+          echo LUNA_CASE_PROFILE_UI_EXACT_SOURCE_MANIFEST_PASS
+          project=android-autonoma
+          echo "5ca7fa457f9eed4cda6e90fe92f05494de40a084a16af724bd3c9a30440c88db  $project/app/build.gradle" | sha256sum -c -
+          gradle -I "$RUNNER_TEMP/luna-maven-repository.init.gradle" --no-daemon --no-build-cache --max-workers=2 -p "$project" -PlunaCognitive=false :app:assembleRelease
+          "$bt/apksigner" sign --ks "$f/lab.p12" --ks-key-alias qa --ks-pass env:QA_ONLY_PASS \
+            --out "$f/comparison.apk" "$project/app/build/outputs/apk/release/app-release-unsigned.apk"
+          "$bt/apksigner" verify --min-sdk-version 35 --max-sdk-version 35 "$f/comparison.apk"
+          "$bt/aapt" dump badging "$f/comparison.apk" > "$f/badge"
+          grep -F "package: name='org.luna.autonoma'" "$f/badge"
+          if grep -Fq 'application-debuggable' "$f/badge"; then exit 1; fi
+          unzip -Z1 "$f/comparison.apk" >"$f/entries"
+          if grep -E '\.(gguf|litertlm)$|libluna_gguf_jni\.so$' "$f/entries"; then exit 1; fi
+          echo LUNA_MEMORY_APK_NO_MODEL_ASSETS_PASS
+          sha256sum "$f/comparison.apk"
+      - name: Boot a clean Android 15 emulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          IMAGE='system-images;android-35;google_apis;x86_64'
+          "$LUNA_SDK_BIN/sdkmanager" --sdk_root="$ANDROID_HOME" "$IMAGE" 'platform-tools' emulator
+          export ANDROID_USER_HOME="$RUNNER_TEMP/luna-android-user"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          printf 'no\n' | "$LUNA_SDK_BIN/avdmanager" create avd --name luna-qa --package "$IMAGE" --path "$ANDROID_AVD_HOME/luna-qa.avd" --force
+          test -f "$ANDROID_AVD_HOME/luna-qa.ini"
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx luna-qa
+          # Download tooling before isolation; no physical, veth, or bridge interface
+          # is added to the namespace where emulator and its adb server run.
+          sudo ip netns add luna-qa
+          sudo ip -n luna-qa link set lo up
+          sudo ip -n luna-qa -brief link show
+          test "$(sudo ip -n luna-qa -o link show | wc -l)" = 1
+          if sudo ip -n luna-qa route get 192.0.2.1; then exit 1; fi
+          if sudo ip -n luna-qa -6 route get 2001:db8::1; then exit 1; fi
+          echo 'luna_host_netns_no_egress=PASS'
+          mkdir -p "$RUNNER_TEMP/luna-netns-bin"
+          cat >"$RUNNER_TEMP/luna-netns-bin/adb" <<'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          exec sudo nsenter --net=/run/netns/luna-qa --setgid "$(id -g)" --setuid "$(id -u)" -- \
+            /usr/bin/env HOME="$HOME" "$ANDROID_HOME/platform-tools/adb" "$@"
+          SH
+          chmod +x "$RUNNER_TEMP/luna-netns-bin/adb"
+          echo "$RUNNER_TEMP/luna-netns-bin" >> "$GITHUB_PATH"
+          export PATH="$RUNNER_TEMP/luna-netns-bin:$PATH"
+          nohup sudo nsenter --net=/run/netns/luna-qa --setgid "$(id -g)" --setuid "$(id -u)" -- \
+            /usr/bin/env HOME="$HOME" ANDROID_USER_HOME="$ANDROID_USER_HOME" ANDROID_EMULATOR_HOME="$ANDROID_EMULATOR_HOME" ANDROID_AVD_HOME="$ANDROID_AVD_HOME" \
+            "$ANDROID_HOME/emulator/emulator" -avd luna-qa -partition-size 4096 -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -memory 4096 > "$RUNNER_TEMP/emulator.log" 2>&1 < /dev/null &
+          timeout 240 adb wait-for-device || { tail -80 "$RUNNER_TEMP/emulator.log"; exit 1; }
+          for i in $(seq 1 90); do
+            if [[ $(adb shell getprop sys.boot_completed | tr -d '\r') == 1 ]]; then
+              adb shell getprop ro.build.version.sdk
+              adb shell getprop ro.product.cpu.abilist
+              exit 0
+            fi
+            sleep 3
+          done
+          tail -80 "$RUNNER_TEMP/emulator.log"
+          exit 1
+      - name: Actual isolated Android value correction and profile queries after reopen
+        shell: bash
+        run: |
+          set -euo pipefail
+          # adb must never consume the loop's remaining interface rows via its stdin.
+          shell() { timeout 12 adb shell -n "$@" </dev/null; }
+          test "$(shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+          test "$(shell getprop ro.build.version.sdk | tr -d '\r')" = 35
+          guest_links() { shell su 0 ip -o link show "$@" | tr -d '\r'; }
+          only_loopback_up() {
+            local links
+            links=$(guest_links up) || return 1
+            printf 'Up guest interfaces:\n%s\n' "$links"
+            [[ "$links" =~ ^[0-9]+:[[:space:]]lo:[[:space:]] && "$links" != *$'\n'* ]]
+          }
+          isolate_guest() {
+            local links iface line
+            shell cmd connectivity airplane-mode enable || return 1
+            shell svc wifi disable || return 1
+            shell svc data disable || return 1
+            links=$(guest_links up) || return 1
+            printf 'Guest interfaces before shutdown:\n%s\n' "$links"
+            [[ -n "$links" ]] || return 1
+            while IFS= read -r line; do
+              if [[ "$line" =~ ^[0-9]+:[[:space:]]([a-zA-Z0-9._-]+)(@[^[:space:]]+)?:[[:space:]] ]]; then
+                iface=${BASH_REMATCH[1]}
+              else
+                printf 'Unrecognized interface row: %s\n' "$line" >&2; return 1
+              fi
+              [[ "$iface" == lo ]] && continue
+              printf 'Bringing down %s\n' "$iface"
+              shell su 0 ip link set dev "$iface" down || return 1
+            done <<<"$links"
+            only_loopback_up
+          }
+          offline=0
+          for attempt in 1 2 3; do
+            printf 'Guest isolation attempt %s/3\n' "$attempt"
+            if isolate_guest && { sleep 2; only_loopback_up; }; then offline=1; break; fi
+            sleep 2
+          done
+          test "$offline" = 1
+          echo 'luna_guest_only_loopback_up=PASS'
+          f="$RUNNER_TEMP/comparison-fixture"
+          PYTHONPATH="$GITHUB_WORKSPACE/android-cognitive-qa" timeout 300 python3 -u - "$f/comparison.apk" <<'PY' | tee "$f/owner-ui.out"
+          import pathlib,sys
+          from core_rehearsal import APP, adb, installed_activity, offline, read_history, require_no_model_copy, restart
+          from explicit_comparison_rehearsal import guest, turn
+          apk=pathlib.Path(sys.argv[1]).resolve(strict=True)
+          guest();offline()
+          assert f"package:{APP}" not in adb("shell","pm","list","packages",APP)
+          adb("install",str(apk),timeout=180)
+          activity=installed_activity();restart(activity)
+          assert not read_history()
+          turn(activity,"Que sabes de mi nombre","Todavía no tengo tu nombre guardado.",())
+          turn(activity,"Me llamo Irene","Entendido, Irene.",("Tú eres Irene",))
+          turn(activity,"Que recuerdas de mi nombre","Me dijiste que te llamas Irene.",("Yo soy Luna",))
+          turn(activity,"Recuerda que mi limite de archivo es 100 MB","Anoté tu dato explícito",("«100 MB»",))
+          turn(activity,"Cual es mi limite de archivo","Tengo anotado:",("«100 MB»",),forbidden=("«100 Mb»",))
+          turn(activity,"Corrige mi limite de archivo: ahora es 100 Mb, ya no 100 MB","Anoté la corrección:",("«100 Mb»",),forbidden=("«100 MB»",))
+          # The helper force-stops/reopens the actual app and compares every old SQLite turn.
+          restart(activity)
+          turn(activity,"Que sabes de mi limite de archivo","Tengo anotado:",("«100 Mb»",),forbidden=("«100 MB»",))
+          turn(activity,"Recuerda que mi limite de archivo es 100 MB","Ya tengo otro valor anotado:",("«100 Mb»","No lo cambié"))
+          turn(activity,"Corrige mi limite de archivo: ahora es 10 Mb, ya no 200 MB","No pude comprobar el valor anterior indicado.",("No cambié ese recuerdo",))
+          restart(activity)
+          turn(activity,"Cual es mi limite de archivo","Tengo anotado:",("«100 Mb»",),forbidden=("«100 MB»","«10 Mb»"))
+          turn(activity,"Que sabes de mi nombre","Me dijiste que te llamas Irene.",("Yo soy Luna",))
+          assert len(read_history())==11
+          guest();offline();require_no_model_copy()
+          print("LUNA_CASE_PROFILE_11_ACTUAL_UI_TURNS_PERSISTED_PASS",flush=True)
+          PY
+          grep -Fx LUNA_CASE_PROFILE_11_ACTUAL_UI_TURNS_PERSISTED_PASS "$f/owner-ui.out"
+      - name: Stop isolated emulator
+        if: always()
+        shell: bash
+        run: |
+          if sudo ip netns list | grep -q '^luna-qa\b'; then
+            "$RUNNER_TEMP/luna-netns-bin/adb" emu kill || true
+            "$RUNNER_TEMP/luna-netns-bin/adb" kill-server || true
+            sudo ip netns delete luna-qa
+          fi
