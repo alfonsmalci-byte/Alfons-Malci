@@ -579,20 +579,17 @@ jobs:
               tap(boxes[0]);adb("shell","input","text",password)
               click(("Continuar",),{APP})
           def go_archive_directory():
-              if find(("Files in "+folder,),DOCS,timeout=3):return
+              if find(("Files in "+folder,),DOCS,timeout=3) is not None:return
               item=find((folder,),DOCS,timeout=3)
-              if item:tap(item);return
+              if item is not None:tap(item);return
               click(("Show roots","Open navigation drawer"),DOCS)
               downloads=find(("Downloads","Download"),DOCS,timeout=5)
-              if downloads:tap(downloads)
+              if downloads is not None:tap(downloads)
               else:
                   product=adb("shell","getprop","ro.product.model").strip()
                   root=find((product,"Internal storage","This device"),DOCS,timeout=5)
-                  if not root:
-                      adb("shell","input","keyevent","4")
-                      click(("More options",),DOCS);click(("Show internal storage",),DOCS)
-                      click(("Show roots","Open navigation drawer"),DOCS)
-                      root=need((product,"Internal storage","This device"),DOCS)
+                  if root is None:
+                      raise AssertionError("Neither Downloads nor device root accessible: "+repr([(n.get("package"),label(n)[:120]) for n in snapshot() if label(n)][:30]))
                   tap(root);click(("Download","Downloads"),DOCS)
               click((folder,),DOCS)
           def export(version):
@@ -645,6 +642,7 @@ jobs:
           # The expected prefix is inspected from the exact patch at creation.
           turn(activity,"Recuerda que mi color favorito es azul","Anoté tu dato explícito",("«azul»",))
           archived=read_history()
+          print("LUNA_PROFILE_OLDER_TO_ATOMIC_REAL_UPDATE_PASS",flush=True)
           v1=export(1);v2=export(2)
           restore(v1,0,len(archived),0);assert read_history()==archived and receipt()==accepted;restart(activity)
           restore(v2,0,len(archived),0);assert read_history()==archived and receipt()==accepted;restart(activity)
