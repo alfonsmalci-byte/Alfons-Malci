@@ -1,12 +1,12 @@
-name: Luna · Profile and history transaction fault QA
+name: Luna · Atomic profile receipt QA
 on:
   push:
-    branches: [luna-android-profile-transaction-qa-20261226]
+    branches: [luna-android-profile-atomic-qa-20261226]
     paths: ['.github/workflows/luna-android-memory-punctuation-qa.yml']
 permissions:
   contents: read
 jobs:
-  verify-profile-history-failure:
+  verify-profile-history-atomic:
     if: github.event.repository.private == false
     runs-on: ubuntu-24.04
     timeout-minutes: 65
@@ -272,6 +272,136 @@ jobs:
           assert {n for n in before if before[n]!=after[n]}=={"ExplicitMemory.java"}
           print("LUNA_EXACT_MEMORY_ONE_SOURCE_DELTA_PASS",after[p.name],flush=True)
           PY
+          python3 - "$src" <<'PY'
+          import hashlib,pathlib,sys
+          root=pathlib.Path(sys.argv[1])
+          before={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in root.glob("*.java")}
+          assert before["LocalStore.java"]=="14b8824ac84ef4de17149464203aa5fb5a5c27c8f1ae8c7a60b5938ced3dc277"
+          assert before["MainActivity.java"]=="bd865c49a750d0e4eb270af80bcfff2f584ab7c025aaa59763e7339271046ba3"
+          def once(s,a,b):
+              assert s.count(a)==1,(a,s.count(a))
+              return s.replace(a,b,1)
+          p=root/"LocalStore.java"
+          s=p.read_text()
+          s=once(s,'    // Recovered teaching receipts are deliberately NOT direct-submission tags.', '''    // Current explicit-name receipt; original turns and legacy preferences are retained.
+              // No archive includes this table. Older releases do not read or write it.
+              private static final String PROFILE_SQL = "CREATE TABLE turn_profile_acceptance (slot INTEGER PRIMARY KEY NOT NULL CHECK(slot=1), "
+                  + "uid TEXT NOT NULL UNIQUE, reply_sha256 TEXT NOT NULL CHECK(length(reply_sha256)=64), "
+                  + "legacy_sha256 TEXT NOT NULL CHECK(length(legacy_sha256)=64)) WITHOUT ROWID";
+
+              // Recovered teaching receipts are deliberately NOT direct-submission tags.''')
+          s=once(s,'''    void add(UUID id, String prompt, String reply, boolean directSubmission, boolean acceptedMemory) {
+                  if (!validText(prompt)''','''    void add(UUID id, String prompt, String reply, boolean directSubmission, boolean acceptedMemory) {
+                  add(id,prompt,reply,directSubmission,acceptedMemory,null,null);
+              }
+
+              void add(UUID id, String prompt, String reply, boolean directSubmission, boolean acceptedMemory,
+                       String acceptedName, String legacyName) {
+                  if (!validText(prompt)''')
+          s=once(s,'''            int source=sourceState(db);
+                      if (source==1 && containsSource(db,id.toString()))''','''            ProfileReceipt prior=profileReceipt(db);
+                      if(prior!=null&&prior.uid().equals(id.toString()))
+                          throw new IllegalStateException("Ya existe aceptación del nombre");
+                      if(acceptedName!=null && (!tag || acceptedMemory ||
+                          !acceptedName.equals(LunaContext.introducedNameFromDraft(prompt,false)) ||
+                          !reply.equals(LunaContext.profileReply(prompt,null,acceptedName))))
+                          throw new IllegalStateException("Nombre explícito no comprobable");
+                      int source=sourceState(db);
+                      if (source==1 && containsSource(db,id.toString()))''')
+          s=once(s,'''            db.setTransactionSuccessful();
+                  } finally { db.endTransaction(); }
+              }
+
+              // 0=absent (legacy)''','''            if(acceptedName!=null){
+                          if(prior==null)db.execSQL(PROFILE_SQL);
+                          ContentValues receipt=new ContentValues();
+                          receipt.put("slot",1);receipt.put("uid",id.toString());
+                          receipt.put("reply_sha256",digest(reply));
+                          receipt.put("legacy_sha256",legacyFingerprint(legacyName));
+                          if(prior==null)db.insertOrThrow("turn_profile_acceptance",null,receipt);
+                          else if(db.update("turn_profile_acceptance",receipt,"slot=1",null)!=1)
+                              throw new IllegalStateException("Nombre explícito no guardado");
+                          ProfileReceipt saved=profileReceipt(db);
+                          if(saved==null||!saved.uid().equals(id.toString())||!saved.name().equals(acceptedName))
+                              throw new IllegalStateException("Nombre explícito no comprobable");
+                      }
+                      db.setTransactionSuccessful();
+                  } finally { db.endTransaction(); }
+              }
+
+              record ProfileName(String name,boolean legacyConflict){}
+              private record ProfileReceipt(String uid,String name,String legacyHash){}
+              private static String legacyFingerprint(String value){
+                  return digest(value==null?"absent":"present:"+value);
+              }
+              ProfileName profileName(String legacy){
+                  ProfileReceipt receipt=profileReceipt(getReadableDatabase());
+                  if(receipt==null)return new ProfileName(legacy,false);
+                  boolean conflict=!receipt.legacyHash().equals(legacyFingerprint(legacy));
+                  return new ProfileName(conflict?null:receipt.name(),conflict);
+              }
+              private static ProfileReceipt profileReceipt(SQLiteDatabase db){
+                  try(Cursor c=db.rawQuery("SELECT type,sql FROM sqlite_master WHERE name='turn_profile_acceptance' COLLATE NOCASE",null)){
+                      if(!c.moveToFirst())return null;
+                      if(!"table".equals(c.getString(0))||!PROFILE_SQL.equals(c.getString(1))||c.moveToNext())
+                          throw new IllegalStateException("Aceptación del nombre no comprobable");
+                  }
+                  try(Cursor c=db.rawQuery("SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name='turn_profile_acceptance'",null)){
+                      if(c.moveToFirst())throw new IllegalStateException("Aceptación del nombre no comprobable");
+                  }
+                  if(sourceState(db)!=1)throw new IllegalStateException("Aceptación del nombre no comprobable");
+                  try(Cursor c=db.rawQuery("SELECT p.slot,p.uid,p.reply_sha256,p.legacy_sha256,t.prompt,t.reply,s.prompt_sha256,s.origin "
+                      +"FROM turn_profile_acceptance p LEFT JOIN turns t ON t.uid=p.uid "
+                      +"LEFT JOIN turn_source s ON s.uid=p.uid LIMIT 2",null)){
+                      if(!c.moveToFirst())throw new IllegalStateException("Aceptación del nombre no comprobable");
+                      String uid=c.getString(1),replyHash=c.getString(2),legacyHash=c.getString(3);
+                      String prompt=c.getString(4),reply=c.getString(5),promptHash=c.getString(6);
+                      if(c.getInt(0)!=1||!validText(prompt)||!validText(reply)||!"direct_submission".equals(c.getString(7))||
+                         !LiteralEvidence.eligible(prompt)||!digest(prompt).equals(promptHash)||!digest(reply).equals(replyHash)||
+                         legacyHash==null||!legacyHash.matches("[0-9a-f]{64}"))
+                          throw new IllegalStateException("Aceptación del nombre no comprobable");
+                      String name=LunaContext.introducedNameFromDraft(prompt,false);
+                      if(name==null||!reply.equals(LunaContext.profileReply(prompt,null,name))||c.moveToNext())
+                          throw new IllegalStateException("Aceptación del nombre no comprobable");
+                      return new ProfileReceipt(uid,name,legacyHash);
+                  }
+              }
+
+              // 0=absent (legacy)''')
+          s=once(s,'''            Set<String> previous=complete?verifiedAcceptance(db):Collections.emptySet();''','''            // Imported chats never confer identity. Reject existing orphan/corrupt receipts
+                      // before merge rather than resurrecting them with an archive UID.
+                      try{profileReceipt(db);}catch(IllegalStateException bad){
+                          throw new IOException("Aceptación del nombre no comprobable; historial conservado",bad);
+                      }
+                      Set<String> previous=complete?verifiedAcceptance(db):Collections.emptySet();''')
+          p.write_text(s)
+          p=root/"MainActivity.java"
+          s=p.read_text()
+          s=once(s,'''            String known=profile.getString("display_name",null);
+                      // Stored history has no attachment provenance. Learn only from the current typed draft.
+                      String introduced=LunaContext.introducedNameFromDraft(text,containsAttachment);
+                      boolean updateName=introduced!=null&&!introduced.equals(known);
+                      String simple=LunaContext.profileReply(text,updateName?introduced:known,introduced);''','''            String legacy=profile.getString("display_name",null);
+                      LocalStore.ProfileName identity;
+                      try{identity=store.profileName(legacy);}
+                      catch(IllegalStateException bad){throw new LocalProblem("No pude comprobar el nombre guardado. Conservé el borrador y el historial.");}
+                      String known=identity.name();
+                      // Stored history has no attachment provenance. Learn only from the current typed draft.
+                      String introduced=LunaContext.introducedNameFromDraft(text,containsAttachment);
+                      String simple=LunaContext.profileReply(text,known,introduced);
+                      if(identity.legacyConflict()&&introduced==null&&simple!=null)
+                          simple="El perfil antiguo y el nuevo no coinciden. No elegí un nombre. Escribe «Me llamo …» para confirmarlo.";''')
+          old='''            if(updateName&&!profile.edit().putString("display_name",introduced).commit())
+                          throw new LocalProblem("No se pudo guardar tu nombre en este móvil.");
+                      store.add(draft.id,text,answer.text,!draft.attachment && topic==null && status==null && actorQuery==null && actorSelf==null && !actorSelfAmbiguous && (!Boolean.FALSE.equals(actorNote)||scopeNote) && (memory==null||memorySource) && LiteralEvidence.eligible(text),memorySource);'''
+          new='''            store.add(draft.id,text,answer.text,!draft.attachment && topic==null && status==null && actorQuery==null && actorSelf==null && !actorSelfAmbiguous && (!Boolean.FALSE.equals(actorNote)||scopeNote) && (memory==null||memorySource) && LiteralEvidence.eligible(text),memorySource,introduced,legacy);'''
+          s=once(s,old,new)
+          p.write_text(s)
+          after={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in root.glob("*.java")}
+          assert set(before)==set(after)
+          assert {n for n in before if before[n]!=after[n]}=={"MainActivity.java","LocalStore.java"}
+          print("LUNA_PROFILE_ATOMIC_EXACT_TWO_SOURCE_DELTA",after["MainActivity.java"],after["LocalStore.java"],flush=True)
+          PY
           project=android-autonoma
           echo "5ca7fa457f9eed4cda6e90fe92f05494de40a084a16af724bd3c9a30440c88db  $project/app/build.gradle" | sha256sum -c -
           gradle -I "$RUNNER_TEMP/luna-maven-repository.init.gradle" --no-daemon --no-build-cache --max-workers=2 -p "$project" -PlunaCognitive=false :app:assembleRelease
@@ -378,84 +508,119 @@ jobs:
           echo 'luna_guest_only_loopback_up=PASS'
           f="$RUNNER_TEMP/comparison-fixture"
           PYTHONPATH="$GITHUB_WORKSPACE/android-cognitive-qa" timeout 240 python3 -u - "$f/comparison.apk" <<'PY' | tee "$f/profile-ui.out"
-          import pathlib, sqlite3, subprocess, sys, tempfile, time, xml.etree.ElementTree as ET
-          from core_rehearsal import APP, PRIVATE, adb, installed_activity, offline, qa_root, read_history, require_no_model_copy, restart, send, nodes, label, edit
+          import pathlib, sqlite3, subprocess, sys, tempfile, time, xml.etree.ElementTree as ET, shlex, uuid
+          from core_rehearsal import APP, PRIVATE, adb, installed_activity, offline, qa_root, read_history, require_no_model_copy, restart, send, nodes, label, edit, click
           from explicit_comparison_rehearsal import guest, turn
           apk=pathlib.Path(sys.argv[1]).resolve(strict=True)
-          guest(); offline()
-          assert f"package:{APP}" not in adb("shell","pm","list","packages",APP), "require clean disposable guest"
+          guest();offline()
+          assert f"package:{APP}" not in adb("shell","pm","list","packages",APP)
           adb("install",str(apk),timeout=180)
-          activity=installed_activity(); restart(activity)
+          activity=installed_activity();restart(activity)
           assert not read_history()
-          turn(activity,"Me llamo Irene","Entendido, Irene.",("Tú eres Irene",))
-          original=read_history()
-          assert len(original)==1 and original[0][2]=="Me llamo Irene"
-          def profile():
+          def legacy(name=None):
               guest()
-              xml=qa_root("cat "+PRIVATE+"/shared_prefs/luna_profile_v1.xml")
-              return ET.fromstring(xml).find("./string[@name='display_name']").text
-          assert profile()=="Irene"
-          # The installed APK is unchanged. Inject a DB abort in this disposable
-          # fixture only, while the app is stopped. No app data from a real phone.
-          adb("shell","am","force-stop",APP); guest()
+              pref=PRIVATE+"/shared_prefs/luna_profile_v1.xml"
+              if name is not None:
+                  adb("shell","am","force-stop",APP)
+                  assert name in ("Irene","Beatriz")
+                  xml='<?xml version="1.0" encoding="utf-8" standalone="yes" ?><map><string name="display_name">'+name+'</string></map>'
+                  d=PRIVATE+"/shared_prefs"
+                  qa_root("set -e; u=$(stat -c %u "+PRIVATE+"); g=$(stat -c %g "+PRIVATE+"); mkdir -p "+d+"; chown $u:$g "+d+"; chmod 770 "+d+"; printf %s "+shlex.quote(xml)+" > "+pref+"; chown $u:$g "+pref+"; chmod 660 "+pref+"; restorecon -R "+d)
+              return ET.fromstring(qa_root("cat "+pref)).find("./string[@name='display_name']").text
           dbpath=PRIVATE+"/databases/luna-local.db"
           def capture(suffix):
               p=subprocess.run(("adb","exec-out","su","0","cat",dbpath+suffix),capture_output=True,timeout=15)
-              if p.returncode==0: return p.stdout
-              assert suffix=="-wal" and (b"No such file or directory" in p.stderr or b"No such file or directory" in p.stdout)
-              return None
-          with tempfile.TemporaryDirectory(prefix="luna-profile-fault-synthetic-") as directory:
-              work=pathlib.Path(directory)
-              raw=work/"original.db"; raw.write_bytes(capture(""))
-              wal=capture("-wal")
-              if wal is not None: pathlib.Path(str(raw)+"-wal").write_bytes(wal)
-              fixture=work/"aborting.db"
-              with sqlite3.connect(raw) as before, sqlite3.connect(fixture) as after:
-                  assert before.execute("PRAGMA quick_check").fetchone()==("ok",)
-                  before.backup(after)
-                  after.execute("PRAGMA journal_mode=DELETE")
-                  assert after.execute("SELECT COUNT(*) FROM turns").fetchone()==(1,)
-                  after.execute("CREATE TRIGGER qa_abort_profile_turn BEFORE INSERT ON turns WHEN NEW.prompt='Me llamo Elena' BEGIN SELECT RAISE(ABORT,'QA_ONLY'); END")
-                  after.commit()
-                  assert after.execute("PRAGMA quick_check").fetchone()==("ok",)
-              remote="/data/local/tmp/luna-profile-fault-synthetic.db"
-              adb("push",str(fixture),remote,timeout=20)
-              guest()
-              # Keep the existing DB file (owner/mode/SELinux context); only the
-              # stopped emulator's synthetic WAL sidecars are removed after backup.
-              qa_root("test -f "+dbpath+" && cat "+remote+" > "+dbpath+" && rm -f "+dbpath+"-wal "+dbpath+"-shm "+remote)
-          assert read_history()==original and profile()=="Irene"
-          restart(activity); assert read_history()==original
-          assert profile()=="Irene"
-          started=send("Me llamo Elena")
-          status="No se completó la operación. Revisa el archivo, el modelo o los recursos del teléfono."
-          while time.monotonic()<started+35:
-              current=nodes()
-              if (any(label(n)==status for n in current)
-                      and any(n.get("class")=="android.widget.Button" and label(n)=="Enviar" and n.get("enabled")=="true" for n in current)
-                      and any(n.get("class")=="android.widget.EditText" and label(n)=="Me llamo Elena" for n in current)):
-                  break
-              time.sleep(1)
-          else: raise AssertionError("Did not observe failed UI send with preserved draft")
-          assert read_history()==original
-          changed=profile()
-          print("LUNA_PROFILE_SYNTHETIC_FAILED_TURN UI_ERROR=1 HISTORY_UNCHANGED=1 DRAFT_RETAINED=1 PROFILE_CHANGED="+str(int(changed=="Elena")),flush=True)
+              if b"No such file or directory" in p.stderr or p.stdout.startswith(b"cat: "):
+                  assert suffix=="-wal";return None
+              assert p.returncode==0
+              return p.stdout
+          def mutate(statements):
+              guest();adb("shell","am","force-stop",APP)
+              with tempfile.TemporaryDirectory(prefix="luna-profile-atomic-synthetic-") as directory:
+                  work=pathlib.Path(directory);raw=work/"original.db";raw.write_bytes(capture(""))
+                  wal=capture("-wal")
+                  if wal is not None:pathlib.Path(str(raw)+"-wal").write_bytes(wal)
+                  fixture=work/"modified.db"
+                  with sqlite3.connect(raw) as before,sqlite3.connect(fixture) as after:
+                      assert before.execute("PRAGMA quick_check").fetchone()==("ok",)
+                      before.backup(after);after.execute("PRAGMA journal_mode=DELETE")
+                      for sql,params in statements:after.execute(sql,params)
+                      after.commit();assert after.execute("PRAGMA quick_check").fetchone()==("ok",)
+                  remote="/data/local/tmp/luna-profile-atomic-synthetic.db"
+                  adb("push",str(fixture),remote,timeout=20);guest()
+                  qa_root("set -e; test -f "+dbpath+"; cat "+remote+" > "+dbpath+"; rm -f "+dbpath+"-wal "+dbpath+"-shm "+remote)
+          # Imported-like older history has no acceptance metadata. It cannot confer identity.
+          fake=("Me llamo Marta","Entendido, Marta. Tú eres Marta y yo soy Luna.")
+          # Ensure the DB exists by saving one verified tool response before editing its synthetic copy.
+          turn(activity,"calcula 6+7","= 13",())
+          mutate([("INSERT INTO turns(id,uid,prompt,reply) VALUES(-1,?,?,?)",(str(uuid.uuid4()),*fake))])
+          restart(activity)
+          turn(activity,"Cual es mi nombre","Todavía no tengo tu nombre guardado.",(),forbidden=("Marta",))
+          # A legacy writer fixture sets only the pre-existing preference file.
+          assert legacy("Irene")=="Irene";restart(activity)
+          turn(activity,"Cual es mi nombre","Me dijiste que te llamas Irene.",("Yo soy Luna",))
+          turn(activity,"Me llamo Irene","Entendido, Irene.",("Tú eres Irene",))
+          original=read_history()
+          assert legacy()=="Irene"
+          mutate([("CREATE TRIGGER qa_abort_profile_turn BEFORE INSERT ON turns WHEN NEW.prompt='Me llamo Elena' BEGIN SELECT RAISE(ABORT,'QA_ONLY'); END",())])
           restart(activity)
           assert read_history()==original
-          deadline=time.monotonic()+15
+          started=send("Me llamo Elena")
+          status="No se completó la operación. Revisa el archivo, el modelo o los recursos del teléfono."
+          def await_failure(started,status,draft):
+              while time.monotonic()<started+35:
+                  current=nodes()
+                  if (any(label(n)==status for n in current)
+                      and any(n.get("class")=="android.widget.Button" and label(n)=="Enviar" and n.get("enabled")=="true" for n in current)
+                      and any(n.get("class")=="android.widget.EditText" and label(n)==draft for n in current)):
+                      return
+                  time.sleep(1)
+              raise AssertionError("Expected failed UI send with preserved draft")
+          await_failure(started,status,"Me llamo Elena")
+          assert read_history()==original and legacy()=="Irene"
+          restart(activity)
+          assert read_history()==original
+          def await_draft(expected):
+              for _ in range(20):
+                  if label(edit())==expected:return
+                  time.sleep(0.5)
+              raise AssertionError("Expected preserved draft")
+          await_draft("Me llamo Elena")
+          # Check the failed transaction's receipt is still tied to Irene, then remove the synthetic fault.
+          mutate([("CREATE TEMP TABLE qa_check(x INTEGER CHECK(x=1))",()),
+                  ("INSERT INTO qa_check SELECT COUNT(*) FROM turn_profile_acceptance p JOIN turns t ON p.uid=t.uid WHERE p.slot=1 AND t.prompt='Me llamo Irene'",()),
+                  ("DROP TRIGGER qa_abort_profile_turn",())])
+          restart(activity);await_draft("Me llamo Elena")
+          click(("Enviar",),{APP})
+          deadline=time.monotonic()+35
           while time.monotonic()<deadline:
-              if label(edit())=="Me llamo Elena": break
-              time.sleep(0.5)
-          else: raise AssertionError("Failed drafts were not restored on reopen")
-          assert profile()==changed
-          assert changed in ("Irene","Elena")
+              rows=read_history()
+              if rows!=original:
+                  assert len(rows)==len(original)+1 and rows[:-1]==original and rows[-1][2]=="Me llamo Elena"
+                  assert rows[-1][3].startswith("Entendido, Elena.")
+                  break
+              time.sleep(1)
+          else:raise AssertionError("Retry did not commit exactly one turn")
+          restart(activity);assert read_history()==rows and legacy()=="Irene"
+          turn(activity,"Cual es mi nombre","Me dijiste que te llamas Elena.",("Yo soy Luna",))
+          # An older writer changes its own legacy preference; no silent choice/promotion.
+          assert legacy("Beatriz")=="Beatriz";restart(activity)
+          turn(activity,"Cual es mi nombre","El perfil antiguo y el nuevo no coinciden.",("No elegí un nombre",))
+          turn(activity,"Me llamo Elena","Entendido, Elena.",("Tú eres Elena",))
+          turn(activity,"Cual es mi nombre","Me dijiste que te llamas Elena.",("Yo soy Luna",))
+          assert legacy()=="Beatriz"
+          # Corruption of acceptance metadata must not silently fall back to Beatriz.
+          rows=read_history()
+          mutate([("UPDATE turn_profile_acceptance SET reply_sha256=? WHERE slot=1",("0"*64,))])
+          restart(activity)
+          await_failure(send("Cual es mi nombre"),"No pude comprobar el nombre guardado. Conservé el borrador y el historial.","Cual es mi nombre")
+          assert read_history()==rows and legacy()=="Beatriz"
+          restart(activity);await_draft("Cual es mi nombre")
+          assert read_history()==rows
           guest();offline();require_no_model_copy()
-          if changed=="Elena":
-              print("LUNA_PROFILE_BEFORE_TURN_DB_ABORT_DEFECT_REPRODUCED",flush=True)
-          else:
-              print("LUNA_PROFILE_DB_ABORT_NO_PARTIAL_UPDATE",flush=True)
+          print("LUNA_PROFILE_ATOMIC_ABORT_RETRY_REOPEN_LEGACY_CONFLICT_CORRUPTION_PASS",flush=True)
           PY
-          grep -Ex 'LUNA_PROFILE_(BEFORE_TURN_DB_ABORT_DEFECT_REPRODUCED|DB_ABORT_NO_PARTIAL_UPDATE)' "$f/profile-ui.out"
+          grep -Fx LUNA_PROFILE_ATOMIC_ABORT_RETRY_REOPEN_LEGACY_CONFLICT_CORRUPTION_PASS "$f/profile-ui.out"
       - name: Stop isolated emulator
         if: always()
         shell: bash
