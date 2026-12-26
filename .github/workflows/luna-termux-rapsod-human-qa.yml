@@ -1,4 +1,4 @@
-name: Luna Termux - Rapsod Albanian local ASR contrast (QA only)
+name: Luna Termux - Rapsod bounded synthetic load diagnostic (QA only)
 on:
   push:
     branches: [luna-termux-stt-rapsod-human-qa]
@@ -9,9 +9,9 @@ jobs:
   stt:
     if: github.event.repository.private == false
     runs-on: ubuntu-24.04
-    timeout-minutes: 18
+    timeout-minutes: 10
     steps:
-      - name: Rapsod local conversion and CC BY 4.0 AlbEmo control; aggregates only
+      - name: Rapsod synthetic load only; no human audio
         shell: bash
         run: |
           set -euo pipefail
@@ -174,140 +174,6 @@ jobs:
           # Before heavyweight download, prove pinned model's tokenizer and required native vocab match.
           sudo unshare --net -- bash -c 'set -e; ip link set lo up; test "$(ip -o link show | wc -l)" -eq 1; exec runuser -u "$1" -- env -i HOME="$2" PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin LC_ALL=C.UTF-8 python3 "$2/convert.py" "$2" preflight' _ "$(id -un)" "$work"
           echo RAPSOD_STAGED_METADATA_GATE_PASS
-          # Primary citation: Loka et al., AlbEmo, doi:10.5281/zenodo.21638085, CC BY 4.0.
-          # The published Table 3 gives six fixed reference hashes, not copied transcripts.
-          # Attempt ordinary API metadata only; indexed primary deposit and article independently identify archive/hash/licence.
-          if curl -q --fail --silent --show-error --proto '=https' --max-time 15 --max-filesize 400000 -o "$work/record.json" 'https://zenodo.org/api/records/21638085'; then
-            python3 - "$work/record.json" <<'PY'
-          import json,sys
-          try:
-              with open(sys.argv[1]) as f: r=json.load(f)
-              assert str(r["id"])=="21638085" and r["doi"]=="10.5281/zenodo.21638085"
-              fs=[x for x in r["files"] if x.get("key")=="albemo-v1.0.zip"]
-              assert len(fs)==1 and fs[0]["checksum"]=="md5:e574cf7d2701da3b8e9b8bd8c8d153aa" and 85_000_000<=fs[0]["size"]<=100_000_000
-              lic=r["metadata"]["license"]
-              assert (lic.get("id","") if isinstance(lic,dict) else lic).lower() in {"cc-by-4.0","cc-by"}
-              print("ALBEMO_API_METADATA_MATCH_PASS",fs[0]["size"])
-          except Exception as e:
-              print("ALBEMO_API_METADATA_NOT_MATCH",type(e).__name__)
-              raise SystemExit(1)
-          PY
-          else
-            echo ALBEMO_API_METADATA_UNAVAILABLE_USE_PINNED_PRIMARY_RECORD
-          fi
-          # Public, publisher-identified archive, no registration. Pinned outer MD5 from Zenodo record.
-          curl -q --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-redirs 3 --max-time 120 --max-filesize 100000000 -o "$work/albemo.zip" 'https://zenodo.org/records/21638085/files/albemo-v1.0.zip?download=1'
-          cat >"$work/pre.py" <<'PY'
-          import hashlib, io, json, pathlib, re, stat, sys, unicodedata, wave, zipfile
-          root=pathlib.Path(sys.argv[1])
-          def canon(s):return " ".join(re.findall(r"[^\W_]+",unicodedata.normalize("NFC",s).casefold()))
-          def leaves(x):
-              if isinstance(x,str):yield x
-              elif isinstance(x,list):
-                  for v in x:yield from leaves(v)
-              elif isinstance(x,dict):
-                  for v in x.values():yield from leaves(v)
-          def dup_check(pairs):
-              out={}
-              for k,v in pairs:
-                  if k in out:raise ValueError("duplicate key")
-                  out[k]=v
-              return out
-          hashes={"1":"f584aa53713dc1fc2d322da22f6823abe4b8ebc2ce35dbb01c2aceef006f8fb4","2":"c4f49036e244adc3d0bc074a82e4f6ae0a5c034509708cc24d9160052e4b9cfe","3":"c07bbc4ebe20fbb76d193aea991c3d7a68205cf2fc8176e8341ee6a4cc7f6d4d","4":"77b09a91d11170866d9eaf54747df2155f4201f682304c9f0d93818a74f4f962","5":"8f786df83e62c9056636d53e07aa2c468ba61d302f8060a98a76547627b469e2","6":"47eabc42552bd12897844ccbd3fdb29ff53bee14265c1dc2f81c47816e3fec5b"}
-          def prep():
-              archive=root/"albemo.zip"
-              assert 85_000_000<=archive.stat().st_size<=100_000_000
-              with archive.open("rb") as f:assert hashlib.file_digest(f,"md5").hexdigest()=="e574cf7d2701da3b8e9b8bd8c8d153aa"
-              with archive.open("rb") as f:sha=hashlib.file_digest(f,"sha256").hexdigest()
-              assert sha=="7cdfe30253223f0828da593b82601c89152f0abe1db3b821d9e798e23458a520"
-              print("ALBEMO_ARCHIVE_MD5_PASS",archive.stat().st_size,"SHA256",sha,flush=True)
-              with zipfile.ZipFile(archive) as z:
-                  members=z.infolist()
-                  assert 400<=len(members)<=1500
-                  names={m.filename:m for m in members}
-                  assert len(names)==len(members) and sum(m.file_size for m in members)<200_000_000
-                  def read(name,limit):
-                      i=names[name];assert not i.is_dir() and not (i.flag_bits&1) and not stat.S_ISLNK(i.external_attr>>16) and 0<i.file_size<=limit
-                      data=z.read(i);assert len(data)==i.file_size
-                      return data
-                  lic=read("albemo/LICENSE",100_000).decode("utf-8-sig").casefold()
-                  assert ("creative commons attribution 4.0 international" in lic or "creativecommons.org/licenses/by/4.0" in lic or "cc by 4.0" in lic or "cc-by-4.0" in lic)
-                  print("ALBEMO_ARCHIVE_LICENSE_CC_BY_4_0_PASS",flush=True)
-                  rawchecks=read("albemo/checksums.md5",300_000).decode("utf-8-sig")
-                  check={}
-                  for ln in rawchecks.splitlines():
-                      if not ln.strip() or ln.startswith("#"):continue
-                      m=re.fullmatch(r"([0-9a-fA-F]{32})\s+[ *]?(.+)",ln)
-                      if not m:raise ValueError("checksum format")
-                      name=m.group(2).strip()
-                      if name.startswith("./"):name=name[2:]
-                      if not name.startswith("albemo/"):name="albemo/"+name
-                      assert name not in check
-                      check[name]=m.group(1).lower()
-                  def checked(name,limit):
-                      data=read(name,limit)
-                      assert name in check and hashlib.md5(data).hexdigest()==check[name]
-                      return data
-                  metadata=json.loads(checked("albemo/corpus-sentences.json",100_000),object_pairs_hook=dup_check)
-                  vals={hashlib.sha256(canon(t).encode()).hexdigest():canon(t) for t in leaves(metadata)}
-                  assert all(v in vals for v in hashes.values())
-                  refs={int(i):vals[v] for i,v in hashes.items()}
-                  assert [len(refs[i].split()) for i in range(1,7)]==[3,4,5,8,8,9]
-                  print("ALBEMO_REFERENCE_METADATA_CROSSMATCH_TABLE3_PASS",len(refs),flush=True)
-                  neutral={}
-                  for name in names:
-                      m=re.fullmatch(r"albemo/recordings/sp(0[1-9]|10)/neutral/sentence_([1-6])\.wav",name,re.I)
-                      if m:
-                          key=tuple(map(int,m.groups()));assert key not in neutral
-                          neutral[key]=name
-                  assert len(neutral)==60
-                  # Six distinct references, five speakers per sentence, three clips per speaker; predetermined balanced design.
-                  selection=[(s,k) for s in range(1,11) for k in ((1,3,5) if s%2 else (2,4,6))]
-                  assert len(selection)==30 and all(sum(k==q for s,k in selection)==5 for q in range(1,7))
-                  aggregate_hash=hashlib.sha256();manifest=[];total=0
-                  for n,(s,k) in enumerate(selection):
-                      blob=checked(neutral[s,k],1_200_000)
-                      aggregate_hash.update(len(blob).to_bytes(8,"big"));aggregate_hash.update(blob)
-                      with wave.open(io.BytesIO(blob)) as wav:
-                          assert wav.getnchannels()==1 and wav.getsampwidth()==2 and wav.getframerate()==48000 and wav.getcomptype()=="NONE"
-                          dur=wav.getnframes()/wav.getframerate();assert 1<=dur<=11
-                      total+=dur
-                      (root/f"{n:02d}.source.wav").write_bytes(blob)
-                      manifest.append({"index":n,"ref":refs[k],"seconds":dur})
-                  assert aggregate_hash.hexdigest()=="f61115b15f377b98bba836f6315f2906b32a08d4582a846e5a3f537598a34a5d"
-                  print("ALBEMO_NEUTRAL_30_MEMBER_CHECKSUMS_AND_FORMAT_PASS","speakers=10","lexical_sentences=6","clips=30","audio_seconds=%.2f"%total,"ordered_raw_audio_aggregate_sha256",aggregate_hash.hexdigest(),flush=True)
-              (root/"manifest.json").write_text(json.dumps(manifest),encoding="utf-8")
-          try:prep()
-          except Exception as e:
-              print("ALBEMO_PREFLIGHT_REJECTED",type(e).__name__,flush=True)
-              raise SystemExit(1)
-          PY
-          sudo unshare --net -- bash -c 'set -e; ip link set lo up; test "$(ip -o link show | wc -l)" -eq 1; exec runuser -u "$1" -- env -i HOME="$2" PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin LC_ALL=C.UTF-8 python3 "$2/pre.py" "$2"' _ "$(id -un)" "$work"
-          # Exact original tiny artefact used only for pinned 80-mel filters and base vocabulary, NEVER infer with it again.
-          # Prior successful AlbEmo fixture used official signed Ubuntu Noble ffmpeg 7:6.1.1-3ubuntu5 (62.8 MB, 87 new packages, no upgrades/removals).
-          if ! command -v ffmpeg >/dev/null; then
-            sudo timeout 90 apt-get update -q
-            LC_ALL=C apt-get -s --no-install-recommends install 'ffmpeg=7:6.1.1-3ubuntu5' >"$work/ffmpeg-plan"
-            python3 - "$work/ffmpeg-plan" <<'PY'
-          import pathlib,re,sys
-          s=pathlib.Path(sys.argv[1]).read_text()
-          p=re.search(r'^0 upgraded, (\d+) newly installed, 0 to remove',s,re.M)
-          assert p and int(p.group(1))<=100
-          assert not re.search(r'^Remv ',s,re.M)
-          print('ALBEMO_FFMPEG_INSTALL_PLAN_BOUNDED',int(p.group(1)),flush=True)
-          PY
-            LC_ALL=C sudo apt-get -y --print-uris --no-install-recommends install 'ffmpeg=7:6.1.1-3ubuntu5' >"$work/ffmpeg-uris"
-            python3 - "$work/ffmpeg-uris" <<'PY'
-          import pathlib,shlex,sys
-          rows=[shlex.split(x) for x in pathlib.Path(sys.argv[1]).read_text().splitlines() if x.startswith("'")]
-          assert 1<=len(rows)<=100 and all(len(r)>=3 and r[2].isdecimal() for r in rows)
-          size=sum(int(r[2]) for r in rows);assert 0<size<=80_000_000
-          print('ALBEMO_FFMPEG_SIGNED_APT_DOWNLOAD_BOUND',len(rows),size,flush=True)
-          PY
-            sudo timeout 120 apt-get -y --no-install-recommends install 'ffmpeg=7:6.1.1-3ubuntu5'
-          fi
-          test "$(dpkg-query -W -f='${Version}' ffmpeg)" = '7:6.1.1-3ubuntu5'
-          echo ALBEMO_FFMPEG_EXACT_BASELINE_VERSION
           git init -q "$work/engine"
           git -C "$work/engine" fetch --no-tags --depth=1 https://github.com/ggml-org/whisper.cpp.git 96ec4d9823e9d0211944172da35f9f29134af990
           git -C "$work/engine" checkout -q --detach FETCH_HEAD
@@ -315,63 +181,56 @@ jobs:
           curl -q --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-redirs 5 --max-time 180 --max-filesize 966995080 -o "$work/model.safetensors" "$base/model.safetensors"
           test "$(stat -c %s "$work/model.safetensors")" = 966995080
           echo "f6f33f4cbff760b44f5f576e21b3fbb84748da0fdae3d0d2ff75a38563f3cb36  $work/model.safetensors" | sha256sum -c -
-          cat >"$work/score.py" <<'PY'
-          import hashlib, json, pathlib, re, resource, statistics, subprocess, sys, time, unicodedata, wave
+          cat >"$work/diagnose.py" <<'PY'
+          import hashlib, os, pathlib, re, resource, signal, subprocess, time, wave
           root=pathlib.Path.cwd()
-          def words(s):return re.findall(r"[^\W_]+",unicodedata.normalize("NFC",s).casefold())
-          def fold(s):
-              return re.findall(r"[^\W_]+","".join(c for c in unicodedata.normalize("NFKD",s.casefold()) if not unicodedata.combining(c)))
-          def dist(a,b):
-              row=list(range(len(b)+1))
-              for i,x in enumerate(a,1):
-                  nxt=[i]
-                  for j,y in enumerate(b,1):nxt.append(min(nxt[-1]+1,row[j]+1,row[j-1]+(x!=y)))
-                  row=nxt
-              return row[-1]
+          with wave.open(str(root/"silence.wav"),"wb") as w:
+              w.setnchannels(1);w.setsampwidth(2);w.setframerate(16000)
+              w.writeframes(b"\x00\x00"*32000)
+          print("RAPSOD_SYNTHETIC_2S_SILENCE_SHA256",hashlib.sha256((root/"silence.wav").read_bytes()).hexdigest(),flush=True)
           def bounded():
               resource.setrlimit(resource.RLIMIT_AS,(1024**3,1024**3))
-          def run():
-              manifest=json.loads((root/"manifest.json").read_text())
-              assert len(manifest)==30
-              digest=hashlib.sha256()
-              for row in manifest:
-                  n=row["index"];src=root/f"{n:02d}.source.wav";wav=root/f"{n:02d}.wav"
-                  subprocess.run(["ffmpeg","-nostdin","-v","error","-xerror","-n","-i",str(src),"-ac","1","-ar","16000","-c:a","pcm_s16le",str(wav)],check=True,timeout=20,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-                  with wave.open(str(wav)) as f:assert f.getnchannels()==1 and f.getsampwidth()==2 and f.getframerate()==16000 and abs(f.getnframes()/16000-row["seconds"])<0.01
-                  b=wav.read_bytes();digest.update(len(b).to_bytes(8,"big"));digest.update(b);src.unlink()
-              assert digest.hexdigest()=="17a041e2920181f8270aa46ee037d2cd112b53bca455cae2d33c105ca36fcf12"
-              print("ALBEMO_IDENTICAL_RESAMPLED_INPUTS_SHA256",digest.hexdigest(),flush=True)
-              for model in ("rapsod-q5",):
-                  we=ce=fe=wn=cn=fn=ok=exact=nonempty=fail=0;lat=[];mem=[];audio=0
-                  for row in manifest:
-                      n=row["index"];wav=root/f"{n:02d}.wav";out=root/"out";txt=root/"out.txt";rss=root/"rss"
-                      for p in (txt,rss):p.unlink(missing_ok=True)
-                      text="";start=time.monotonic()
-                      try:
-                          subprocess.run(["/usr/bin/time","-f","%M","-o",str(rss),str(root/"build/bin/whisper-cli"),"-m",str(root/(model+".bin")),"-f",str(wav),"-l","sq","-ng","-t","2","-nt","-otxt","-of",str(out)],check=True,timeout=45,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,preexec_fn=bounded)
-                          assert txt.is_file() and txt.stat().st_size<16384
-                          text=txt.read_text(encoding="utf-8").strip();ok+=1
-                          mem.append(int(rss.read_text().strip()))
-                          lat.append(time.monotonic()-start);audio+=row["seconds"]
-                      except Exception:
-                          text="";fail+=1
-                      finally:
-                          txt.unlink(missing_ok=True);rss.unlink(missing_ok=True)
-                      a,b=words(row["ref"]),words(text);ca,cb="".join(a),"".join(b);fa,fb=fold(row["ref"]),fold(text)
-                      we+=dist(a,b);wn+=len(a);ce+=dist(ca,cb);cn+=len(ca);fe+=dist(fa,fb);fn+=len(fa)
-                      exact+=int(a==b);nonempty+=int(bool(b))
-                  assert ok+fail==30 and wn==fn
-                  print("ALBEMO_AGGREGATE",model,"clips=30","completed="+str(ok),"nonempty="+str(nonempty),"failed="+str(fail),"exact_normalized="+str(exact),"reference_words="+str(wn),"word_edits="+str(we),"strict_WER=%.4f"%(we/wn),"folded_WER=%.4f"%(fe/fn),"reference_chars_no_space="+str(cn),"char_edits="+str(ce),"strict_CER=%.4f"%(ce/cn),"median_cold_seconds=%.3f"%(statistics.median(lat) if lat else -1),"total_success_seconds=%.3f"%sum(lat),"max_RSS_KiB="+str(max(mem,default=-1)),"RTF_success=%.3f"%(sum(lat)/audio if audio else -1),flush=True)
-                  assert ok==30,"incomplete comparison"
-              confirm=hashlib.sha256()
-              for row in manifest:
-                  b=(root/f'{row["index"]:02d}.wav').read_bytes();confirm.update(len(b).to_bytes(8,"big"));confirm.update(b)
-              assert confirm.digest()==digest.digest()
-              print("ALBEMO_RAPSOD_SAME_PINNED_INPUT_COMPARISON_COMPLETE",flush=True)
-          try:run()
-          except Exception as e:
-              print("ALBEMO_COMPARISON_STOPPED",type(e).__name__,flush=True)
-              raise SystemExit(1)
+              resource.setrlimit(resource.RLIMIT_FSIZE,(65536,65536))
+              resource.setrlimit(resource.RLIMIT_CORE,(0,0))
+          def diagnose(model):
+              expected={"rapsod-f16":(487601967,"165d50979b4bf2d8ccc425c0a6a61b5bb3d4f049469fed95574395c2e3c7fc5b"),"rapsod-q5":(175209663,"e93ac1ae2909f05942f380c0892615822a8311684e1dd0d450569d8ccaf4848e")}
+              p=root/(model+".bin")
+              with p.open("rb") as f:actual=(p.stat().st_size, hashlib.file_digest(f,"sha256").hexdigest())
+              assert actual==expected[model]
+              start=time.monotonic();stderr=root/"diag.err";rss=root/"rss";out=root/"out"
+              txt=root/"out.txt"
+              for q in (stderr,rss,txt):q.unlink(missing_ok=True)
+              a=["/usr/bin/time","-f","%M","-o",str(rss),"timeout","--signal=TERM","--kill-after=3","40",str(root/"build/bin/whisper-cli"),"-m",str(p),"-f",str(root/"silence.wav"),"-l","sq","-ng","-t","2","-nt","-otxt","-of",str(out)]
+              with stderr.open("wb") as err:
+                  try:
+                      child=subprocess.run(a,check=False,timeout=45,stdout=subprocess.DEVNULL,stderr=err,preexec_fn=bounded)
+                      rc=child.returncode
+                  except subprocess.TimeoutExpired:rc="timeout"
+              raw=stderr.read_bytes();assert len(raw)<=65536
+              lines=raw.decode("utf-8","replace").splitlines()
+              # Synthetic silence only; no transcripts logged. Engine diagnostics are restricted to recognized prefixes and grammar.
+              allowed=re.compile(r"^(?:whisper_(?:model_load|init_state|init_with_params_no_state|init_from_file_with_params_no_state|backend_init|kv_cache_init|full_with_state)|ggml_(?:backend|allocr|gallocr|alloc)[a-zA-Z0-9_]*|main):")
+              count=0
+              for line in lines:
+                  if count>=45:break
+                  if allowed.match(line) and re.search(r"fail|error|memory|alloc|buffer|model size|n_audio|n_text|type|size|processing|comput",line,re.I):
+                      # Hide temporary filesystem names and restrict emitted characters/length.
+                      line=re.sub(r"/[^\s'\"]+", "<PATH>", line)
+                      line=re.sub(r"[^\x20-\x7e]","?",line)[:240]
+                      print("RAPSOD_DIAG_ENGINE",model,line,flush=True);count+=1
+              # Generic uncaught exceptions/signals, classified not quoted.
+              markers={k:bool(re.search(pat,raw.decode("utf-8","replace"),re.I)) for k,pat in [
+                  ("bad_alloc",r"bad_alloc|cannot allocate memory|out of memory"),("alloc_failed",r"failed to (?:init .*allocator|allocate|reserve)"),
+                  ("bad_tensor",r"unknown tensor|wrong size|wrong shape|not all tensors"),("invalid_model",r"invalid model|bad magic|bad ftype"),("failed_load",r"failed to load model|exception during model load"),
+                  ("model_size",r"model size\s*="),("encoder_failed",r"failed to encode|failed to eval"),("decoder_failed",r"failed to decode"),
+                  ("signal",r"terminated by signal|SIGABRT|SIGSEGV|SIGXFSZ"),("invalid_args",r"unknown argument|invalid option|usage:")]}
+              rss_text=rss.read_text(errors="replace").strip() if rss.exists() else ""
+              rss_value=rss_text.splitlines()[-1] if rss_text else "-1"
+              if not re.fullmatch(r"[0-9]+",rss_value):rss_value="-1"
+              print("RAPSOD_DIAG_RESULT",model,"rc="+str(rc),"wall_seconds=%.3f"%(time.monotonic()-start),"rss_kib="+rss_value,"output_file="+str(txt.exists()),"stderr_bytes="+str(len(raw)),"events="+",".join(k for k,v in markers.items() if v),flush=True)
+              for q in (stderr,rss,txt):q.unlink(missing_ok=True)
+          for model in ("rapsod-q5","rapsod-f16"):diagnose(model)
+          print("RAPSOD_SYNTHETIC_SILENCE_DIAGNOSTIC_COMPLETE",flush=True)
           PY
           cat >"$work/offline.sh" <<'BASH'
           set -euo pipefail
@@ -379,7 +238,7 @@ jobs:
           test "$(ip -o link show | wc -l)" -eq 1
           if ip route get 192.0.2.1; then exit 1; fi
           if ip -6 route get 2001:db8::1; then exit 1; fi
-          echo ALBEMO_NO_EGRESS_PASS
+          echo RAPSOD_DIAGNOSTIC_NO_EGRESS_PASS
           cmake -S engine -B build -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF -DGGML_CUDA=OFF -DGGML_VULKAN=OFF -DWHISPER_CURL=OFF -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_EXAMPLES=ON -DBUILD_SHARED_LIBS=OFF
           cmake --build build --target whisper-cli whisper-quantize -j2
           test -x build/bin/whisper-cli && test -x build/bin/whisper-quantize
@@ -387,6 +246,6 @@ jobs:
           (ulimit -v 2097152; timeout 180 build/bin/whisper-quantize rapsod-f16.bin rapsod-q5.bin q5_0 >quantize.log 2>&1) || { echo RAPSOD_QUANTIZE_FAILED; exit 1; }
           test "$(stat -c %s rapsod-q5.bin)" -gt 100000000 && test "$(stat -c %s rapsod-q5.bin)" -lt 300000000
           echo RAPSOD_Q5_BYTES "$(stat -c %s rapsod-q5.bin)" SHA256 "$(sha256sum rapsod-q5.bin | cut -d' ' -f1)"
-          python3 score.py
+          python3 diagnose.py
           BASH
           sudo unshare --net -- bash -c 'set -e; ip link set lo up; exec runuser -u "$1" -- env -i HOME="$2" PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin LC_ALL=C.UTF-8 bash "$2/offline.sh" "$2"' _ "$(id -un)" "$work"
