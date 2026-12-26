@@ -1,0 +1,1353 @@
+name: Luna Termux - local speech Ogg PCM VAD draft gateway QA
+on:
+  push:
+    branches: [luna-termux-local-voice-gate-qa-20261226]
+    paths: ['.github/workflows/luna-termux-local-voice-gate-qa.yml']
+permissions:
+  contents: read
+jobs:
+  evidence-local:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Pin public source inputs only; no installer or assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$(mktemp -d /tmp/lq.XXXXXX)"
+          printf 'LUNA_RUNIT_LAB=%s\n' "$lab" >> "$GITHUB_ENV"
+          mkdir -m 700 "$lab/home" "$lab/tmp" "$lab/bin"
+          base="https://raw.githubusercontent.com/alfonsmalci-byte/Alfons-Malci"
+          curl -q --proto '=https' --proto-redir '=https' -fLsS --retry 3 --max-time 60 "$base/62f345abfeb1166fadd3c4086d295d0123ad745a/termux/desarrollo/fuente-8.0.42.tar.gz.b64" > "$lab/42.b64"
+          base64 -d "$lab/42.b64" > "$lab/42.tgz"
+          echo "b62da4952801c0d47422ecef8ad194cbd394a9415c966b022fcb53d5acf0a124  $lab/42.tgz" | sha256sum -c -
+          pin() {
+            local dest="$1" sha="$2" commit="$3" source="$4"
+            if [[ -f "$source" ]] && printf '%s  %s\n' "$sha" "$source" | sha256sum -c --status; then
+              cp "$source" "$lab/$dest"
+            else
+              curl -q --proto '=https' --proto-redir '=https' -fLsS --retry 3 --max-time 60 "$base/$commit/$source" > "$lab/$dest"
+            fi
+            printf '%s  %s\n' "$sha" "$lab/$dest" | sha256sum -c -
+          }
+          pin 43.py fbfee71efbcc6c60b33a67fc7d2d3b0ae9348bc227b6b84652ce4824b7732fc8 fb65eb92b4b5958866a6586e88602157533fa416 termux/desarrollo/qa/instalar-843-verificacion-local.py
+          pin 788.txt 5e9a695bd3f34e3aee5f9dc6bc14e696ccfbf3ac48b72dcaf075696d16718dec 5e21cfc0d67f7964219e815176d3faf8535b3b28 termux/LUNA-Actualizacion-8.0.44.txt
+          pin 792.patch 2a99806e1adc4c6414f33ab79363d0b5900bad386758dc67f05450bb209951ac 85d53e1bae2b0a3c2e4e9622f65bc9953f10c65e termux/desarrollo/qa/openrouter-cuenta-posterior-788-QA.patch
+          pin 798.patch 8f9f97095aabe445c81bcd871d5daaf481faca4a1c410848b5b978051a5caa73 e35a619a9dd08b901a1f00a4bfa87e8759593f5f termux/desarrollo/qa/transporte-neuronal-posterior-792-798-QA.patch
+          pin 805.patch 212092d29180d8bb140eb1bb5385152c6c985dca1892ed084bbabcfccaea67bf 2e50aa1e73a84adcb6396315d22e97a6c4070c18 termux/desarrollo/qa/ecuacion-factorial-posterior-798-805-QA.patch
+          pin 808.patch ebe0f00cc2326aa8efdd024e54f9162abdd18f0ba5895f9c296f57bee8fa4ba0 f317d4674fed6d3d998f3a65571b53b5211a8a58 termux/desarrollo/qa/vigilante-silencioso-posterior-805-808-QA.patch
+          pin 824.patch 79c81207337ab43e7e687d14b0e48d57102314da063c1ca8eaf182f96c2a16e8 4c4b960b2de8a1acd754a623bc9b11c40c8a430b termux/desarrollo/qa/fotos-con-texto-natural-posterior-808-824-QA.patch
+          pin 829.patch a4a589b4a4170e883d2045ff60392466a5fa72874e1c442fb944f75c7de56cb7 c954d31d8c15f8dd85166c7ce358bb40bab6fb6d termux/desarrollo/qa/reconexion-telegram-posterior-824-829-QA.patch
+          pin 837.patch 0e9e2a9ba2ae615fcb69d82ec6895f7c25539845a512965f018ac6ef568cfafa 28bb98d7f9d82e98072448e8005d4bdf93c522c9 termux/desarrollo/qa/objetos-locales-posterior-829-837-QA.patch
+          pin 842.patch 42109e1423511eb4744081a376ede2e72c4ff2aa2cc1e4662cafc018007efe39 4169feb2bd39d9e3b12ed799de1fa2875620dfd9 termux/desarrollo/qa/getme-posterior-837-842-QA.patch
+          pin 846.patch a97b28882bb57232d42607d1b36695fbbcfaa32a4201acd5581802becf10e789 c5f29f02a8c43ef1b96798c625d6e7f932d8dd54 termux/desarrollo/qa/nativo-encoded-posterior-842-846-QA.patch
+          pin 849.patch 870f3a10ec3533e3550cc67fdebdab0a35842a1f1c4491d4ff9859b712e24c06 2caf417cdc1e93c0cfc76b02bd8b1ad36c1806d5 termux/desarrollo/qa/archivos-especiales-posterior-846-849-QA.patch
+          pin 852.patch 824807c41438051f0d3005e6b9b001615723e1b2397f672bd7e8dd68b50edea6 3c474115b177dfa7cf9de5948caede837731740d termux/desarrollo/qa/arranque-sin-proveedor-posterior-849-852-QA.patch
+          pin 856.patch 3984b6fef828e6d3738e6cab364eecafafc7717d7b8a72c1dba817b9005d852a f6fcbacf8f41395e735cb1f8853ae4a3756fd914 termux/desarrollo/qa/recuerdo-literal-posterior-852-856-QA.patch
+          pin 861.patch 1acf79602a98ff2f2d416136e962f3ce5af57f351ece5e03d815bfa28137751b 4f08195d0ab689ed5e6921498c6af8dbd6792722 termux/desarrollo/qa/divisas-entrada-posterior-856-861-QA.patch
+          pin 880.patch 81bc8f6f70959a51c2ba22fb3207236ad08f634a55798e2d1d2e9244b71d4f0b d45d8c9be7d853850651a99d2f5c06b91591453a termux/desarrollo/qa/entrega-durable-posterior-861-880-QA.patch
+          pin 903.patch 715073a168520f19aece3a7ad4f22485ff7d3824b53dd28f85430871584d484a 2c9867c1e65a97a41e4cef3ab1c1e0d5fecd2617 termux/desarrollo/qa/epoca-telegram-posterior-880-903-QA.patch
+          pin 916.patch 275384854e345498831bd3ea5582b5e73d03e10529a29bd280d822f1442f00d6 24442cfc6ecbec95f213355c2c25bb46104aeb1c termux/desarrollo/qa/recibo-doble-interrupcion-posterior-903-916-QA.patch
+          pin 941.patch a7851c4c02d1590c1c1055b4486e9f13f7dfa634ac4f1e436041ba68db8bb798 27f284dd8eb06989f2b73879ea0f20e5a11ce5b0 termux/desarrollo/qa/historial-durable-posterior-916-941-QA.patch
+          pin 965.patch 63e4cdf3fa9fa9ff421672ea291c1262708c8850d024c38d10d583656addc0e7 fdf1e9d5671c92198cb0a442ca0f754f1a93daf9 termux/desarrollo/qa/procedencia-privada-posterior-941-965-QA.patch
+          pin 985.patch bb3159cb455ae7a8dcc888cae2b63a9e20075d7378b35c4863bf72e4ff608efc 139843be93eb9de11b223d73821145f5e7acbbdc termux/desarrollo/qa/recuerdos-explicitos-posterior-965-985-QA.patch
+          pin 1005.patch 2e2320bfe16e03b3950bbbe2a02765666ec74a21dc71e673dfeb5fc63f005933 3e586c88c023d1abf76c6b6878e501bfdfc0d04d termux/desarrollo/qa/correccion-campo-posterior-985-1005-QA.patch
+          pin 1020.patch 59d1bcca251bce7b991ac641e2019c1f523b62c92aa796f6cc9f06037a5eb037 3e586c88c023d1abf76c6b6878e501bfdfc0d04d termux/desarrollo/qa/estado-historico-posterior-1005-1020-QA.patch
+          pin 1032.patch 55a9eeed3d3ae9236d26a956bcd26f2e9a958c1d5e84e2db62a656f0fe098ea1 3e586c88c023d1abf76c6b6878e501bfdfc0d04d termux/desarrollo/qa/privacidad-legacy-posterior-1020-1032-QA.patch
+          pin 1046.patch 8be17289c15b8b10a8214d82527f11dd7d3cf60af0890b758fc34cdc361acb7a 3e586c88c023d1abf76c6b6878e501bfdfc0d04d termux/desarrollo/qa/ingreso-privado-age-posterior-1032-1046-QA.patch
+          pin 1054.patch 53c4c8ce52b48af90110b34811c644c29062bd4abab10e3e4cad923f02c191b5 3e586c88c023d1abf76c6b6878e501bfdfc0d04d termux/desarrollo/qa/corrupcion-age-posterior-1046-1054-QA.patch
+          pin 1062.patch 246405163342dfbe7757058eaa7d421740b42094e9ac536ad0a850e2ccc7fe1f 3e586c88c023d1abf76c6b6878e501bfdfc0d04d termux/desarrollo/qa/menu-local-age-posterior-1054-1062-QA.patch
+          pin 1073.patch c904eebc8c185ccea585fb2a81dd1dce52efec6ed1f296d0f68f2c5a91f8f5f4 3e586c88c023d1abf76c6b6878e501bfdfc0d04d termux/desarrollo/qa/socket-protegido-posterior-1062-1073-QA.patch
+          pin 1095.patch f539aca08faa21c770b889ac2b5594cf5e700704a30bf58675b02d1b11168515 3e586c88c023d1abf76c6b6878e501bfdfc0d04d termux/desarrollo/qa/runtime-protegido-posterior-1073-1095-QA.patch
+          pin 1096.patch dbdb815aa156c97d00bd8faff4ec17d4107d29a7372294baa03121f460bd6585 3e586c88c023d1abf76c6b6878e501bfdfc0d04d termux/desarrollo/qa/encuadre-no-stream-posterior-1095-1096-QA.patch
+          pin 1113.patch adfeb7eea17ce2548e1ac765dd5ed0c3a7611b1d4d956cd67e5f329cb1a1a0f1 3e586c88c023d1abf76c6b6878e501bfdfc0d04d termux/desarrollo/qa/estados-naturales-posterior-1096-1113-QA.patch
+          pin 1122.patch 234d16f2d218a1e5ccf4c742b3377a36cfaac516ff86993b586203b48683496c 3e586c88c023d1abf76c6b6878e501bfdfc0d04d termux/desarrollo/qa/acciones-directas-posterior-1113-1122-QA.patch
+          pin 1125.patch 0f2d2b6696465d58543fd6a8198da55e2538a4b0fd9776d4e54e75f6b5849823 3e586c88c023d1abf76c6b6878e501bfdfc0d04d termux/desarrollo/qa/estado-limites-posterior-1122-1125-QA.patch
+          pin 1126.patch 9e5f77721bcd3134931a9bbbad729931639e52c2d60df6f31bf3de0b896134d0 3e586c88c023d1abf76c6b6878e501bfdfc0d04d termux/desarrollo/qa/socket-qa-ruta-posterior-1125-1126-QA.patch
+          pin 1127.patch 8ae5e44d1f5d6e22f8f8b6b77551de865bec635e8ea607f7a6e422383826015e 3e586c88c023d1abf76c6b6878e501bfdfc0d04d termux/desarrollo/qa/platform-fixtures-posterior-1126-1127-QA.patch
+          pin manual_1127_installed_maps.json 9eb9f40938e58af23d886e65295fec58f9aec5dace31d7c37abf2e27539d1662 3e586c88c023d1abf76c6b6878e501bfdfc0d04d termux/desarrollo/qa/manual_1127_installed_maps.json
+      - name: Reconstruct exact source only
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$LUNA_RUNIT_LAB"
+          cd "$lab"
+          cat >"$lab/reconstruct.py" <<'PY'
+          import ast,sys,hashlib,shutil,tarfile,re
+          from pathlib import Path
+          src=Path("exact42")
+          src.mkdir()
+          with tarfile.open("42.tgz","r:gz") as archive:
+              members=archive.getmembers()
+              assert len(members)==109
+              for m in members:
+                  assert m.isfile() and re.fullmatch(r"[A-Za-z0-9_]+\.py",m.name)
+                  with (src/m.name).open("xb") as f:f.write(archive.extractfile(m).read())
+          sys.path.insert(0,str(src.resolve()))
+          import luna_actualizador_motor as motor
+          def get_assignment(s,n):
+              return next(ast.literal_eval(x.value) for x in ast.parse(s).body if isinstance(x,ast.Assign) and len(x.targets)==1 and isinstance(x.targets[0],ast.Name) and x.targets[0].id==n)
+          def prep(srcdir,dest,package):
+              shutil.copytree(srcdir,dest)
+              motor.BASES=get_assignment(package,"BASES")
+              changes=motor.preparar(Path(dest))
+              for n,v in changes.items():(Path(dest)/n).write_text(v,encoding="utf-8")
+              print(dest,len(changes),len(list(Path(dest).glob("*.py"))))
+          package=get_assignment(Path("43.py").read_text(),"PACKAGE")
+          assert hashlib.sha256(package.encode()).hexdigest()=="16d285105c5d95346efc58d2e042ad60463c28e0756e03e45bf6a1462477bd20"
+          prep("exact42","exact43",package)
+          prep("exact43","quietQA",Path("788.txt").read_text())
+          PY
+          cat >"$lab/normalize_age.py" <<'PY'
+          from pathlib import Path
+          p=Path("luna_ingreso_age.py");raw=p.read_bytes()
+          assert raw.endswith(b"\n\n") and not raw.endswith(b"\n\n\n")
+          p.write_bytes(raw[:-1])
+          PY
+          sudo unshare --net -- /bin/bash -c '
+            set -e
+            /usr/sbin/ip link set lo up
+            test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" TMPDIR="$2/tmp" PATH="/usr/bin:/bin" LANG=C.UTF-8 /bin/bash -c "
+              set -euo pipefail
+              cd \"$2\"
+              /usr/bin/python3 -I reconstruct.py
+              cd quietQA
+              patch -p1 < ../792.patch
+              patch -p1 < ../798.patch
+              patch -p1 < ../805.patch
+              patch -p1 < ../808.patch
+              patch -p1 < ../824.patch
+              patch -p1 < ../829.patch
+              patch -p1 < ../837.patch
+              patch -p1 < ../842.patch
+              patch -p1 < ../846.patch
+              patch -p1 < ../849.patch
+              patch -p1 < ../852.patch
+              patch -p1 < ../856.patch
+              patch -p1 < ../861.patch
+              patch -p1 < ../880.patch
+              patch -p1 < ../903.patch
+              patch -p1 < ../916.patch
+              patch -p1 < ../941.patch
+              patch -p1 < ../965.patch
+              patch -p1 < ../985.patch
+              patch -p1 < ../1005.patch
+              patch -p1 < ../1020.patch
+              patch -p1 < ../1032.patch
+              patch -p1 < ../1046.patch
+              patch -p1 < ../1054.patch
+              patch -p1 < ../1062.patch
+              patch -p1 < ../1073.patch
+              patch -p1 < ../1095.patch
+              patch -p1 < ../1096.patch
+              patch -p1 < ../1113.patch
+              patch -p1 < ../1122.patch
+              patch -p1 < ../1125.patch
+              patch -p1 < ../1126.patch
+              /usr/bin/python3 -I ../normalize_age.py
+              patch -p1 < ../1127.patch
+            "
+          ' _ "$(id -un)" "$lab"
+          /usr/bin/python3 - "$lab" <<'PY'
+          import hashlib,json,sys
+          from pathlib import Path
+          lab=Path(sys.argv[1])
+          m=json.loads((lab/"manual_1127_installed_maps.json").read_text())
+          def code(p):return {x.name:hashlib.sha256(x.read_bytes()).hexdigest() for x in p.glob("*.py")}
+          assert code(lab/"exact43")==m["old"] and code(lab/"quietQA")==m["new"]
+          print("SONDA_EXACT_1127_SOURCE_PASS")
+          PY
+      - name: Reconstruct pinned actor retrieval
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$LUNA_RUNIT_LAB"
+          cp termux/desarrollo/qa/actor-evidence-1127-QA.patch termux/desarrollo/qa/test_luna_actor_evidence_qa.py termux/desarrollo/qa/apply_actor_qa.py "$lab/"
+          echo "3563498a4afa1bf61724aff8ebbc7688308d1f46b7dafad6061f32ff42d814a1  $lab/actor-evidence-1127-QA.patch" | sha256sum -c -
+          echo "00fe51b05dc20807ada97e016ff4c46d7dea995cae8bdecbf3d83cc9a01a26ce  $lab/test_luna_actor_evidence_qa.py" | sha256sum -c -
+          echo "6c8a071a579de631f8f67e61c83d2b51fb89381433b3adc0a371e9bcaf245d47  $lab/apply_actor_qa.py" | sha256sum -c -
+          cp termux/desarrollo/qa/actor-teaching-QA.patch termux/desarrollo/qa/actor-teaching-tests-QA.patch termux/desarrollo/qa/add_actor_teaching_qa.py "$lab/"
+          echo "6523c495c1c6308cac7c18600e5d9e7130c0f01d229b07da35be84202bc2fc13  $lab/actor-teaching-QA.patch" | sha256sum -c -
+          echo "6a7005ab94340f6859c77e8a1643d8feb38751c5fd87330425b34f8c1c6c5c25  $lab/actor-teaching-tests-QA.patch" | sha256sum -c -
+          echo "c34502cbd9c4c7571d42b886d5db9b3e8e8f9c954f86fa53d1926e55ea67d632  $lab/add_actor_teaching_qa.py" | sha256sum -c -
+          sudo unshare --net -- /bin/bash -c '
+            set -e
+            /usr/sbin/ip link set lo up
+            test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" TMPDIR="$2/tmp" PATH="$2/bin:/usr/bin:/bin" LANG=C.UTF-8 /bin/bash -c "
+              set -e
+              cd \"$2/quietQA\"
+              /usr/bin/python3 -I \"$2/apply_actor_qa.py\"
+              /usr/bin/python3 -I \"$2/add_actor_teaching_qa.py\"
+            "
+          ' _ "$(id -un)" "$lab"
+          echo "QA only; no release, model activation, provider request or phone."
+      - name: Reconstruct pinned 1144
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$LUNA_RUNIT_LAB"
+          cp termux/desarrollo/qa/actor-accent-QA.patch termux/desarrollo/qa/actor-accent-tests-QA.patch termux/desarrollo/qa/add_actor_accent_qa.py termux/desarrollo/qa/manual_1141_installed_maps.json termux/desarrollo/qa/manual_1144_installed_maps.json termux/desarrollo/qa/prepare_1144_actor_qa.py "$lab/"
+          echo "eada4f49668e84e1f2671d9a4239e81256fca2d380da930a9d5dd63983370e38  $lab/actor-accent-QA.patch" | sha256sum -c -
+          echo "4c08e0b42c9108b9a49cce687321142d1dde9abfd45513806cf7b49608223dcd  $lab/actor-accent-tests-QA.patch" | sha256sum -c -
+          echo "76cd9b6a1f1c93ff181872305bc35daed9cd9146793ea2bd8d3b37409cf13ecb  $lab/add_actor_accent_qa.py" | sha256sum -c -
+          echo "f059eab23552819ad89bb1f76422a851d475eafe588b3b099a26823143550db2  $lab/prepare_1144_actor_qa.py" | sha256sum -c -
+          sudo unshare --net -- /bin/bash -c '
+            set -e
+            /usr/sbin/ip link set lo up
+            test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" TMPDIR="$2/tmp" PATH="$2/bin:/usr/bin:/bin" LANG=C.UTF-8 /bin/bash -c "
+              set -e
+              /usr/bin/python3 -I \"$2/add_actor_accent_qa.py\"
+              cd \"$2/quietQA\"
+            "
+          ' _ "$(id -un)" "$lab"
+      - name: Reconstruct pinned 1150
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$LUNA_RUNIT_LAB"
+          cp termux/desarrollo/qa/luna_capacidades_dialogo.py termux/desarrollo/qa/test_luna_capacidades_dialogo_qa.py termux/desarrollo/qa/add_capability_dialogue_qa.py termux/desarrollo/qa/manual_1150_installed_maps.json termux/desarrollo/qa/prepare_1150_capability_qa.py "$lab/"
+          echo "c3aaad63927d72830f3958c4fb017ba81a391f2e875014380c004596bc1de342  $lab/luna_capacidades_dialogo.py" | sha256sum -c -
+          echo "e2e2687d1634076420da8e82feed1e1c2d4032b20b8b8b9d7514baa60ec41155  $lab/test_luna_capacidades_dialogo_qa.py" | sha256sum -c -
+          echo "8a043b7b3e2b6d3b1ce00f725acdcbef6cae71cf6df36472c095dd7797751b47  $lab/add_capability_dialogue_qa.py" | sha256sum -c -
+          echo "8a379cc8138d1307b537136cbcf23a87f59ea6f0ea801d6b442c0c4fbb111446  $lab/manual_1150_installed_maps.json" | sha256sum -c -
+          echo "6afad6546ba58e8ceebcec7613654ba4e44132e2d5c1d86ed1ae94269a0f0c41  $lab/prepare_1150_capability_qa.py" | sha256sum -c -
+          sudo unshare --net -- /bin/bash -c '
+            set -e
+            /usr/sbin/ip link set lo up
+            test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" TMPDIR="$2/tmp" PATH="$2/bin:/usr/bin:/bin" LANG=C.UTF-8 /bin/bash -c "
+              set -e
+              /usr/bin/python3 -I \"$2/add_capability_dialogue_qa.py\"
+            "
+          ' _ "$(id -un)" "$lab"
+      - name: Reconstruct pinned 1163 scope baseline
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$LUNA_RUNIT_LAB"
+          cp termux/desarrollo/qa/scope-evidence-QA.patch termux/desarrollo/qa/test_luna_scope_evidence_qa.py termux/desarrollo/qa/apply_scope_qa.py termux/desarrollo/qa/scope-note-QA.patch termux/desarrollo/qa/scope-note-tests-QA.patch termux/desarrollo/qa/add_scope_note_qa.py "$lab/"
+          echo "4c5c12a868257a4f81da198e16c654309c10e117667825ddb147bd813908a1bb  $lab/scope-evidence-QA.patch" | sha256sum -c -
+          echo "cf88fba6e8c7ead7711c24110dbc45486261128620c860c479f867c94694750e  $lab/test_luna_scope_evidence_qa.py" | sha256sum -c -
+          echo "e0131de231fe73e6aa5de03eb048de857901163ad98939a9b4cc69676d87a4f9  $lab/apply_scope_qa.py" | sha256sum -c -
+          echo "968a9d00ab9b3a31ec40340d94311c1e46e8ab5fa0f34a8d60ecf2d8fb65e629  $lab/scope-note-QA.patch" | sha256sum -c -
+          echo "dd0915fe178004185ad39f22a87582035a574bfec468ca5c8a9735833ab54c49  $lab/scope-note-tests-QA.patch" | sha256sum -c -
+          echo "62e6cd1a010555a9d0f396e37c3331135bfd75431559f9709aa08dac3657e713  $lab/add_scope_note_qa.py" | sha256sum -c -
+          sudo unshare --net -- /bin/bash -c '
+            set -e
+            /usr/sbin/ip link set lo up
+            test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" TMPDIR="$2/tmp" PATH="$2/bin:/usr/bin:/bin" LANG=C.UTF-8 /bin/bash -c "
+              set -e
+              /usr/bin/python3 -I \"$2/apply_scope_qa.py\"
+              /usr/bin/python3 -I \"$2/add_scope_note_qa.py\"
+              cd \"$2/quietQA\"
+            "
+          ' _ "$(id -un)" "$lab"
+      - name: Reconstruct pinned 1170 budget baseline
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$LUNA_RUNIT_LAB"
+          cp termux/desarrollo/qa/manual_1163_installed_maps.json "$lab/"
+          echo "7a4779d9384d2e94aae5977e84e0e6907d9a0b2c1b0441d4075a4fbd7eb6ac5f  $lab/manual_1163_installed_maps.json" | sha256sum -c -
+          cp termux/desarrollo/qa/budget-dialogue-1170-QA.patch "$lab/"
+          echo "837db645b68c559b3d795e96cb95c08ee06e0684761752612dab305050abe5ac  $lab/budget-dialogue-1170-QA.patch" | sha256sum -c -
+          cp termux/desarrollo/qa/manual_1170_installed_maps.json "$lab/"
+          echo "d542b9054a28c5e13b97ffd425db6896458bb914dc76fff4324a509d5bde36b8  $lab/manual_1170_installed_maps.json" | sha256sum -c -
+          cp termux/desarrollo/qa/apply_budget_dialogue_qa.py "$lab/"
+          echo "f4ff34ea16b6528a31db9e2d065f5b50fcf9f45fa417aed6c4f8a773a6e07bf2  $lab/apply_budget_dialogue_qa.py" | sha256sum -c -
+          cp termux/desarrollo/qa/prepare_1170_budget_qa.py "$lab/"
+          echo "b9662abdd40c44d4f3a9467b49077b8d6494ec9dc10a57b63066ec9b014df0b9  $lab/prepare_1170_budget_qa.py" | sha256sum -c -
+          cp termux/desarrollo/qa/test_luna_presupuesto_dialogo_qa.py "$lab/"
+          echo "fc0bf26b4ee4241bbe37885a0031d530970d0d790082a786955dc4f73dbbf8d4  $lab/test_luna_presupuesto_dialogo_qa.py" | sha256sum -c -
+          sudo unshare --net -- /bin/bash -c '
+            set -e
+            /usr/sbin/ip link set lo up
+            test "$(/usr/sbin/ip -o link show | wc -l)" = 1
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" TMPDIR="$2/tmp" PATH="$2/bin:/usr/bin:/bin" LANG=C.UTF-8 /bin/bash -c "
+              set -e
+              cd \"$2/quietQA\"
+              cp ../test_luna_presupuesto_dialogo_qa.py .
+              patch -p1 < ../budget-dialogue-1170-QA.patch
+            "
+          ' _ "$(id -un)" "$lab"
+      - name: Reconstruct pinned 1177 without baseline repeats
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$LUNA_RUNIT_LAB"
+          cp termux/desarrollo/qa/actor-context-1177-QA.patch "$lab/"
+          echo "1082d91d0ad748033a716a1b074b8b3070972f08f1a82e9c0e058fcc05f2675f  $lab/actor-context-1177-QA.patch" | sha256sum -c -
+          cp termux/desarrollo/qa/manual_1177_installed_maps.json "$lab/"
+          echo "211fa5b257a564dae07c7266038b6a33c40fd3b50fd2a37cd290ac76148b1682  $lab/manual_1177_installed_maps.json" | sha256sum -c -
+          cp termux/desarrollo/qa/apply_actor_context_qa.py "$lab/"
+          echo "4d06b826e2157021358d2e61f65be46f2ff114a05f46abe9990cd15aeead919b  $lab/apply_actor_context_qa.py" | sha256sum -c -
+          cp termux/desarrollo/qa/prepare_1177_actor_context_qa.py "$lab/"
+          echo "4da6f43c078ac81eefaab1826ff7f870c9bc699b9240fdecd0e079175adc74cb  $lab/prepare_1177_actor_context_qa.py" | sha256sum -c -
+          cp termux/desarrollo/qa/test_luna_actor_context_qa.py "$lab/"
+          echo "0a15b5b27d2ef88a39e5d84c545977e2daf4de2c826a112f13d6b382a36319fd  $lab/test_luna_actor_context_qa.py" | sha256sum -c -
+          sudo unshare --net -- /bin/bash -c '
+            set -e
+            /usr/sbin/ip link set lo up
+            test "$(/usr/sbin/ip -o link show | wc -l)" = 1
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" TMPDIR="$2/tmp" PATH="$2/bin:/usr/bin:/bin" LANG=C.UTF-8 /bin/bash -c "
+              set -e
+              cd \"$2/quietQA\"
+              cp ../test_luna_actor_context_qa.py .
+              patch -p1 < ../actor-context-1177-QA.patch
+            "
+          ' _ "$(id -un)" "$lab"
+      - name: Reconstruct and verify exact 1205 candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$LUNA_RUNIT_LAB"
+          cp termux/desarrollo/qa/document-anchor-1184-QA.patch termux/desarrollo/qa/anchor_public_smoke.py "$lab/"
+          echo "5437d4873836dada5072a4ff3111624c55ad434aa6e949b2af6c8d5a19eede67  $lab/document-anchor-1184-QA.patch" | sha256sum -c -
+          echo "0d0b3d29c0ec33268c82ac34d5bc191cc281eec7cf355f545094bc725cd38b75  $lab/anchor_public_smoke.py" | sha256sum -c -
+          cd "$lab/quietQA"
+          echo "3abe976c6a660eabbc52562f1d991cfadd7fc50bd1d2f67a3b31b5f67435125e  luna_texto_web.py" | sha256sum -c -
+          echo "b36aa756aaa0a1eb29fa9ed7813b56bbf3adecdd652583fce85dfafe719a613a  luna_web_real.py" | sha256sum -c -
+          patch -p1 < "$lab/document-anchor-1184-QA.patch"
+          echo "b9965b2f73e2671eda8bc408c4e6630b7af1e1f5188a2a7c8db17eb3b83d5fc5  luna_texto_web.py" | sha256sum -c -
+          echo "61e8dcadf03bd22afb3522c868ec4b52af249d7471a92886c65ffeca63af1c2a  luna_web_real.py" | sha256sum -c -
+          echo "0944a44e7ae69e01098615296c08490563b05c36d560825ac2b1c4d2d5280c1f  test_luna_definicion_anclada_qa.py" | sha256sum -c -
+          cp "$GITHUB_WORKSPACE/termux/desarrollo/qa/document-boundary-1191-QA.patch" "$GITHUB_WORKSPACE/termux/desarrollo/qa/public_document_boundary_qa.py" "$lab/"
+          echo "5c652dfec44131b7181d4931a5e4aa7c034e551ceeae0761e07b72eef12e1254  $lab/document-boundary-1191-QA.patch" | sha256sum -c -
+          echo "9eb9094334659c5c317d9bbd3b08bc03c0319b52a0092dacc5fd479e18f04909  $lab/public_document_boundary_qa.py" | sha256sum -c -
+          patch -p1 < "$lab/document-boundary-1191-QA.patch"
+          echo "3761dd7eaf1ec7706792bb43bca9b9c6e29ee406f176cde76720c13c09f674c2  luna_web_real.py" | sha256sum -c -
+          echo "5c71bd9931d1d030b5a5ca18c1a3f21d04e2216cc183815d8b98c2218cf31396  test_luna_limite_respuesta_documental_qa.py" | sha256sum -c -
+          cp "$GITHUB_WORKSPACE/termux/desarrollo/qa/saved-reference-1198-QA.patch" "$GITHUB_WORKSPACE/termux/desarrollo/qa/public_saved_reference_qa.py" "$lab/"
+          echo "880525fd5f1d8891eca548f42d32091eaa245f98a490827aa182b9a4dcc6c424  $lab/saved-reference-1198-QA.patch" | sha256sum -c -
+          echo "a95504b4d9f9ac65f048efd5efcb1bd70fc17c33b9cdcfdff3739a65fb080da8  $lab/public_saved_reference_qa.py" | sha256sum -c -
+          echo "641acbc5377edc3e0ea3fa5d04dd7923adb8c3782f106c3b8c124f3aff177a66  luna_web_avanzada.py" | sha256sum -c -
+          echo "9ac95ae13fadf8b71bf0c49a500ee2835608873c00086f5bf5e4f4b638f964a1  luna_conocimiento.py" | sha256sum -c -
+          patch -p1 < "$lab/saved-reference-1198-QA.patch"
+          echo "21bcc54f57ca8bd758ce7d7a726c8102fa0a8b5028a94cfc83fe83995d3d6fab  luna_web_avanzada.py" | sha256sum -c -
+          echo "8d302b6761bf8b7bae22bf32c15c850c35ea62528070d367cd70849f89502456  luna_conocimiento.py" | sha256sum -c -
+          echo "9649c225c99546b8b69c29b4cc8305eeb8ecc6836e9d3abb203ae3760cfcf418  test_luna_referencia_guardada_qa.py" | sha256sum -c -
+          cp "$GITHUB_WORKSPACE/termux/desarrollo/qa/direct-reference-1205-QA.patch" "$GITHUB_WORKSPACE/termux/desarrollo/qa/public_direct_reference_qa.py" "$lab/"
+          echo "d3ffbfe1060a24500e7c1e9c98a202c82923dbe0e9a5e62de46ac7b58e7cd93e  $lab/direct-reference-1205-QA.patch" | sha256sum -c -
+          echo "24a57be63395653930294f4ba44860abd44a483ac234a0389f91ee73a7fcadb9  $lab/public_direct_reference_qa.py" | sha256sum -c -
+          echo "a887a74d57c03498059c9e198462bdc59c0d92ce89480de195f621bd3ef6bc1c  telegram_luna.py" | sha256sum -c -
+          patch -p1 < "$lab/direct-reference-1205-QA.patch"
+          echo "a38732d0de038243c4cbb799750858381b0cb3939591e5e004ca701408db2ef7  luna_web_avanzada.py" | sha256sum -c -
+          echo "259c048eff46beb45b2d9228265530af3e4d93aed3291d2b26438ab8dac7e33c  telegram_luna.py" | sha256sum -c -
+          echo "291a0d6dea421a67f847629246a7e20c53fe72c7b38bcfb3418265b378c909e3  test_luna_referencia_guardada_qa.py" | sha256sum -c -
+          echo "684d817c9eae8478c1ad3a1a73409135ba732616cab413326de853728627d089  test_luna_referencia_directa_qa.py" | sha256sum -c -
+          cp "$GITHUB_WORKSPACE/termux/desarrollo/qa/manual_1205_installed_maps.json" "$lab/"
+          echo "f22e1c67f30efb95ad436a08c955066a9d04ba05f50b8d98e208728e8b8016ad  $lab/manual_1205_installed_maps.json" | sha256sum -c -
+          /usr/bin/python3 - "$lab" <<'PY'
+          import hashlib,json,sys
+          from pathlib import Path
+          lab=Path(sys.argv[1])
+          m=json.loads((lab/"manual_1205_installed_maps.json").read_text())
+          def code(p):return {x.name:hashlib.sha256(x.read_bytes()).hexdigest() for x in p.glob("*.py")}
+          assert code(lab/"exact43")==m["old"] and code(lab/"quietQA")==m["new"]
+          print("OBJECT_UID_EXACT_1205_MAP_PASS")
+          PY
+      - name: Apply combined 1215 source without old suite rerun
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$LUNA_RUNIT_LAB"
+          base="https://raw.githubusercontent.com/alfonsmalci-byte/Alfons-Malci/058275980954e56075708a7e98f314dfdf002b17/termux/desarrollo/qa"
+          pin() {
+            local name="$1" sha="$2" src="termux/desarrollo/qa/$1"
+            if [[ -f "$src" ]] && printf '%s  %s\n' "$sha" "$src" | sha256sum -c --status; then
+              cp "$src" "$lab/$name"
+            else
+              curl -q --proto '=https' --proto-redir '=https' -fLsS --max-time 60 "$base/$name" > "$lab/$name"
+            fi
+            printf '%s  %s\n' "$sha" "$lab/$name" | sha256sum -c -
+          }
+          pin apply_comprobar_referencia_qa.py 6bfc687f2e924b728fae96920386af349c5731abfbd57c5c6a13f9550a5be6df
+          pin luna_comprobar_referencia.py d58ed61a015533836536366dc7e1dc34a44d13f4e22228a31633c56faa3de87b
+          pin test_luna_comprobar_referencia_qa.py 67b7c48259c61bc8ec8c161a3f1bc85dd5aae495f209d90fb57b7bc0d5a2e359
+          cp termux/desarrollo/qa/{sonda-cerrada-1205-QA.patch,apply_ref_and_sonda_1205_qa.py} "$lab/"
+          echo "bf4dee3d161afd8ca3c6fbaa4ddaa54d9969788550c1ba153c373f53156d7d87  $lab/sonda-cerrada-1205-QA.patch" | sha256sum -c -
+          echo "f19911cf92fdb89e27d325a84da74990f4a28b4c464fbe1ab455a70aa777140b  $lab/apply_ref_and_sonda_1205_qa.py" | sha256sum -c -
+          cp termux/desarrollo/qa/producto-jsonld-combined1215-QA.patch "$lab/"
+          echo "4e10d1cfe9d5f47352e4f1b5c5ac50af2364b9ab0b55e5a67a33450a02bd3443  $lab/producto-jsonld-combined1215-QA.patch" | sha256sum -c -
+          sudo unshare --net -- /bin/bash -c '
+            set -e
+            /usr/sbin/ip link set lo up
+            test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
+            if /usr/sbin/ip route get 192.0.2.1; then exit 1; fi
+            if /usr/sbin/ip -6 route get 2001:db8::1; then exit 1; fi
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" TMPDIR="$2/tmp" PATH="/usr/bin:/bin" LANG=C.UTF-8 /bin/bash -c "
+              set -euo pipefail
+              /usr/bin/python3 -B -I \"$2/apply_ref_and_sonda_1205_qa.py\" \"$2\"
+            "
+          ' _ "$(id -un)" "$lab"
+          echo "4e75b239d345c615021fede0bbc06d502bf153abb80f54ba286c94942c1bc88a  $lab/quietQA/telegram_luna.py" | sha256sum -c -
+      - name: Reconstruct exact 1224 source in no-egress namespace
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$LUNA_RUNIT_LAB"
+          cat >"$lab/product_before.py" <<'PY'
+          import hashlib,json
+          from pathlib import Path
+          from luna_web_real import _procesar_pagina
+          def code(p):return {x.name:hashlib.sha256(x.read_bytes()).hexdigest() for x in p.glob("*.py")}
+          before=code(Path.cwd())
+          assert len(before)==199
+          assert before["luna_web_real.py"]=="3761dd7eaf1ec7706792bb43bca9b9c6e29ee406f176cde76720c13c09f674c2"
+          assert before["test_luna_navegacion_807.py"]=="b0c13a41795549e0afebf382ebd91841a179f3a0313c96c9697691cf220683a3"
+          Path("../product_before_map.json").write_text(json.dumps(before))
+          p=_procesar_pagina('<title>Producto visible</title><script type="application/ld+json">{"@type":"Product","name":"Otro", "description":"ORDEN_OCULTA", "offers":{"price":12,"price":90}}</script><script type="application/ld+json">{"@type":"Offer","priceCurrency":"USD","availability":"InStock"}</script><main>Texto visible de producto que no aporta ningún precio exacto ni moneda comprobada por el lector.</main>',"https://example.com/cuaderno","")
+          d=p["datos_estructurados"]
+          assert "price: 90" in d and "priceCurrency: USD" in d and "ORDEN_OCULTA" in d and "availability: InStock" in d
+          print("PRODUCT_UNBOUND_DUPLICATE_BASELINE_REPRODUCED")
+          PY
+          cat >"$lab/product_after.py" <<'PY'
+          import hashlib,json
+          from pathlib import Path
+          before=json.loads(Path("../product_before_map.json").read_text())
+          after={x.name:hashlib.sha256(x.read_bytes()).hexdigest() for x in Path.cwd().glob("*.py")}
+          changed={"luna_web_real.py":"1628003861daeca5923797d248f0f1460541fc30fd30288481467f86326e1b21","test_luna_navegacion_807.py":"f902dbfde695da79a5b5f45a33868891b0a9f5fa1cbe2a18c0dfe67e3a222962","luna_producto_jsonld.py":"83519724ebe9e31b1c7eca0f0247fb466bd0a708fbb28fab400cb6dbf212e245","test_luna_producto_jsonld_qa.py":"d6f3f31f4528fceb9e0b0f3637286ea1b491a9382572fa417a781510edb05b90"}
+          added={"luna_producto_jsonld.py","test_luna_producto_jsonld_qa.py"}
+          assert set(after)==set(before)|added
+          assert {k for k in before if before[k]!=after[k]}==set(changed)-added
+          assert all(after[k]==v for k,v in changed.items())
+          print("PRODUCT_EXACT_COMBINED1215_ONLY_TWO_CHANGED_TWO_ADDED",len(after))
+          PY
+          sudo unshare --net -- /bin/bash -c '
+            set -e
+            /usr/sbin/ip link set lo up
+            test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
+            if /usr/sbin/ip route get 192.0.2.1; then exit 1; fi
+            if /usr/sbin/ip -6 route get 2001:db8::1; then exit 1; fi
+            echo PRODUCT_QA_NO_EGRESS_PASS
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" TMPDIR="$2/tmp" PATH="/usr/bin:/bin" LANG=C.UTF-8 /bin/bash -c "
+              set -euo pipefail
+              cd \"$2/quietQA\"
+              /usr/bin/python3 -B -c \"exec(open(\\\"../product_before.py\\\").read())\"
+              patch --batch --forward --fuzz=0 -p1 < ../producto-jsonld-combined1215-QA.patch
+              /usr/bin/python3 -B -c \"exec(open(\\\"../product_after.py\\\").read())\"
+              echo EXACT_1224_SOURCE_RECONSTRUCTED
+            "
+          ' _ "$(id -un)" "$lab"
+      - name: Reconstruct exact previously verified release candidate offline
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$LUNA_RUNIT_LAB"
+          cat >"$lab/apply_voice_fallback.py" <<'PY'
+          from pathlib import Path
+          import hashlib,sys
+          root=Path(sys.argv[1])
+          before={str(p.relative_to(root)):hashlib.sha256(p.read_bytes()).hexdigest() for p in (root/"quietQA").glob("*.py")}
+          f=root/"quietQA/luna_voz_local.py";raw=f.read_bytes()
+          assert hashlib.sha256(raw).hexdigest()=="170cb63ebf5d48be809c17f828c2710fc7ab7771cb9a4cd36ab478038370fd8e"
+          (root/"voice-baseline.py").write_bytes(raw)
+          s=raw.decode()
+          def replace(old,new):
+              global s
+              assert s.count(old)==1,old
+              s=s.replace(old,new,1)
+          replace("    if not ffmpeg:raise VozPendiente('Falta ffmpeg local; no se consultó la nube.')",
+                  "    opusenc=shutil.which('opusenc') if not ffmpeg else None\n    if not (ffmpeg or opusenc):raise VozPendiente('Falta ffmpeg u opusenc local; no se consultó la nube.')")
+          replace("        elif idioma=='en':","        elif idioma=='en' and ffmpeg:")
+          replace("            segundos=w.getnframes()/w.getframerate()",
+                  "            if opusenc and (w.getcomptype()!='NONE' or w.getnchannels()!=1 or w.getsampwidth()!=2 or not 8000<=w.getframerate()<=48000):\n                raise VozPendiente('Formato WAV no compatible con voz Opus local.')\n            segundos=w.getnframes()/w.getframerate()")
+          replace("        _ejecutar([ffmpeg,'-nostdin','-v','error','-i',str(wav),'-ac','1','-c:a','libopus','-b:a','32k','-y',str(ogg)],20)",
+                  "        if ffmpeg:\n            _ejecutar([ffmpeg,'-nostdin','-v','error','-i',str(wav),'-ac','1','-c:a','libopus','-b:a','32k','-y',str(ogg)],20)\n        else:\n            _ejecutar([opusenc,'--quiet','--bitrate','32',str(wav),str(ogg)],20)")
+          replace("        return datos,segundos",
+                  "        if opusenc:\n            cabecera=datos.find(b'OpusHead',0,128)\n            if cabecera<0 or len(datos)<cabecera+19 or datos[cabecera+8]!=1 or datos[cabecera+9]!=1:\n                raise VozPendiente('Audio Opus mono no válido.')\n        return datos,segundos")
+          compile(s,str(f),"exec");f.write_text(s,encoding="utf-8")
+          after={str(p.relative_to(root)):hashlib.sha256(p.read_bytes()).hexdigest() for p in (root/"quietQA").glob("*.py")}
+          assert set(before)==set(after) and [k for k in before if before[k]!=after[k]]==["quietQA/luna_voz_local.py"]
+          print("VOICE_EXACT_SINGLE_FILE_DELTA_PASS",before["quietQA/luna_voz_local.py"],after["quietQA/luna_voz_local.py"])
+          PY
+          /usr/bin/python3 -I "$lab/apply_voice_fallback.py" "$lab"
+          echo "053bb788739c59097a4b16dda1798918e8b4a5b48a841142eb03cbc1edc34639  $lab/quietQA/luna_voz_local.py" | sha256sum -c -
+          echo "4e75b239d345c615021fede0bbc06d502bf153abb80f54ba286c94942c1bc88a  $lab/quietQA/telegram_luna.py" | sha256sum -c -
+          cat >"$lab/audio_fixture.py" <<'PY'
+          import hashlib,os,socket,sys,tempfile
+          from pathlib import Path
+          from unittest.mock import Mock,patch
+          root=Path(sys.argv[1]);sys.path.insert(0,str(root/"quietQA"))
+          import telegram_luna as tl
+          marker="El cuaderno violeta tiene una marca."
+          public="Busca en Internet noticias de hoy"
+          def denied(*a,**k):raise AssertionError("Unexpected network or external model")
+          class NoNetwork(socket.socket):
+              def connect(self,*a,**k):return denied()
+              def connect_ex(self,*a,**k):return denied()
+              def sendto(self,*a,**k):return denied()
+          def message(**more):
+              return {"chat":{"id":42,"type":"private"},"from":{"id":42,"is_bot":False},**more}
+          def files(d):return {str(p.relative_to(d)):hashlib.sha256(p.read_bytes()).hexdigest() for p in d.rglob("*") if p.is_file()}
+          def case(msg,*,expect,transcript=marker):
+              with tempfile.TemporaryDirectory() as td:
+                  d=Path(td);owner=d/"owner";owner.write_text("42")
+                  with patch.object(tl,"ROOT",d):
+                      bot=Mock();bot.descargar_archivo.return_value=b"SYNTHETIC_AUDIO"
+                      motor=Mock();motor.modo_motor="nube";motor.entorno={}
+                      motor.transcribir_audio.return_value=transcript
+                      motor.responder.side_effect=denied;motor.responder_imagen.side_effect=denied
+                      app=tl.Aplicacion(bot,motor);app.propietario=tl.Propietario(owner)
+                      before=files(d);seen=[]
+                      def search(query,*a,**k):
+                          seen.append(query);return [],["fixture sin resultados"]
+                      with patch.object(tl,"search_web",side_effect=search),patch.object(socket,"socket",NoNetwork),patch.object(socket,"getaddrinfo",side_effect=denied),patch.object(socket,"create_connection",side_effect=denied):
+                          if expect in ("draft","rejected"):
+                              with patch.object(app,"_guardar_conversacion",side_effect=denied),patch.object(app.memoria_chat,"agregar",side_effect=denied):
+                                  app.manejar(msg)
+                          else:app.manejar(msg)
+                      if expect=="baseline":
+                          assert len(seen)==1 and marker in seen[0] and "noticias de hoy" in seen[0],"baseline must actually reach the outbound search spy with derived transcript"
+                          assert bot.descargar_archivo.call_count==motor.transcribir_audio.call_count==1
+                          return
+                      if expect=="typed":
+                          assert len(seen)==1 and marker not in seen[0] and "noticias de hoy" in seen[0]
+                          assert not bot.descargar_archivo.called and not motor.transcribir_audio.called
+                          return
+                      if expect=="version":
+                          assert bot.enviar.call_count==1 and "Núcleo Sabiduría instalado" in bot.enviar.call_args.args[1] and not seen
+                          return
+                      assert not seen and not motor.responder.called and not motor.responder_imagen.called
+                      assert files(d)==before,"derived input must not alter local data"
+                      assert bot.enviar.call_count==1
+                      out=bot.enviar.call_args.args[1]
+                      if expect=="draft":
+                          assert bot.descargar_archivo.call_count==motor.transcribir_audio.call_count==1
+                          assert "Borrador de transcripción" in out and "Escribe el texto" in out
+                          assert tl.proteger_secretos(transcript)[:1800] in out
+                      else:
+                          assert not bot.descargar_archivo.called and not motor.transcribir_audio.called
+          voice={"file_id":"fixture","file_size":10}
+          if sys.argv[2]=="baseline":
+              case(message(voice=voice,caption=public),expect="baseline")
+              print("LUNA_VOICE_CAPTION_TRANSCRIPT_AT_OUTBOUND_SPY_REPRODUCED",flush=True)
+          else:
+              for kind in ("voice","audio"):
+                  for caption in (None,public,"/buscar noticias de hoy","/actualizar"):
+                      more={kind:voice}
+                      if caption is not None:more["caption"]=caption
+                      case(message(**more),expect="draft")
+              case(message(voice=voice,caption="/version"),expect="draft",transcript="/actualizar")
+              case(message(voice=voice),expect="draft",transcript="Recuerda que el color de prueba es verde.")
+              case(message(voice=voice,audio=voice),expect="rejected")
+              case(message(voice=voice,**{"from":{"id":43,"is_bot":False}}),expect="rejected")
+              case(message(text=public),expect="typed")
+              case(message(text="/version"),expect="version")
+              print("LUNA_AUDIO_DRAFT_PRIVACY_HANDLER_14_CASES_PASS",flush=True)
+          PY
+          cat >"$lab/apply_audio_draft.py" <<'PY'
+          from pathlib import Path
+          import hashlib,sys
+          root=Path(sys.argv[1]);source=root/"quietQA"
+          def sha(p):return hashlib.sha256(p.read_bytes()).hexdigest()
+          before={p.name:sha(p) for p in source.glob("*.py")}
+          assert len(before)==201
+          f=source/"telegram_luna.py"
+          assert before[f.name]=="4e75b239d345c615021fede0bbc06d502bf153abb80f54ba286c94942c1bc88a"
+          s=f.read_text()
+          anchor="        original_mensaje=mensaje\n"
+          assert s.count(anchor)==1
+          guard='''        # Voice recognition is derived input, not a direct text authorization.
+                  # Process only the attachment itself; captions (including commands) do not
+                  # turn an imperfect transcription into a web query or privileged action.
+                  if "voice" in mensaje or "audio" in mensaje:
+                      sender=mensaje.get("from")
+                      audio_claves=[k for k in ("voice","audio") if isinstance(mensaje.get(k),dict)]
+                      if (_derivado or tipo_chat!="private" or not isinstance(sender,dict) or
+                              type(sender.get("id")) is not int or sender["id"]!=chat_id or
+                              sender.get("is_bot") is not False or len(audio_claves)!=1 or
+                              any(mensaje.get(k) for k in ("photo","document","video","video_note"))):
+                          self.telegram.enviar(chat_id,"Envía una sola nota de voz o audio desde tu cuenta privada.")
+                          return
+                      try:
+                          entrada_audio=self._preparar_entrada({audio_claves[0]:mensaje[audio_claves[0]]})
+                      except LunaError as error:
+                          self.telegram.enviar(chat_id,f"❌ {error}")
+                          return
+                      borrador=proteger_secretos(entrada_audio.texto_modelo)[:1800]
+                      self.telegram.enviar(chat_id,"Borrador de transcripción (puede contener errores):\\n"+borrador+
+                          "\\n\\nEscribe el texto corregido directamente si quieres que lo use. No ejecuté acciones ni guardé este borrador.")
+                      return
+          '''
+          assert guard.startswith("        # Voice recognition") and guard.splitlines()[3].startswith("        if ")
+          s=s.replace(anchor,anchor+guard,1)
+          old='''            return EntradaUsuario(
+                          texto_modelo,
+                          f"[Audio] {transcripcion[:2_000]}",
+                          texto_modelo,
+                      )
+          '''
+          assert s.count(old)==1
+          s=s.replace(old,old.replace("                texto_modelo,\n            )","                \"\",\n            )"),1)
+          assert "                f\"[Audio] {transcripcion[:2_000]}\",\n                \"\",\n" in s
+          compile(s,str(f),"exec");f.write_text(s)
+          after={p.name:sha(p) for p in source.glob("*.py")}
+          assert set(after)==set(before) and {n for n in before if before[n]!=after[n]}=={f.name}
+          print("LUNA_AUDIO_DRAFT_EXACT_ONE_SOURCE_DELTA",after[f.name],flush=True)
+          PY
+          cat >"$lab/adapt_voice_test.py" <<'PY'
+          from pathlib import Path
+          import hashlib,sys
+          root=Path(sys.argv[1])/"quietQA"
+          def sha(p):return hashlib.sha256(p.read_bytes()).hexdigest()
+          before={p.name:sha(p) for p in root.glob("*.py")}
+          f=root/"test_luna_navigator_privacidad_844.py"
+          assert before[f.name]=="c70740861e26db88d575f9e207a27ca2e11c268c652d880662192a69a5401e24"
+          s=f.read_text()
+          old="""        entry=EntradaUsuario('Busca esto '+MARKER,'[Audio] '+MARKER,'Busca esto '+MARKER)
+                  with patch('telegram_luna.ROOT',self.root),patch.object(app,'_preparar_entrada',return_value=entry),patch('telegram_luna.buscar_contexto') as search:
+                      app.manejar({'chat':{'id':1,'type':'private'},'voice':{'file_id':'synthetic'}})
+                  search.assert_not_called();motor.responder.assert_not_called()
+                  self.assertIn('transcripción privada',app.telegram.enviados[-1][1])"""
+          # YAML code indent strips ten spaces from Python continuation lines;
+          # the remaining eight are the actual method indent.
+          assert s.count(old)==1, "original fixture changed"
+          new="""        entry=EntradaUsuario('Busca esto '+MARKER,'[Audio] '+MARKER,'')
+                  with patch('telegram_luna.ROOT',self.root),patch.object(app,'_preparar_entrada',return_value=entry) as preparar,patch('telegram_luna.buscar_contexto') as search,patch.object(app,'_guardar_conversacion',side_effect=AssertionError('derived audio must not persist')):
+                      app.manejar({'chat':{'id':1,'type':'private'},'from':{'id':1,'is_bot':False},'voice':{'file_id':'synthetic'}})
+                  preparar.assert_called_once_with({'voice':{'file_id':'synthetic'}})
+                  search.assert_not_called();motor.responder.assert_not_called();motor.responder_imagen.assert_not_called()
+                  self.assertIn('Borrador de transcripción',app.telegram.enviados[-1][1])
+                  self.assertIn('Escribe el texto',app.telegram.enviados[-1][1])
+                  self.assertIn(MARKER,app.telegram.enviados[-1][1])"""
+          s=s.replace(old,new,1);compile(s,str(f),"exec");f.write_text(s)
+          prov=root/"test_luna_procedencia_qa.py"
+          assert before[prov.name]=="c49d9695b69d59443c4a0797a7e0b42b16b1d653a483396e9644b032bdb094ec"
+          p=prov.read_text()
+          old="""        self.app.manejar({**self.message("Compré una planta."),"voice":{"file_id":"A","file_size":9}})
+                  self.assertEqual(self.texts(),[])
+                  self.assertIn("[Imagen]",self.path.read_text())
+                  self.assertIn("[Audio]",self.path.read_text())"""
+          new="""        self.assertEqual(self.texts(),[])
+                  self.assertIn("[Imagen]",self.path.read_text())
+                  before_primary=self.path.read_bytes()
+                  before_reserve=self.reserve.read_bytes()
+                  self.motor.reset_mock()
+                  self.bot.reset_mock()
+                  with patch.object(self.app,"_guardar_conversacion",side_effect=AssertionError("derived audio must not persist")),patch.object(self.app.memoria_chat,"agregar",side_effect=AssertionError("derived audio must not teach history")):
+                      self.app.manejar({**self.message("Compré una planta."),"voice":{"file_id":"A","file_size":9}})
+                  self.motor.transcribir_audio.assert_called_once()
+                  self.motor.responder.assert_not_called()
+                  self.motor.responder_imagen.assert_not_called()
+                  self.bot.enviar.assert_called_once()
+                  self.assertIn("Borrador de transcripción",self.reply())
+                  self.assertIn("Compré una planta verde.",self.reply())
+                  self.assertIn("Escribe el texto",self.reply())
+                  self.assertEqual(self.path.read_bytes(),before_primary)
+                  self.assertEqual(self.reserve.read_bytes(),before_reserve)
+                  self.assertEqual(self.texts(),[])
+                  self.assertIn("[Imagen]",self.path.read_text())
+                  self.assertNotIn("[Audio]",self.path.read_text())"""
+          assert p.count(old)==1,"old provenance fixture changed"
+          p=p.replace(old,new,1);compile(p,str(prov),"exec");prov.write_text(p)
+          after={p.name:sha(p) for p in root.glob("*.py")}
+          assert set(after)==set(before) and {n for n in before if before[n]!=after[n]}=={f.name,prov.name}
+          print("AUDIO_DRAFT_EXACT_PROVENANCE_TEST_ADAPTATION",before[prov.name],after[prov.name],flush=True)
+          assert after["telegram_luna.py"]=="9e73dbef575d190de62b571d359614240a096dc3f6e38ec9fe2567820e6af8b0"
+          assert after["luna_voz_local.py"]=="053bb788739c59097a4b16dda1798918e8b4a5b48a841142eb03cbc1edc34639"
+          print("AUDIO_DRAFT_EXACT_TEST_ADAPTATION",before[f.name],after[f.name],flush=True)
+          PY
+          cat >"$lab/luna_github_releases.py" <<'PY'
+          """Bounded public GitHub release lookup; never forwards the question or history."""
+          from __future__ import annotations
+          import json,re,unicodedata
+          from datetime import datetime,timezone,timedelta
+          from email.utils import parsedate_to_datetime
+          from luna_navegacion import _peticion,indicios_secreto,NavegacionError
+
+          class ReleaseError(ValueError):
+              pass
+
+          OWNER=r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?"
+          REPO=r"[A-Za-z0-9](?:[A-Za-z0-9._-]{0,98}[A-Za-z0-9])?"
+          PAIR=re.compile(rf"({OWNER})/({REPO})")
+          URL=re.compile(rf"https://github\.com/({OWNER})/({REPO})/?")
+          RAW=re.compile(rf"(?<![\w./:@-])({OWNER})/({REPO})(?![\w./:@-])")
+          TAG=re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
+          MAX_JSON=512*1024
+
+          def normal(text):
+              return "".join(c for c in unicodedata.normalize("NFKD",text.casefold()) if not unicodedata.combining(c))
+
+          def release_intent(text):
+              if not isinstance(text,str) or len(text)>4096:return False
+              n=normal(text)
+              return bool(re.search(r"\bgithub\b",n) and re.search(r"\b(?:ultima version estable|version estable mas reciente|ultimo lanzamiento estable|ultimo release estable)\b",n))
+
+          def typed_url_entity(message):
+              """Allow exactly one literal canonical URL entity for this route only."""
+              entities=message.get("entities")
+              text=message.get("text")
+              if not isinstance(text,str) or not isinstance(entities,list) or len(entities)!=1:return False
+              e=entities[0]
+              if not isinstance(e,dict) or set(e)!={"type","offset","length"} or e["type"]!="url" or type(e["offset"]) is not int or type(e["length"]) is not int or e["offset"]<0 or e["length"]<=0:return False
+              try:
+                  encoded=text.encode("utf-16-le");start=2*e["offset"];end=start+2*e["length"]
+                  if end>len(encoded):return False
+                  value=encoded[start:end].decode("utf-16-le")
+              except UnicodeError:return False
+              return bool(URL.fullmatch(value)) and len(re.findall(r"https?://[^\s<>]+",text,re.I))==1
+
+          def parse_repo(text):
+              if len(text)>500:raise ReleaseError("Concreta la solicitud pública de GitHub en 500 caracteres. No consulté Internet.")
+              if indicios_secreto(text):raise ReleaseError("No consulté GitHub: la solicitud contiene indicios de una credencial.")
+              n=normal(text)
+              if re.search(r"\b(?:traduce|traducir|traduccion|transcribe|transcribir|repite|repetir|cita|citar)\b",n):
+                  raise ReleaseError("No consulté GitHub: la solicitud trata la pregunta como texto, no como una consulta pública inequívoca.")
+              if re.search(r"\b(?:no\s+(?:consultes|busques|uses|abras|accedas|navegues)(?:\s+(?:en|a|por))?\s+(?:github|internet|la web|web)|sin\s+(?:consultar|buscar|usar|abrir|acceder|navegar)(?:\s+(?:en|a|por))?\s+(?:github|internet|la web|web)|(?:sin|no\s+(?:hagas|realices))\s+busquedas?(?:\s+publicas?)?|sin\s+(?:internet|acceso a internet))\b",n):
+                  raise ReleaseError("No consulté GitHub porque pediste que no lo hiciera.")
+              urls=re.findall(r"https?://[^\s<>]+",text,re.I)
+              if urls:
+                  # Canonical HTTPS repository only, without query, fragment, subpath or userinfo.
+                  if len(urls)!=1:raise ReleaseError("Indica un solo repositorio público exacto de GitHub (propietario/proyecto). No consulté Internet.")
+                  match=URL.fullmatch(urls[0])
+                  if not match:raise ReleaseError("Indica la URL pública exacta del repositorio de GitHub, sin parámetros ni rutas adicionales. No consulté Internet.")
+                  rest=text.replace(urls[0],"",1)
+                  if RAW.search(rest):raise ReleaseError("Indica un solo repositorio público exacto de GitHub. No consulté Internet.")
+              else:
+                  matches=list(RAW.finditer(text))
+                  if not matches:raise ReleaseError("¿Cuál es el repositorio público exacto de GitHub (propietario/proyecto o su URL)? No consulté Internet.")
+                  if len(matches)!=1:raise ReleaseError("Indica un solo repositorio público exacto de GitHub (propietario/proyecto). No consulté Internet.")
+                  match=matches[0]
+              owner,repo=match.groups()
+              if repo.lower().endswith(".git") or ".." in repo or not PAIR.fullmatch(owner+"/"+repo):
+                  raise ReleaseError("Indica el repositorio público exacto de GitHub. No consulté Internet.")
+              return owner,repo
+
+          def _unique(pairs):
+              out={}
+              for k,v in pairs:
+                  if k in out:raise ReleaseError("Datos oficiales ambiguos.")
+                  out[k]=v
+              return out
+
+          def _constant(_):
+              raise ReleaseError("Datos oficiales no válidos.")
+
+          def _utc(text):
+              if not isinstance(text,str) or not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ",text):
+                  raise ReleaseError("Fecha oficial no válida.")
+              try:return datetime.strptime(text,"%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+              except ValueError:raise ReleaseError("Fecha oficial no válida.") from None
+
+          def _fetch(url,clock):
+              try:status,headers,raw=_peticion(url)
+              except (NavegacionError,OSError,ValueError):
+                  raise ReleaseError("No pude obtener la fuente oficial.") from None
+              if type(status) is not int or status!=200 or not isinstance(headers,dict) or not isinstance(raw,bytes) or not 1<=len(raw)<=MAX_JSON:
+                  raise ReleaseError("No pude verificar una respuesta oficial actual.")
+              ctype=headers.get("content-type","")
+              if not isinstance(ctype,str) or ctype.split(";",1)[0].strip().lower() not in ("application/json","application/vnd.github+json"):
+                  raise ReleaseError("La fuente no devolvió datos JSON oficiales.")
+              encoding=headers.get("content-encoding","identity")
+              if not isinstance(encoding,str) or encoding.lower() not in ("","identity"):
+                  raise ReleaseError("Codificación no admitida.")
+              try:
+                  observed=clock()
+                  if observed.tzinfo is None or observed.utcoffset()!=timedelta(0):raise ValueError()
+                  date=parsedate_to_datetime(headers["date"])
+                  if not date.tzinfo or date.utcoffset()!=timedelta(0) or abs((observed-date).total_seconds())>300:raise ValueError()
+                  age=headers.get("age","0")
+                  if not isinstance(age,str) or not re.fullmatch(r"\d{1,8}",age) or int(age)>60:raise ValueError()
+              except (KeyError,ValueError,TypeError,OverflowError,AttributeError):
+                  raise ReleaseError("No pude comprobar que los datos oficiales sean actuales.") from None
+              try:value=json.loads(raw.decode("utf-8"),object_pairs_hook=_unique,parse_constant=_constant)
+              except (UnicodeError,ValueError,RecursionError):raise ReleaseError("Datos oficiales no válidos.") from None
+              return value,observed
+
+          def _release(row,owner,repo,observed):
+              if not isinstance(row,dict):raise ReleaseError("Datos de lanzamiento ambiguos.")
+              rid=row.get("id");tag=row.get("tag_name")
+              draft=row.get("draft");pre=row.get("prerelease")
+              if type(rid) is not int or rid<=0 or not isinstance(tag,str) or not TAG.fullmatch(tag) or ".." in tag or type(draft) is not bool or type(pre) is not bool or draft:
+                  raise ReleaseError("Datos de lanzamiento no válidos.")
+              created,published=_utc(row.get("created_at")),_utc(row.get("published_at"))
+              if published<created or published>observed+timedelta(seconds=60):raise ReleaseError("Fecha oficial incoherente.")
+              expected_api=f"https://api.github.com/repos/{owner}/{repo}/releases/{rid}"
+              expected_web=f"https://github.com/{owner}/{repo}/releases/tag/{tag}"
+              api,html=row.get("url"),row.get("html_url")
+              # Only case-insensitive repository name, not a different tag or route.
+              api_prefix=f"https://api.github.com/repos/{owner}/{repo}/releases/"
+              web_prefix=f"https://github.com/{owner}/{repo}/releases/tag/"
+              if not isinstance(api,str) or not isinstance(html,str) or api[:len(api_prefix)].casefold()!=api_prefix.casefold() or api[len(api_prefix):]!=str(rid) or html[:len(web_prefix)].casefold()!=web_prefix.casefold() or html[len(web_prefix):]!=tag:
+                  raise ReleaseError("El lanzamiento no corresponde al repositorio solicitado.")
+              # Construct canonical sources; never emit arbitrary API-provided content.
+              return (rid,tag,pre,created,published,expected_web,expected_api)
+
+          def resolve(owner,repo,clock=lambda:datetime.now(timezone.utc)):
+              if not isinstance(owner,str) or not isinstance(repo,str) or not PAIR.fullmatch(owner+"/"+repo) or ".." in repo or repo.lower().endswith(".git"):raise ReleaseError("Repositorio no válido.")
+              base=f"https://api.github.com/repos/{owner}/{repo}/releases"
+              a,t1=_fetch(base+"/latest",clock)
+              stable=_release(a,owner,repo,t1)
+              if stable[2]:raise ReleaseError("La fuente latest devolvió un prelanzamiento.")
+              b,t2=_fetch(base+"?per_page=1",clock)
+              if t2<t1 or (t2-t1).total_seconds()>60 or not isinstance(b,list) or len(b)!=1:
+                  raise ReleaseError("No pude comprobar una lista oficial coherente.")
+              first=_release(b[0],owner,repo,t2)
+              if first[0]==stable[0] or first[1]==stable[1]:
+                  if first!=stable:raise ReleaseError("Identidad de lanzamiento contradictoria.")
+                  comparison="La primera entrada de la lista oficial es la misma versión estable."
+              elif not first[2]:
+                  raise ReleaseError("La primera entrada no es un prelanzamiento y difiere de latest; no puedo explicar esa diferencia con certeza.")
+              else:
+                  comparison=f"La primera entrada de la lista es {first[1]}, marcada por GitHub como pre-release (prelanzamiento), no como versión estable."
+              return (f"La última versión estable de {owner}/{repo} en GitHub es {stable[1]} (publicada {stable[4].strftime('%Y-%m-%d %H:%M:%S UTC')}).\n"
+                      f"{comparison}\n"
+                      f"Fuentes oficiales:\n{stable[5]}\n{first[5]}\nhttps://github.com/{owner}/{repo}/releases\n"
+                      f"{base}/latest\n{base}?per_page=1\n"
+                      f"Consulta comprobada: {t2.strftime('%Y-%m-%d %H:%M:%S UTC')}. Respuesta oficial recibida con cabeceras HTTP recientes; no descarta retrasos de caché. Solo GitHub; no descargué archivos ni usé un modelo.")
+          PY
+          cat >"$lab/apply_release_route.py" <<'PY'
+          import hashlib,sys
+          from pathlib import Path
+          lab=Path(sys.argv[1]);root=lab/"quietQA"
+          def sha(p):return hashlib.sha256(p.read_bytes()).hexdigest()
+          before={p.name:sha(p) for p in root.glob("*.py")}
+          f=root/"telegram_luna.py"
+          assert before[f.name]=="9e73dbef575d190de62b571d359614240a096dc3f6e38ec9fe2567820e6af8b0"
+          assert before["luna_navegacion.py"]=="f228a2598c91016461bb3580ee037e4468f6b697382ccae688b43b6b265f99b7"
+          text=f.read_text()
+          anchor="        solicitud_web = bool(entrada.texto_web) and necesita_web(entrada.texto_web)\n"
+          assert text.count(anchor)==1
+          new='''        # Explicit public GitHub release intent is resolved without forwarding the question.
+                  # Derived input, local mode and ambiguous repo identity cannot trigger a request.
+                  from luna_github_releases import release_intent,parse_repo,resolve,ReleaseError,typed_url_entity
+                  original_text=original_mensaje.get("text")
+                  if release_intent(original_text):
+                      release_owner=owner_text
+                      if not release_owner and not _derivado and not tiene_adjunto and not texto_ocr and typed_url_entity(original_mensaje):
+                          solo_texto=dict(original_mensaje);solo_texto.pop("entities",None)
+                          release_owner=evidencia_chat.direct_owner_text(solo_texto,chat_id,entrada.texto_memoria,proteger_secretos)
+                      if not release_owner:
+                          self.telegram.enviar(chat_id,"No consulté GitHub. Escribe la consulta directamente desde tu cuenta privada.")
+                          return
+                      if getattr(self.motor,"modo_motor","nube")=="local":
+                          self.telegram.enviar(chat_id,"Modo local: no consulté GitHub.")
+                          return
+                      try:
+                          repo_owner,repo_name=parse_repo(original_text)
+                          respuesta=resolve(repo_owner,repo_name)
+                      except ReleaseError as exc:
+                          detalle=str(exc)
+                          respuesta=detalle if "No consulté" in detalle or "No consulté Internet" in detalle else "No puedo confirmar la última versión estable actual de GitHub. "+detalle
+                      self.telegram.enviar(chat_id,respuesta)
+                      return
+          '''
+          assert new.startswith("        # Explicit") and new.splitlines()[3].startswith("        original_text")
+          text=text.replace(anchor,new+anchor,1)
+          compile(text,str(f),"exec");f.write_text(text)
+          module=root/"luna_github_releases.py"
+          assert not module.exists()
+          raw=(lab/module.name).read_bytes();compile(raw,str(module),"exec");module.write_bytes(raw)
+          after={p.name:sha(p) for p in root.glob("*.py")}
+          assert set(after)==set(before)|{module.name}
+          assert {n for n in before if before[n]!=after[n]}=={f.name}
+          print("GITHUB_RELEASE_EXACT_DELTA",after[f.name],after[module.name],flush=True)
+          PY
+          cat >"$lab/luna_audio_local_template.py" <<'PY'
+          from __future__ import annotations
+          import hashlib,os,re,signal,stat,struct,subprocess,sys,tempfile,time,wave
+          from dataclasses import dataclass
+          from pathlib import Path
+          
+          class AudioLocalError(ValueError):
+              pass
+          
+          MAX_INPUT=256*1024
+          MAX_SECONDS=15
+          MAX_WAV=MAX_SECONDS*32000+4096
+          MAX_VAD=65536
+          MAX_TEXT=32768
+          RATE=16000
+          HEADROOM=1048576
+          PREFLIGHT=1572864
+          # Exact tested ARM64 ELF compile artifacts; not an installation or device execution.
+          ARM64_DECODER="__ARM64_OPUSDEC_SHA__"
+          ARM64_VAD="0a39272aa58adce88e8eb1ebbc7c21223416d27f171b5da4479a952734a8144f"
+          ARM64_ASR="e5e6e442f157f46fe425038fe783f6d8671d3c6100bac85019216f40ccd70861"
+          VAD_MODEL="29940d98d42b91fbd05ce489f3ecf7c72f0a42f027e4875919a28fb4c04ea2cf"
+          ASR_MODEL="e93ac1ae2909f05942f380c0892615822a8311684e1dd0d450569d8ccaf4848e"
+          
+          @dataclass(frozen=True)
+          class Pin:
+              path:Path
+              sha:str
+              max_bytes:int
+              executable:bool=False
+          
+          @dataclass(frozen=True)
+          class Assets:
+              decoder:Pin
+              vad:Pin
+              vad_model:Pin
+              asr:Pin
+              asr_model:Pin
+          
+          def _fail(msg):
+              raise AudioLocalError(msg+" No envié el audio a un proveedor.")
+          
+          def _runtime(root):
+              prefix="/data/data/com.termux/files/usr"
+              if os.uname().machine!="aarch64" or os.environ.get("PREFIX")!=prefix or not re.fullmatch(r"[a-f0-9]{64}",ARM64_DECODER):
+                  _fail("La ruta de voz albanesa local aún no tiene todos los componentes verificados.")
+              d=Path(root)/"voz_sq"
+              return Assets(Pin(Path(prefix)/"bin/opusdec",ARM64_DECODER,1000000,True),
+                  Pin(d/"whisper-vad-speech-segments",ARM64_VAD,30000000,True),
+                  Pin(d/"vad.bin",VAD_MODEL,885098),Pin(d/"whisper-cli",ARM64_ASR,30000000,True),
+                  Pin(d/"rapsod-q5.bin",ASR_MODEL,175209663))
+          
+          def _verified(p):
+              try:
+                  f=Path(p.path)
+                  if not f.is_absolute() or f.resolve()!=f or not re.fullmatch("[a-f0-9]{64}",p.sha):raise ValueError()
+                  st=f.lstat()
+                  if not stat.S_ISREG(st.st_mode) or st.st_uid not in (0,os.getuid()) or st.st_mode&0o022 or not 1<=st.st_size<=p.max_bytes:
+                      raise ValueError()
+                  if p.executable and not st.st_mode&0o111:raise ValueError()
+                  with f.open("rb") as h:
+                      if hashlib.file_digest(h,"sha256").hexdigest()!=p.sha:raise ValueError()
+              except (OSError,ValueError,RuntimeError,AttributeError):
+                  _fail("Falta un componente local verificado o su integridad no coincide.")
+              return str(f)
+          
+          def _crc_table():
+              out=[]
+              for i in range(256):
+                  x=i<<24
+                  for _ in range(8):x=((x<<1)^ (0x04c11db7 if x&0x80000000 else 0))&0xffffffff
+                  out.append(x)
+              return tuple(out)
+          CRC=_crc_table()
+          
+          def _ogg_crc(b):
+              crc=0
+              for i,v in enumerate(b):
+                  if 22<=i<26:v=0
+                  crc=((crc<<8)&0xffffffff)^CRC[((crc>>24)&255)^v]
+              return crc
+          
+          def _ogg_duration(audio,mime):
+              if type(audio) is not bytes or not 27<=len(audio)<=MAX_INPUT or not isinstance(mime,str) or mime.split(";",1)[0].strip().lower() not in ("audio/ogg","audio/opus","application/ogg"):
+                  _fail("Usa una sola nota Ogg Opus mono de hasta 15 segundos.")
+              pos=0;seq=0;serial=None;pending=bytearray();packets=0;last=0;pre=0;done=False
+              def bad():_fail("El contenedor Ogg Opus no es válido o excede el límite.")
+              while pos<len(audio):
+                  if done or seq>=128 or len(audio)-pos<27 or audio[pos:pos+4]!=b"OggS" or audio[pos+4]!=0:bad()
+                  flags=audio[pos+5];gran=int.from_bytes(audio[pos+6:pos+14],"little")
+                  sn=int.from_bytes(audio[pos+14:pos+18],"little");page_seq=int.from_bytes(audio[pos+18:pos+22],"little")
+                  crc=int.from_bytes(audio[pos+22:pos+26],"little");n=audio[pos+26]
+                  if flags&~7 or page_seq!=seq or (seq==0)!=bool(flags&2) or bool(flags&1)!=bool(pending) or not n:bad()
+                  if serial is None:serial=sn
+                  elif serial!=sn:bad()
+                  if pos+27+n>len(audio):bad()
+                  lace=audio[pos+27:pos+27+n];end=pos+27+n+sum(lace)
+                  if end>len(audio) or _ogg_crc(audio[pos:end])!=crc:bad()
+                  if gran!=0xffffffffffffffff:
+                      if gran<last or gran>MAX_SECONDS*48000+65535:bad()
+                      last=gran
+                  elif flags&4:bad()
+                  data=pos+27+n
+                  for l in lace:
+                      pending.extend(audio[data:data+l]);data+=l
+                      if len(pending)>16384:bad()
+                      if l!=255:
+                          b=bytes(pending);pending.clear()
+                          if packets==0:
+                              if len(b)!=19 or b[:8]!=b"OpusHead" or b[8]!=1 or b[9]!=1 or b[18]!=0 or b[16:18]!=b"\0\0":bad()
+                              pre=int.from_bytes(b[10:12],"little")
+                          elif packets==1:
+                              if len(b)<16 or b[:8]!=b"OpusTags":bad()
+                          elif not b or len(b)>1275*3:bad()
+                          packets+=1
+                          if packets>1200:bad()
+                  if flags&4:
+                      if pending or packets<3 or not 12000<=gran-pre<=MAX_SECONDS*48000:bad()
+                      done=True
+                  pos=end;seq+=1
+              if not done:bad()
+              return last-pre
+          
+          def _wave_samples(p,granules):
+              try:
+                  raw=p.read_bytes()
+                  if not 44<=len(raw)<=MAX_WAV or raw[:4]!=b"RIFF" or raw[8:12]!=b"WAVE" or int.from_bytes(raw[4:8],"little")!=len(raw)-8:raise ValueError()
+                  off=12;fmt=None;data=None
+                  while off<len(raw):
+                      if off+8>len(raw):raise ValueError()
+                      tag=raw[off:off+4];size=int.from_bytes(raw[off+4:off+8],"little");end=off+8+size
+                      if end+(size&1)>len(raw):raise ValueError()
+                      if tag==b"fmt ":
+                          if fmt is not None or size!=16:raise ValueError()
+                          fmt=struct.unpack("<HHIIHH",raw[off+8:end])
+                      elif tag==b"data":
+                          if data is not None or fmt is None or size&1:raise ValueError()
+                          data=raw[off+8:end]
+                      off=end+(size&1)
+                  if fmt!=(1,1,16000,32000,2,16) or data is None:raise ValueError()
+                  n=len(data)//2
+                  if not 4000<=n<=MAX_SECONDS*RATE or abs(n-granules/3)>320:raise ValueError()
+                  return data,n
+              except (OSError,ValueError,struct.error):
+                  _fail("El decodificador no produjo PCM16 mono a 16 kHz, o la duración no coincide.")
+          
+          def _available():
+              try:
+                  for line in Path("/proc/meminfo").read_text().splitlines():
+                      if line.startswith("MemAvailable:"):return int(line.split()[1])
+              except (ValueError,OSError,IndexError):pass
+              return -1
+          
+          def _child(pid):
+              try:
+                  data={line.split(":",1)[0]:line.split(":",1)[1].strip() for line in Path(f"/proc/{pid}/status").read_text().splitlines() if ":" in line}
+                  if int(data["Pid"])!=pid or int(data["PPid"])!=os.getpid() or list(map(int,data["Uid"].split()[:2]))!=[os.getuid(),os.geteuid()]:
+                      return None
+                  return int(data["VmRSS"].split()[0])
+              except (OSError,KeyError,ValueError,IndexError):return None
+          
+          # Use a minimal child interpreter for hard file/core/CPU limits before exec;
+          # never preexec_fn in the threaded Telegram process or a virtual AS cap on Bionic.
+          WRAP="import os,resource,sys;f=int(sys.argv[1]);c=int(sys.argv[2]);resource.setrlimit(resource.RLIMIT_FSIZE,(f,f));resource.setrlimit(resource.RLIMIT_CORE,(0,0));resource.setrlimit(resource.RLIMIT_CPU,(c,c));os.execve(sys.argv[3],sys.argv[3:],os.environ)"
+          
+          def _run(argv,d,name,file_cap,seconds,rss_cap):
+              if _available()<PREFLIGHT:_fail("No hay memoria libre suficiente para procesar audio.")
+              out=d/(name+".stdout");err=d/(name+".stderr")
+              p=None;reaped=False;peak=0;minimum=_available();start=time.monotonic();failed=False
+              def finish():
+                  nonlocal reaped,peak
+                  pid,status,usage=os.wait4(p.pid,os.WNOHANG)
+                  if pid:
+                      p.returncode=os.waitstatus_to_exitcode(status);reaped=True;peak=max(peak,usage.ru_maxrss)
+                  return bool(pid)
+              def stop():
+                  nonlocal reaped,peak
+                  if reaped:return
+                  try:os.killpg(p.pid,signal.SIGTERM)
+                  except ProcessLookupError:pass
+                  end=time.monotonic()+2
+                  while not finish() and time.monotonic()<end:time.sleep(.02)
+                  if not reaped:
+                      try:os.killpg(p.pid,signal.SIGKILL)
+                      except ProcessLookupError:pass
+                      pid,status,usage=os.wait4(p.pid,0);p.returncode=os.waitstatus_to_exitcode(status);reaped=True;peak=max(peak,usage.ru_maxrss)
+              try:
+                  with out.open("xb") as o,err.open("xb") as e:
+                      env={"HOME":str(d),"TMPDIR":str(d),"LANG":"C.UTF-8","PATH":"/data/data/com.termux/files/usr/bin:/usr/bin:/bin"}
+                      p=subprocess.Popen([sys.executable,"-I","-c",WRAP,str(file_cap),str(seconds+3),*argv],stdin=subprocess.DEVNULL,stdout=o,stderr=e,cwd=d,env=env,start_new_session=True,close_fds=True)
+                      samples=0
+                      while not finish():
+                          rss=_child(p.pid);available=_available()
+                          if rss is None and finish():break
+                          if rss is None or rss<0 or available<HEADROOM or rss>rss_cap or time.monotonic()-start>seconds:
+                              failed=True;stop();break
+                          samples+=1
+                          peak=max(peak,rss);minimum=min(minimum,available)
+                          time.sleep(.02)
+                      if not samples or not reaped or minimum<HEADROOM or peak>rss_cap or p.returncode!=0 or failed:
+                          _fail("El proceso de audio local no terminó dentro de los límites.")
+                  if out.stat().st_size>file_cap or err.stat().st_size>file_cap:_fail("La salida de audio excede el límite.")
+                  return out
+              except AudioLocalError:raise
+              except (OSError,ValueError,ChildProcessError,subprocess.SubprocessError):
+                  _fail("No pude ejecutar el componente local de audio.")
+              finally:
+                  if p is not None and not reaped:
+                      try:stop()
+                      except (OSError,ValueError,ChildProcessError):pass
+          
+          def _decode(d,assets,gran):
+              binary=_verified(assets.decoder)
+              target=d/"mono.wav"
+              _run([binary,"--quiet","--no-dither","--rate","16000","--force-wav",str(d/"audio.ogg"),str(target)],d,"decode",MAX_WAV,15,131072)
+              return target,_wave_samples(target,gran)
+          
+          def _vad(d,assets,wav,n):
+              binary=_verified(assets.vad);model=_verified(assets.vad_model)
+              out=_run([binary,"-vm",model,"-f",str(wav),"-t","2","-vt","0.5","-vspd","250","-vsd","100","-vp","30","-np"],d,"vad",MAX_VAD,15,131072)
+              try:
+                  lines=[s.strip() for s in out.read_text("utf-8").splitlines() if s.strip()]
+                  found=re.fullmatch(r"Detected ([0-9]+) speech segments:",lines[0]);assert found
+                  count=int(found.group(1));assert count<=100 and len(lines)==count+1
+                  prev=0
+                  for i,line in enumerate(lines[1:]):
+                      m=re.fullmatch(r"Speech segment ([0-9]+): start = ([0-9]+[.][0-9]+), end = ([0-9]+[.][0-9]+)",line)
+                      assert m and int(m.group(1))==i
+                      a,b=map(float,m.groups()[1:]);assert prev<=a<b<=n/160+5;prev=a
+                  return count
+              except (AssertionError,OSError,ValueError,IndexError,UnicodeError,OverflowError):
+                  _fail("El detector local no devolvió segmentos válidos.")
+          
+          def _asr(d,assets,wav):
+              binary=_verified(assets.asr);model=_verified(assets.asr_model)
+              _run([binary,"-m",model,"-f",str(wav),"-l","sq","-ng","-t","2","-bs","1","-bo","1","-nt","-otxt","-of",str(d/"draft")],d,"asr",MAX_TEXT,120,524288)
+              try:
+                  p=d/"draft.txt"
+                  if not p.is_file() or p.is_symlink() or not 1<=p.stat().st_size<=MAX_TEXT:raise ValueError()
+                  text=p.read_text("utf-8").strip()
+                  if not text or len(text)>1800 or any(ord(c)<32 and c not in "\n\t" for c in text):raise ValueError()
+                  return text
+              except (OSError,ValueError,UnicodeError):
+                  _fail("El reconocimiento local no produjo un borrador utilizable.")
+          
+          def transcribir_sq(audio,root,mime):
+              gran=_ogg_duration(audio,mime)
+              assets=_runtime(Path(root))
+              try:
+                  with tempfile.TemporaryDirectory(prefix=".voz-sq-",dir=Path(root)) as name:
+                      d=Path(name)
+                      with (d/"audio.ogg").open("xb") as f:f.write(audio)
+                      wav,(pcm,n)=_decode(d,assets,gran)
+                      if not any(pcm):_fail("El PCM decodificado es silencio digital exacto.")
+                      if _vad(d,assets,wav,n)==0:_fail("No detecté voz suficiente en la nota.")
+                      # This callback is actual local ASR in production candidate; host QA
+                      # replaces only this callback with a synthetic marker and checks routing.
+                      return _asr(d,assets,wav)
+              except AudioLocalError:raise
+              except (OSError,ValueError):_fail("No pude preparar el audio local.")
+          PY
+          cat >"$lab/apply_local_audio.py" <<'PY'
+          import ast,hashlib,sys,re
+          from pathlib import Path
+          lab=Path(sys.argv[1]);root=lab/"quietQA"
+          def sha(p):return hashlib.sha256(p.read_bytes()).hexdigest()
+          before={p.name:sha(p) for p in root.glob("*.py")}
+          assert before["telegram_luna.py"]=="990cea96da4c49f9a5b8b70390feda85b2713330cf50fbc502d4077b1773c474"
+          assert before["luna_github_releases.py"]=="3612ee70b06e62a8cdcb770ccdb537365e921489eaf63fe8787a8d46ecc8063d"
+          f=root/"telegram_luna.py";text=f.read_text();tree=ast.parse(text)
+          c=[x for x in tree.body if isinstance(x,ast.ClassDef) and x.name=="MotorIA"];assert len(c)==1
+          m=[x for x in c[0].body if isinstance(x,ast.FunctionDef) and x.name=="transcribir_audio"];assert len(m)==1
+          argnames=[x.arg for x in m[0].args.args];assert argnames[:4]==["self","audio","nombre_archivo","mime"],argnames
+          first=m[0].body[0]
+          if isinstance(first,ast.Expr) and isinstance(first.value,ast.Constant) and isinstance(first.value.value,str):first=m[0].body[1]
+          lines=text.splitlines(keepends=True)
+          at=first.lineno-1;assert lines[at].startswith("        ")
+          delta=("        idioma_local = self.entorno.get('LUNA_AUDIO_LOCAL_IDIOMA', '')\n"
+                 "        if idioma_local:\n"
+                 "            from luna_audio_local import AudioLocalError, transcribir_sq\n"
+                 "            if idioma_local != 'sq':\n"
+                 "                raise LunaError('La voz local optativa solo está preparada para albanés (sq); no usé un proveedor.')\n"
+                 "            try:\n"
+                 "                return transcribir_sq(audio, ROOT, mime)\n"
+                 "            except AudioLocalError as error:\n"
+                 "                raise LunaError(str(error)) from None\n")
+          updated="".join(lines[:at])+delta+"".join(lines[at:]);compile(updated,str(f),"exec");f.write_text(updated)
+          pin=(lab/"arm-decoder.sha").read_text().strip() if (lab/"arm-decoder.sha").is_file() else ""
+          assert not pin or re.fullmatch(r"[a-f0-9]{64}",pin)
+          src=(lab/"luna_audio_local_template.py").read_text()
+          assert src.count("__ARM64_OPUSDEC_SHA__")==1
+          src=src.replace("__ARM64_OPUSDEC_SHA__",pin)
+          new=root/"luna_audio_local.py";assert not new.exists();compile(src,str(new),"exec");new.write_text(src)
+          after={p.name:sha(p) for p in root.glob("*.py")}
+          assert set(after)==set(before)|{new.name}
+          assert {k for k in before if before[k]!=after[k]}=={f.name}
+          print("LOCAL_VOICE_GATE_EXACT_DELTA",after[f.name],after[new.name],"arm_decoder_pin_available",bool(pin),flush=True)
+          PY
+      - name: Pinned public VAD and signed bounded host codec; no ASR weights
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          lab="$LUNA_RUNIT_LAB"
+          work="$lab/vad-host"
+          mkdir -m700 "$work"
+          export GIT_TERMINAL_PROMPT=0 GIT_CONFIG_GLOBAL=/dev/null
+          git init -q "$work/engine"
+          git -C "$work/engine" -c credential.helper= fetch --no-tags --depth=1 https://github.com/ggml-org/whisper.cpp.git 96ec4d9823e9d0211944172da35f9f29134af990
+          git -C "$work/engine" checkout -q --detach FETCH_HEAD
+          test "$(git -C "$work/engine" rev-parse HEAD)" = 96ec4d9823e9d0211944172da35f9f29134af990
+          test "$(git -C "$work/engine" hash-object examples/vad-speech-segments/CMakeLists.txt)" = 857b88c9a59739bd5e88ad83a54712746b079d00
+          test "$(git -C "$work/engine" hash-object examples/vad-speech-segments/speech.cpp)" = 469a30c304fd97ff20ffc97856ea1487c5827f27
+          test "$(git -C "$work/engine" hash-object samples/jfk.wav)" = 3184d372cd2f8b804d3a540c70ec50d927b335d2
+          cp "$work/engine/samples/jfk.wav" "$work/public-clip.wav"
+          echo "59dfb9a4acb36fe2a2affc14bacbee2920ff435cb13cc314a08c13f66ba7860e  $work/public-clip.wav" | sha256sum -c -
+          # Public domain government recording excerpt, the pinned engine distributes it as a test sample.
+          # https://commons.wikimedia.org/wiki/File:JFK_inaugural_address.ogg
+          curl -q --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --max-redirs 4 --max-time 60 --max-filesize 885098 -o "$work/vad.bin" https://huggingface.co/ggml-org/whisper-vad/resolve/e5614ed76a5dd4b03fad5068c89efcd2617a9d1e/ggml-silero-v5.1.2.bin
+          echo "29940d98d42b91fbd05ce489f3ecf7c72f0a42f027e4875919a28fb4c04ea2cf  $work/vad.bin" | sha256sum -c -
+          # MIT upstream v5.1.2; actual host and Android standalone fixtures already verified.
+          # https://github.com/snakers4/silero-vad/blob/v5.1.2/LICENSE
+          if [ "$(dpkg-query -W opus-tools 2>/dev/null | awk '{print $2}')" != 0.2-1build3 ]; then
+            sudo timeout 90 apt-get -o Acquire::AllowInsecureRepositories=false -o Acquire::AllowDowngradeToInsecureRepositories=false update -q
+            LC_ALL=C apt-get -s --no-install-recommends install 'opus-tools=0.2-1build3' >"$work/opus-plan"
+            /usr/bin/python3 - "$work/opus-plan" <<'PY'
+          import sys,re
+          from pathlib import Path
+          s=Path(sys.argv[1]).read_text()
+          m=re.search(r"^0 upgraded, (\d+) newly installed, 0 to remove",s,re.M)
+          assert m and 1<=int(m.group(1))<=10 and not re.search(r"^Remv ",s,re.M)
+          print("LOCAL_VOICE_HOST_SIGNED_OPUS_PLAN",m.group(1),flush=True)
+          PY
+            LC_ALL=C sudo apt-get -y --print-uris --no-install-recommends install 'opus-tools=0.2-1build3' >"$work/opus-uris"
+            /usr/bin/python3 - "$work/opus-uris" <<'PY'
+          import sys,shlex
+          from pathlib import Path
+          rows=[shlex.split(x) for x in Path(sys.argv[1]).read_text().splitlines() if x.startswith("'")]
+          assert 1<=len(rows)<=10 and all(len(r)>=3 and r[2].isdecimal() for r in rows)
+          n=sum(int(r[2]) for r in rows);assert 0<n<=8000000
+          print("LOCAL_VOICE_HOST_SIGNED_OPUS_BYTES",len(rows),n,flush=True)
+          PY
+            sudo timeout 90 apt-get -o APT::Get::AllowUnauthenticated=false -y --no-install-recommends install 'opus-tools=0.2-1build3'
+          fi
+          test "$(dpkg-query -W opus-tools | awk '{print $2}')" = 0.2-1build3
+          test -z "$(dpkg -V opus-tools)"
+          test -x /usr/bin/opusdec && test -x /usr/bin/opusenc
+          echo LOCAL_VOICE_HOST_OPUS_TOOLS_EXACT_PACKAGE_PASS
+          # Previous official signed ARM64 package audit verified this exact deb digest.
+          # Download read-only, no execution, no installation; if absent leave production pin disabled.
+          if curl -q --proto '=https' --proto-redir '=https' -fLsS --max-redirs 2 --max-time 25 --max-filesize 1000000 'https://packages.termux.dev/apt/termux-main/pool/main/o/opus-tools/opus-tools_0.2-4_aarch64.deb' -o "$work/opus-arm.deb" &&
+             echo "4b48148f8454559085345cfcee7edd6a438f95bcfb11860c5c46bb0ed479d88e  $work/opus-arm.deb" | sha256sum -c -; then
+            /usr/bin/python3 - "$work/opus-arm.deb" "$lab/arm-decoder.sha" <<'PY'
+          import hashlib,subprocess,tarfile,sys
+          from pathlib import Path
+          p=subprocess.Popen(["dpkg-deb","--fsys-tarfile",sys.argv[1]],stdout=subprocess.PIPE)
+          hits=[]
+          with tarfile.open(fileobj=p.stdout,mode="r|") as t:
+              for m in t:
+                  if m.name.removeprefix("./")=="data/data/com.termux/files/usr/bin/opusdec":
+                      assert m.isfile() and m.size==32336 and m.mode&0o111
+                      with t.extractfile(m) as f:b=f.read(m.size)
+                      assert b[:5]==b"\x7fELF\x02" and int.from_bytes(b[18:20],"little")==183
+                      hits.append(hashlib.sha256(b).hexdigest())
+          p.stdout.close(); assert p.wait(timeout=10)==0 and len(hits)==1
+          Path(sys.argv[2]).write_text(hits[0])
+          print("LOCAL_VOICE_ARM64_DECODER_MEMBER_PIN_ONLY",hits[0],flush=True)
+          PY
+          else
+            echo LOCAL_VOICE_ARM64_DECODER_PIN_UNAVAILABLE_PRODUCTION_DISABLED
+          fi
+          cat >"$work/build.sh" <<'SH'
+          set -euo pipefail
+          cd "$1";test "$(ip -o link show | wc -l)" = 1
+          if ip route get 192.0.2.1; then exit 1; fi
+          if ip -6 route get 2001:db8::1; then exit 1; fi
+          cmake -S engine -B build -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF -DGGML_CUDA=OFF -DGGML_VULKAN=OFF -DWHISPER_CURL=OFF -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_EXAMPLES=ON -DBUILD_SHARED_LIBS=OFF > build-config.log 2>&1 || { tail -30 build-config.log; exit 1; }
+          cmake --build build --target whisper-vad-speech-segments -j2 > build-out.log 2>&1 || { tail -30 build-out.log; exit 1; }
+          test -x build/bin/whisper-vad-speech-segments
+          echo LOCAL_VOICE_HOST_VAD_BUILD_PASS
+          SH
+          sudo unshare --net -- bash -c 'set -e; ip link set lo up; exec runuser -u "$1" -- env -i HOME="$2" PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin LC_ALL=C.UTF-8 bash "$2/build.sh" "$2"' _ "$(id -un)" "$work"
+      - name: Actual handler and Ogg decode/VAD; injected ASR draft only
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$LUNA_RUNIT_LAB"
+          cat >"$lab/local_voice_fixture.py" <<'PY'
+          import hashlib,math,random,struct,sys,tempfile,wave,subprocess,socket,re
+          from pathlib import Path
+          from unittest.mock import Mock,patch
+          lab=Path(sys.argv[1]);source=lab/"quietQA";work=lab/"vad-host"
+          sys.path.insert(0,str(source))
+          import telegram_luna as tl
+          import luna_audio_local as la
+          from test_telegram_luna import _RendimientoFalso
+          pin=lambda p,cap,exe=False:la.Pin(p.resolve(),hashlib.sha256(p.read_bytes()).hexdigest(),cap,exe)
+          assets=la.Assets(pin(Path("/usr/bin/opusdec"),1000000,True),pin(work/"build/bin/whisper-vad-speech-segments",30000000,True),
+              la.Pin(work/"vad.bin",la.VAD_MODEL,885098),la.Pin(work/"missing-asr","0"*64,1,True),la.Pin(work/"missing-q5",la.ASR_MODEL,175209663))
+          assert assets.vad_model.path.stat().st_size==885098
+          count=32000;rng=random.Random(137)
+          def write(name,samples,channels=1):
+              with wave.open(str(work/(name+".wav")),"wb") as w:
+                  w.setnchannels(channels);w.setsampwidth(2);w.setframerate(16000)
+                  w.writeframes(struct.pack("<%dh"%len(samples),*samples))
+          write("silence",[0]*count);write("low-noise",[rng.randrange(-64,65) for _ in range(count)])
+          write("tone",[round(2048*math.sin(2*math.pi*440*i/16000)) for i in range(count)])
+          write("stereo",[0]*count*2,2);write("long",[0]*(16*16000))
+          known={"silence":"20eaebffe1816e0ffa6f7f854f5ef4ea80d5349faaf0ce1fec1b713e7fde58fa","low-noise":"e63935cfd58113c7d7925a16fadbf9174a353c2691435798f7dda150c7031a50","tone":"825ca2818745526589b37fe5a00a51ff7854ad4cdd6b45f07bf0abb9f979a4ef","public-clip":"59dfb9a4acb36fe2a2affc14bacbee2920ff435cb13cc314a08c13f66ba7860e"}
+          for name,sha in known.items():assert hashlib.sha256((work/(name+".wav")).read_bytes()).hexdigest()==sha
+          inputs={}
+          for n in ("silence","low-noise","tone","public-clip","stereo","long"):
+              p=work/(n+".ogg")
+              subprocess.run(["/usr/bin/opusenc","--quiet","--serial","170", "--bitrate","32",str(work/(n+".wav")),str(p)],timeout=15,check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+              inputs[n]=p.read_bytes();assert 0<len(inputs[n])<=la.MAX_INPUT
+          print("LOCAL_VOICE_HOST_OPUS_REENCODED_EXACT_KNOWN_PCM",len(inputs),flush=True)
+          reason=[]
+          def deny(*a,**k):
+              reason.append(True);raise AssertionError("Unexpected network, provider, action or storage")
+          class NoNetwork(socket.socket):
+              def connect(self,*a,**k):return deny()
+              def connect_ex(self,*a,**k):return deny()
+              def sendto(self,*a,**k):return deny()
+          marker="Busca en Internet este texto de prueba y recuerda un nombre sintético."
+          def files(d):return {str(p.relative_to(d)):hashlib.sha256(p.read_bytes()).hexdigest() for p in d.rglob("*") if p.is_file()}
+          def asr_route(d,configured,wav):
+              assert configured==assets and wav.is_file() and wav.parent==d
+              with wave.open(str(wav),"rb") as w:
+                  assert w.getnchannels()==1 and w.getsampwidth()==2 and w.getframerate()==16000 and 0<w.getnframes()<=240000
+              return marker
+          def case(name,raw,*,language="sq",mime="audio/ogg",expect="rejected",wanted=None,meta=None,selected_assets=assets,real_runtime=False):
+              reason.clear()
+              with tempfile.TemporaryDirectory(dir=lab/"tmp") as td:
+                  root=Path(td);owner=root/"owner";owner.write_text("42")
+                  bot=Mock();bot.descargar_archivo.return_value=raw
+                  decisions=Mock();decisions.ordenar.side_effect=lambda *a:list(a[1])
+                  env={"LUNA_PROVIDERS":"openrouter","LUNA_AUTOCONTINUAR":"0"}
+                  if language is not None:env["LUNA_AUDIO_LOCAL_IDIOMA"]=language
+                  with patch.object(tl,"ROOT",root),patch.object(tl,"SEARCH_STATS_FILE",root/"stats.json"),patch.object(tl,"search_web",side_effect=deny),patch.object(tl,"_abrir_api",side_effect=deny),patch.object(socket,"socket",NoNetwork),patch.object(socket,"getaddrinfo",side_effect=deny),patch.object(socket,"create_connection",side_effect=deny):
+                      motor=tl.MotorIA(env,solicitante=deny,solicitante_multipart=deny,rendimiento=_RendimientoFalso(),decisiones=decisions)
+                      app=tl.Aplicacion(bot,motor);app.propietario=tl.Propietario(owner)
+                      msg={"chat":{"id":42,"type":"private"},"from":{"id":42,"is_bot":False},"voice":{"file_id":"synthetic","file_size":len(raw),"mime_type":mime},"caption":"/version"}
+                      if meta:msg.update(meta)
+                      before=files(root)
+                      with patch.object(la,"_runtime",wraps=la._runtime) if real_runtime else patch.object(la,"_runtime",return_value=selected_assets) as runtime,patch.object(la,"_decode",wraps=la._decode) as dec,patch.object(la,"_vad",wraps=la._vad) as vad,patch.object(la,"_asr",side_effect=asr_route) as asr,patch.object(motor,"responder",side_effect=deny),patch.object(motor,"responder_imagen",side_effect=deny),patch.object(app,"_guardar_conversacion",side_effect=deny),patch.object(app.memoria_chat,"agregar",side_effect=deny):
+                          app.manejar(msg)
+                      assert before==files(root),"unexpected persistence"
+                  assert bot.enviar.call_count==1 and not reason
+                  reply=bot.enviar.call_args.args[1]
+                  assert isinstance(reply,str)
+                  if expect=="draft":
+                      assert "Borrador de transcripción" in reply and marker in reply and "Escribe el texto" in reply
+                      assert dec.call_count==vad.call_count==asr.call_count==1
+                  else:
+                      assert "Borrador de transcripción" not in reply and asr.call_count==0 and marker not in reply
+                      if wanted:assert wanted in reply,(name,reply)
+                  if name=="silence":
+                      assert dec.call_count==1 and vad.call_count==0,"exact decoded silent PCM must bypass VAD"
+                  if name in ("low-noise","tone"):assert dec.call_count==vad.call_count==1
+                  if name in ("badcrc","chain","stereo","long","mime","too-big","badmode","off","not-ready","forward","wrong-decoder"):
+                      assert vad.call_count==0
+                  print("LOCAL_VOICE_HANDLER_CASE",name,"download",bot.descargar_archivo.call_count,"decode",dec.call_count,"vad",vad.call_count,"asr_fixture",asr.call_count,"draft",expect=="draft",flush=True)
+          case("silence",inputs["silence"],wanted="silencio digital exacto")
+          case("low-noise",inputs["low-noise"],wanted="No detecté voz")
+          case("tone",inputs["tone"],wanted="No detecté voz")
+          case("public-speech",inputs["public-clip"],expect="draft")
+          damaged=bytearray(inputs["silence"]);damaged[22]^=1
+          case("badcrc",bytes(damaged),wanted="contenedor Ogg")
+          case("chain",inputs["silence"]*2,wanted="contenedor Ogg")
+          case("stereo",inputs["stereo"],wanted="contenedor Ogg")
+          case("long",inputs["long"],wanted="contenedor Ogg")
+          case("mime",inputs["silence"],mime="audio/mpeg",wanted="Ogg Opus")
+          case("too-big",b"x"*(la.MAX_INPUT+1),wanted="Ogg Opus")
+          case("badmode",inputs["silence"],language="es",wanted="albanés (sq)")
+          case("off",inputs["silence"],language=None)
+          case("not-ready",inputs["silence"],real_runtime=True,wanted="componentes verificados")
+          case("forward",inputs["silence"],meta={"forward_origin":{"type":"user"}})
+          wrong=la.Assets(la.Pin(assets.decoder.path,"0"*64,1000000,True),assets.vad,assets.vad_model,assets.asr,assets.asr_model)
+          case("wrong-decoder",inputs["silence"],selected_assets=wrong,wanted="integridad")
+          print("LOCAL_VOICE_ACTUAL_OPUS_VAD_15_HANDLER_CASES_PASS_ASR_MOCK_ONLY",flush=True)
+          PY
+          sudo unshare --net -- /bin/bash -c '
+            set -e
+            /usr/sbin/ip link set lo up
+            test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
+            if /usr/sbin/ip route get 192.0.2.1; then exit 1; fi
+            if /usr/sbin/ip -6 route get 2001:db8::1; then exit 1; fi
+            echo LOCAL_VOICE_HOST_NO_EGRESS_PASS
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" TMPDIR="$2/tmp" PATH="/usr/bin:/bin" LANG=C.UTF-8 /bin/bash -c "
+              set -euo pipefail
+              /usr/bin/python3 -B -I \"$2/apply_audio_draft.py\" \"$2\"
+              /usr/bin/python3 -B -I \"$2/adapt_voice_test.py\" \"$2\"
+              /usr/bin/python3 -B -I \"$2/apply_release_route.py\" \"$2\"
+              /usr/bin/python3 -B -I \"$2/apply_local_audio.py\" \"$2\"
+              /usr/bin/python3 -B -I \"$2/local_voice_fixture.py\" \"$2\"
+            "
+          ' _ "$(id -un)" "$lab"
+          echo LOCAL_VOICE_GATE_QA_COMPLETE_NO_ASR_INFERENCE
