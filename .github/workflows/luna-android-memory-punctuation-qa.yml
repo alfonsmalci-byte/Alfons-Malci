@@ -1,15 +1,15 @@
-name: Luna · accepted owner memory colloquial route QA
+name: Luna · direct owner profile quote guard (host QA only)
 on:
   push:
-    branches: [luna-android-owner-colloquial-qa-20261226]
+    branches: [luna-android-profile-quote-guard-qa-20261226]
     paths: ['.github/workflows/luna-android-memory-punctuation-qa.yml']
 permissions:
   contents: read
 jobs:
-  verify-owner-colloquial-memory:
+  verify-owner-quote-guard:
     if: github.event.repository.private == false
     runs-on: ubuntu-24.04
-    timeout-minutes: 65
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with:
@@ -19,11 +19,6 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.13'
-          cache-disabled: true
-          dependency-graph: disabled
       - name: Locate and check the Android SDK
         shell: bash
         run: |
@@ -49,32 +44,16 @@ jobs:
           printf 'ANDROID_HOME=%s\nANDROID_SDK_ROOT=%s\nLUNA_SDK_BIN=%s\n' "$sdk_root" "$sdk_root" "$sdk_bin" >> "$GITHUB_ENV"
           printf '%s\n' "$sdk_bin" "$sdk_root/platform-tools" "$sdk_root/emulator" >> "$GITHUB_PATH"
           "$sdk_bin/sdkmanager" --sdk_root="$sdk_root" --version
-      - name: Reconstruct exact cumulative source, exact atomic profile and memory route checks, model-free laboratory APK
+      - name: Exact cumulative host route baseline, one source quote guard and preserved routes
         shell: bash
         run: |
           set -euo pipefail
-          if [[ ! -f "$ANDROID_HOME/platforms/android-35/android.jar" || ! -x "$ANDROID_HOME/build-tools/35.0.0/apksigner" || ! -x "$ANDROID_HOME/build-tools/35.0.0/aapt" ]]; then
-            echo 'Installing the Android 35 platform and build tools'
-            "$LUNA_SDK_BIN/sdkmanager" --sdk_root="$ANDROID_HOME" 'platforms;android-35' 'build-tools;35.0.0'
+          if [[ ! -f "$ANDROID_HOME/platforms/android-35/android.jar" ]]; then
+            echo 'Installing the Android 35 platform'
+            "$LUNA_SDK_BIN/sdkmanager" --sdk_root="$ANDROID_HOME" 'platforms;android-35'
           fi
-          cat >"$RUNNER_TEMP/luna-maven-repository.init.gradle" <<'GROOVY'
-          import org.gradle.api.artifacts.repositories.MavenArtifactRepository
-          gradle.settingsEvaluated { settings ->
-              [settings.pluginManagement.repositories, settings.dependencyResolutionManagement.repositories].each { repositories ->
-                  repositories.withType(MavenArtifactRepository).configureEach { repo ->
-                      if (repo.url.host in ['repo.maven.apache.org', 'repo1.maven.org']) {
-                          repo.setUrl('https://maven-central.storage-download.googleapis.com/maven2/')
-                      }
-                  }
-              }
-          }
-          GROOVY
           f="$RUNNER_TEMP/comparison-fixture"
           mkdir -m 700 "$f"
-          bt="$ANDROID_HOME/build-tools/35.0.0"
-          export QA_ONLY_PASS=$(openssl rand -hex 24)
-          keytool -genkeypair -keystore "$f/lab.p12" -storetype PKCS12 -storepass:env QA_ONLY_PASS \
-            -keyalg RSA -keysize 2048 -validity 2 -alias qa -dname 'CN=Luna comparison QA only'
 
           # Verify the exact checked-in source before applying the QA-only patch.
           src=android-autonoma/app/src/main/java/org/luna/autonoma
@@ -429,156 +408,64 @@ jobs:
               // or treat it as a pass just because the ordinary questions work.
               String quoted=LunaContext.profileReply("«Y yo como me llamo?»",name,null);
               req(!LiteralEvidence.eligible("«Y yo como me llamo?»"),"quoted text is ineligible as direct evidence");
+              boolean patched=args.length==1&&args[0].equals("patched");
+              req(patched?quoted==null:quoted!=null,"baseline reproduced / quote excluded");
               System.out.println("LUNA_OWNER_QUOTED_NAME_DIRECT_ROUTE_PRESENT="+(quoted!=null));
               System.out.println("LUNA_OWNER_COLLOQUIAL_HOST_16_ROUTE_CHECKS_PASS");
+              if(patched){
+                for(String enquiry:List.of("¿Y yo cómo me llamo?","Y yo como me llamo?!","ok y yo como me llamo")){
+                  req(LunaContext.profileReply(enquiry,name,null).startsWith("Me dijiste que te llamas Irene."),"normal punctuation");
+                }
+                req(LunaContext.profileReply("Yo soy D'Angelo","D'Angelo",null).startsWith("Sí. Tú eres D'Angelo"),"apostrophe in actual known name");
+                req(LunaContext.profileReply("Yo soy D’Angelo","D’Angelo",null).startsWith("Sí. Tú eres D’Angelo"),"curly apostrophe in actual known name");
+                String introduced=LunaContext.introducedNameFromDraft("Me llamo Irene",false);
+                req("Irene".equals(introduced)&&"Entendido, Irene. Tú eres Irene y yo soy Luna.".equals(LunaContext.profileReply("Me llamo Irene",null,introduced)),"accepted name receipt reply unchanged");
+                req(LunaContext.introducedNameFromDraft("«Me llamo Irene»",false)==null,"quoted introduction not accepted");
+                req("Soy Luna, tu asistente de IA local en Android.".equals(LunaContext.direct("¿Cómo te llamas?")),"Luna identity untouched");
+                for(String quotation:List.of("\"Y yo como me llamo?\"","“Y yo como me llamo?”","«Y yo como me llamo?»","`Y yo como me llamo?`","'Y yo como me llamo?'","‘Y yo como me llamo?’","¿'Y yo como me llamo'?","«Y yo como me llamo»?","“Y yo como me llamo”?","“Yo soy Irene”")){
+                  req(LunaContext.profileReply(quotation,name,null)==null,"quoted owner name text excluded");
+                }
+                System.out.println("LUNA_PROFILE_QUOTE_GUARD_PRESERVED_NORMAL_AND_LITERAL_ROUTES_PASS");
+              }
             }
           }
           JAVA
           mkdir -m 700 "$f/route-classes"
           javac -encoding UTF-8 -cp "$jar" -sourcepath "android-autonoma/app/src/main/java" -d "$f/route-classes" "$f/OwnerColloquialQa.java"
-          java -cp "$f/route-classes:$jar" org.luna.autonoma.OwnerColloquialQa
+          sudo unshare --net -- runuser -u "$(id -un)" -- java -cp "$f/route-classes:$jar" org.luna.autonoma.OwnerColloquialQa
           echo LUNA_OWNER_COLLOQUIAL_EXACT_SOURCE_UNCHANGED_PASS
-          project=android-autonoma
-          echo "5ca7fa457f9eed4cda6e90fe92f05494de40a084a16af724bd3c9a30440c88db  $project/app/build.gradle" | sha256sum -c -
-          gradle -I "$RUNNER_TEMP/luna-maven-repository.init.gradle" --no-daemon --no-build-cache --max-workers=2 -p "$project" -PlunaCognitive=false :app:assembleRelease
-          "$bt/apksigner" sign --ks "$f/lab.p12" --ks-key-alias qa --ks-pass env:QA_ONLY_PASS \
-            --out "$f/comparison.apk" "$project/app/build/outputs/apk/release/app-release-unsigned.apk"
-          "$bt/apksigner" verify --min-sdk-version 35 --max-sdk-version 35 "$f/comparison.apk"
-          "$bt/aapt" dump badging "$f/comparison.apk" > "$f/badge"
-          grep -F "package: name='org.luna.autonoma'" "$f/badge"
-          if grep -Fq 'application-debuggable' "$f/badge"; then exit 1; fi
-          unzip -Z1 "$f/comparison.apk" >"$f/entries"
-          if grep -E '\.(gguf|litertlm)$|libluna_gguf_jni\.so$' "$f/entries"; then exit 1; fi
-          echo LUNA_MEMORY_APK_NO_MODEL_ASSETS_PASS
-          sha256sum "$f/comparison.apk"
-      - name: Boot a clean Android 15 emulator
-        shell: bash
-        run: |
-          set -euo pipefail
-          test -c /dev/kvm
-          sudo chmod a+rw /dev/kvm
-          IMAGE='system-images;android-35;google_apis;x86_64'
-          "$LUNA_SDK_BIN/sdkmanager" --sdk_root="$ANDROID_HOME" "$IMAGE" 'platform-tools' emulator
-          export ANDROID_USER_HOME="$RUNNER_TEMP/luna-android-user"
-          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
-          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
-          mkdir -p "$ANDROID_AVD_HOME"
-          printf 'no\n' | "$LUNA_SDK_BIN/avdmanager" create avd --name luna-qa --package "$IMAGE" --path "$ANDROID_AVD_HOME/luna-qa.avd" --force
-          test -f "$ANDROID_AVD_HOME/luna-qa.ini"
-          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx luna-qa
-          # Download tooling before isolation; no physical, veth, or bridge interface
-          # is added to the namespace where emulator and its adb server run.
-          sudo ip netns add luna-qa
-          sudo ip -n luna-qa link set lo up
-          sudo ip -n luna-qa -brief link show
-          test "$(sudo ip -n luna-qa -o link show | wc -l)" = 1
-          if sudo ip -n luna-qa route get 192.0.2.1; then exit 1; fi
-          if sudo ip -n luna-qa -6 route get 2001:db8::1; then exit 1; fi
-          echo 'luna_host_netns_no_egress=PASS'
-          mkdir -p "$RUNNER_TEMP/luna-netns-bin"
-          cat >"$RUNNER_TEMP/luna-netns-bin/adb" <<'SH'
-          #!/usr/bin/env bash
-          set -euo pipefail
-          exec sudo nsenter --net=/run/netns/luna-qa --setgid "$(id -g)" --setuid "$(id -u)" -- \
-            /usr/bin/env HOME="$HOME" "$ANDROID_HOME/platform-tools/adb" "$@"
-          SH
-          chmod +x "$RUNNER_TEMP/luna-netns-bin/adb"
-          echo "$RUNNER_TEMP/luna-netns-bin" >> "$GITHUB_PATH"
-          export PATH="$RUNNER_TEMP/luna-netns-bin:$PATH"
-          nohup sudo nsenter --net=/run/netns/luna-qa --setgid "$(id -g)" --setuid "$(id -u)" -- \
-            /usr/bin/env HOME="$HOME" ANDROID_USER_HOME="$ANDROID_USER_HOME" ANDROID_EMULATOR_HOME="$ANDROID_EMULATOR_HOME" ANDROID_AVD_HOME="$ANDROID_AVD_HOME" \
-            "$ANDROID_HOME/emulator/emulator" -avd luna-qa -partition-size 4096 -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -memory 4096 > "$RUNNER_TEMP/emulator.log" 2>&1 < /dev/null &
-          timeout 240 adb wait-for-device || { tail -80 "$RUNNER_TEMP/emulator.log"; exit 1; }
-          for i in $(seq 1 90); do
-            if [[ $(adb shell getprop sys.boot_completed | tr -d '\r') == 1 ]]; then
-              adb shell getprop ro.build.version.sdk
-              adb shell getprop ro.product.cpu.abilist
-              exit 0
-            fi
-            sleep 3
-          done
-          tail -80 "$RUNNER_TEMP/emulator.log"
-          exit 1
-      - name: Actual isolated Android owner colloquial queries after reopen
-        shell: bash
-        run: |
-          set -euo pipefail
-          # adb must never consume the loop's remaining interface rows via its stdin.
-          shell() { timeout 12 adb shell -n "$@" </dev/null; }
-          test "$(shell getprop ro.kernel.qemu | tr -d '\r')" = 1
-          test "$(shell getprop ro.build.version.sdk | tr -d '\r')" = 35
-          guest_links() { shell su 0 ip -o link show "$@" | tr -d '\r'; }
-          only_loopback_up() {
-            local links
-            links=$(guest_links up) || return 1
-            printf 'Up guest interfaces:\n%s\n' "$links"
-            [[ "$links" =~ ^[0-9]+:[[:space:]]lo:[[:space:]] && "$links" != *$'\n'* ]]
-          }
-          isolate_guest() {
-            local links iface line
-            shell cmd connectivity airplane-mode enable || return 1
-            shell svc wifi disable || return 1
-            shell svc data disable || return 1
-            links=$(guest_links up) || return 1
-            printf 'Guest interfaces before shutdown:\n%s\n' "$links"
-            [[ -n "$links" ]] || return 1
-            while IFS= read -r line; do
-              if [[ "$line" =~ ^[0-9]+:[[:space:]]([a-zA-Z0-9._-]+)(@[^[:space:]]+)?:[[:space:]] ]]; then
-                iface=${BASH_REMATCH[1]}
-              else
-                printf 'Unrecognized interface row: %s\n' "$line" >&2; return 1
-              fi
-              [[ "$iface" == lo ]] && continue
-              printf 'Bringing down %s\n' "$iface"
-              shell su 0 ip link set dev "$iface" down || return 1
-            done <<<"$links"
-            only_loopback_up
-          }
-          offline=0
-          for attempt in 1 2 3; do
-            printf 'Guest isolation attempt %s/3\n' "$attempt"
-            if isolate_guest && { sleep 2; only_loopback_up; }; then offline=1; break; fi
-            sleep 2
-          done
-          test "$offline" = 1
-          echo 'luna_guest_only_loopback_up=PASS'
-          f="$RUNNER_TEMP/comparison-fixture"
-          PYTHONPATH="$GITHUB_WORKSPACE/android-cognitive-qa" timeout 240 python3 -u - "$f/comparison.apk" <<'PY' | tee "$f/owner-ui.out"
-          import pathlib,sys
-          from core_rehearsal import APP, adb, installed_activity, offline, read_history, require_no_model_copy, restart
-          from explicit_comparison_rehearsal import guest, turn
-          apk=pathlib.Path(sys.argv[1]).resolve(strict=True)
-          guest();offline()
-          assert f"package:{APP}" not in adb("shell","pm","list","packages",APP)
-          adb("install",str(apk),timeout=180)
-          activity=installed_activity();restart(activity)
-          assert not read_history()
-          turn(activity,"Y yo como me llamo?","Todavía no tengo tu nombre guardado.",())
-          turn(activity,"y que mas sabes de my?","Esto tengo anotado localmente:",("No encontré datos explícitos",))
-          turn(activity,"Me llamo Irene","Entendido, Irene.",("Tú eres Irene",))
-          turn(activity,"Recuerda que mi color favorito es verde","Anoté tu dato explícito",("«verde»",))
-          turn(activity,"Corrige mi color favorito: ahora es azul, ya no verde","Anoté la corrección:",("«azul»",))
-          # Each turn helper already checks one persisted row, all earlier rows and a
-          # real process stop/reopen. The colloquial forms now use the same receipt and facts.
-          restart(activity)
-          turn(activity,"Y yo como me llamo?","Me dijiste que te llamas Irene.",("Yo soy Luna",))
-          turn(activity,"y que mas sabes de my?","Esto tengo anotado localmente:",("Nombre del perfil: «Irene»","color favorito: «azul»"),forbidden=("«verde»",))
-          turn(activity,"Cual es mi ciudad favorita","No encontré un dato explícito anotado",(),forbidden=("Irene","azul"))
-          turn(activity,"Recuerda que mi nombre es Marta","Para indicar tu nombre",("No cambié tu perfil",),forbidden=("Irene",))
-          turn(activity,"Y yo como me llamo?","Me dijiste que te llamas Irene.",("Yo soy Luna",),forbidden=("Marta",))
-          restart(activity)
-          turn(activity,"Que mas sabes de mi?","Esto tengo anotado localmente:",("Nombre del perfil: «Irene»","color favorito: «azul»"),forbidden=("«verde»","Marta","ciudad favorita"))
-          assert len(read_history())==11
-          guest();offline();require_no_model_copy()
-          print("LUNA_OWNER_COLLOQUIAL_11_ACTUAL_UI_TURNS_PERSISTED_PASS",flush=True)
+          # Narrow repair of the reproduced raw quotation route; no persistence change.
+          python3 - "$src" <<'PY'
+          import hashlib,pathlib,sys
+          root=pathlib.Path(sys.argv[1])
+          before={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in root.glob("*.java")}
+          p=root/"LunaContext.java"
+          old=p.read_text()
+          assert before[p.name]=="84d1944b38b571255eb584a8ed3c46cf0be82cf0f492eac0384bd7de2d10a745"
+          anchor='''        if(user==null||user.length()>120)return null;
+                  String intent=key(user);
+                  String question=intent.replaceFirst("^(?:ok|vale|bien) ", "");'''
+          # Match the source indentation precisely rather than rewriting the class.
+          anchor=anchor.replace("                  ","        ")
+          assert old.count(anchor)==1
+          replacement=r'''        if(user==null||user.length()>120)return null;
+                  // A literal quoted name question is not a direct owner request.
+                  // Keep apostrophes inside names and ordinary question punctuation.
+                  String raw=user.strip();
+                  if(raw.codePoints().anyMatch(c->c=='"'||c=='“'||c=='”'||c=='«'||c=='»'||c=='§'||c=='„'||c=='‟')
+                          ||raw.matches("(?s)^[¿¡]?\\s*['‘].*['’]\\s*[?!.,;:]*$"))return null;
+                  String intent=key(user);
+                  String question=intent.replaceFirst("^(?:ok|vale|bien) ", "");'''
+          replacement=replacement.replace("                  ","        ").replace("§",chr(96))
+          new=old.replace(anchor,replacement,1)
+          assert new.replace(replacement,anchor,1)==old
+          p.write_text(new)
+          after={q.name:hashlib.sha256(q.read_bytes()).hexdigest() for q in root.glob("*.java")}
+          assert set(before)==set(after)
+          assert {n for n in before if before[n]!=after[n]}=={"LunaContext.java"}
+          print("LUNA_PROFILE_QUOTE_GUARD_EXACT_ONE_SOURCE_DELTA",after[p.name],flush=True)
           PY
-          grep -Fx LUNA_OWNER_COLLOQUIAL_11_ACTUAL_UI_TURNS_PERSISTED_PASS "$f/owner-ui.out"
-      - name: Stop isolated emulator
-        if: always()
-        shell: bash
-        run: |
-          if sudo ip netns list | grep -q '^luna-qa\b'; then
-            "$RUNNER_TEMP/luna-netns-bin/adb" emu kill || true
-            "$RUNNER_TEMP/luna-netns-bin/adb" kill-server || true
-            sudo ip netns delete luna-qa
-          fi
+          mkdir -m 700 "$f/route-classes-patched"
+          javac -encoding UTF-8 -cp "$jar" -sourcepath "android-autonoma/app/src/main/java" -d "$f/route-classes-patched" "$f/OwnerColloquialQa.java"
+          sudo unshare --net -- runuser -u "$(id -un)" -- java -cp "$f/route-classes-patched:$jar" org.luna.autonoma.OwnerColloquialQa patched
+          echo LUNA_PROFILE_QUOTE_GUARD_HOST_ONLY_PASS
