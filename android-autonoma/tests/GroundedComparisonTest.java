@@ -57,6 +57,44 @@ public final class GroundedComparisonTest {
             compare(List.of(a, new Option("a", 0, 2, false, 5)), free);
             throw new AssertionError("Duplicate label accepted");
         } catch (IllegalArgumentException expected) {}
+        checkIdentifierGrammar();
         System.out.println("LUNA_TYPED_GROUNDED_COMPARISON_PASS");
+    }
+
+    private static String command(String id) {
+        return "/comparar VALOR: 500 CÉNTIMOS, 40 MIN, SIN INTERRUPCIÓN; "
+            + id + ": 235 céntimos, 30 min, no interrumpe, valor 2; Z: 500 céntimos, 35 min, no interrumpe, valor 4";
+    }
+
+    private static String wording(String id) {
+        return "Compara estas opciones: presupuesto máximo de 5,00 euros y 40 minutos, sin interrupciones. Elige la de mayor valor: "
+            + id + " cuesta 2,35 euros, tarda 30 minutos, no interrumpe y tiene valor 2; Z cuesta 5 euros, tarda 35 minutos, no interrumpe y tiene valor 4.";
+    }
+
+    private static String cash(String id) {
+        return "/saldo límite: 1500 céntimos; base: -10000,+11000,-11000 céntimos; "
+            + id + ": +9000 céntimos, comisión 600 céntimos, 0 días; Z: +10100 céntimos, comisión 0 céntimos, 3 días";
+    }
+
+    private static void hasPrefix(String value, String expected) {
+        if (value == null || !value.startsWith(expected))
+            throw new AssertionError("Expected prefix " + expected);
+    }
+
+    private static void checkIdentifierGrammar() {
+        // Java CASE_INSENSITIVE + UNICODE_CASE otherwise matches e.g. Kelvin sign as K.
+        for (String id : List.of("K", "ſ", "İ", "ı", "KelvK", "Dotı", "xſ1", "İd_2")) {
+            hasPrefix(route(command(id)), "No pude comparar");
+            hasPrefix(route(wording(id)), "No pude comparar");
+            hasPrefix(route(cash(id)), "No pude calcular");
+        }
+        for (String id : List.of("A", "b", "Zed_09", "AAA-2")) {
+            hasPrefix(route(command(id)), "Elijo Z");
+            hasPrefix(route(wording(id)), "Elijo Z");
+            if (!route(cash(id)).contains("Elijo Z")) throw new AssertionError("Cash flow regression");
+        }
+        if (route("Hola") != null) throw new AssertionError("Ordinary chat captured");
+        hasPrefix(route(command("z")), "Cada opción necesita");
+        System.out.println("LUNA_GROUNDED_ASCII_IDENTIFIERS_24_REJECTIONS_14_REGRESSIONS_PASS");
     }
 }

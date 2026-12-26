@@ -42,8 +42,9 @@ final class GroundedComparison {
     private static final Pattern HEADER = Pattern.compile(
         "(?iu)^/comparar\\s+(valor|coste|tiempo)\\s*:\\s*([0-9]{1,9})\\s+c[eé]ntimos\\s*,\\s*"
         + "([0-9]{1,7})\\s+min\\s*,\\s*(sin interrupci[oó]n|permite interrupci[oó]n)$");
+    // The option ID grammar is ASCII even when Spanish words use Unicode case folding.
     private static final Pattern LINE = Pattern.compile(
-        "(?iu)^([a-z][a-z0-9_-]{0,15})\\s*:\\s*([0-9]{1,9}|\\?)\\s+c[eé]ntimos\\s*,\\s*"
+        "(?iu)^((?-iu:[A-Za-z][A-Za-z0-9_-]{0,15}))\\s*:\\s*([0-9]{1,9}|\\?)\\s+c[eé]ntimos\\s*,\\s*"
         + "([0-9]{1,7}|\\?)\\s+min\\s*,\\s*(no interrumpe|interrumpe|\\?)\\s*,\\s*valor\\s+([0-9]{1,9}|\\?)$");
     private static final String HELP =
         "No pude comparar esas opciones. Usa céntimos y minutos, con «?» si no sabes un dato. Ejemplo: "
@@ -60,7 +61,7 @@ final class GroundedComparison {
         + "(sin interrupciones|con interrupciones permitidas)\\.\\s*elige\\s+"
         + "(la de mayor valor|la m[aá]s barata|la m[aá]s r[aá]pida)\\s*:\\s*");
     private static final Pattern WORDING_OPTION = Pattern.compile(
-        "(?iu)^([a-z][a-z0-9_-]{0,15})\\s*:?\\s+"
+        "(?iu)^((?-iu:[A-Za-z][A-Za-z0-9_-]{0,15}))\\s*:?\\s+"
         + "(?:cuesta\\s+" + EUROS + "|coste desconocido),\\s*"
         + "(?:tarda\\s+([0-9]{1,7})\\s+minutos?|duraci[oó]n desconocida),\\s*"
         + "(no interrumpe|interrumpe|interrupci[oó]n desconocida)\\s+y\\s+"
@@ -277,7 +278,7 @@ final class GroundedComparison {
         private static final Pattern BASE = Pattern.compile(
             "(?iu)^base\\s*:\\s*(" + FLOW + "|0)\\s+c[eé]ntimos$");
         private static final Pattern OPTION = Pattern.compile(
-            "(?iu)^([a-z][a-z0-9_-]{0,15})\\s*:\\s*(" + FLOW + "|0)\\s+c[eé]ntimos\\s*,\\s*"
+            "(?iu)^((?-iu:[A-Za-z][A-Za-z0-9_-]{0,15}))\\s*:\\s*(" + FLOW + "|0)\\s+c[eé]ntimos\\s*,\\s*"
             + "comisi[oó]n\\s+([0-9]{1,9}|\\?)\\s+c[eé]ntimos\\s*,\\s*([0-9]{1,5})\\s+d[ií]as?$");
         private static final String HELP = "No pude calcular el saldo. Escribe importes en céntimos "
             + "con + para cobros y - para pagos. Usa «?» para una comisión desconocida. Ejemplo: "
