@@ -1,12 +1,12 @@
-name: Luna · direct owner profile quote guard (host QA only)
+name: Luna · reserved name query delegation (host QA only)
 on:
   push:
-    branches: [luna-android-profile-quote-guard-qa-20261226]
+    branches: [luna-android-reserved-name-query-qa-20261226]
     paths: ['.github/workflows/luna-android-memory-punctuation-qa.yml']
 permissions:
   contents: read
 jobs:
-  verify-owner-quote-guard:
+  verify-reserved-name-query:
     if: github.event.repository.private == false
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -44,7 +44,7 @@ jobs:
           printf 'ANDROID_HOME=%s\nANDROID_SDK_ROOT=%s\nLUNA_SDK_BIN=%s\n' "$sdk_root" "$sdk_root" "$sdk_bin" >> "$GITHUB_ENV"
           printf '%s\n' "$sdk_bin" "$sdk_root/platform-tools" "$sdk_root/emulator" >> "$GITHUB_PATH"
           "$sdk_bin/sdkmanager" --sdk_root="$sdk_root" --version
-      - name: Exact cumulative host route baseline, one source quote guard and preserved routes
+      - name: Exact cumulative profile quote guard, reserved name-query baseline and repair
         shell: bash
         run: |
           set -euo pipefail
@@ -469,3 +469,69 @@ jobs:
           javac -encoding UTF-8 -cp "$jar" -sourcepath "android-autonoma/app/src/main/java" -d "$f/route-classes-patched" "$f/OwnerColloquialQa.java"
           sudo unshare --net -- runuser -u "$(id -un)" -- "$JAVA_HOME/bin/java" -cp "$f/route-classes-patched:$jar" org.luna.autonoma.OwnerColloquialQa patched
           echo LUNA_PROFILE_QUOTE_GUARD_HOST_ONLY_PASS
+          # ExplicitMemory intentionally delegates the reserved field name to the profile route.
+          # Reproduce the gap on the exact quote-guarded cumulative source; no native model is invoked.
+          echo "27469316264c391c57b511d3c199bc13f96c6f0beab78012d7d1fe4820a07373  $src/LunaContext.java" | sha256sum -c -
+          cat >"$f/ReservedNameQueryQa.java" <<'JAVA'
+          package org.luna.autonoma;
+          import java.util.List;
+          final class ReservedNameQueryQa {
+            static void req(boolean b,String label){if(!b)throw new AssertionError(label);}
+            public static void main(String[] args) {
+              boolean patched=args.length==1&&args[0].equals("patched");
+              String name="Irene";
+              for(String q:List.of("¿Qué sabes de mi nombre?","¿Qué recuerdas de mi nombre?","Que sabes de mi nombre","qué recuerdas de mi nombre")){
+                req(ExplicitMemory.detect(q)==null,"reserved name query delegates");
+                String known=LunaContext.profileReply(q,name,null);
+                String unknown=LunaContext.profileReply(q,null,null);
+                if(patched){
+                  req(known!=null&&known.equals("Me dijiste que te llamas Irene. Yo soy Luna."),"known profile only");
+                  req(unknown!=null&&unknown.startsWith("Todavía no tengo tu nombre guardado."),"unknown profile abstention");
+                }else {
+                  req(known==null&&unknown==null,"delegation gap reproduced");
+                }
+              }
+              req(LunaContext.profileReply("¿Cuál es mi nombre?",name,null).startsWith("Me dijiste que te llamas Irene."),"preserve original reserved route");
+              req(LunaContext.profileReply("¿Qué sabes de mi color favorito?",name,null)==null,"other field not profile");
+              ExplicitMemory.Intent color=ExplicitMemory.detect("¿Qué sabes de mi color favorito?");
+              req(color!=null&&"query".equals(color.kind())&&"color favorito".equals(color.field()),"other field memory intact");
+              req(ExplicitMemory.detect("y que más sabes de my?")!=null,"summary route intact");
+              req(LunaContext.profileReply("¿Qué sabes del nombre Irene?",name,null)==null,"third party/name meaning excluded");
+              req(LunaContext.profileReply("Traduce: ¿Qué sabes de mi nombre?",name,null)==null,"translation request not profile");
+              for(String quoted:List.of("«Qué sabes de mi nombre?»","\"Qué recuerdas de mi nombre?\"","“Qué sabes de mi nombre?”","'Qué sabes de mi nombre?'")){
+                req(LunaContext.profileReply(quoted,name,null)==null,"literal quotation excluded");
+              }
+              if(patched){
+                req(LunaContext.profileReply("Y qué recuerdas de mi nombre?!",name,null).contains("Irene"),"normal colloquial prefix and punctuation");
+              }
+              System.out.println(patched?"LUNA_RESERVED_NAME_QUERY_DIRECT_ROUTE_PASS":"LUNA_RESERVED_NAME_QUERY_DELEGATION_GAP_REPRODUCED");
+            }
+          }
+          JAVA
+          mkdir -m 700 "$f/reserved-classes-before"
+          javac -encoding UTF-8 -cp "$jar" -sourcepath "android-autonoma/app/src/main/java" -d "$f/reserved-classes-before" "$f/ReservedNameQueryQa.java"
+          sudo unshare --net -- runuser -u "$(id -un)" -- "$JAVA_HOME/bin/java" -cp "$f/reserved-classes-before:$jar" org.luna.autonoma.ReservedNameQueryQa
+          python3 - "$src" <<'PY'
+          import hashlib,pathlib,sys
+          root=pathlib.Path(sys.argv[1])
+          before={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in root.glob("*.java")}
+          p=root/"LunaContext.java"
+          old=p.read_text()
+          assert before[p.name]=="27469316264c391c57b511d3c199bc13f96c6f0beab78012d7d1fe4820a07373"
+          anchor="|cual es mi nombre|como me llaman"
+          replacement="|cual es mi nombre|que (?:sabes|recuerdas) de mi nombre|como me llaman"
+          assert old.count(anchor)==1
+          new=old.replace(anchor,replacement,1)
+          assert new.replace(replacement,anchor,1)==old
+          p.write_text(new)
+          after={q.name:hashlib.sha256(q.read_bytes()).hexdigest() for q in root.glob("*.java")}
+          assert set(before)==set(after)
+          assert {n for n in before if before[n]!=after[n]}=={"LunaContext.java"}
+          print("LUNA_RESERVED_NAME_QUERY_EXACT_ONE_SOURCE_DELTA",after[p.name],flush=True)
+          PY
+          mkdir -m 700 "$f/reserved-classes-after"
+          javac -encoding UTF-8 -cp "$jar" -sourcepath "android-autonoma/app/src/main/java" -d "$f/reserved-classes-after" "$f/ReservedNameQueryQa.java" "$f/OwnerColloquialQa.java"
+          sudo unshare --net -- runuser -u "$(id -un)" -- "$JAVA_HOME/bin/java" -cp "$f/reserved-classes-after:$jar" org.luna.autonoma.ReservedNameQueryQa patched
+          sudo unshare --net -- runuser -u "$(id -un)" -- "$JAVA_HOME/bin/java" -cp "$f/reserved-classes-after:$jar" org.luna.autonoma.OwnerColloquialQa patched
+          echo LUNA_RESERVED_NAME_QUERY_HOST_ONLY_PASS
+
