@@ -1,4 +1,4 @@
-name: Luna Termux current candidate verified preflight QA
+name: Luna Termux current manual lifecycle QA
 on:
   push:
     branches: [luna-termux-release-clarification-qa-20261226]
@@ -9,7 +9,13 @@ jobs:
   exact-source:
     if: github.event.repository.private == false
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [success, rollback]
+    env:
+      LIFECYCLE_MODE: ${{ matrix.mode }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -75,7 +81,7 @@ jobs:
           ' _ "$(id -un)" "$lab"
           cmp "$lab/stage-manifest.json" "$manifest"
           echo EXACT_CUMULATIVE_CONTEXT_SOURCE_MANIFEST_MATCH_PASS
-      - name: Apply exact verified helper and check original motor verify-only on synthetic 43
+      - name: Reconstruct only the verified Unicode helper and exact current source
         shell: bash
         run: |
           set -euo pipefail
@@ -95,119 +101,722 @@ jobs:
           # prior applicator only requires that fact; do not rerun its fixtures.
           (lab/"repo-boundary-observations.json").write_text(json.dumps([[["synthetic","confirmed"]]]))
           PY
-          cat >"$lab/current-preflight.py" <<'PY'
-          import ast,difflib,hashlib,json,sys,types,shutil
+          cat >"$lab/unicode_boundary.py" <<'PY'
+          import hashlib,json,socket,sys,tempfile
           from pathlib import Path
-          assert sys.flags.isolated and len(sys.argv)==2
-          root=Path(sys.argv[1]).resolve(strict=True)
-          assert Path.home().resolve(strict=True)==root/"home"
-          old=root/"exact43";new=root/"quietQA"
-          digest=lambda b:hashlib.sha256(b).hexdigest()
-          def code(p):return {x.name:digest(x.read_bytes()) for x in sorted(p.glob("*.py"))}
-          mf=root/"stage-manifest.json"
-          assert digest(mf.read_bytes())=="bd665c4e8956a8fdf1a8d7c9cf10585b5f5a10de8f5e9cc38610d08cde3b6ef0"
-          m=json.loads(mf.read_bytes())
-          prior={**m["after"]["product"],**m["after"]["test_fixture"]}
-          before={**m["before"]["product"],**m["before"]["test_fixture"]}
-          assert code(old)==before and len(before)==112 and len(prior)==204
-          name="luna_github_releases.py"; assert prior[name]=="90de046ea59c27122c554244f9a3d0649ddac67304115058bcee6348aa4395f8"
-          after=dict(prior);after[name]="511254d96526098dacf30603e1da7e84cf5bee7f1516cc2b28523c27f22cb3f3"
-          assert code(new)==after
-          # Derive a compact exact-delta receipt, not an installer manifest.
-          receipt={"schema":"luna-current-preflight-qa-v1","base_manifest_sha256":digest(mf.read_bytes()),
-                   "base_manifest_commit":"1160cf9cff1631936daa4c6d33cea57f17fd689f",
-                   "helper_qa_commit":"9c5e13a7e305d112a86889a41081e0d27935361e",
-                   "old":m["before"],"new":{**m["after"],"product":{**m["after"]["product"],name:after[name]}},
-                   "only_delta":{"path":name,"old":prior[name],"new":after[name]},
-                   "activation":"none; QA receipt, not installer or release"}
-          rb=(json.dumps(receipt,sort_keys=True,ensure_ascii=False,indent=2)+"\n").encode()
-          (root/"current-preflight-source-map.json").write_bytes(rb)
-          print("CURRENT_SOURCE_EXACT_MAP",len(before),len(after),digest(rb),flush=True)
-          # The unchanged .43 motor expects text-edition descriptors. Keep it
-          # in memory only; never build a user package, publish or mutate a channel.
-          def norm(s):return s.rstrip("\n")+"\n"
-          def sha(s):return digest(norm(s).encode())
-          changes={}
-          for p in sorted(new.glob("*.py")):
-              x=old/p.name;b=norm(p.read_text())
-              if x.exists():
-                  # The original motor normalises input for delta SHA; raw
-                  # installed identity was already pinned independently.
-                  if before[p.name]==after[p.name]:continue
-                  a=norm(x.read_text())
-                  assert a!=b and sha(b)==after[p.name],("normalisation target mismatch",p.name)
-                  assert p.name not in {"luna_actualizador_motor.py","luna_canal_entrega.py"}
-                  left,right=a.splitlines(keepends=True),b.splitlines(keepends=True)
-                  edits=[(i,j,"".join(right[k:l])) for tag,i,j,k,l in difflib.SequenceMatcher(None,left,right,autojunk=False).get_opcodes() if tag!="equal"]
-                  changes[p.name]={"base":sha(a),"final":sha(b),"ediciones":edits}
-              else:
-                  assert sha(b)==after[p.name],("normalisation new target mismatch",p.name)
-                  changes[p.name]={"base":None,"final":sha(b),"nuevo":b}
-          assert set(before)<=set(after) and len(changes)==sum(before.get(n)!=v for n,v in after.items())
-          package="BASES = "+repr({sha((old/"sabiduria_luna.py").read_text()):changes})+"\n"
-          print("CURRENT_DELTA_IN_MEMORY",len(changes),digest(package.encode()),flush=True)
-          dest=root/"home/luna";assert not dest.exists()
-          shutil.copytree(old,dest,ignore=shutil.ignore_patterns("__pycache__"))
-          seal=dest/".luna_last_good";seal.mkdir(mode=0o700)
-          for n in before:shutil.copy2(dest/n,seal/n)
-          (seal/"manifest.json").write_text(json.dumps({"version":"8.0.43","files":before}))
-          values={".env":b"TELEGRAM_TOKEN=123:SYNTHETIC_TELEGRAM_QA\n",
-                  ".telegram_owner":b"123\n","memoria_telegram.json":b'{"123":[]}',"memoria.json":b'{"synthetic":"history"}',
-                  "memoria_telegram_offset.json":b"42\n"}
-          for n,b in values.items():(dest/n).write_bytes(b);(dest/n).chmod(0o600)
-          seal_before={x.name:digest(x.read_bytes()) for x in seal.iterdir()}
-          def intact():
-              assert code(dest)==before
-              assert {x.name:digest(x.read_bytes()) for x in seal.iterdir()}==seal_before
-              assert all((dest/n).read_bytes()==v for n,v in values.items())
-              assert not (dest/".luna_manual_lifecycle_qa.json").exists()
-              assert not (dest/".luna_transaccion_actualizacion.json").exists()
-              assert code(old)==before and code(new)==after
-          raw=(dest/"luna_actualizador_motor.py").read_bytes()
-          assert digest(raw)=="2dca2696ba3b7abc3b6809c680befa12b8cf2cd718d073cf690e9f8f6e277c7e"
-          motor=types.ModuleType("luna_actualizador_motor")
-          motor.__file__=str(dest/"luna_actualizador_motor.py")
-          exec(compile(raw,motor.__file__,"exec"),motor.__dict__)
-          intact()
-          # Verify exact map using the unchanged motor itself before invoking
-          # the inherent test suite exactly once.
-          motor.BASES=ast.literal_eval(package.split("=",1)[1].strip())
-          rebuilt=dict(before)
-          for n,v in motor.preparar(dest).items():rebuilt[n]=digest(v.encode())
-          assert rebuilt==after
-          print("CURRENT_ORIGINAL_MOTOR_PREPARAR_EXACT_PASS",flush=True)
-          try:
-              motor.aplicar(dest,package,"8.0.44",verificar=True)
-              intact()
-              print("CURRENT_ORIGINAL_MOTOR_VERIFY_ONLY_PASS",flush=True)
-          finally:
-              intact()
-              print("CURRENT_BASE43_SEAL_AND_SYNTHETIC_DATA_PRESERVED",flush=True)
-          # One base tamper probe. Test only preparar, no second host suite,
-          # and do not accept data/unknown code in the staged descriptor.
-          victim=next(n for n,v in changes.items() if v["base"] is not None and n!="sabiduria_luna.py")
-          p=dest/victim;original=p.read_bytes()
-          try:
-              p.write_bytes(original+b"# synthetic changed base\n")
-              refused=False
-              try:motor.preparar(dest)
-              except Exception:refused=True
-              assert refused,"original motor accepted wrong base"
-              assert p.read_bytes()==original+b"# synthetic changed base\n"
-          finally:p.write_bytes(original)
-          intact()
-          print("CURRENT_ORIGINAL_MOTOR_BASE_MISMATCH_REFUSED_PASS",flush=True)
-          print("CURRENT_CANDIDATE_PREPARATION_QA_PASS_NO_INSTALLER_NO_RELEASE",flush=True)
+          from unittest.mock import Mock,PropertyMock,patch
+          lab=Path(sys.argv[1]);mode=sys.argv[2];root=lab/"quietQA"
+          mf=Path(sys.argv[3])
+          assert hashlib.sha256(mf.read_bytes()).hexdigest()=="e255a3c28b0bd48088ef7870e79c665aa63efa4f9e47521ed5329210a74860b0"
+          m=json.loads(mf.read_bytes());expected={**m["new"]["product"],**m["new"]["test_fixture"]}
+          def source_map():return {p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in root.glob("*.py")}
+          assert len(expected)==204
+          name="luna_github_releases.py"; assert expected[name]=="511254d96526098dacf30603e1da7e84cf5bee7f1516cc2b28523c27f22cb3f3"
+          if mode in ("baseline","apply"):
+              assert source_map()==expected
+              print("UNICODE_RAW_EXACT_204_INPUT_PASS",flush=True)
+          if mode=="apply":
+              observations=json.loads((lab/"unicode-observations.json").read_text())
+              assert any(observations),"No actual handler defect; no candidate semantic mutation"
+              f=root/name;s=f.read_text()
+              start=s.index('        forbidden=("#","%",')
+              end=s.index('            raise ReleaseError("Indica el repositorio público exacto de GitHub, sin parámetros ni fragmentos. No consulté Internet.")',start)
+              change='''        # Whole ASCII identity, with only explicit canonical prose delimiters.
+                  # Do not normalise identity or accept arbitrary Unicode boundary characters.
+                  space=" \\t\\r\\n\\u00a0\\u202f"
+                  left=space+",;!¿¡([{«‹‘“'"+chr(34)+chr(96)
+                  right=space+",;!?)]}»›’”'"+chr(34)+chr(96)
+                  closes=")]}»›’”'"+chr(34)+chr(96)
+                  if ((before and before not in left)
+                          or (after and after[0] not in right)
+                          or (after.startswith("?") and len(after)>1 and after[1] not in space+closes)):
+          '''
+              candidate=s[:start]+change+s[end:]
+              compile(candidate,str(f),"exec");f.write_text(candidate)
+              after=source_map()
+              assert set(after)==set(expected) and {k for k in expected if expected[k]!=after[k]}=={name}
+              assert after[name]=="648ae3c6ed1914c64b47784d75364874192757023b5d0111058e67d3bbe75070"
+              print("UNICODE_RAW_NARROW_SOURCE_DELTA",name,expected[name],after[name],flush=True)
+              (lab/"unicode-delta.json").write_text(json.dumps(after,sort_keys=True))
+              raise SystemExit(0)
+          raise AssertionError("Only verified apply is permitted in lifecycle gate")
           PY
+          manifest="$GITHUB_WORKSPACE/termux/desarrollo/manifiesto-8.0.44-identidad-exacta-QA.json"
+          echo "e255a3c28b0bd48088ef7870e79c665aa63efa4f9e47521ed5329210a74860b0  $manifest" | sha256sum -c -
+          printf '%s\n' '[[["actual-baseline-51997623266"]]]' > "$lab/unicode-observations.json"
           sudo unshare --net -- /bin/bash -c '
             set -e
             /usr/sbin/ip link set lo up
             test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
             if /usr/sbin/ip route get 192.0.2.1; then exit 1; fi
             if /usr/sbin/ip -6 route get 2001:db8::1; then exit 1; fi
+            echo UNICODE_IDENTITY_LOOPBACK_ONLY_PASS
             exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" TMPDIR="$2/tmp" PATH="/usr/bin:/bin" LANG=C.UTF-8 /bin/bash -c "
               set -euo pipefail
               /usr/bin/python3 -B -I \"$2/repo_boundary.py\" \"$2\" apply
-              /usr/bin/python3 -B -I -u \"$2/current-preflight.py\" \"$2\"
+              /usr/bin/python3 -B -I \"$2/unicode_boundary.py\" \"$2\" apply \"$3\"
             "
-          ' _ "$(id -un)" "$lab"
+          ' _ "$(id -un)" "$lab" "$manifest"
+      - name: Locate Android SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          sdk_bin=
+          for candidate in "$sdk_root/cmdline-tools/latest/bin" "$sdk_root"/cmdline-tools/*/bin; do
+            if [[ -x "$candidate/sdkmanager" && -x "$candidate/avdmanager" ]]; then sdk_bin="$candidate"; break; fi
+          done
+          test -n "$sdk_bin"
+          printf 'ANDROID_HOME=%s\nANDROID_SDK_ROOT=%s\nLUNA_SDK_BIN=%s\n' "$sdk_root" "$sdk_root" "$sdk_bin" >> "$GITHUB_ENV"
+          printf '%s\n' "$sdk_bin" "$sdk_root/platform-tools" "$sdk_root/emulator" >> "$GITHUB_PATH"
+      - name: Reconstruct unchanged, pinned manual installer components only
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$LUNA_RUNIT_LAB/manual-kit"
+          src="$LUNA_RUNIT_LAB/manual-pinned-source"
+          mkdir -m 700 "$lab" "$src"
+          ref=6ae2019b83ebfe28254a1fc6dd15fc62613bb8de
+          git fetch --no-tags --depth=1 origin "$ref"
+          test "$(git rev-parse "$ref^{commit}")" = "$ref"
+          git archive "$ref" termux/desarrollo/qa | tar -xf - -C "$src"
+          cd "$src"
+          base="https://raw.githubusercontent.com/alfonsmalci-byte/Alfons-Malci"
+          if [[ -f "termux/desarrollo/qa/watcher-runit-lifecycle-qa.py" ]] && printf '%s  %s\n' "1bd6bcbb6e5eeb3390761a20a96a4dc8d86625c6866aac626611b8944668a48e" "termux/desarrollo/qa/watcher-runit-lifecycle-qa.py" | sha256sum -c --status; then
+            cp "termux/desarrollo/qa/watcher-runit-lifecycle-qa.py" "$lab/watcher_fixture.py"
+          else
+            curl -fLsS --retry 5 --retry-delay 3 --retry-max-time 60 --max-time 60 "$base/c13f94d08e9bed3f2a94cc25e3d5b1195675af10/termux/desarrollo/qa/watcher-runit-lifecycle-qa.py" > "$lab/watcher_fixture.py"
+          fi
+          echo "1bd6bcbb6e5eeb3390761a20a96a4dc8d86625c6866aac626611b8944668a48e  $lab/watcher_fixture.py" | sha256sum -c -
+          cp termux/desarrollo/qa/manual_lifecycle_qa.py termux/desarrollo/qa/manual_lifecycle_runit_fixture.py termux/desarrollo/qa/runit_identity_qa.py "$lab/"
+          echo "347beff76a92d51391e1f14ff4d170d695b0c16dc89216c04872351cd09b35ce  $lab/manual_lifecycle_qa.py" | sha256sum -c -
+          echo "2dde8c6efd2a78814943c928215dffc6b3fc11420bc928c83790c95317564d7e  $lab/manual_lifecycle_runit_fixture.py" | sha256sum -c -
+          echo "e88fee3d591a3c5706b07f9d1b30381cd5b0e83761cc4f3620436b527e201b22  $lab/runit_identity_qa.py" | sha256sum -c -
+          cp termux/desarrollo/qa/runit-consumer-lock-QA.patch termux/desarrollo/qa/runit_lock_tests.py "$lab/"
+          echo "7f4de9fdcaf1e5d8068133b1164e3e96e27eea5e2e059ab319011f027b8b888e  $lab/runit-consumer-lock-QA.patch" | sha256sum -c -
+          echo "5a58d9b49f311120dfcdf4b0879fcaf45269103984930967f8f8be352a1f0fea  $lab/runit_lock_tests.py" | sha256sum -c -
+          (cd "$lab" && patch -p1 < runit-consumer-lock-QA.patch && echo "e84df5eca7c1331f5dd577f3a9f59ba966f73a4348cee8f017605fef56da570e  runit_identity_qa.py" | sha256sum -c -)
+          cp termux/desarrollo/qa/runit_identity_strict_qa.py "$lab/"
+          echo "65e952606fe555630ad6e9d114c786d2f72ba7f891bf36de1cbd43246d1b807b  $lab/runit_identity_strict_qa.py" | sha256sum -c -
+          cp termux/desarrollo/qa/run_script_gate_qa.py "$lab/"
+          echo "52cb94020e55cad68d6d3648ab6ace490edc687f0c67d0fbd3ec66c3dd2abd4f  $lab/run_script_gate_qa.py" | sha256sum -c -
+          cp termux/desarrollo/qa/run_script_gate_tests.py "$lab/"
+          echo "ce62846b253da55edfd2b8559f4ff6def922eb8d15c7f5da0605db1bd0efeb95  $lab/run_script_gate_tests.py" | sha256sum -c -
+          cp termux/desarrollo/qa/manual_integrated_qa.py "$lab/"
+          echo "0243d3ba8a73d1e7a59b19f349111b74ca4ace7fa8c2e75f248cc5bc62d6ad0a  $lab/manual_integrated_qa.py" | sha256sum -c -
+          cp termux/desarrollo/qa/manual_849_code_maps.json "$lab/"
+          echo "adbac2c34cdab8b50795878b8aac0b534111e93bed49aad1820662d1fadaca2b  $lab/manual_849_code_maps.json" | sha256sum -c -
+          cp termux/desarrollo/qa/manual_integrated_runit_fixture.py "$lab/"
+          echo "5c5573fcbfc13a7d201c5351b042634861fa56e5f3de02d7754e9e728ffc1419  $lab/manual_integrated_runit_fixture.py" | sha256sum -c -
+          cp termux/desarrollo/qa/manual_gate_qa.py "$lab/"
+          echo "9cdb4c1124eb9930336450d3edf899a2188dff8f3e76d5e246d407b5ab70717b  $lab/manual_gate_qa.py" | sha256sum -c -
+          cp termux/desarrollo/qa/manual_installer_ui_qa.py "$lab/"
+          echo "8e585d4e87d548876275eca62e5a5b4efa0c9a1b7212b127f7498a2902e124a5  $lab/manual_installer_ui_qa.py" | sha256sum -c -
+          cp termux/desarrollo/qa/manual_integrated_861_qa.py "$lab/"
+          echo "3008978249112625197e2303ac06b7417f5d890951c7e36b47aac20c89d71b93  $lab/manual_integrated_861_qa.py" | sha256sum -c -
+          cp termux/desarrollo/qa/manual_installer_ui_861_qa.py "$lab/"
+          echo "8a757f5b85d080f91ef69273ce69726bfb9eaf15402aa10748e7c70226713641  $lab/manual_installer_ui_861_qa.py" | sha256sum -c -
+          cp termux/desarrollo/qa/manual_861_code_maps.json "$lab/"
+          echo "81ce2da2d9515eca9c161a1b524e8e68d3d9e66eb4709fcbb61ac9179f518fa2  $lab/manual_861_code_maps.json" | sha256sum -c -
+          cp termux/desarrollo/qa/manual_lifecycle_runit_861_fixture.py "$lab/"
+          echo "b200eda01fd45194a3f200cfe58781fc8299db995d421872ffab8d2d64674f55  $lab/manual_lifecycle_runit_861_fixture.py" | sha256sum -c -
+          cp termux/desarrollo/qa/manual_integrated_861_runit_fixture.py "$lab/"
+          echo "ab6adf0bcad41a5ae3179bc27afd82719dc8cddb09bf4f1a66b3fdbf8cd70bc6  $lab/manual_integrated_861_runit_fixture.py" | sha256sum -c -
+          cp termux/desarrollo/qa/boot_guard_install_qa.py "$lab/"
+          echo "d7246268839599e5f72c967525bd9ec35374101f73914f436ff8c04e10ce1fad  $lab/boot_guard_install_qa.py" | sha256sum -c -
+          cp termux/desarrollo/qa/boot_guard_install_tests.py "$lab/"
+          echo "d51aba1da9ff1cf8d223a078329650152fd322aebf09f6689184b6df2b6c8190  $lab/boot_guard_install_tests.py" | sha256sum -c -
+          cp termux/desarrollo/qa/boot_hold_guard_qa.py "$lab/"
+          echo "96380634b297190783f1e35542d9c5dac2398af25b126b94a8efa1611c2bb879  $lab/boot_hold_guard_qa.py" | sha256sum -c -
+          cp termux/desarrollo/qa/old_boot_qa.sh "$lab/"
+          echo "e090c492ad4f80113a18d70bb0b52e5d02f712adc2fb8ea63239d95971298611  $lab/old_boot_qa.sh" | sha256sum -c -
+          cp termux/desarrollo/qa/provision_parent_guard_qa.py "$lab/"
+          echo "826cce64d25cd2db5bf2d25c9ea6d89d7674d95ea46743090cc5877648bc7ed8  $lab/provision_parent_guard_qa.py" | sha256sum -c -
+          cp termux/desarrollo/qa/manual_integrated_941_qa.py "$lab/"
+          echo "ae864a63c9ababcce0f01587a9a34fd50da575235e8e8ec447f658595d5622b1  $lab/manual_integrated_941_qa.py" | sha256sum -c -
+          cp termux/desarrollo/qa/manual_941_code_maps.json "$lab/"
+          echo "99b0eb04e19dc455d9d2703622dcfcd37b516a7b480a45a4537d94f0774fb8d4  $lab/manual_941_code_maps.json" | sha256sum -c -
+          cp termux/desarrollo/qa/manual_lifecycle_runit_941_fixture.py "$lab/"
+          echo "bde9fd73d5a3d9e575925e89ed2fe6127d0d4b8929c9e5b97d43d258dd4a277a  $lab/manual_lifecycle_runit_941_fixture.py" | sha256sum -c -
+          cp termux/desarrollo/qa/manual_integrated_941_runit_fixture.py "$lab/"
+          echo "aa83f7040df601f3518b3200b5fcf1a07af9bea59e56bbbeb7951042af2be307  $lab/manual_integrated_941_runit_fixture.py" | sha256sum -c -
+          cp termux/desarrollo/qa/run_script_env_gate_qa.py "$lab/"
+          echo "de9813fd6881e89b07d90e362c7bc6c9c54b228782b44eefd6d4cee2253fc5d9  $lab/run_script_env_gate_qa.py" | sha256sum -c -
+          if [[ -f "termux/desarrollo/qa/procedencia-privada-posterior-941-965-QA.patch" ]] && printf '%s  %s\n' "63e4cdf3fa9fa9ff421672ea291c1262708c8850d024c38d10d583656addc0e7" "termux/desarrollo/qa/procedencia-privada-posterior-941-965-QA.patch" | sha256sum -c --status; then
+            cp "termux/desarrollo/qa/procedencia-privada-posterior-941-965-QA.patch" "$lab/965.patch"
+          else
+            curl -fLsS --retry 5 --retry-delay 3 --retry-max-time 60 --max-time 60 "$base/fdf1e9d5671c92198cb0a442ca0f754f1a93daf9/termux/desarrollo/qa/procedencia-privada-posterior-941-965-QA.patch" > "$lab/965.patch"
+          fi
+          echo "63e4cdf3fa9fa9ff421672ea291c1262708c8850d024c38d10d583656addc0e7  $lab/965.patch" | sha256sum -c -
+          if [[ -f "termux/desarrollo/qa/manual_965_code_maps.json" ]] && printf '%s  %s\n' "1b10f5e691e4bcc74fa2ecb674c97277f77e4aa8a5d22a8d88f062d97ab62520" "termux/desarrollo/qa/manual_965_code_maps.json" | sha256sum -c --status; then
+            cp "termux/desarrollo/qa/manual_965_code_maps.json" "$lab/manual_965_code_maps.json"
+          else
+            curl -fLsS --retry 5 --retry-delay 3 --retry-max-time 60 --max-time 60 "$base/44f80278052ba09643bf6e29d733f08851fd5445/termux/desarrollo/qa/manual_965_code_maps.json" > "$lab/manual_965_code_maps.json"
+          fi
+          echo "1b10f5e691e4bcc74fa2ecb674c97277f77e4aa8a5d22a8d88f062d97ab62520  $lab/manual_965_code_maps.json" | sha256sum -c -
+          if [[ -f "termux/desarrollo/qa/actual_43_provenance_qa.py" ]] && printf '%s  %s\n' "f25bcd20a743df3d18f9dda9a45e91a51271e84b0f76f39ff78da757a150d917" "termux/desarrollo/qa/actual_43_provenance_qa.py" | sha256sum -c --status; then
+            cp "termux/desarrollo/qa/actual_43_provenance_qa.py" "$lab/actual_43_provenance_qa.py"
+          else
+            curl -fLsS --retry 5 --retry-delay 3 --retry-max-time 60 --max-time 60 "$base/d689a345d5f0dcc35596b24b3ff705fb8e89fd2e/termux/desarrollo/qa/actual_43_provenance_qa.py" > "$lab/actual_43_provenance_qa.py"
+          fi
+          echo "f25bcd20a743df3d18f9dda9a45e91a51271e84b0f76f39ff78da757a150d917  $lab/actual_43_provenance_qa.py" | sha256sum -c -
+          if [[ -f "termux/desarrollo/qa/manual-integrated-965-runit-QA.patch" ]] && printf '%s  %s\n' "5fd611dcb5f507b51730686900c1bebc090fdb47f3744cab0f09a9558be7311b" "termux/desarrollo/qa/manual-integrated-965-runit-QA.patch" | sha256sum -c --status; then
+            cp "termux/desarrollo/qa/manual-integrated-965-runit-QA.patch" "$lab/965-runit.patch"
+          else
+            curl -fLsS --retry 5 --retry-delay 3 --retry-max-time 60 --max-time 60 "$base/1835526ce9dcf30353a90211f4a0bbf9f44bee11/termux/desarrollo/qa/manual-integrated-965-runit-QA.patch" > "$lab/965-runit.patch"
+          fi
+          echo "5fd611dcb5f507b51730686900c1bebc090fdb47f3744cab0f09a9558be7311b  $lab/965-runit.patch" | sha256sum -c -
+          (cd "$lab" && patch -p1 < 965-runit.patch)
+          echo "fd2fbc582ba944e71c1b02fe61e145259c38b6b248c05f2e2d0f04c8c1f121b3  $lab/manual_integrated_941_qa.py" | sha256sum -c -
+          echo "0b0411960181f78b3145797e85fd652c4b9593ed1784b99a36b9a1c079e18b71  $lab/manual_lifecycle_runit_941_fixture.py" | sha256sum -c -
+          echo "ecccefe6b505203383cfcba6465f04912442e1a7d53835e5532cbcee9a142371  $lab/manual_integrated_941_runit_fixture.py" | sha256sum -c -
+          if [[ -f "termux/desarrollo/qa/recuerdos-explicitos-posterior-965-985-QA.patch" ]] && printf '%s  %s\n' "bb3159cb455ae7a8dcc888cae2b63a9e20075d7378b35c4863bf72e4ff608efc" "termux/desarrollo/qa/recuerdos-explicitos-posterior-965-985-QA.patch" | sha256sum -c --status; then
+            cp "termux/desarrollo/qa/recuerdos-explicitos-posterior-965-985-QA.patch" "$lab/985.patch"
+          else
+            curl -fLsS --retry 5 --retry-delay 3 --retry-max-time 60 --max-time 60 "$base/139843be93eb9de11b223d73821145f5e7acbbdc/termux/desarrollo/qa/recuerdos-explicitos-posterior-965-985-QA.patch" > "$lab/985.patch"
+          fi
+          echo "bb3159cb455ae7a8dcc888cae2b63a9e20075d7378b35c4863bf72e4ff608efc  $lab/985.patch" | sha256sum -c -
+          if [[ -f "termux/desarrollo/qa/manual_985_code_maps.json" ]] && printf '%s  %s\n' "a29441ab1e3e137cbd590dd4e61b37f986a0ae51ef7fa840fa139dd15f7428b4" "termux/desarrollo/qa/manual_985_code_maps.json" | sha256sum -c --status; then
+            cp "termux/desarrollo/qa/manual_985_code_maps.json" "$lab/manual_985_code_maps.json"
+          else
+            curl -fLsS --retry 5 --retry-delay 3 --retry-max-time 60 --max-time 60 "$base/d6b951736bd62d6e76e20c10654a583ceb130731/termux/desarrollo/qa/manual_985_code_maps.json" > "$lab/manual_985_code_maps.json"
+          fi
+          echo "a29441ab1e3e137cbd590dd4e61b37f986a0ae51ef7fa840fa139dd15f7428b4  $lab/manual_985_code_maps.json" | sha256sum -c -
+          if [[ -f "termux/desarrollo/qa/actual_43_recuerdos_qa.py" ]] && printf '%s  %s\n' "ac35559a41e7852916088938092d47383da16a7ed72d097f2e1b5c1f30dd3cc5" "termux/desarrollo/qa/actual_43_recuerdos_qa.py" | sha256sum -c --status; then
+            cp "termux/desarrollo/qa/actual_43_recuerdos_qa.py" "$lab/actual_43_recuerdos_qa.py"
+          else
+            curl -fLsS --retry 5 --retry-delay 3 --retry-max-time 60 --max-time 60 "$base/c1a2ba818e1b2b90299ec7ce3fffe4bae41abb60/termux/desarrollo/qa/actual_43_recuerdos_qa.py" > "$lab/actual_43_recuerdos_qa.py"
+          fi
+          echo "ac35559a41e7852916088938092d47383da16a7ed72d097f2e1b5c1f30dd3cc5  $lab/actual_43_recuerdos_qa.py" | sha256sum -c -
+          if [[ -f "termux/desarrollo/qa/manual-integrated-985-runit-QA.patch" ]] && printf '%s  %s\n' "3fe569b712c651af9f7a8a083dd937f4fef011e6c35fd537c3d1801ca2f72e2d" "termux/desarrollo/qa/manual-integrated-985-runit-QA.patch" | sha256sum -c --status; then
+            cp "termux/desarrollo/qa/manual-integrated-985-runit-QA.patch" "$lab/985-runit.patch"
+          else
+            curl -fLsS --retry 5 --retry-delay 3 --retry-max-time 60 --max-time 60 "$base/b4e92e29f2fdaff8754f630002dd29f690458020/termux/desarrollo/qa/manual-integrated-985-runit-QA.patch" > "$lab/985-runit.patch"
+          fi
+          echo "3fe569b712c651af9f7a8a083dd937f4fef011e6c35fd537c3d1801ca2f72e2d  $lab/985-runit.patch" | sha256sum -c -
+          (cd "$lab" && patch -p1 < 985-runit.patch)
+          echo "cb692fd154ca02de74e636d38351a07bfa4cadc5d43b3ebe5951cb2cc4720a51  $lab/manual_integrated_941_qa.py" | sha256sum -c -
+          echo "c502a3fac7c9bd5dcaf8599585ac52a17bb5d4e90c0211a71e847ae5222309ce  $lab/manual_lifecycle_runit_941_fixture.py" | sha256sum -c -
+          echo "4afda60b3ac8e586062eb3b68805c4f987bbee465147722b883906c5a87924b0  $lab/manual_integrated_941_runit_fixture.py" | sha256sum -c -
+          cp termux/desarrollo/qa/correccion-campo-posterior-985-1005-QA.patch "$lab/1005.patch"
+          echo "2e2320bfe16e03b3950bbbe2a02765666ec74a21dc71e673dfeb5fc63f005933  $lab/1005.patch" | sha256sum -c -
+          cp termux/desarrollo/qa/manual_1005_code_maps.json "$lab/manual_1005_code_maps.json"
+          echo "40a66a54b844dbcd8cca617a89d7c449a612624b21a877a46842f1c163384d25  $lab/manual_1005_code_maps.json" | sha256sum -c -
+          cp termux/desarrollo/qa/benchmark_correction_qa.py "$lab/benchmark_correction_qa.py"
+          echo "53380b4e419b5d0c4eb1d2169ee494fe0132a5b392f1d5467f566a387b8740d8  $lab/benchmark_correction_qa.py" | sha256sum -c -
+          cp termux/desarrollo/qa/manual-integrated-1005-runit-QA.patch "$lab/1005-runit.patch"
+          echo "68c019111da74450603df50a1f2669b03ff158a2900ee943744f29c55f581478  $lab/1005-runit.patch" | sha256sum -c -
+          (cd "$lab" && patch -p1 < 1005-runit.patch)
+          echo "13b17de07962de19e4cd8ed7c713dadcfdf2a897e229651335a20d62e601a4e0  $lab/manual_integrated_941_qa.py" | sha256sum -c -
+          echo "d61187440c570371b339033f3f51a2c3c36a1296de3437c2551b7525a8fe83ad  $lab/manual_lifecycle_runit_941_fixture.py" | sha256sum -c -
+          echo "edd6e8d35865da294119565556958e20192cbd3adf4666964d14e51fd82da8bf  $lab/manual_integrated_941_runit_fixture.py" | sha256sum -c -
+          cp termux/desarrollo/qa/estado-historico-posterior-1005-1020-QA.patch "$lab/1020.patch"
+          echo "59d1bcca251bce7b991ac641e2019c1f523b62c92aa796f6cc9f06037a5eb037  $lab/1020.patch" | sha256sum -c -
+          cp termux/desarrollo/qa/manual_1020_code_maps.json "$lab/manual_1020_code_maps.json"
+          echo "d1222f0aedf242b4600dd9be973d3cb5d4fd7c38aee7b74c76f9fbd5b94e30cd  $lab/manual_1020_code_maps.json" | sha256sum -c -
+          cp termux/desarrollo/qa/manual-integrated-1020-runit-QA.patch "$lab/1020-runit.patch"
+          echo "d02f2ff8d06a21b4eeb4f03605d64961319df31e7b2ef7029916461848093b0c  $lab/1020-runit.patch" | sha256sum -c -
+          (cd "$lab" && patch -p1 < 1020-runit.patch)
+          echo "bfaa6a2e0da7c6c27bfa5f16901eadb2b00abdda17275e9a95ea0c27e39c5f79  $lab/manual_integrated_941_qa.py" | sha256sum -c -
+          echo "4aa8136012f30ebe8d32879755452e0bdfc0c05837f5f7ef2866d83c73bebcdd  $lab/manual_lifecycle_runit_941_fixture.py" | sha256sum -c -
+          echo "5007c18cff480942b3abb0349a77f7abc6c3bc7d8c024c92fcc40628e3f8e1c9  $lab/manual_integrated_941_runit_fixture.py" | sha256sum -c -
+          cp termux/desarrollo/qa/privacidad-legacy-posterior-1020-1032-QA.patch "$lab/1032.patch"
+          echo "55a9eeed3d3ae9236d26a956bcd26f2e9a958c1d5e84e2db62a656f0fe098ea1  $lab/1032.patch" | sha256sum -c -
+          cp termux/desarrollo/qa/manual_1032_code_maps.json "$lab/manual_1032_code_maps.json"
+          echo "74adda10747962eb4366bbe3fcc304c76af7b2d6cab8114f765d1e5eed37f3f8  $lab/manual_1032_code_maps.json" | sha256sum -c -
+          cp termux/desarrollo/qa/manual-integrated-1032-runit-QA.patch "$lab/1032-runit.patch"
+          echo "6175899cda506d443bb047e1acd6ff9674cfe9cb39eb9b1f6773cccc1cbf2b6c  $lab/1032-runit.patch" | sha256sum -c -
+          (cd "$lab" && patch -p1 < 1032-runit.patch)
+          echo "2324c6ddff4d42883ecf3b784fb285a9a9e0470f578cc206acc49239a45656a3  $lab/manual_integrated_941_qa.py" | sha256sum -c -
+          echo "b506dd123fef62a8da1c642b1299aade5aa76d409f99ae0cc4a74d519ef6480c  $lab/manual_lifecycle_runit_941_fixture.py" | sha256sum -c -
+          echo "f6a1b989adc3ec9e6f6b5d7da29e8a0025029817de1d8d76d8066d5d4487b1f0  $lab/manual_integrated_941_runit_fixture.py" | sha256sum -c -
+          cp termux/desarrollo/qa/ingreso-privado-age-posterior-1032-1046-QA.patch "$lab/1046.patch"
+          echo "8be17289c15b8b10a8214d82527f11dd7d3cf60af0890b758fc34cdc361acb7a  $lab/1046.patch" | sha256sum -c -
+          cp termux/desarrollo/qa/manual_1046_code_maps.json "$lab/"
+          echo "28f28b3797c8ee0b8cbf211fa12af82ee94437c5cb3f06179a33daf893bc13bf  $lab/manual_1046_code_maps.json" | sha256sum -c -
+          cp termux/desarrollo/qa/corrupcion-age-posterior-1046-1054-QA.patch "$lab/1054.patch"
+          echo "53c4c8ce52b48af90110b34811c644c29062bd4abab10e3e4cad923f02c191b5  $lab/1054.patch" | sha256sum -c -
+          cp termux/desarrollo/qa/manual_1054_code_maps.json "$lab/"
+          echo "8da126b291258221b40edaea49a1eed8254bddf13fbf7076cebd42182583c935  $lab/manual_1054_code_maps.json" | sha256sum -c -
+          cp termux/desarrollo/qa/menu-local-age-posterior-1054-1062-QA.patch "$lab/1062.patch"
+          echo "246405163342dfbe7757058eaa7d421740b42094e9ac536ad0a850e2ccc7fe1f  $lab/1062.patch" | sha256sum -c -
+          cp termux/desarrollo/qa/manual_1062_code_maps.json "$lab/"
+          echo "d428390e697526ae19b6eb4715f97fee4818b1fc93870fe5144b57fcc7dc1001  $lab/manual_1062_code_maps.json" | sha256sum -c -
+          cp termux/desarrollo/qa/socket-protegido-posterior-1062-1073-QA.patch "$lab/1073.patch"
+          echo "c904eebc8c185ccea585fb2a81dd1dce52efec6ed1f296d0f68f2c5a91f8f5f4  $lab/1073.patch" | sha256sum -c -
+          cp termux/desarrollo/qa/manual_1073_code_maps.json "$lab/"
+          echo "7e34183738250c5b1448485b614839a739eddc45e53f75e29a19008748c00e4d  $lab/manual_1073_code_maps.json" | sha256sum -c -
+          cp termux/desarrollo/qa/runtime-protegido-posterior-1073-1095-QA.patch "$lab/1095.patch"
+          echo "f539aca08faa21c770b889ac2b5594cf5e700704a30bf58675b02d1b11168515  $lab/1095.patch" | sha256sum -c -
+          cp termux/desarrollo/qa/manual_1095_code_maps.json "$lab/"
+          echo "2c875796593242da3a9b6ff638a1a3cb19d56dc93673a78cc42ea2487813a5cc  $lab/manual_1095_code_maps.json" | sha256sum -c -
+          cp termux/desarrollo/qa/encuadre-no-stream-posterior-1095-1096-QA.patch "$lab/1096.patch"
+          echo "dbdb815aa156c97d00bd8faff4ec17d4107d29a7372294baa03121f460bd6585  $lab/1096.patch" | sha256sum -c -
+          cp termux/desarrollo/qa/manual_1096_code_maps.json "$lab/"
+          echo "a901fb1f7639595f4aa4062c732aed4506b89c85ebfbe4b2e29385ecd54e2942  $lab/manual_1096_code_maps.json" | sha256sum -c -
+          cp termux/desarrollo/qa/estados-naturales-posterior-1096-1113-QA.patch "$lab/1113.patch"
+          echo "adfeb7eea17ce2548e1ac765dd5ed0c3a7611b1d4d956cd67e5f329cb1a1a0f1  $lab/1113.patch" | sha256sum -c -
+          cp termux/desarrollo/qa/manual_1113_code_maps.json "$lab/"
+          echo "97b3acdda97d02091bbce64e3b766dcda0a12e9d0f61ec0bcbcb303686bcac01  $lab/manual_1113_code_maps.json" | sha256sum -c -
+          cp termux/desarrollo/qa/acciones-directas-posterior-1113-1122-QA.patch "$lab/1122.patch"
+          echo "234d16f2d218a1e5ccf4c742b3377a36cfaac516ff86993b586203b48683496c  $lab/1122.patch" | sha256sum -c -
+          cp termux/desarrollo/qa/manual_1122_code_maps.json "$lab/"
+          echo "cd145de3bdfe649828e9e692ea74b4f11f4b3b1e7f77de37cfc6ccd57ea561fa  $lab/manual_1122_code_maps.json" | sha256sum -c -
+          cp termux/desarrollo/qa/estado-limites-posterior-1122-1125-QA.patch "$lab/1125.patch"
+          echo "0f2d2b6696465d58543fd6a8198da55e2538a4b0fd9776d4e54e75f6b5849823  $lab/1125.patch" | sha256sum -c -
+          cp termux/desarrollo/qa/manual_1125_code_maps.json "$lab/"
+          echo "776c95b38fa4e0b4f6e10a632bb23655e4fdd0f34c1ece00391e421b83c94188  $lab/manual_1125_code_maps.json" | sha256sum -c -
+          cp termux/desarrollo/qa/manual_1125_installed_maps.json "$lab/"
+          echo "ddefdb8f6b55c8e3e4fc4fd519c37c7a3cd45b386c1a8abdfc1918f4cd7f2b8d  $lab/manual_1125_installed_maps.json" | sha256sum -c -
+          cp termux/desarrollo/qa/extend_manual_1125_qa.py "$lab/"
+          echo "62461b7c1617d8fcc21cdc34343eb148f82578ebe2ba321243c68d20f9e5f92b  $lab/extend_manual_1125_qa.py" | sha256sum -c -
+          cp termux/desarrollo/qa/manual-integrated-1125-runit-QA.patch "$lab/"
+          echo "6334e3a2a0af96e8cab9111ac5271e4a013b5b2848453a9f850732cbcf1bdff9  $lab/manual-integrated-1125-runit-QA.patch" | sha256sum -c -
+          (cd "$lab" && patch -p1 < manual-integrated-1125-runit-QA.patch)
+          echo "2a71815174814ebd4fe6d67d792dc109e30f339bc184fc6134f82aac21a729b2  $lab/manual_integrated_941_qa.py" | sha256sum -c -
+          echo "8d8039f0b2735ca9da44574a57ad5d9d9a60a317699c9fd049c8a81a7161176a  $lab/manual_lifecycle_runit_941_fixture.py" | sha256sum -c -
+          echo "c8bbc21cabd22a85746caa0e360be1f9e7dbb44149ee3438313c3d168899e57d  $lab/manual_integrated_941_runit_fixture.py" | sha256sum -c -
+          cp termux/desarrollo/qa/manual-integrated-1125-diagnostic-QA.patch "$lab/"
+          echo "eed5665ad060749b516999d4be9506c7f0398f40bedf22c46beb72cf73935b34  $lab/manual-integrated-1125-diagnostic-QA.patch" | sha256sum -c -
+          (cd "$lab" && patch -p1 < manual-integrated-1125-diagnostic-QA.patch)
+          echo "b601045e1ef95c11d1b2c9946dd15c576fcaeda45c446f2d17e9c46387662f0f  $lab/manual_integrated_941_runit_fixture.py" | sha256sum -c -
+          cp termux/desarrollo/qa/manual-integrated-1125-shortpath-QA.patch "$lab/"
+          echo "c37be03bacd1aa821e3828711c7536946d7195ae29ccea93988190f4dcdd9161  $lab/manual-integrated-1125-shortpath-QA.patch" | sha256sum -c -
+          (cd "$lab" && patch -p1 < manual-integrated-1125-shortpath-QA.patch)
+          echo "3b2fe26c8a17fdee2bdb9fe0bce77273b409edca60a9f86f598de9ea614b57fc  $lab/manual_lifecycle_runit_941_fixture.py" | sha256sum -c -
+          echo "3c8c9ea4a3be5fe1868fc0801dd8f7a8438727b5fbd2fdfc0b506b1eb26fe3b5  $lab/manual_integrated_941_runit_fixture.py" | sha256sum -c -
+          cp termux/desarrollo/qa/socket-qa-ruta-posterior-1125-1126-QA.patch "$lab/1126.patch"
+          echo "9e5f77721bcd3134931a9bbbad729931639e52c2d60df6f31bf3de0b896134d0  $lab/1126.patch" | sha256sum -c -
+          cp termux/desarrollo/qa/manual_1126_code_maps.json "$lab/"
+          echo "9050e177e2ec7e8a0589e4f617d26badd8c55da90c091db00b1aaa4b2366485d  $lab/manual_1126_code_maps.json" | sha256sum -c -
+          cp termux/desarrollo/qa/manual_1126_installed_maps.json "$lab/"
+          echo "a1abeac135fd5e325c5782e1a7ec03c59680447de1f241b8c8e1b0aa5b40f0a2  $lab/manual_1126_installed_maps.json" | sha256sum -c -
+          cp termux/desarrollo/qa/extend_manual_1126_qa.py "$lab/"
+          echo "eb706a460d3641cfdcebf5434d96547e7ca8cea6b7f0af97ca41dfc49c5c850c  $lab/extend_manual_1126_qa.py" | sha256sum -c -
+          cp termux/desarrollo/qa/manual-integrated-1126-runit-QA.patch "$lab/"
+          echo "b743b742f1dfcf8397a9bc6947d3caeccc61d7a8508891e0b075805e207cb3a9  $lab/manual-integrated-1126-runit-QA.patch" | sha256sum -c -
+          (cd "$lab" && patch -p1 < manual-integrated-1126-runit-QA.patch)
+          echo "0fe6eb32165ad3d3ddb4a4e5781a9b2c8d4215804016b477f746134569aacd64  $lab/manual_integrated_941_qa.py" | sha256sum -c -
+          echo "1cfe6ef9a490700b58f3c11ba0b9072491c3c5d7a5bb3f16bb4c7deb15b35db4  $lab/manual_lifecycle_runit_941_fixture.py" | sha256sum -c -
+          echo "7559a2f0266de543dfadf4f08f8d643e0fc1f367b5530d65ca122fc8f7e0d9dc  $lab/manual_integrated_941_runit_fixture.py" | sha256sum -c -
+          cp termux/desarrollo/qa/manual_entry_preflight_qa.py "$lab/"
+          echo "3e6b50ef565d51657b79b87909e3b9492832aade7d91afb4c1a472e5afb7058c  $lab/manual_entry_preflight_qa.py" | sha256sum -c -
+          cp termux/desarrollo/qa/test_manual_entry_preflight_qa.py "$lab/"
+          echo "ba680ca5458db60f35fca7746f27b6948e8cad21906dfdaff33fcb0f5b43ad98  $lab/test_manual_entry_preflight_qa.py" | sha256sum -c -
+          cp termux/desarrollo/qa/manual-entry-1126-gate-QA.patch "$lab/"
+          echo "f93f3e51c6927c142a54d6376d42c727fc236c4ef79db0a6f3572d418141930e  $lab/manual-entry-1126-gate-QA.patch" | sha256sum -c -
+          cp termux/desarrollo/qa/manual_entry_runner_qa.py "$lab/"
+          echo "f8fe7fbecf3059f7f84d0450cf37351dc5eee9d25681c544df781f73703857b4  $lab/manual_entry_runner_qa.py" | sha256sum -c -
+          cp termux/desarrollo/qa/manual_real_automejora_entry_qa.py "$lab/"
+          echo "c161a50a369ad56baee6b82da41a3dfc3bc37491750667abea358ee9b76947ec  $lab/manual_real_automejora_entry_qa.py" | sha256sum -c -
+          (cd "$lab" && patch -p1 < manual-entry-1126-gate-QA.patch)
+          echo "6547e8658eb561a069f11c918cba4348c8f84d013ba8d9152850deeb843814ed  $lab/manual_integrated_941_qa.py" | sha256sum -c -
+          cat >"$lab/make_delta.py" <<'PY'
+          import difflib,hashlib
+          from pathlib import Path
+          src=Path("manual_lifecycle_runit_941_fixture.py").read_text()
+          assert hashlib.sha256(src.encode()).hexdigest()=="1cfe6ef9a490700b58f3c11ba0b9072491c3c5d7a5bb3f16bb4c7deb15b35db4"
+          a=src.index("def normal(s):")
+          b=src.index("class Supervisor:",a)
+          scope={"old":Path("exact43"),"new":Path("quietQA"),"hashlib":hashlib,"difflib":difflib}
+          exec(compile(src[a:b],"pinned-delta-fixture","exec"),scope)
+          Path("delta.literal").write_text(scope["package"])
+          PY
+          cp termux/desarrollo/qa/build_manual_bundle_qa.py termux/desarrollo/qa/native_entry_gate_qa.py "$lab/"
+          echo "b37afabe8daefc59891f6dc94b2af11fa3dd0acca7009a9e6ba0ca3e57e36251  $lab/build_manual_bundle_qa.py" | sha256sum -c -
+          echo "8b194705f2875aa90594064563f16aaaf64ca7613010f367d6614b80fe8dc96c  $lab/native_entry_gate_qa.py" | sha256sum -c -
+          cp termux/desarrollo/qa/platform-fixtures-posterior-1126-1127-QA.patch "$lab/"
+          echo "8ae5e44d1f5d6e22f8f8b6b77551de865bec635e8ea607f7a6e422383826015e  $lab/platform-fixtures-posterior-1126-1127-QA.patch" | sha256sum -c -
+          cp termux/desarrollo/qa/manual_1127_installed_maps.json "$lab/"
+          echo "9eb9f40938e58af23d886e65295fec58f9aec5dace31d7c37abf2e27539d1662  $lab/manual_1127_installed_maps.json" | sha256sum -c -
+          cp termux/desarrollo/qa/manual-entry-runtime-identity-QA.patch "$lab/"
+          echo "a8c282b3cbdd0f75ea9f8ce5fb86744e32f2c825f49b1ed028351a381fe5d9c2  $lab/manual-entry-runtime-identity-QA.patch" | sha256sum -c -
+          cp termux/desarrollo/qa/manual-1127-entry-pins-QA.patch "$lab/"
+          echo "f0bd270fd8ddf06c36c2ed23aa49398195e86bee84e04efdc738fe61468420f7  $lab/manual-1127-entry-pins-QA.patch" | sha256sum -c -
+          cp termux/desarrollo/qa/prepare_1127_qa.py "$lab/"
+          echo "e0719598ec52f1712fd9eadedfdd16542403b623c6f9d988674edf2280e2b17a  $lab/prepare_1127_qa.py" | sha256sum -c -
+          (cd "$lab" && patch -p1 < manual-entry-runtime-identity-QA.patch && patch -p1 < manual-1127-entry-pins-QA.patch)
+          echo "1069ea7c001279552fd8a2dd8ffecf40875d22e0cd4a810a9dae46149366578b  $lab/manual_integrated_941_qa.py" | sha256sum -c -
+          echo "677a580b6574b952249c3b5b932d0cfaaeff60b8d1f8404a4fa44a6038800751  $lab/manual_entry_preflight_qa.py" | sha256sum -c -
+          echo "cd27460bb662c4270d34c8e6cc4cbd739252d056ca905600b1b35f38f042bb9f  $lab/test_manual_entry_preflight_qa.py" | sha256sum -c -
+          echo "dc720159f6a43ea2e910573be83fe7a8670a9094498f8e5365a34d1397c229bc  $lab/build_manual_bundle_qa.py" | sha256sum -c -
+          for member in "build_manual_single_1127_qa.py a36ba9425b507cec68921deca782f4bbb822d7da5934fadfa753ed40515e9331" "manual_entry_runner_vision_qa.py 77d6b524533416cd22be723848ace829b19943ebd1814825d79f0f2758163529" "embedded_vision_phase_qa.py 7e67cb30368e210e2af577c307be35493b47e1eccfc0ff56a8b3421fd9249742" "objeto_worker_encoded_arm64_qa.b64 8f175c3d911d6a44f2c34bdf3f74fd35d258a3e0a1f92c166a49ab2a6ea30948" "build_manual_embedded_vision_qa.py e11a0b54511389c330cc8a5b1e8b6f9002678c4232c7deab672669815236a892"; do
+            read -r n h <<<"$member"
+            echo "$h  termux/desarrollo/qa/$n" | sha256sum -c -
+            cp "termux/desarrollo/qa/$n" "$lab/"
+          done
+      - name: Materialize exact 204-file manifest and ephemeral manual entry
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$LUNA_RUNIT_LAB"
+          cat >"$lab/current-lifecycle-build.py" <<'PY'
+          import base64,difflib,hashlib,io,json,os,re,runpy,stat,sys,zipfile,subprocess
+          from pathlib import Path
+          assert sys.flags.isolated and len(sys.argv)==3
+          lab=Path(sys.argv[1]).resolve(strict=True)
+          assert Path.home().resolve(strict=True)==lab/"home"
+          manifest=Path(sys.argv[2])
+          digest=lambda b:hashlib.sha256(b).hexdigest()
+          def code(p):return {x.name:digest(x.read_bytes()) for x in sorted(p.glob("*.py"))}
+          assert digest(manifest.read_bytes())=="e255a3c28b0bd48088ef7870e79c665aa63efa4f9e47521ed5329210a74860b0"
+          m=json.loads(manifest.read_bytes());old=lab/"exact43";new=lab/"quietQA";kit=lab/"manual-kit"
+          before={**m["old"]["product"],**m["old"]["test_fixture"]}
+          after={**m["new"]["product"],**m["new"]["test_fixture"]}
+          name="luna_github_releases.py"; assert after[name]=="511254d96526098dacf30603e1da7e84cf5bee7f1516cc2b28523c27f22cb3f3"
+          after[name]="648ae3c6ed1914c64b47784d75364874192757023b5d0111058e67d3bbe75070"
+          assert len(before)==112 and len(after)==204 and code(old)==before and code(new)==after
+          assert after==json.loads((lab/"unicode-delta.json").read_text())
+          receipt={"schema":"luna-current-lifecycle-qa-v1","base_manifest_sha256":digest(manifest.read_bytes()),
+                   "base_manifest_commit":"99071deb3e079ff64305b211d19fa83c1485b727",
+                   "helper_qa_commit":"872b82ee5ec4fa445cd2b5a4f419f044b4288dad",
+                   "old":m["old"],"new":{**m["new"],"product":{**m["new"]["product"],name:after[name]}},
+                   "only_delta":{"path":name,"old":"511254d96526098dacf30603e1da7e84cf5bee7f1516cc2b28523c27f22cb3f3","new":after[name]},
+                   "activation":"none; QA receipt, not installer or release"}
+          rb=(json.dumps(receipt,sort_keys=True,ensure_ascii=False,indent=2)+"\n").encode()
+          (lab/"current-lifecycle-source-map.json").write_bytes(rb)
+          print("CURRENT_LIFECYCLE_EXACT_SOURCE_MAP",len(before),len(after),digest(rb),flush=True)
+          def norm(s):return s.rstrip("\n")+"\n"
+          def sha(s):return digest(norm(s).encode())
+          changes={}
+          for p in sorted(new.glob("*.py")):
+              x=old/p.name;b=norm(p.read_text())
+              if x.exists():
+                  if before[p.name]==after[p.name]:continue
+                  a=norm(x.read_text());assert a!=b and sha(b)==after[p.name]
+                  assert p.name not in {"luna_actualizador_motor.py","luna_canal_entrega.py"}
+                  left,right=a.splitlines(keepends=True),b.splitlines(keepends=True)
+                  edits=[(i,j,"".join(right[k:l])) for tag,i,j,k,l in difflib.SequenceMatcher(None,left,right,autojunk=False).get_opcodes() if tag!="equal"]
+                  changes[p.name]={"base":sha(a),"final":sha(b),"ediciones":edits}
+              else:
+                  assert sha(b)==after[p.name]
+                  changes[p.name]={"base":None,"final":sha(b),"nuevo":b}
+          assert set(before)<=set(after) and len(changes)==sum(before.get(n)!=v for n,v in after.items())
+          package=("BASES = "+repr({sha((old/"sabiduria_luna.py").read_text()):changes})+"\n").encode()
+          raw=(json.dumps({"old":before,"new":after},sort_keys=True,indent=2)+"\n").encode()
+          dsha=digest(package);msha=digest(raw)
+          print("CURRENT_LIFECYCLE_DELTA_AND_FLAT_MAP",len(changes),dsha,msha,flush=True)
+          # Directly reuse the audited exact builder template and component pins.
+          # Rebuild only map/delta pins/count and the existing vision wrapper's
+          # same three additions; no previous installer suite or provider.
+          b=runpy.run_path(str(kit/"build_manual_single_1127_qa.py"))
+          a=runpy.run_path(str(kit/"build_manual_bundle_qa.py"))
+          assert b["EXPECTED"]==a["PINS"]
+          data={}
+          for n,h in b["EXPECTED"].items():
+              if n in ("delta.literal","manual_1126_installed_maps.json"):continue
+              data[n]=(kit/n).read_bytes()
+              assert digest(data[n])==h,n
+          data["delta.literal"]=package;data["manual_1126_installed_maps.json"]=raw
+          def replace(n,old,new):
+              old=old.encode();new=new.encode();assert data[n].count(old)==1,(n,old)
+              data[n]=data[n].replace(old,new,1)
+          replace("manual_entry_preflight_qa.py","9eb9f40938e58af23d886e65295fec58f9aec5dace31d7c37abf2e27539d1662",msha)
+          replace("manual_entry_preflight_qa.py",'len(obj["new"]) != 185','len(obj["new"]) != 204')
+          replace("manual_integrated_941_qa.py","c4ee674b3a0021d6dc1889cc244f185199d36c7f2b86ae925840345f3566e5fe",dsha)
+          pins={n:digest(v) for n,v in data.items()}
+          data["__main__.py"]=a["BOOTSTRAP"].replace("__PINS__",repr(dict(sorted(pins.items())))).encode()
+          for n,h,out in [
+              ("manual_entry_runner_vision_qa.py","77d6b524533416cd22be723848ace829b19943ebd1814825d79f0f2758163529","manual_entry_runner_qa.py"),
+              ("embedded_vision_phase_qa.py","7e67cb30368e210e2af577c307be35493b47e1eccfc0ff56a8b3421fd9249742","embedded_vision_phase_qa.py"),
+              ("objeto_worker_encoded_arm64_qa.b64","8f175c3d911d6a44f2c34bdf3f74fd35d258a3e0a1f92c166a49ab2a6ea30948","objeto_worker_encoded_arm64_qa.b64")]:
+              v=(kit/n).read_bytes();assert digest(v)==h;data[out]=v
+          replace("manual_integrated_941_qa.py","Se comprobarán activos locales de visión (descarga pública de unos 69 MB si faltan; no confirma inferencia).","Se comprobarán activos locales de visión (descarga pública de hasta 69,3 MB si faltan; usa Wi-Fi si tu tarifa de datos tiene coste; no confirma inferencia).")
+          for n,v in data.items():
+              if n.endswith(".py"):compile(v,n,"exec")
+          pins={n:digest(v) for n,v in data.items()}
+          buf=io.BytesIO()
+          with zipfile.ZipFile(buf,"w",compression=zipfile.ZIP_DEFLATED,compresslevel=9) as z:
+              for n,v in sorted(data.items()):
+                  i=zipfile.ZipInfo(n,date_time=(1980,1,1,0,0));i.create_system=3;i.external_attr=(stat.S_IFREG|0o600)<<16;i.compress_type=zipfile.ZIP_DEFLATED
+                  z.writestr(i,v,compresslevel=9)
+          body=buf.getvalue()
+          assert len(body)<=2*1024*1024 and sum(map(len,data.values()))<=3*1024*1024 and max(map(len,data.values()))<=2*1024*1024
+          template=b["TEMPLATE"]
+          oldmode='("--verificar-paquete","--check","--abrir")';newmode='("--verificar-paquete","--check","--abrir","--abrir-vision")'
+          assert template.count(oldmode)==1 and template.count("result=run_checked(l,package,maps,boot)")==1
+          template=template.replace(oldmode,newmode).replace("result=run_checked(l,package,maps,boot)","from embedded_vision_phase_qa import options\n        result=run_checked(l,package,maps,boot,**options(mode,data))")
+          script=template.replace("__PINS__",repr(dict(sorted(pins.items())))).replace("__PAYLOAD_SHA__",repr(digest(body))).replace("__PAYLOAD__",repr(base64.b64encode(body).decode("ascii"))).encode()
+          assert len(script)<=2*1024*1024
+          compile(script,"<current-qa-entry>","exec")
+          target=lab/"current-manual-QA.py"
+          fd=os.open(target,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
+          with os.fdopen(fd,"wb") as f:f.write(script);f.flush();os.fsync(f.fileno())
+          scope=runpy.run_path(str(target));assert scope["verified_payload"]()==data
+          q=subprocess.run([sys.executable,"-I",str(target),"--verificar-paquete"],capture_output=True,text=True,timeout=20)
+          assert q.returncode==0 and q.stdout.strip()=="LUNA_QA_PAQUETE_INTEGRO_SIN_INSTALAR"
+          q=subprocess.run([sys.executable,"-I",str(target),"--check"],capture_output=True,text=True,timeout=20)
+          assert q.returncode==1 and "comprobación no superada" in q.stdout
+          # Adapt only three exact snapshot pins on the previously verified native fixture.
+          oldpins=("40a79323b1b4580ca823e16af0aa7ce3da10ea834289403e002b325bb0883a33","f22e1c67f30efb95ad436a08c955066a9d04ba05f50b8d98e208728e8b8016ad","b0dff20a1d47c845d860999d2dab4024bb3431c9dddc9e3f47394bc8bd0832f0")
+          newpins=(digest(script),msha,dsha)
+          for n,h in [("native_single_canonical_1205_qa.py","06c5c1ffb9333964932eb3f26f9b337a1f1a6a6e427ee2fe1a5359454ed05806"),("native_rollback_entry_1205_qa.py","180af94fc7ed150f4655aca55f8820312b95d9cf97d8b6d87045fb94b924ac3d")]:
+              f=kit/n;src=f.read_bytes();assert digest(src)==h
+              for oldpin,newpin in zip(oldpins,newpins):
+                  assert oldpin.encode() in src;src=src.replace(oldpin.encode(),newpin.encode())
+              compile(src,n,"exec");(lab/n).write_bytes(src)
+              print("CURRENT_LIFECYCLE_NATIVE_FIXTURE_PINS",n,h,digest(src),flush=True)
+          assert code(old)==before and code(new)==after
+          print("CURRENT_LIFECYCLE_EPHEMERAL_ENTRY",len(script),digest(script),flush=True)
+          PY
+          for member in "native_single_canonical_1205_qa.py 06c5c1ffb9333964932eb3f26f9b337a1f1a6a6e427ee2fe1a5359454ed05806" "native_rollback_entry_1205_qa.py 180af94fc7ed150f4655aca55f8820312b95d9cf97d8b6d87045fb94b924ac3d"; do
+            read -r n h <<<"$member"
+            p="$lab/manual-pinned-source/termux/desarrollo/qa/$n"
+            echo "$h  $p" | sha256sum -c -
+            cp "$p" "$lab/manual-kit/"
+          done
+          manifest="$GITHUB_WORKSPACE/termux/desarrollo/manifiesto-8.0.44-identidad-exacta-QA.json"
+          sudo unshare --net -- /bin/bash -c '
+            set -e
+            /usr/sbin/ip link set lo up
+            test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
+            if /usr/sbin/ip route get 192.0.2.1; then exit 1; fi
+            if /usr/sbin/ip -6 route get 2001:db8::1; then exit 1; fi
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" TMPDIR="$2/tmp" PATH="/usr/bin:/bin" LANG=C.UTF-8 /usr/bin/python3 -I -u "$2/current-lifecycle-build.py" "$2" "$3"
+          ' _ "$(id -un)" "$lab" "$manifest"
+      - name: Verify public APK, signed package index and exact Luna source
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$LUNA_SDK_BIN/sdkmanager" --sdk_root="$ANDROID_HOME" 'build-tools;35.0.0'
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          src=termux/desarrollo/qa
+          echo "48b4ff4665e663e914a306be698f7cee0555f2f28ca97548518fd9ae6535447e  $src/termux_age_runtime_pins_qa.json" | sha256sum -c -
+          echo "903700c38194d2b9d8b3b7781f06214878631dd385d7b0de0a3292ecd6df1b94  $src/fetch_termux_python_runtime_qa.py" | sha256sum -c -
+          echo "00bc4244008a0162c811441d849e458cb9dcce25e50c9847302b45eac44b0580  $src/materialize_age_ingress_qa.py" | sha256sum -c -
+          lab="$RUNNER_TEMP/luna-termux-official"
+          /usr/bin/python3 -I "$src/fetch_termux_python_runtime_qa.py" "$lab" "$src/termux_age_runtime_pins_qa.json"
+          "$bt/apksigner" verify --print-certs "$lab/termux.apk"
+          "$bt/aapt" dump badging "$lab/termux.apk" | grep -E "package:|targetSdkVersion:"
+          "$bt/aapt" dump badging "$lab/termux.apk" | grep -F "package: name='com.termux'"
+          mkdir -m 700 "$lab/serve" "$lab/native-entry" "$lab/native-entry/exact43"
+          cp "$LUNA_RUNIT_LAB/exact43/"*.py "$lab/native-entry/exact43/"
+          cp "$LUNA_RUNIT_LAB/current-manual-QA.py" "$lab/native-entry/single.py"
+          chmod 600 "$lab/native-entry/single.py"
+          cmp "$LUNA_RUNIT_LAB/current-manual-QA.py" "$lab/native-entry/single.py"
+          if [[ "$LIFECYCLE_MODE" == success ]]; then fixture=native_single_canonical_1205_qa.py; else test "$LIFECYCLE_MODE" = rollback; fixture=native_rollback_entry_1205_qa.py; fi
+          cp "$LUNA_RUNIT_LAB/$fixture" "$lab/native-entry/current.py"
+          cmp "$LUNA_RUNIT_LAB/$fixture" "$lab/native-entry/current.py"
+          sha256sum "$lab/native-entry/"{single,current}.py
+          /usr/bin/python3 -I "$lab/native-entry/single.py" --verificar-paquete
+          # The old official bootstrap's APT failed in Android 15 fdsan.
+          # Do not suppress fdsan or force dpkg. Stage authenticated package
+          # payloads under a new lab HOME, no package scripts or bootstrap changes.
+          mkdir -m 700 "$lab/payload"
+          for deb in "$lab"/debs/*.deb; do dpkg-deb -x "$deb" "$lab/payload"; done
+          mv "$lab/payload/data/data/com.termux/files/usr" "$lab/runtime"
+          test -f "$lab/runtime/bin/python3.14"
+          test -f "$lab/runtime/bin/runsv"
+          readelf -h "$lab/runtime/bin/python3.14" | grep -E 'Machine:.*X86-64'
+          readelf -h "$lab/runtime/bin/age" | grep -E 'Machine:.*X86-64'
+          tar -czf "$lab/serve/luna-qa.tar.gz" -C "$lab" runtime native-entry
+          bundle_sha="$(sha256sum "$lab/serve/luna-qa.tar.gz" | cut -d' ' -f1)"
+          printf 'EXPECTED=%s\n' "$bundle_sha" > "$lab/serve/qa-run.sh"
+          cat >>"$lab/serve/qa-run.sh" <<'SH'
+          set -eu
+          logqa() { /system/bin/log -t LunaTermuxQA "QA: $1"; }
+          trap 'logqa TERMUX_PYTHON_GUARD_QA_FAIL' EXIT
+          test "$(id -u)" -ge 10000
+          test "$PREFIX" = /data/data/com.termux/files/usr
+          cd "$HOME"
+          mkdir -m 700 luna-qa
+          cd luna-qa
+          curl -q -fsS --max-time 60 http://127.0.0.1:8765/luna-qa.tar.gz -o bundle.tar.gz
+          printf '%s  %s\n' "$EXPECTED" bundle.tar.gz | sha256sum -c -
+          tar -xzf bundle.tar.gz
+          logqa TERMUX_LAB_SIGNED_PAYLOAD_STAGED
+          export LUNA_QA_APP_PREFIX="$PREFIX"
+          mv runtime usr
+          export PREFIX="$PWD/usr"
+          test -x "$PREFIX/bin/python3.14"
+          test -x "$PREFIX/bin/runsv"
+          test ! -e "$PREFIX/bin/sh"
+          ln -s "$LUNA_QA_APP_PREFIX/bin/sh" "$PREFIX/bin/sh"
+          export LD_LIBRARY_PATH="$PREFIX/lib:$LUNA_QA_APP_PREFIX/lib"
+          export PATH="$PREFIX/bin:$LUNA_QA_APP_PREFIX/bin:$PATH"
+          # Exact binary and libraries, still actual app UID, normal
+          # bootstrap unchanged. Verify isolated invocation discovers stdlib.
+          if ! "$PREFIX/bin/python" -I -c 'import sys,ctypes,fcntl,sqlite3; assert sys.version_info[:3]==(3,14,11); print(sys.prefix)' > runtime.log 2>&1; then
+              cat runtime.log | while IFS= read -r line; do logqa "$line"; done
+              exit 1
+          fi
+          logqa TERMUX_LAB_SIGNED_PAYLOAD_PYTHON_PASS
+          rc=0
+          python -I "$PWD/native-entry/current.py" "$PWD/native-entry" "$PWD" > qa.log 2>&1 || rc=$?
+          logqa "TERMUX_NATIVE_RUNIT_TEST_EXIT=$rc"
+          while IFS= read -r line; do logqa "$line"; done < qa.log
+          test "$rc" = 0
+          logqa TERMUX_NATIVE_RUNIT_CAPABILITY_RESULT
+          trap - EXIT
+          SH
+      - name: Boot a clean Android 15 emulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          IMAGE='system-images;android-35;google_apis;x86_64'
+          "$LUNA_SDK_BIN/sdkmanager" --sdk_root="$ANDROID_HOME" "$IMAGE" 'platform-tools' emulator
+          export ANDROID_USER_HOME="$RUNNER_TEMP/luna-android-user"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          printf 'no\n' | "$LUNA_SDK_BIN/avdmanager" create avd --name luna-qa --package "$IMAGE" --path "$ANDROID_AVD_HOME/luna-qa.avd" --force
+          test -f "$ANDROID_AVD_HOME/luna-qa.ini"
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx luna-qa
+          # Download tooling before isolation; no physical, veth, or bridge interface
+          # is added to the namespace where emulator and its adb server run.
+          sudo ip netns add luna-qa
+          sudo ip -n luna-qa link set lo up
+          sudo ip -n luna-qa -brief link show
+          test "$(sudo ip -n luna-qa -o link show | wc -l)" = 1
+          if sudo ip -n luna-qa route get 192.0.2.1; then exit 1; fi
+          if sudo ip -n luna-qa -6 route get 2001:db8::1; then exit 1; fi
+          echo 'luna_host_netns_no_egress=PASS'
+          mkdir -p "$RUNNER_TEMP/luna-netns-bin"
+          cat >"$RUNNER_TEMP/luna-netns-bin/adb" <<'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          exec sudo nsenter --net=/run/netns/luna-qa --setgid "$(id -g)" --setuid "$(id -u)" -- \
+            /usr/bin/env HOME="$HOME" "$ANDROID_HOME/platform-tools/adb" "$@"
+          SH
+          chmod +x "$RUNNER_TEMP/luna-netns-bin/adb"
+          echo "$RUNNER_TEMP/luna-netns-bin" >> "$GITHUB_PATH"
+          export PATH="$RUNNER_TEMP/luna-netns-bin:$PATH"
+          nohup sudo nsenter --net=/run/netns/luna-qa --setgid "$(id -g)" --setuid "$(id -u)" -- \
+            /usr/bin/env HOME="$HOME" ANDROID_USER_HOME="$ANDROID_USER_HOME" ANDROID_EMULATOR_HOME="$ANDROID_EMULATOR_HOME" ANDROID_AVD_HOME="$ANDROID_AVD_HOME" \
+            "$ANDROID_HOME/emulator/emulator" -avd luna-qa -partition-size 4096 -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -memory 4096 > "$RUNNER_TEMP/emulator.log" 2>&1 < /dev/null &
+          timeout 240 adb wait-for-device || { tail -80 "$RUNNER_TEMP/emulator.log"; exit 1; }
+          for i in $(seq 1 90); do
+            if [[ $(adb shell getprop sys.boot_completed | tr -d '\r') == 1 ]]; then
+              adb shell getprop ro.build.version.sdk
+              adb shell getprop ro.product.cpu.abilist
+              exit 0
+            fi
+            sleep 3
+          done
+          tail -80 "$RUNNER_TEMP/emulator.log"
+          exit 1
+      - name: Execute in actual disposable Termux terminal app domain
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$RUNNER_TEMP/luna-termux-official"
+          test "$(adb shell -n getprop ro.kernel.qemu | tr -d '\r')" = 1
+          test "$(adb shell -n getprop ro.build.version.sdk | tr -d '\r')" = 35
+          test "$(adb shell -n getprop ro.product.cpu.abi | tr -d '\r')" = x86_64
+          test "$(sudo ip -n luna-qa -o link show | wc -l)" = 1
+          adb shell -n cmd connectivity airplane-mode enable
+          adb shell -n svc wifi disable
+          adb shell -n svc data disable
+          nohup sudo nsenter --net=/run/netns/luna-qa --setgid "$(id -g)" --setuid "$(id -u)" -- \
+            /usr/bin/python3 -m http.server 8765 --bind 127.0.0.1 --directory "$lab/serve" > "$lab/server.log" 2>&1 < /dev/null &
+          # Confirm the loopback server and exact script before opening the app.
+          script_sha="$(sha256sum "$lab/serve/qa-run.sh" | cut -d' ' -f1)"
+          for i in $(seq 1 20); do
+            if sudo nsenter --net=/run/netns/luna-qa curl -q -fsS --max-time 2 http://127.0.0.1:8765/qa-run.sh -o "$lab/loopback-script"; then break; fi
+            sleep 1
+          done
+          printf '%s  %s\n' "$script_sha" "$lab/loopback-script" | sha256sum -c -
+          echo TERMUX_HOST_LOOPBACK_SCRIPT_VERIFIED
+          adb reverse tcp:8765 tcp:8765
+          adb reverse --list | grep -E 'tcp:8765[[:space:]]+tcp:8765'
+          adb install "$lab/termux.apk"
+          # Only the disposable lab app; never configure RUN_COMMAND,
+          # external apps, storage permissions or root on a user's device.
+          adb shell -n pm grant com.termux android.permission.POST_NOTIFICATIONS || true
+          adb shell -n input keyevent KEYCODE_WAKEUP
+          adb shell -n wm dismiss-keyguard
+          adb logcat -c
+          adb shell -n am start -n com.termux/.app.TermuxActivity
+          sleep 20
+          terminal_command() {
+            local encoded="$1"
+            adb shell -n dumpsys window | grep -E 'mCurrentFocus=.*com.termux/.*TermuxActivity'
+            adb shell -n input tap 160 200
+            sleep 1
+            adb shell -n "input text '$encoded'"
+            sleep 1
+            adb shell -n input keyevent 66
+          }
+          marker() {
+            local name="$1" tries="$2"
+            for ((i=0;i<tries;i++)); do
+              if adb logcat -d -s 'LunaTermuxQA:I' '*:S' | grep -F "$name" >/dev/null; then return 0; fi
+              sleep 1
+            done
+            return 1
+          }
+          diagnose() {
+            adb logcat -d -s 'LunaTermuxQA:I' '*:S' || true
+            tail -10 "$lab/server.log" || true
+            adb shell -n uiautomator dump /sdcard/qa-window.xml || true
+            adb shell -n cat /sdcard/qa-window.xml | head -c 6000 || true
+            # This is a fresh synthetic test app only; no owner data is present.
+            if command -v tesseract >/dev/null; then
+              adb exec-out screencap -p > "$lab/lab-terminal.png" && tesseract "$lab/lab-terminal.png" stdout --psm 6 2>/dev/null | head -c 1500 || true
+            fi
+          }
+          # Previous attempt had no HTTP request or log marker. Prove terminal
+          # keyboard/Enter execution independently; do not retry an actual script.
+          ready=0
+          for attempt in 1 2 3; do
+            terminal_command '/system/bin/log%s-t%sLunaTermuxQA%sTERMUX_KEYBOARD_PASS'
+            if marker TERMUX_KEYBOARD_PASS 12; then ready=1; break; fi
+          done
+          if [[ "$ready" != 1 ]]; then echo TERMUX_KEYBOARD_NOT_CONFIRMED; diagnose; exit 1; fi
+          terminal_command 'curl%s-q%s-fsS%s--max-time%s60%shttp://127.0.0.1:8765/qa-run.sh%s-o%sqa-run.sh%s&&%s/system/bin/log%s-t%sLunaTermuxQA%sTERMUX_GUEST_FETCH_PASS'
+          if ! marker TERMUX_GUEST_FETCH_PASS 75; then echo TERMUX_GUEST_FETCH_NOT_CONFIRMED; diagnose; exit 1; fi
+          encoded="echo%s\"$script_sha%s%sqa-run.sh\"%s|%ssha256sum%s-c%s-%s&&%s/system/bin/log%s-t%sLunaTermuxQA%sTERMUX_SCRIPT_SHA_PASS%s&&%sbash%sqa-run.sh"
+          terminal_command "$encoded"
+          if ! marker TERMUX_SCRIPT_SHA_PASS 20; then echo TERMUX_SCRIPT_SHA_NOT_CONFIRMED; diagnose; exit 1; fi
+          for i in $(seq 1 950); do
+            log="$(adb logcat -d -s 'LunaTermuxQA:I' '*:S')"
+            if grep -Fq TERMUX_NATIVE_RUNIT_CAPABILITY_RESULT <<<"$log"; then
+              printf '%s\n' "$log"
+              grep -Fq TERMUX_LAB_SIGNED_PAYLOAD_PYTHON_PASS <<<"$log"
+              grep -Fq TERMUX_NATIVE_RUNIT_TEST_EXIT=0 <<<"$log"
+              if [[ "$LIFECYCLE_MODE" == success ]]; then
+                grep -Fq NATIVE_SINGLE_1205_VERIFIED_SNAPSHOT_PASS <<<"$log"
+                grep -Fq NATIVE_ENTRY_STAGED_PREFIX_NOT_PRODUCTION_PASS <<<"$log"
+                grep -Fq NATIVE_ENTRY_EXACT43_REAL_RUNIT_GATE_PASS <<<"$log"
+                grep -Fq NATIVE_ENTRY_READONLY_REJECTION_AND_PRESERVATION_PASS <<<"$log"
+                grep -Fq NATIVE_ENTRY_FIXTURE_CLOSED <<<"$log"
+                grep -Fq NATIVE_LOADER_FIXTURE_RESTORED <<<"$log"
+                grep -Fq NATIVE_SINGLE_1205_CANONICAL_RUNTIME_PASS <<<"$log"
+                grep -Fq NATIVE_SINGLE_1205_CANONICAL_CHECK_PASS <<<"$log"
+                grep -Fq NATIVE_SINGLE_1205_PTY_CANCEL_PASS <<<"$log"
+                grep -Fq NATIVE_SINGLE_1205_CANONICAL_RUNTIME_RESTORED <<<"$log"
+                grep -Fq NATIVE_SINGLE_1205_ACTUAL_UPDATE_SEAL_CURSOR_MODEL_PASS <<<"$log"
+                grep -Fq NATIVE_SINGLE_1205_ACTUAL_HANDLER_REPLY_87_PASS <<<"$log"
+                grep -Fq NATIVE_SINGLE_1205_ACTUAL_CONTEXT_CORRECTION_THREE_PASS <<<"$log"
+                grep -Fq NATIVE_SINGLE_1205_REAL_AUTOMEJORA_CYCLE_PASS <<<"$log"
+                echo "Current 204-source single-file .43-to-.44 interactive entry in native canonical disposable Termux UID; synthetic transport, not Redmi."
+              else
+                grep -Fq NATIVE_ROLLBACK_1205_VERIFIED_SNAPSHOT_PASS <<<"$log"
+                grep -Fq NATIVE_ENTRY_STAGED_PREFIX_NOT_PRODUCTION_PASS <<<"$log"
+                grep -Fq NATIVE_ENTRY_EXACT43_REAL_RUNIT_GATE_PASS <<<"$log"
+                grep -Fq NATIVE_ENTRY_READONLY_REJECTION_AND_PRESERVATION_PASS <<<"$log"
+                grep -Fq NATIVE_ENTRY_FIXTURE_CLOSED <<<"$log"
+                grep -Fq NATIVE_LOADER_FIXTURE_RESTORED <<<"$log"
+                grep -Fq NATIVE_ROLLBACK_1205_CHILD_CHECKPOINT <<<"$log"
+                grep -Fq NATIVE_ROLLBACK_1205_INTERRUPTED_NEW_CODE_HELD_PASS <<<"$log"
+                grep -Fq NATIVE_ROLLBACK_1205_ORIGINAL_RESTORED_SEAL_MODEL_PASS <<<"$log"
+                grep -Fq NATIVE_ROLLBACK_1205_OLD_HANDLER_CURSOR_PASS <<<"$log"
+                grep -Fq NATIVE_ROLLBACK_1205_OLD_SQLITE_ENTRY_PASS <<<"$log"
+                echo "Current 204-source snapshot interrupted lifecycle and .43 recovery under disposable Termux UID; synthetic transport, not Redmi."
+              fi
+              echo "CURRENT_LIFECYCLE_204_ACTUAL_${LIFECYCLE_MODE}_PASS_QA_ONLY_NO_RELEASE"
+              exit 0
+            fi
+            if grep -Fq TERMUX_PYTHON_GUARD_QA_FAIL <<<"$log"; then printf '%s\n' "$log"; exit 1; fi
+            sleep 1
+          done
+          diagnose
+          exit 1
+      - name: Stop disposable emulator
+        if: always()
+        shell: bash
+        run: |
+          adb emu kill || true
+          sudo ip netns del luna-qa || true
