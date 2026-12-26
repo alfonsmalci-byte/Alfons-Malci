@@ -1,0 +1,617 @@
+name: Luna exact Android QA source stage
+description: Reconstruct the verified cumulative Android QA source without model assets or releases
+runs:
+  using: composite
+  steps:
+    - name: Apply exact public QA deltas and record manifest
+      shell: bash
+      run: |
+        set -euo pipefail
+        f="$RUNNER_TEMP/luna-android-exact-stage"
+        mkdir -m 700 "$f"
+        base=34a0e0fcafd34d2bad37dcf7a4d8fdba5a6ecb42
+        git cat-file -e "$base^{commit}"
+        test "$(git rev-parse "$base:.github/workflows/luna-android-memory-punctuation-qa.yml")" = '268b6071ccef355e1376bb4a30ac8f69054bb689'
+        test "$(git rev-parse HEAD:android-autonoma)" = "$(git rev-parse "$base:android-autonoma")"
+        test "$(git rev-parse HEAD:android-cognitive-qa)" = "$(git rev-parse "$base:android-cognitive-qa")"
+        git diff --exit-code "$base" -- android-autonoma android-cognitive-qa
+        test -z "$(git ls-files --others --exclude-standard -- android-autonoma android-cognitive-qa)"
+        echo LUNA_ANDROID_STAGE_IMMUTABLE_PUBLIC_INPUTS_PASS
+        cat >"$f/manifest.py" <<'PY'
+        import hashlib,json,pathlib,subprocess,sys
+        def scope():
+            names=subprocess.check_output(["git","ls-files","--cached","--others","--exclude-standard","-z","--","android-autonoma","android-cognitive-qa"]).decode("utf-8").split("\0")
+            result={"product_tree":{},"qa_tree":{}}
+            for path in sorted(set(names)-{""}):
+                p=pathlib.Path(path)
+                # Build directories are generated output, not source; ignored files
+                # are not included in the repository source scope.
+                if any(part in {"build",".gradle",".cxx","__pycache__"} for part in p.parts):
+                    continue
+                assert p.parts[0] in {"android-autonoma","android-cognitive-qa"} and ".." not in p.parts
+                if not p.exists():continue
+                assert p.is_file() and not p.is_symlink(),path
+                assert p.suffix.lower() not in {".gguf",".litertlm",".apk",".aab",".jks",".p12",".keystore"} and p.name not in {".env","local.properties"},path
+                category="qa_tree" if (p.parts[0]=="android-cognitive-qa" or p.parts[:2]==("android-autonoma","tests")) else "product_tree"
+                result[category][path]=hashlib.sha256(p.read_bytes()).hexdigest()
+            assert result["product_tree"] and result["qa_tree"]
+            return result
+        def dump(x,p):p.write_text(json.dumps(x,ensure_ascii=True,sort_keys=True,indent=2)+"\n")
+        f=pathlib.Path(sys.argv[1])
+        mode=sys.argv[2]
+        after=scope()
+        if mode=="before":dump(after,f/"before.json")
+        elif mode=="after":
+            before=json.loads((f/"before.json").read_text())
+            delta={}
+            for cat in before:
+                old,new=before[cat],after[cat]
+                common=set(old)&set(new)
+                delta[cat]={"added":sorted(set(new)-set(old)),"deleted":sorted(set(old)-set(new)),
+                            "changed":sorted(k for k in common if old[k]!=new[k]),"unchanged":sorted(k for k in common if old[k]==new[k])}
+            manifest={"schema":"luna-android-source-qa-v1","activation":"none; source QA only, not an installer or release",
+                      "source_reconstruction_base":"34a0e0fcafd34d2bad37dcf7a4d8fdba5a6ecb42",
+                      "source_workflow_blob":"268b6071ccef355e1376bb4a30ac8f69054bb689",
+                      "source_reconstruction_action_git_blob":subprocess.check_output(["git","hash-object",".github/actions/luna-android-exact-stage/action.yml"],text=True).strip(),
+                      "input_trees":{name:subprocess.check_output(["git","rev-parse","34a0e0fcafd34d2bad37dcf7a4d8fdba5a6ecb42:"+name],text=True).strip() for name in ("android-autonoma","android-cognitive-qa")},
+                      "scope":"repository tracked and non-ignored staged source and QA files, no build outputs or weights; product_tree includes app/build configuration and docs; not an installation/dependency manifest",
+                      "prior_compiled_lab":"51935494043; resource guard source integrated from 51825099731; JNI and model weights not compiled/run by this model-free build",
+                      "before":before,"after":after,"delta":delta}
+            dump(manifest,f/"manifest.json")
+            print("LUNA_ANDROID_STAGE_MANIFEST_PREBUILD",hashlib.sha256((f/"manifest.json").read_bytes()).hexdigest(),{cat:{x:len(v) for x,v in delta[cat].items()} for cat in delta},flush=True)
+        elif mode=="verify":
+            manifest=json.loads((f/"manifest.json").read_text())
+            assert after==manifest["after"],"staged source map changed during build"
+            data=(f/"manifest.json").read_bytes()
+            print("LUNA_ANDROID_STAGE_MANIFEST_STABLE_AFTER_BUILD",hashlib.sha256(data).hexdigest(),flush=True)
+        else:raise SystemExit("unknown mode")
+        PY
+        python3 "$f/manifest.py" "$f" before
+        # Verify the exact checked-in source before applying the QA-only patch.
+        src=android-autonoma/app/src/main/java/org/luna/autonoma
+        echo "8f1c7487b3bd612ec7d9b48cad8922521592f06cef9a82d6e98aa05b8871280b  $src/LocalStore.java" | sha256sum -c -
+        echo "0720e8a657ee69e8327b0200014b4b5e40378fda6505d6d62ba6c47ab50689a8  $src/MainActivity.java" | sha256sum -c -
+        echo "5b50dfa7535a2bab5bba0309b8d354cc44bd484bd1e0cf6d036e79e29665a867  $src/SQLitePreservation.java" | sha256sum -c -
+        echo "c42beffc3e91f93990ae84afc8ec48f71fc7ea90d1e59acc0bc078773bd76a97  android-cognitive-qa/provenance-android-QA.patch" | sha256sum -c -
+        echo "7e491244b16a03b5b39e57bc94f1aee95451380f670d8c74473e57ee0ea19434  android-cognitive-qa/ProvenanceStoreQa.java" | sha256sum -c -
+        echo "5b0016f8d2839b223ef77b03cc56b1c60a0f02f8b6e51ea185c5877764766044  android-cognitive-qa/ProvenanceLegacyQa.java" | sha256sum -c -
+        echo "1aa2012832dda78b99a3dcafc1d9f4b8e0f81c9058e414e2016d8c40e5708785  android-cognitive-qa/provenance_ui_qa.py" | sha256sum -c -
+        jar="$ANDROID_HOME/platforms/android-35/android.jar"
+        git show 5414947ffadd2860cd7c6e2128f12e4a698ec9a1:"$src/LocalStore.java" > "$f/LocalStore.java"
+        echo "8f1c7487b3bd612ec7d9b48cad8922521592f06cef9a82d6e98aa05b8871280b  $f/LocalStore.java" | sha256sum -c -
+        patch -p1 < android-cognitive-qa/provenance-android-QA.patch
+        echo "3ed1635b31947ba6ebb1b4b34fa7bf4b6d2ebf4f8df6d5a9762c8595ae6df11d  $src/LocalStore.java" | sha256sum -c -
+        echo "4a7d6415d939073686e51b8f9b5e98595f622e68ee95df66376634dcda35e0e4  $src/MainActivity.java" | sha256sum -c -
+        echo "4e9cdb1c6fd972d9e5cfb23fb3652e98d3ac80d2ef92dd9c6351fa4bacc6e0e5  $src/LiteralEvidence.java" | sha256sum -c -
+        echo "c9fbb850353457ca0c376c97e8b8d91511da2f230d382d9deb9c03a3a0bedf18  android-cognitive-qa/provenance-secret-markers-QA.patch" | sha256sum -c -
+        echo "d7f5702caaaac8d6aaf178846758d92ed894a486160d7032668125463e49f357  android-cognitive-qa/LiteralEvidenceSecretQa.java" | sha256sum -c -
+        echo "083e4cfbe8ed896d576bb1218e1b435c20d0fa28994b62efcfb86b6731a7b07f  android-cognitive-qa/provenance-secret-store-QA.patch" | sha256sum -c -
+        patch -p1 < android-cognitive-qa/provenance-secret-markers-QA.patch
+        patch -p1 < android-cognitive-qa/provenance-secret-store-QA.patch
+        echo "b0869d52935c14f46121df3a727f02e188b07b39c3431c4cfda86f2b523e6d55  $src/LiteralEvidence.java" | sha256sum -c -
+        echo "f02010b0175b565c59293655a2b128df7a32d32d810cd4e9521ed3b46ee6e916  android-cognitive-qa/ProvenanceStoreQa.java" | sha256sum -c -
+        echo "61a6d808970231766f049f3c5b1b3ba3c57f03c298ed36bbe778caf3106bddce  android-cognitive-qa/provenance-provider-markers-QA.patch" | sha256sum -c -
+        echo "6e5d447f00a369cc0326585a32479eef1060998f09cf1b725cd25b80cbaadacc  android-cognitive-qa/LiteralEvidenceProviderQa.java" | sha256sum -c -
+        patch -p1 < android-cognitive-qa/provenance-provider-markers-QA.patch
+        echo "943e1a54dabe458403997aaf84b6a42994e1e4295a3521100ffda00a6e8ac8e0  $src/LiteralEvidence.java" | sha256sum -c -
+        echo "042cf23d63023dd392ddff02448e38cb1bf172cd8970c0b57d5c2bdcd439cdd8  android-cognitive-qa/provenance-status-android-QA.patch" | sha256sum -c -
+        echo "3bedf7bbcb5440e99f590cbcf9b410f2006969d51f7fe0e063ba156f520aaaf2  android-cognitive-qa/LiteralEvidenceStatusQa.java" | sha256sum -c -
+        patch -p1 < android-cognitive-qa/provenance-status-android-QA.patch
+        echo "1566fc81789a009a2596914669b717a8e8be9af1700d71dd150e6c55a32cf1f9  $src/LocalStore.java" | sha256sum -c -
+        echo "1137d4cce7efaf615af0e19ac9a8178e8e43e8d1aa34f2fc27f32252988857f5  $src/MainActivity.java" | sha256sum -c -
+        echo "2b116f663578c78675434e3d63bbb97fd9bf2d09af3bdd888859496f92cbd413  $src/LiteralEvidence.java" | sha256sum -c -
+        echo "199da73ad2321d97fdd1062b4319c2a8aa5e34e9c54ae7f06ba2b37645614f64  android-cognitive-qa/ProvenanceStoreQa.java" | sha256sum -c -
+        echo "1ce390a99d9f3ffc4655e8cbb05830d1d83124289f140efd75079a39353f5f81  android-cognitive-qa/provenance_ui_qa.py" | sha256sum -c -
+        echo "4c494a733f5f98e515430911458984c6459f91fa9e6c9f84545fdd1c16a8228e  android-cognitive-qa/provenance-explicit-memory-QA.patch" | sha256sum -c -
+        echo "b5299ba69a300393fc713d682caf7b7430775da820e28327ed4ab929d19dd3ab  android-cognitive-qa/ExplicitMemoryQa.java" | sha256sum -c -
+        patch -p1 < android-cognitive-qa/provenance-explicit-memory-QA.patch
+        echo "a3c2f4f3549d1431a1ac065ebfeda52eab271c77e96923c108d26be91fd2f9c8  $src/LocalStore.java" | sha256sum -c -
+        echo "cb8ed9ca898234b4f60d0407c57cdf92770d71e54b14d4b4cc61d0accbc2d20d  $src/MainActivity.java" | sha256sum -c -
+        echo "b82d8fa9606601ef6f3e6b4ca7f8319b80f77b1e695765dfe948be5a12f81901  $src/LiteralEvidence.java" | sha256sum -c -
+        echo "4643156f0823eb1e3b45fb62b680c6359f1519c6762985c6562a8ce22fb79490  $src/ExplicitMemory.java" | sha256sum -c -
+        echo "236d206befb987cfc9062f319b90ca14910bfd9ef14dc1a5b149759aebd721ce  android-cognitive-qa/ProvenanceStoreQa.java" | sha256sum -c -
+        echo "8c76fc03f629cd94e01f694ec1b38a711eab06ab8a0b4c5565cd6a77e55cb6ae  android-cognitive-qa/provenance_ui_qa.py" | sha256sum -c -
+        echo "c43a80dc256cf21838bc082a2c5a8307af01e81d2e42cd3bb5f86e1c57c0ce94  android-cognitive-qa/provenance-durable-explicit-memory-QA.patch" | sha256sum -c -
+        patch -p1 < android-cognitive-qa/provenance-durable-explicit-memory-QA.patch
+        echo "943bb5aaf00022780fbc4de44e640848ffe88c5f8fee68ca13c057db30abb563  $src/LocalStore.java" | sha256sum -c -
+        echo "d08cc9553447de91d1ed53f78739ea7167a131662a647931b6dc362f7deca959  $src/MainActivity.java" | sha256sum -c -
+        echo "9031e3b6cdd29f7edffbb9bd31470de9ae362c48e148eed26eca6ac3e390e626  $src/ExplicitMemory.java" | sha256sum -c -
+        echo "a2c35f6145521bc5f26acb28190d0cee90980921dbd38b8e2fbbf1ab6900a9a4  android-cognitive-qa/ExplicitMemoryQa.java" | sha256sum -c -
+        echo "88aa6dfa235042c1bac1ff69761ac66a877dc11482d4d88a46da4a515f934e33  android-cognitive-qa/ProvenanceStoreQa.java" | sha256sum -c -
+        echo "6cc5b4b8c72806dbb9393656355b288e7e69ec766fb850138c4c2464a9f9adf7  android-cognitive-qa/ProvenanceLegacyQa.java" | sha256sum -c -
+        echo "c64127106abd0761a1ecfcdf4441242b93f2e0f5b3d1cc1a733d75803540deba  android-cognitive-qa/provenance-memory-archive-v2-QA.patch" | sha256sum -c -
+        patch -p1 < android-cognitive-qa/provenance-memory-archive-v2-QA.patch
+        echo "79e1d56f86a75c191ebe59f08079206ffc72e576de4fb7820fd0571da063dce8  $src/LocalStore.java" | sha256sum -c -
+        echo "8824f35348a906bc1bcf3eb076d37a2cfca92c6e6f5e313839a54b58fc310186  $src/MainActivity.java" | sha256sum -c -
+        echo "3b7dd4dda2e26a34a2dfdc1d5f14b94fc2fb72600c5be01191029ec9a124ca55  $src/ExplicitMemory.java" | sha256sum -c -
+        echo "20b7d3609aa71dd179a6547f88e053a8e86b5461c66900dbaeec0a86db59bf2b  android-cognitive-qa/ProvenanceStoreQa.java" | sha256sum -c -
+        echo "ca7e020a5da679474eacaac6775e3f9c54da3c62e4933d44c547bd8267dede67  android-cognitive-qa/ProvenanceLegacyQa.java" | sha256sum -c -
+        echo "81e02c9ede9663260d45023a5fa0092c35a76e0d0773cdd0c23cd9ee1871d6f0  android-cognitive-qa/actor-android-QA.patch" | sha256sum -c -
+        echo "5fd04f67c25dee19b1cefe7c6f9fea392589f9cb1422036c56daad77dc119ca8  android-cognitive-qa/ActorEvidenceQa.java" | sha256sum -c -
+        echo "4ea434aabcdd30e175f0faf9cdba061d1baf94dd073be2af1350b0ea9ab68720  android-cognitive-qa/actor_ui_qa.py" | sha256sum -c -
+        patch -p1 < android-cognitive-qa/actor-android-QA.patch
+        echo "a4c8745fb3a8f27e25e82ae8a10c1daded904bc823efde3d423eedc33810b198  $src/MainActivity.java" | sha256sum -c -
+        echo "710d23dc440a0ab182ead1de165b759a1dd41f8a8e750185ead22fbe14e7887e  $src/LocalStore.java" | sha256sum -c -
+        echo "e675b4bb5a0e2523a1afd1b2319984e7e46dfb12049cbc244fdcf8235e5bc310  $src/LiteralEvidence.java" | sha256sum -c -
+        echo "93228c1076b19b213955f94815b3ac601030b66c33d668c2f5885030c294905d  $src/ActorEvidence.java" | sha256sum -c -
+        echo "c8914e9ab3f77a05dba1aaa5a326f7abaaec023d8906b6cd003193fee316266b  android-cognitive-qa/actor-android-icu-QA.patch" | sha256sum -c -
+        patch -p1 < android-cognitive-qa/actor-android-icu-QA.patch
+        echo "350d92e5e5a0ec281c821e3f1c6c60f9978c065c9faaab286a27215df6429f58  $src/ActorEvidence.java" | sha256sum -c -
+        echo "7b9f7d8654828a1054bb8115b0ba837b92df8b99ab4008cf13e18fbab7473219  android-cognitive-qa/actor-android-accent-QA.patch" | sha256sum -c -
+        patch -p1 < android-cognitive-qa/actor-android-accent-QA.patch
+        echo "e6a0296cf0085911a158d5e850e7705c70294491e08c9c1f663610cb33b33d8d  $src/ActorEvidence.java" | sha256sum -c -
+        echo "b83c526daa483896efe381d3c9f3a1b40fe293397c3f212ddef4f2bfa66b6026  android-cognitive-qa/capability-dialogue-android-QA.patch" | sha256sum -c -
+        echo "ef763ac165eaa7a1559a5dde12814d11dbc5f5a9ca906015d635284f386b8a52  android-cognitive-qa/CapabilityDialogueQa.java" | sha256sum -c -
+        echo "7de2c799c7a360c57fce423825c68b8a3b14f8e7e370a38e103683359ced184a  android-cognitive-qa/capability_dialogue_ui_qa.py" | sha256sum -c -
+        patch -p1 < android-cognitive-qa/capability-dialogue-android-QA.patch
+        echo "bcd3fd39edf28f67f4aa8d517ed03c722568aecdb91a4d26352c974ece1694f5  $src/MainActivity.java" | sha256sum -c -
+        echo "fab5ab11a797850a5677034fbef720474190b176e403145d698fb098acf73031  $src/LocalStore.java" | sha256sum -c -
+        echo "b15e4fdb83cfae0884ebe8c9dbb9fbf74f4e1d62bd78824a267d4b2100d425b2  $src/CapabilityDialogue.java" | sha256sum -c -
+        echo "d8f8a1a95c9297753721d5c1cec685010d7a9ba0ce697500c7cf8d9c9e241e5d  android-cognitive-qa/historical-scope-android-QA.patch" | sha256sum -c -
+        echo "8eb4de489abe7ea1e658b6ec6fcfb13c2e2e5e9eda3ad29fc700b1fe2d637fc4  android-cognitive-qa/HistoricalScopeQa.java" | sha256sum -c -
+        echo "a4bd7f89966cd97a59a38c7d6ea22a1731ddf03fd65256b7669435f6d0100d8b  android-cognitive-qa/scope_note_ui_qa.py" | sha256sum -c -
+        patch -p1 < android-cognitive-qa/historical-scope-android-QA.patch
+        echo "86e930d5568ac1a12992c73fee3aaf03b0a3be2cd3338da08753f93b982b3c3d  $src/MainActivity.java" | sha256sum -c -
+        echo "f10f9cae66770d9085042bd211adfd98cb328bd5621ab0ea204861a33940eb6f  $src/LocalStore.java" | sha256sum -c -
+        echo "44312da184815f41f86088f95bc5be510a3a88199f9c81c32fe6cf994b55f09b  $src/LiteralEvidence.java" | sha256sum -c -
+        echo "b96258a91ca72ccf141b9670c7f5c6e492beec3fbb5c6e47d097365b07d8cd8d  $src/HistoricalScope.java" | sha256sum -c -
+        echo "7e14523b02e96854598e1b1d7cbe9809283847a6cdd8f1d31fff67a033110c75  android-cognitive-qa/budget-dialogue-android-QA.patch" | sha256sum -c -
+        echo "a18a9a8e30aaf808da1e8647d7f8ad9fc66a4903267fa9fdbc6daae017e6580a  android-cognitive-qa/BudgetDialogueQa.java" | sha256sum -c -
+        echo "78d4b4880f245c9b8ab98afffc10564eebf6c04849ec25c40a882a67bd4b75b6  android-cognitive-qa/budget_dialogue_ui_qa.py" | sha256sum -c -
+        patch -p1 < android-cognitive-qa/budget-dialogue-android-QA.patch
+        echo "117029474acdef3d5df14ef46b9c248baa8a218df5d0990ed02f1cdc357a97dd  $src/LocalStore.java" | sha256sum -c -
+        echo "d5242bbbe421103cb09e49b1926180178997c7406eb6ba1d35a8eac53ad1abb1  $src/MainActivity.java" | sha256sum -c -
+        echo "aa196bdf77cd72abd9ac13e134a8c899c366bc254f2eb546448874af4ef31443  $src/BudgetDialogue.java" | sha256sum -c -
+        echo "6e56044ad2bd998fcf911ef2f932c442784ed506d9d3f830630a5c091edfda53  android-cognitive-qa/actor-context-android-QA.patch" | sha256sum -c -
+        echo "2cd79e4f2613cfbf7bb4e4df3b0984a2d584c270b18168c045f52f60a107f178  android-cognitive-qa/ActorContextQa.java" | sha256sum -c -
+        echo "24ae26c380c04b0b578b7770ae261f652a64f7bd25854ae5b9226fd62081797b  android-cognitive-qa/actor_context_ui_qa.py" | sha256sum -c -
+        echo "c4c5fd60bb4374716920a330c25506b4bd594b7a9dbea6b606b6666957f0827f  android-cognitive-qa/UnicodeInput.java" | sha256sum -c -
+        echo "58bef0b7bcafc9f7a7a103fda4e04178b936dcd9805cdf0538c5b8275b123190  android-cognitive-qa/unicode_input_manifest.xml" | sha256sum -c -
+        patch -p1 < android-cognitive-qa/actor-context-android-QA.patch
+        echo "14b8824ac84ef4de17149464203aa5fb5a5c27c8f1ae8c7a60b5938ced3dc277  $src/LocalStore.java" | sha256sum -c -
+        echo "4f15c167e39ff04d9a212ddcdd6e0cd66d0965152e53855f3ece52b5cbe9c8b9  $src/MainActivity.java" | sha256sum -c -
+        echo "00706fb73513fa8f43501ff225dce8289f22dbbfb6d5e203205a485b1bb374b3  $src/ActorEvidence.java" | sha256sum -c -
+        echo "7863f367814c43436d91b7fbd726d84a05e9b955137fb6540982c81794fc14eb  $src/LocalMedia.java" | sha256sum -c -
+        echo "6fd9adbb5238cf3ab9fd5721e224dc0e1ad5080ff7a356af517eadd0c13a4d2b  android-cognitive-qa/local-reader-preview-android-QA.patch" | sha256sum -c -
+        echo "a337ca6928994f3bebb068e7c5aca8673f95243553f7f930fe4a727570d056a5  android-cognitive-qa/docx_preview_ui_qa.py" | sha256sum -c -
+        echo "a63a581f16b0ec140d78962fe128539f3579c459e96e36d7db5632abd4896b17  android-cognitive-qa/preview-ocr.png.b64" | sha256sum -c -
+        patch -p1 < android-cognitive-qa/local-reader-preview-android-QA.patch
+        echo "8aff2d07c484d58b42baeac82035687d21e8a8b704ddcba921f6b8be25f83d46  $src/MainActivity.java" | sha256sum -c -
+        echo "d3eedfaad06ce37f3b341c4a59bba9a246f4131b25f3ddb9a7f14c3384573779  $src/LocalMedia.java" | sha256sum -c -
+        echo "c9a9dc5513a85572e6b4e8c978f722723a0166ef68e7bf0412d9fd4a4cae1214  android-cognitive-qa/apply_docx_preview_qa.py" | sha256sum -c -
+        echo "68de6a2158f4aab4c07ed314712967bcb3b9f35b99246daa7909dbfb68318a23  android-cognitive-qa/DocxTextQa.java" | sha256sum -c -
+        python3 android-cognitive-qa/apply_docx_preview_qa.py
+        echo "b658229caa195c87fc929ba1fe2adbde7579d36d7bfae2a2d97160bc892bbbc0  $src/MainActivity.java" | sha256sum -c -
+        echo "231c7e853584c538bb264ad947cf121910d74f12f4c867d4441c344d7d30dd9a  $src/LocalMedia.java" | sha256sum -c -
+        echo "56dbb2ee4e885dc9d4a3c6042cd38bc48affa06b390362366bdca35b4e141e6e  $src/DocxText.java" | sha256sum -c -
+        echo "ac9d9d087248c360f25d14d8c2c726b314dd5ec987c4db58ae87b0efa6a7d1ae  android-cognitive-qa/PreviewLineCheck.java" | sha256sum -c -
+        echo "00c2129ac62149a2f08f7f372d7dd04d6a7e27db90d136b3c4b0daad5ec07fdc  android-cognitive-qa/PreviewLineCheckQa.java" | sha256sum -c -
+        echo "09323c6d8ce781c361d032ec8b7d66317c44a9d4d7305f4ecdd11754e6419c41  android-cognitive-qa/apply_docx_literal_line_qa.py" | sha256sum -c -
+        echo "e171ad18d772a36838050cf2044971e8e00ad07c9b67d92fea272c9baa2110e3  android-cognitive-qa/docx_literal_line_ui_qa.py" | sha256sum -c -
+        python3 android-cognitive-qa/apply_docx_literal_line_qa.py
+        echo "bd865c49a750d0e4eb270af80bcfff2f584ab7c025aaa59763e7339271046ba3  $src/MainActivity.java" | sha256sum -c -
+        echo "ac9d9d087248c360f25d14d8c2c726b314dd5ec987c4db58ae87b0efa6a7d1ae  $src/PreviewLineCheck.java" | sha256sum -c -
+        echo "f624f24d663d50d359884795804a2c5e6a3171baed6112dd4c37e3abaa33d2db  $src/LunaContext.java" | sha256sum -c -
+        echo "b1ffc489409b73ec9127c308201672f5e989a1f20468013253abfd55d0f673cb  $src/LunaBrain.java" | sha256sum -c -
+        echo "fb9b8abc16c4a5b18c8fcb3237baf72bb0ebdef15eef320e4a960357532125ce  android-autonoma/tests/LunaBrainTest.java" | sha256sum -c -
+        echo "0f1227d21a3ca0c37dc720b940da224c6b29161c8374cf429616c5b5da80586f  android-cognitive-qa/topic-relevance-android-QA.patch" | sha256sum -c -
+        echo "14a0c1563b811d607699144f9768cd109887b9f2ba5151fe37d69dfb50f4bb89  android-cognitive-qa/ContextRelevanceQa.java" | sha256sum -c -
+        echo "e019481a2a445d882c61742f2f963edd4a4d31d72075a65694cb6db53bbb0d08  android-cognitive-qa/quality_context_relevance_qa.py" | sha256sum -c -
+        test "$(git hash-object android-cognitive-qa/quality_evidence_contrast_qa.py)" = 'fda821256c41deabdf54df38d39661375c46f9e2'
+        patch -p1 < android-cognitive-qa/topic-relevance-android-QA.patch
+        echo "84d1944b38b571255eb584a8ed3c46cf0be82cf0f492eac0384bd7de2d10a745  $src/LunaContext.java" | sha256sum -c -
+        echo "792cc9d75a5c6932e81f8e0c365c2ab8112cb316c33b41418b9de4dd23189854  $src/LunaBrain.java" | sha256sum -c -
+        echo "93556c09df1201122cb0138bac5567d5b0412bbf6b98f822588a618c5f92b10e  android-autonoma/tests/LunaBrainTest.java" | sha256sum -c -
+        echo "5b30edc6b75a71e97528082d008f164f7dd0b45f7ba14679ec83765ce9b54893  android-autonoma/tests/LunaContextTest.java" | sha256sum -c -
+        echo "8a132cddae7c408ffa3faf9c9168d99b5e61cd6f0230a8c8c38e8f40b7fe5e75  android-cognitive-qa/reference-check-android-QA.patch" | sha256sum -c -
+        echo "cc57633b5f7cb29ea84306a9de555478d400a01e5870c052bdd6b2f35cf213e8  android-cognitive-qa/ReferenceCheckQa.java" | sha256sum -c -
+        echo "c8d8a111fd0a1a813f5c563872f6e1e2bfe872280c22002a185f70dca85d3949  android-cognitive-qa/reference_check_ui_qa.py" | sha256sum -c -
+        patch -p1 < android-cognitive-qa/reference-check-android-QA.patch
+        echo "25942302ecff9704c28626e3a416e9126af26d682ecd191abbe10531e0c26f3e  $src/LunaBrain.java" | sha256sum -c -
+        echo "8e80bdafee4026f2d7c49968995cca46d86fb0be3bb5661b8bf2188be66040e0  $src/ReferenceCheck.java" | sha256sum -c -
+        # Pin all newly combined product files after all patches, then build only this exact source.
+        echo "bd865c49a750d0e4eb270af80bcfff2f584ab7c025aaa59763e7339271046ba3  $src/MainActivity.java" | sha256sum -c -
+        echo "231c7e853584c538bb264ad947cf121910d74f12f4c867d4441c344d7d30dd9a  $src/LocalMedia.java" | sha256sum -c -
+        echo "14b8824ac84ef4de17149464203aa5fb5a5c27c8f1ae8c7a60b5938ced3dc277  $src/LocalStore.java" | sha256sum -c -
+        echo "56dbb2ee4e885dc9d4a3c6042cd38bc48affa06b390362366bdca35b4e141e6e  $src/DocxText.java" | sha256sum -c -
+        echo "ac9d9d087248c360f25d14d8c2c726b314dd5ec987c4db58ae87b0efa6a7d1ae  $src/PreviewLineCheck.java" | sha256sum -c -
+        echo "84d1944b38b571255eb584a8ed3c46cf0be82cf0f492eac0384bd7de2d10a745  $src/LunaContext.java" | sha256sum -c -
+        echo "25942302ecff9704c28626e3a416e9126af26d682ecd191abbe10531e0c26f3e  $src/LunaBrain.java" | sha256sum -c -
+        echo "8e80bdafee4026f2d7c49968995cca46d86fb0be3bb5661b8bf2188be66040e0  $src/ReferenceCheck.java" | sha256sum -c -
+        sha256sum "$src/"{MainActivity,LocalMedia,LocalStore,DocxText,PreviewLineCheck,LunaContext,LunaBrain,ReferenceCheck}.java
+        echo LUNA_CUMULATIVE_EXACT_MANIFEST_PASS
+        echo "037581ee355365c037d5a5d796a3528777a371cf3ef3907daf01396a4b723ac1  $src/LocalEngine.java" | sha256sum -c -
+        echo "83b027d0259f743b0f3711071d651babd2f53916aa6e3b671e94a282d81f7863  $src/InferenceStop.java" | sha256sum -c -
+        echo "d284e92b636ca3b1c02256ab32874d1db7438dd2013ba410d77332af7128eafa  $src/BundledGguf.java" | sha256sum -c -
+        echo "019922f635f76b361374921168525811a0039a0db868b30d77df878db1ae2dbd  android-autonoma/app/src/main/cpp/luna_gguf.cpp" | sha256sum -c -
+        test "$(git hash-object android-autonoma/app/src/main/cpp/luna_gguf_jni.cpp)" = '1868375ba111c2135a48c4e819c68ced962829c2'
+        echo "b6d06e76a9a4d78f0f4582938bc30b2075b25554d8107c2f00deda64ab619f74  android-cognitive-qa/apply_active_resource_qa.py" | sha256sum -c -
+        echo "ce8134aaea36dd68be79538a1253fac0a4ecd69bfc078c76884fc39834175210  android-cognitive-qa/InferenceResourcePolicy.java" | sha256sum -c -
+        echo "926502d95b5d15cb1b4fa316583428ba50ef565028b54646a5d803743faaad99  android-cognitive-qa/InferenceResourcePolicyQa.java" | sha256sum -c -
+        echo "721c23e85881e609e6e1d4502d0967cc0de754e5c610cd35f111361b56ffbb17  android-cognitive-qa/active_resource_ui_qa.py" | sha256sum -c -
+        python3 android-cognitive-qa/apply_active_resource_qa.py
+        echo "dba46a2878a74f091ac79015ea7cc9504e91d1af1ddca09069d67706406fd973  $src/LocalEngine.java" | sha256sum -c -
+        echo "ce8134aaea36dd68be79538a1253fac0a4ecd69bfc078c76884fc39834175210  $src/InferenceResourcePolicy.java" | sha256sum -c -
+        echo LUNA_ACTIVE_RESOURCE_EXACT_SOURCE_PASS
+        # Only the existing field-query punctuation requirement changes, no data/schema/route expansion.
+        echo "3b7dd4dda2e26a34a2dfdc1d5f14b94fc2fb72600c5be01191029ec9a124ca55  $src/ExplicitMemory.java" | sha256sum -c -
+        test "$(git hash-object android-cognitive-qa/MemoryPunctuationQa.java)" = '7458397a72f4faec229110a55222beb72734a2fe'
+        test "$(git hash-object android-cognitive-qa/memory_punctuation_ui_qa.py)" = '2441c9027fb507fa62b2d0e0489e425c5b51fe2a'
+        test "$(git hash-object android-cognitive-qa/core_rehearsal.py)" = '58ab95f54f9db8f1e942fcebb19c9c0402ca13f4'
+        test "$(git hash-object android-cognitive-qa/explicit_comparison_rehearsal.py)" = '3e62b8ec12b5448104f346e717c4d645c225126a'
+        python3 - "$src" <<'PY'
+        import hashlib,pathlib,sys
+        root=pathlib.Path(sys.argv[1])
+        before={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in root.glob("*.java")}
+        p=root/"ExplicitMemory.java"
+        old=p.read_bytes()
+        assert before[p.name]=="3b7dd4dda2e26a34a2dfdc1d5f14b94fc2fb72600c5be01191029ec9a124ca55"
+        lines=old.splitlines(keepends=True)
+        target=[i for i,l in enumerate(lines) if b"private static final Pattern FIELD_QUERY=" in l]
+        assert len(target)==1
+        i=target[0]
+        previous=lines[i]
+        suffix=br'\\s*\\?$'
+        replacement=br'\\s*\\??$'
+        assert previous.count(suffix)==1
+        lines[i]=previous.replace(suffix,replacement)
+        new=b"".join(lines)
+        assert new.replace(lines[i],previous)==old
+        p.write_bytes(new)
+        after={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in root.glob("*.java")}
+        assert set(before)==set(after)
+        assert {n for n in before if before[n]!=after[n]}=={"ExplicitMemory.java"}
+        print("LUNA_EXACT_MEMORY_ONE_SOURCE_DELTA_PASS",after[p.name],flush=True)
+        PY
+        python3 - "$src" <<'PY'
+        import hashlib,pathlib,sys
+        root=pathlib.Path(sys.argv[1])
+        before={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in root.glob("*.java")}
+        assert before["LocalStore.java"]=="14b8824ac84ef4de17149464203aa5fb5a5c27c8f1ae8c7a60b5938ced3dc277"
+        assert before["MainActivity.java"]=="bd865c49a750d0e4eb270af80bcfff2f584ab7c025aaa59763e7339271046ba3"
+        def once(s,a,b):
+            assert s.count(a)==1,(a,s.count(a))
+            return s.replace(a,b,1)
+        p=root/"LocalStore.java"
+        s=p.read_text()
+        s=once(s,'    // Recovered teaching receipts are deliberately NOT direct-submission tags.', '''    // Current explicit-name receipt; original turns and legacy preferences are retained.
+            // No archive includes this table. Older releases do not read or write it.
+            private static final String PROFILE_SQL = "CREATE TABLE turn_profile_acceptance (slot INTEGER PRIMARY KEY NOT NULL CHECK(slot=1), "
+                + "uid TEXT NOT NULL UNIQUE, reply_sha256 TEXT NOT NULL CHECK(length(reply_sha256)=64), "
+                + "legacy_sha256 TEXT NOT NULL CHECK(length(legacy_sha256)=64)) WITHOUT ROWID";
+        
+            // Recovered teaching receipts are deliberately NOT direct-submission tags.''')
+        s=once(s,'''    void add(UUID id, String prompt, String reply, boolean directSubmission, boolean acceptedMemory) {
+                if (!validText(prompt)''','''    void add(UUID id, String prompt, String reply, boolean directSubmission, boolean acceptedMemory) {
+                add(id,prompt,reply,directSubmission,acceptedMemory,null,null);
+            }
+        
+            void add(UUID id, String prompt, String reply, boolean directSubmission, boolean acceptedMemory,
+                     String acceptedName, String legacyName) {
+                if (!validText(prompt)''')
+        s=once(s,'''            int source=sourceState(db);
+                    if (source==1 && containsSource(db,id.toString()))''','''            ProfileReceipt prior=profileReceipt(db);
+                    if(prior!=null&&prior.uid().equals(id.toString()))
+                        throw new IllegalStateException("Ya existe aceptación del nombre");
+                    if(acceptedName!=null && (!tag || acceptedMemory ||
+                        !acceptedName.equals(LunaContext.introducedNameFromDraft(prompt,false)) ||
+                        !reply.equals(LunaContext.profileReply(prompt,null,acceptedName))))
+                        throw new IllegalStateException("Nombre explícito no comprobable");
+                    int source=sourceState(db);
+                    if (source==1 && containsSource(db,id.toString()))''')
+        s=once(s,'''            db.setTransactionSuccessful();
+                } finally { db.endTransaction(); }
+            }
+        
+            // 0=absent (legacy)''','''            if(acceptedName!=null){
+                        if(prior==null)db.execSQL(PROFILE_SQL);
+                        ContentValues receipt=new ContentValues();
+                        receipt.put("slot",1);receipt.put("uid",id.toString());
+                        receipt.put("reply_sha256",digest(reply));
+                        receipt.put("legacy_sha256",legacyFingerprint(legacyName));
+                        if(prior==null)db.insertOrThrow("turn_profile_acceptance",null,receipt);
+                        else if(db.update("turn_profile_acceptance",receipt,"slot=1",null)!=1)
+                            throw new IllegalStateException("Nombre explícito no guardado");
+                        ProfileReceipt saved=profileReceipt(db);
+                        if(saved==null||!saved.uid().equals(id.toString())||!saved.name().equals(acceptedName))
+                            throw new IllegalStateException("Nombre explícito no comprobable");
+                    }
+                    db.setTransactionSuccessful();
+                } finally { db.endTransaction(); }
+            }
+        
+            record ProfileName(String name,boolean legacyConflict){}
+            private record ProfileReceipt(String uid,String name,String legacyHash){}
+            private static String legacyFingerprint(String value){
+                return digest(value==null?"absent":"present:"+value);
+            }
+            ProfileName profileName(String legacy){
+                ProfileReceipt receipt=profileReceipt(getReadableDatabase());
+                if(receipt==null)return new ProfileName(legacy,false);
+                boolean conflict=!receipt.legacyHash().equals(legacyFingerprint(legacy));
+                return new ProfileName(conflict?null:receipt.name(),conflict);
+            }
+            private static ProfileReceipt profileReceipt(SQLiteDatabase db){
+                try(Cursor c=db.rawQuery("SELECT type,sql FROM sqlite_master WHERE name='turn_profile_acceptance' COLLATE NOCASE",null)){
+                    if(!c.moveToFirst())return null;
+                    if(!"table".equals(c.getString(0))||!PROFILE_SQL.equals(c.getString(1))||c.moveToNext())
+                        throw new IllegalStateException("Aceptación del nombre no comprobable");
+                }
+                try(Cursor c=db.rawQuery("SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name='turn_profile_acceptance'",null)){
+                    if(c.moveToFirst())throw new IllegalStateException("Aceptación del nombre no comprobable");
+                }
+                if(sourceState(db)!=1)throw new IllegalStateException("Aceptación del nombre no comprobable");
+                try(Cursor c=db.rawQuery("SELECT p.slot,p.uid,p.reply_sha256,p.legacy_sha256,t.prompt,t.reply,s.prompt_sha256,s.origin "
+                    +"FROM turn_profile_acceptance p LEFT JOIN turns t ON t.uid=p.uid "
+                    +"LEFT JOIN turn_source s ON s.uid=p.uid LIMIT 2",null)){
+                    if(!c.moveToFirst())throw new IllegalStateException("Aceptación del nombre no comprobable");
+                    String uid=c.getString(1),replyHash=c.getString(2),legacyHash=c.getString(3);
+                    String prompt=c.getString(4),reply=c.getString(5),promptHash=c.getString(6);
+                    if(c.getInt(0)!=1||!validText(prompt)||!validText(reply)||!"direct_submission".equals(c.getString(7))||
+                       !LiteralEvidence.eligible(prompt)||!digest(prompt).equals(promptHash)||!digest(reply).equals(replyHash)||
+                       legacyHash==null||!legacyHash.matches("[0-9a-f]{64}"))
+                        throw new IllegalStateException("Aceptación del nombre no comprobable");
+                    String name=LunaContext.introducedNameFromDraft(prompt,false);
+                    if(name==null||!reply.equals(LunaContext.profileReply(prompt,null,name))||c.moveToNext())
+                        throw new IllegalStateException("Aceptación del nombre no comprobable");
+                    return new ProfileReceipt(uid,name,legacyHash);
+                }
+            }
+        
+            // 0=absent (legacy)''')
+        s=once(s,'''            Set<String> previous=complete?verifiedAcceptance(db):Collections.emptySet();''','''            // Imported chats never confer identity. Reject existing orphan/corrupt receipts
+                    // before merge rather than resurrecting them with an archive UID.
+                    try{profileReceipt(db);}catch(IllegalStateException bad){
+                        throw new IOException("Aceptación del nombre no comprobable; historial conservado",bad);
+                    }
+                    Set<String> previous=complete?verifiedAcceptance(db):Collections.emptySet();''')
+        p.write_text(s)
+        p=root/"MainActivity.java"
+        s=p.read_text()
+        s=once(s,'''            String known=profile.getString("display_name",null);
+                    // Identity is learned only from the current submitted draft without a marked attachment.
+                    String introduced=LunaContext.introducedNameFromDraft(text,containsAttachment);
+                    boolean updateName=introduced!=null&&!introduced.equals(known);
+                    String simple=LunaContext.profileReply(text,updateName?introduced:known,introduced);''','''            String legacy=profile.getString("display_name",null);
+                    LocalStore.ProfileName identity;
+                    try{identity=store.profileName(legacy);}
+                    catch(IllegalStateException bad){throw new LocalProblem("No pude comprobar el nombre guardado. Conservé el borrador y el historial.");}
+                    String known=identity.name();
+                    // Stored history has no attachment provenance. Learn only from the current typed draft.
+                    String introduced=LunaContext.introducedNameFromDraft(text,containsAttachment);
+                    String simple=LunaContext.profileReply(text,known,introduced);
+                    if(identity.legacyConflict()&&introduced==null&&simple!=null)
+                        simple="El perfil antiguo y el nuevo no coinciden. No elegí un nombre. Escribe «Me llamo …» para confirmarlo.";''')
+        old='''            if(updateName&&!profile.edit().putString("display_name",introduced).commit())
+                        throw new LocalProblem("No se pudo guardar tu nombre en este móvil.");
+                    store.add(draft.id,text,answer.text,!draft.attachment && topic==null && status==null && actorQuery==null && actorSelf==null && !actorSelfAmbiguous && (!Boolean.FALSE.equals(actorNote)||scopeNote) && (memory==null||memorySource) && LiteralEvidence.eligible(text),memorySource);'''
+        new='''            store.add(draft.id,text,answer.text,!draft.attachment && topic==null && status==null && actorQuery==null && actorSelf==null && !actorSelfAmbiguous && (!Boolean.FALSE.equals(actorNote)||scopeNote) && (memory==null||memorySource) && LiteralEvidence.eligible(text),memorySource,introduced,legacy);'''
+        s=once(s,old,new)
+        p.write_text(s)
+        after={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in root.glob("*.java")}
+        assert set(before)==set(after)
+        assert {n for n in before if before[n]!=after[n]}=={"MainActivity.java","LocalStore.java"}
+        print("LUNA_PROFILE_ATOMIC_EXACT_TWO_SOURCE_DELTA",after["MainActivity.java"],after["LocalStore.java"],flush=True)
+        PY
+        # The cumulative product is unchanged: verify all four relevant exact source hashes.
+        echo "041c5fa6bc61e9932cd787020b310d8a5cc50b5baafaddbfafd9baee726ba863  $src/MainActivity.java" | sha256sum -c -
+        echo "d13efdbf84e98deb2739628c6356766cb9d7609e460ceb87a42bd80266c64147  $src/LocalStore.java" | sha256sum -c -
+        echo "3dcfb4615a7eaab01dff218cb763226f9d6643787efa807dc10bd1598348ba5d  $src/ExplicitMemory.java" | sha256sum -c -
+        echo "84d1944b38b571255eb584a8ed3c46cf0be82cf0f492eac0384bd7de2d10a745  $src/LunaContext.java" | sha256sum -c -
+        python3 - "$src" <<'PY'
+        import hashlib,pathlib,sys
+        root=pathlib.Path(sys.argv[1])
+        before={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in root.glob("*.java")}
+        p=root/"LunaContext.java"
+        old=p.read_text()
+        assert before[p.name]=="84d1944b38b571255eb584a8ed3c46cf0be82cf0f492eac0384bd7de2d10a745"
+        anchor='''        if(user==null||user.length()>120)return null;
+                String intent=key(user);
+                String question=intent.replaceFirst("^(?:ok|vale|bien) ", "");'''
+        # Match the source indentation precisely rather than rewriting the class.
+        anchor=anchor.replace("                  ","        ")
+        assert old.count(anchor)==1
+        replacement=r'''        if(user==null||user.length()>120)return null;
+                // A literal quoted name question is not a direct owner request.
+                // Keep apostrophes inside names and ordinary question punctuation.
+                String raw=user.strip();
+                if(raw.codePoints().anyMatch(c->c=='"'||c=='“'||c=='”'||c=='«'||c=='»'||c=='§'||c=='„'||c=='‟')
+                        ||raw.matches("(?s)^[¿¡]?\\s*['‘].*['’]\\s*[?!.,;:]*$"))return null;
+                String intent=key(user);
+                String question=intent.replaceFirst("^(?:ok|vale|bien) ", "");'''
+        replacement=replacement.replace("                  ","        ").replace("§",chr(96))
+        new=old.replace(anchor,replacement,1)
+        assert new.replace(replacement,anchor,1)==old
+        p.write_text(new)
+        after={q.name:hashlib.sha256(q.read_bytes()).hexdigest() for q in root.glob("*.java")}
+        assert set(before)==set(after)
+        assert {n for n in before if before[n]!=after[n]}=={"LunaContext.java"}
+        print("LUNA_PROFILE_QUOTE_GUARD_EXACT_ONE_SOURCE_DELTA",after[p.name],flush=True)
+        PY
+        
+        python3 - "$src" <<'PY'
+        import hashlib,pathlib,sys
+        root=pathlib.Path(sys.argv[1])
+        before={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in root.glob("*.java")}
+        p=root/"LunaContext.java"
+        old=p.read_text()
+        assert before[p.name]=="27469316264c391c57b511d3c199bc13f96c6f0beab78012d7d1fe4820a07373"
+        anchor="|cual es mi nombre|como me llaman"
+        replacement="|cual es mi nombre|que (?:sabes|recuerdas) de mi nombre|como me llaman"
+        assert old.count(anchor)==1
+        new=old.replace(anchor,replacement,1)
+        assert new.replace(replacement,anchor,1)==old
+        p.write_text(new)
+        after={q.name:hashlib.sha256(q.read_bytes()).hexdigest() for q in root.glob("*.java")}
+        assert set(before)==set(after)
+        assert {n for n in before if before[n]!=after[n]}=={"LunaContext.java"}
+        print("LUNA_RESERVED_NAME_QUERY_EXACT_ONE_SOURCE_DELTA",after[p.name],flush=True)
+        PY
+        
+        python3 - "$src" <<'PY'
+        import hashlib,pathlib,sys
+        root=pathlib.Path(sys.argv[1])
+        before={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in root.glob("*.java")}
+        p=root/"ExplicitMemory.java"
+        old=p.read_text()
+        assert before[p.name]=="3dcfb4615a7eaab01dff218cb763226f9d6643787efa807dc10bd1598348ba5d"
+        # Keep previous-value matching and field normalization unchanged so
+        # already-accepted legacy receipts replay with the same exact replies.
+        anchor=r'private static String key(String text){return Normalizer.normalize(text.strip().replaceAll("\\s+"," "),Normalizer.Form.NFC).toLowerCase(Locale.ROOT);}'
+        replacement=r'''private static String valueKey(String text){return Normalizer.normalize(text.strip().replaceAll("\\s+"," "),Normalizer.Form.NFC);}
+            private static String key(String text){return valueKey(text).toLowerCase(Locale.ROOT);}'''
+        replacement=replacement.replace("              private","    private")
+        assert old.count(anchor)==1
+        new=old.replace(anchor,replacement,1)
+        comparison="if(key(current).equals(key(i.value())))"
+        exact="if(valueKey(current).equals(valueKey(i.value())))"
+        assert new.count(comparison)==2
+        new=new.replace(comparison,exact)
+        assert new.replace(exact,comparison).replace(replacement,anchor,1)==old
+        p.write_text(new)
+        after={q.name:hashlib.sha256(q.read_bytes()).hexdigest() for q in root.glob("*.java")}
+        assert set(before)==set(after)
+        assert {n for n in before if before[n]!=after[n]}=={"ExplicitMemory.java"}
+        print("LUNA_EXPLICIT_VALUE_CASE_EXACT_ONE_SOURCE_DELTA",after[p.name],flush=True)
+        PY
+        
+        echo "041c5fa6bc61e9932cd787020b310d8a5cc50b5baafaddbfafd9baee726ba863  $src/MainActivity.java" | sha256sum -c -
+        echo "d13efdbf84e98deb2739628c6356766cb9d7609e460ceb87a42bd80266c64147  $src/LocalStore.java" | sha256sum -c -
+        echo "6cda5940d91ad00a839d5b08279f0bd6552f97df12b0e75d0af99a429c76770e  $src/ExplicitMemory.java" | sha256sum -c -
+        echo "79e0bdc1e6b958888ad1e41e3f37f2b2ca610071bf232238b935a1fa151dd774  $src/LunaContext.java" | sha256sum -c -
+        echo LUNA_CASE_PROFILE_UI_EXACT_SOURCE_MANIFEST_PASS
+        
+        # Dictated speech is derived (like OCR): keep manual editing and Send,
+        # but never implicitly grant literal-evidence or external-route authority.
+        python3 - "$src" <<'PY'
+        import hashlib,pathlib,sys
+        root=pathlib.Path(sys.argv[1])
+        before={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in root.glob("*.java")}
+        p=root/"MainActivity.java"; old=p.read_text()
+        anchor="dictation=new LunaDictation(this,status::setText,this::appendDraft);"
+        replacement="dictation=new LunaDictation(this,status::setText,this::appendPrivateDraft);"
+        assert old.count(anchor)==1
+        new=old.replace(anchor,replacement,1)
+        assert "if(!before.equals(prompt.getText().toString())) draftHasAttachment=true;" in new
+        assert "final boolean containsAttachment=draftHasAttachment;" in new
+        assert "LunaContext.introducedNameFromDraft(text,containsAttachment)" in new
+        assert "FREE_ACCOUNT_POLICY_VERIFIED&&!containsAttachment" in new
+        assert "!draft.attachment" in new
+        p.write_text(new)
+        after={q.name:hashlib.sha256(q.read_bytes()).hexdigest() for q in root.glob("*.java")}
+        assert set(before)==set(after)
+        assert {n for n in before if before[n]!=after[n]}=={"MainActivity.java"}
+        d=(root/"LunaDictation.java").read_text()
+        assert "SpeechRecognizer.createOnDeviceSpeechRecognizer(context)" in d
+        assert "SpeechRecognizer.createSpeechRecognizer" not in d and "triggerModelDownload" not in d
+        assert "session.destroy()" in d
+        print("LUNA_DICTATION_EXACT_ONE_SOURCE_DELTA",after[p.name],flush=True)
+        PY
+        project=android-autonoma
+        echo "356e6a5e4620c4e1b0e7d7aa1a592452a138fa53b0166de6c8df59dcaaf5c439  $src/MainActivity.java" | sha256sum -c -
+        echo "5ca7fa457f9eed4cda6e90fe92f05494de40a084a16af724bd3c9a30440c88db  $project/app/build.gradle" | sha256sum -c -
+        # Only the existing dispatch and one read-only helper are modified.
+        python3 - "$src" "$f/source-before.sha256" <<'PY'
+        import hashlib,pathlib,sys
+        root=pathlib.Path(sys.argv[1])
+        before={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in root.glob("*.java")}
+        p=root/"MainActivity.java";old=p.read_text()
+        def once(s,a,b):
+            assert s.count(a)==1,(a,s.count(a))
+            return s.replace(a,b,1)
+        new=once(old,'            boolean memorySource=false;\n            String literal=null;\n            if(actorNote!=null){',
+        '''            DeviceStatus.Kind deviceHealth=DeviceStatus.intent(text);
+                    boolean memorySource=false;
+                    String literal=null;
+                    if(deviceHealth!=null){
+                        literal=containsAttachment||!LiteralEvidence.eligible(text)
+                            ?"No consulté el estado del móvil. Escribe la pregunta directamente, sin adjuntos ni dictado."
+                            :DeviceStatus.read(getApplicationContext(),deviceHealth);
+                    }else if(actorNote!=null){'''.replace("                      ","            ").replace("                          ","                "))
+        # Do not let a measurement request enter accepted literal evidence.
+        new=once(new,"answer.text,!draft.attachment && topic==null","answer.text,!draft.attachment && deviceHealth==null && topic==null")
+        assert "dictation=new LunaDictation(this,status::setText,this::appendPrivateDraft);" in new
+        p.write_text(new)
+        pathlib.Path(sys.argv[2]).write_text("\n".join(f"{h}  {n}" for n,h in sorted(before.items()))+"\n")
+        PY
+        test ! -e "$src/DeviceStatus.java"
+        cat >"$src/DeviceStatus.java" <<'JAVA'
+        package org.luna.autonoma;
+        
+        import android.app.ActivityManager;
+        import android.content.Context;
+        import android.os.BatteryManager;
+        import java.text.Normalizer;
+        import java.util.Locale;
+        import java.util.regex.Pattern;
+        
+        /** Direct read-only device status requests. No model, settings change or extra permission. */
+        final class DeviceStatus {
+            enum Kind { RAM, BATTERY }
+            private static final Pattern TEXT=Pattern.compile("^[¿]?\\p{L}[\\p{L}\\p{M} ]{0,118}[?]?$");
+            private static final Pattern RAM=Pattern.compile("cuanta ram (?:libre|disponible) (?:tengo|tiene (?:mi|el) movil)");
+            private static final Pattern BATTERY=Pattern.compile("(?:cuanta bateria (?:me queda|tiene (?:mi|el) movil)|que porcentaje de bateria tiene (?:mi|el) movil)");
+            private DeviceStatus(){}
+            static Kind intent(String raw){
+                if(raw==null||raw.length()>120)return null;
+                String t=raw.strip();
+                if(!TEXT.matcher(t).matches())return null;
+                t=Normalizer.normalize(t.toLowerCase(Locale.ROOT),Normalizer.Form.NFD)
+                    .replaceAll("\\p{M}+","").replaceFirst("^¿","").replaceFirst("\\?$","")
+                    .replaceAll(" +"," ").strip();
+                if(RAM.matcher(t).matches())return Kind.RAM;
+                if(BATTERY.matcher(t).matches())return Kind.BATTERY;
+                return null;
+            }
+            private static final String NO_RAM="Android no entregó una lectura válida de la RAM disponible. No pude comprobarla.";
+            private static final String NO_BATTERY="Android no entregó un porcentaje válido de batería. No pude comprobarlo.";
+            static String ram(long total,long available){
+                if(total<=0||available<0||available>total)return NO_RAM;
+                return "RAM disponible: "+(available/1048576)+" MiB de "+(total/1048576)
+                    +" MiB de RAM total visible por Android. Lectura local de este momento; la memoria cambia.";
+            }
+            static String battery(int percent){
+                if(percent<0||percent>100)return NO_BATTERY;
+                return "Batería: "+percent+" % (lectura local de Android en este momento).";
+            }
+            static String read(Context context,Kind kind){
+                try {
+                    if(kind==Kind.RAM){
+                        ActivityManager manager=context.getSystemService(ActivityManager.class);
+                        if(manager==null)return NO_RAM;
+                        ActivityManager.MemoryInfo info=new ActivityManager.MemoryInfo();
+                        manager.getMemoryInfo(info);
+                        return ram(info.totalMem,info.availMem);
+                    }
+                    if(kind==Kind.BATTERY){
+                        BatteryManager manager=context.getSystemService(BatteryManager.class);
+                        return manager==null?NO_BATTERY:battery(manager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY));
+                    }
+                }catch(RuntimeException unavailable){
+                    return kind==Kind.RAM?NO_RAM:NO_BATTERY;
+                }
+                throw new IllegalArgumentException("Unknown device status");
+            }
+        }
+        JAVA
+        python3 - "$src" "$f/source-before.sha256" <<'PY'
+        import hashlib,pathlib,sys
+        root=pathlib.Path(sys.argv[1]);before={line.split("  ")[1]:line.split("  ")[0] for line in pathlib.Path(sys.argv[2]).read_text().splitlines()}
+        after={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in root.glob("*.java")}
+        assert set(after)-set(before)=={"DeviceStatus.java"} and not set(before)-set(after)
+        assert {n for n in before if before[n]!=after[n]}=={"MainActivity.java"}
+        print("LUNA_DEVICE_STATUS_EXACT_TWO_SOURCE_DELTA",after["MainActivity.java"],after["DeviceStatus.java"],flush=True)
+        PY
+        
+        echo "dad5bd86d7e8822649a93bfaa555252c04100a971454783f865b02c911a6c091  $src/MainActivity.java" | sha256sum -c -
+        echo "f24a32a9e87196a2dc5e6b12c7f24678d84efa28263ac399f4df9c1d84225f4b  $src/DeviceStatus.java" | sha256sum -c -
+        echo "d13efdbf84e98deb2739628c6356766cb9d7609e460ceb87a42bd80266c64147  $src/LocalStore.java" | sha256sum -c -
+        echo "6cda5940d91ad00a839d5b08279f0bd6552f97df12b0e75d0af99a429c76770e  $src/ExplicitMemory.java" | sha256sum -c -
+        echo "79e0bdc1e6b958888ad1e41e3f37f2b2ca610071bf232238b935a1fa151dd774  $src/LunaContext.java" | sha256sum -c -
+        echo "25942302ecff9704c28626e3a416e9126af26d682ecd191abbe10531e0c26f3e  $src/LunaBrain.java" | sha256sum -c -
+        echo "dba46a2878a74f091ac79015ea7cc9504e91d1af1ddca09069d67706406fd973  $src/LocalEngine.java" | sha256sum -c -
+        echo "ce8134aaea36dd68be79538a1253fac0a4ecd69bfc078c76884fc39834175210  $src/InferenceResourcePolicy.java" | sha256sum -c -
+        test "$(git hash-object android-autonoma/app/src/main/cpp/luna_gguf_jni.cpp)" = '1868375ba111c2135a48c4e819c68ced962829c2'
+        python3 "$f/manifest.py" "$f" after
+        echo LUNA_ANDROID_QA_STAGE_RECONSTRUCTION_COMPLETE_NO_RELEASE
+        
