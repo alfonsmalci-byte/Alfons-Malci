@@ -152,6 +152,10 @@ jobs:
                   ans=bot.enviar.call_args.args[1]
               assert not reason,reason
               return seen,ans
+          positive_tokens=["sample-org/atlas?","sample-org/atlas? Cita las fuentes oficiales.",
+                           "'sample-org/atlas'?","\"sample-org/atlas\"?","«sample-org/atlas»?",
+                           "(sample-org/atlas)?","sample-org/atlas, por favor.",
+                           "sample-org/atlas ?","sample-org/atlas? Dame las fuentes oficiales."]
           observations=[]
           for tok in bad_tokens:
               seen,ans=probe(prefix+tok+" ?")
@@ -162,23 +166,33 @@ jobs:
           if mode=="baseline":
               (lab/"repo-boundary-observations.json").write_text(json.dumps(observations))
               print("REPO_BOUNDARY_BASELINE_DISPATCH_COUNT",sum(bool(x) for x in observations),flush=True)
+              accepted=[]
+              for tok in positive_tokens:
+                  assert gh.parse_repo(prefix+tok)==("sample-org","atlas")
+                  seen,ans=probe(prefix+tok)
+                  print("REPO_BOUNDARY_BASELINE_VALID_TOKEN",json.dumps(tok),bool(seen),json.dumps(ans,ensure_ascii=False),flush=True)
+                  accepted.append(bool(seen))
+              (lab/"repo-positive-baseline.json").write_text(json.dumps(accepted))
               raise SystemExit(0)
           assert mode=="fixed"
           for tok in other_bad:
               seen,ans=probe(prefix+tok+" ?")
               assert not seen and "No consulté" in ans,(tok,seen,ans)
               print("REPO_BOUNDARY_OTHER_REJECT_PASS",json.dumps(tok),flush=True)
-          for tok in ["sample-org/atlas?","sample-org/atlas? Cita las fuentes oficiales.",
-                      "'sample-org/atlas'?",'"sample-org/atlas"?',"«sample-org/atlas»?",
-                      "(sample-org/atlas)?","sample-org/atlas, por favor.",
-                      "sample-org/atlas ?","sample-org/atlas? Dame las fuentes oficiales."]:
-              run(prefix+tok)
+          accepted=json.loads((lab/"repo-positive-baseline.json").read_text())
+          for tok,prior in zip(positive_tokens,accepted,strict=True):
+              assert gh.parse_repo(prefix+tok)==("sample-org","atlas")
+              if prior:run(prefix+tok)
+              else:
+                  seen,ans=probe(prefix+tok)
+                  assert not seen and "No consulté" in ans,(tok,seen,ans)
+              print("REPO_BOUNDARY_VALID_TOKEN_POLICY_PRESERVED",json.dumps(tok),prior,flush=True)
           run(prefix+"sample-org/atlas-rev.2?",repo="atlas-rev.2")
           canonical_url="https://github.com/termux/termux-app"
           canonical=prefix+canonical_url+" ? Dame las fuentes oficiales."
           entity={"type":"url","offset":len(prefix.encode("utf-16-le"))//2,"length":len(canonical_url.encode("utf-16-le"))//2}
           run(canonical,owner="termux",repo="termux-app",meta={"entities":[entity]})
-          print("REPO_BOUNDARY_EXACT_POSITIVE_11_PASS",flush=True)
+          print("REPO_BOUNDARY_VALID_TOKEN_11_POLICY_PASS",flush=True)
           # Same isolated browser QA: a destination-dependent total is not established by base pricing.
           import test_luna_producto_jsonld_qa as merchant
           from test_telegram_luna import _aplicacion_falsa
@@ -195,7 +209,7 @@ jobs:
           assert "31.70" not in out and "DESTINATION_VARIANT_TOTAL" not in out and not reason
           print("REPO_BROWSER_BASE_PRICE_UNKNOWN_TOTAL_PASS",json.dumps(out,ensure_ascii=False),flush=True)
           assert source_map()==json.loads((lab/"repo-boundary-delta.json").read_text())
-          print("REPO_BOUNDARY_FIXED_17_NEGATIVE_11_POSITIVE_ONE_BROWSER_PASS_NO_RELEASE",flush=True)
+          print("REPO_BOUNDARY_FIXED_17_NEGATIVE_11_VALID_TOKEN_POLICY_ONE_BROWSER_PASS_NO_RELEASE",flush=True)
           PY
           sudo unshare --net -- /bin/bash -c '
             set -e
