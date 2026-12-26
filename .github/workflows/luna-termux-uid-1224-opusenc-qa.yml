@@ -1,4 +1,4 @@
-name: Luna Termux - cumulative 1224 release intent and strict resolver QA
+name: Luna Termux - exact public GitHub releases live transport QA
 on:
   push:
     branches: [luna-termux-audio-draft-privacy-qa-20261226]
@@ -437,7 +437,7 @@ jobs:
               echo EXACT_1224_SOURCE_RECONSTRUCTED
             "
           ' _ "$(id -un)" "$lab"
-      - name: Exact cumulative audio and release intent before/after plus offline regression
+      - name: Reconstruct exact previously verified release candidate offline
         shell: bash
         run: |
           set -euo pipefail
@@ -1022,36 +1022,149 @@ jobs:
             test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
             if /usr/sbin/ip route get 192.0.2.1; then exit 1; fi
             if /usr/sbin/ip -6 route get 2001:db8::1; then exit 1; fi
-            echo GITHUB_RELEASE_NO_EGRESS_PASS
+            echo GITHUB_RELEASE_RECONSTRUCTION_NO_EGRESS_PASS
             exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" TMPDIR="$2/tmp" PATH="/usr/bin:/bin" LANG=C.UTF-8 /bin/bash -c "
               set -euo pipefail
               /usr/bin/python3 -B -I \"$2/apply_audio_draft.py\" \"$2\"
               /usr/bin/python3 -B -I \"$2/adapt_voice_test.py\" \"$2\"
               /usr/bin/python3 -B -I \"$2/apply_release_route.py\" \"$2\"
-              /usr/bin/python3 -B -I \"$2/release_fixture.py\" \"$2\" baseline
               /usr/bin/python3 -B -I \"$2/apply_release_intent.py\" \"$2\"
-              /usr/bin/python3 -B -I \"$2/release_fixture.py\" \"$2\" fixed
-              cd \"$2/quietQA\"
-              set -o pipefail
-              /usr/bin/python3 -B -m unittest discover -v 2>&1 | tee \"$2/release-full-tests.log\"
             "
           ' _ "$(id -un)" "$lab"
-          echo GITHUB_RELEASE_STRICT_OFFLINE_QA_PASS
-          /usr/bin/python3 - "$lab/release-full-tests.log" <<'PY'
-          import sys,re
+          echo "990cea96da4c49f9a5b8b70390feda85b2713330cf50fbc502d4077b1773c474  $lab/quietQA/telegram_luna.py" | sha256sum -c -
+          echo "3612ee70b06e62a8cdcb770ccdb537365e921489eaf63fe8787a8d46ecc8063d  $lab/quietQA/luna_github_releases.py" | sha256sum -c -
+          echo "f228a2598c91016461bb3580ee037e4468f6b697382ccae688b43b6b265f99b7  $lab/quietQA/luna_navegacion.py" | sha256sum -c -
+      - name: One public direct owner synthetic release lookup through actual pinned TLS transport
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$LUNA_RUNIT_LAB"
+          cat >"$lab/release_live.py" <<'PY'
+          import sys,os,ipaddress,socket,http.client,json,re,tempfile,time,hashlib
           from pathlib import Path
-          s=Path(sys.argv[1]).read_text()
-          match=re.search(r"Ran ([0-9]+) tests in ([0-9.]+)s",s)
-          ok=re.search(r"^OK(?: \(skipped=([0-9]+)\))?$",s,re.M)
-          assert match and int(match.group(1))==1224 and ok,(match,ok)
-          skipped=int(ok.group(1) or "0")
-          assert skipped==22,skipped
-          assert re.search(r"^test_voice_without_public_caption_not_searched .* \.\.\. ok$",s,re.M)
-          assert re.search(r"^test_attachment_origins_are_unknown_even_for_matching_caption .* \.\.\. ok$",s,re.M)
-          for name,count in (("test_luna_producto_jsonld_qa",9),("test_luna_sonda_cerrada_qa",5),("test_luna_comprobar_referencia_qa",5),("test_luna_autoconfiguracion_842",6)):
-              actual=sum(1 for line in s.splitlines() if f"({name}." in line and line.endswith("... ok"))
-              assert actual==count,(name,actual,count)
-              print("GITHUB_RELEASE_COMBINED_ENTRYPOINT_RESULTS",name,actual,flush=True)
-          print("GITHUB_RELEASE_COMBINED_FULL_OFFLINE_REGRESSION",match.group(1),skipped,match.group(2),flush=True)
+          from datetime import datetime,timezone
+          from email.utils import parsedate_to_datetime
+          from urllib.parse import urlsplit
+          from unittest.mock import Mock,PropertyMock,patch
+          lab=Path(sys.argv[1])
+          root=lab/"quietQA"
+          sys.path.insert(0,str(root))
+          assert set(os.environ)<={"HOME","TMPDIR","PATH","LANG"},sorted(os.environ)
+          assert Path(os.environ["HOME"]).resolve()==(lab/"home").resolve()
+          for f,digest in {"telegram_luna.py":"990cea96da4c49f9a5b8b70390feda85b2713330cf50fbc502d4077b1773c474","luna_github_releases.py":"3612ee70b06e62a8cdcb770ccdb537365e921489eaf63fe8787a8d46ecc8063d","luna_navegacion.py":"f228a2598c91016461bb3580ee037e4468f6b697382ccae688b43b6b265f99b7"}.items():
+              assert hashlib.sha256((root/f).read_bytes()).hexdigest()==digest,f
+          import telegram_luna as tl
+          import luna_github_releases as gh
+          import luna_navegacion as nav
+          from test_telegram_luna import _RendimientoFalso
+          assert gh._peticion is nav._peticion
+          BASE="https://api.github.com/repos/termux/termux-app/releases"
+          URLS=(BASE+"/latest",BASE+"?per_page=1")
+          PATHS=tuple(urlsplit(u).path+("?" + urlsplit(u).query if urlsplit(u).query else "") for u in URLS)
+          HOST="api.github.com"
+          actual=gh._peticion
+          real_getaddrinfo=socket.getaddrinfo
+          real_connect=socket.socket.connect
+          real_connect_ex=socket.socket.connect_ex
+          real_putrequest=http.client.HTTPConnection.putrequest
+          real_putheader=http.client.HTTPConnection.putheader
+          allowed=set()
+          lookup_count=0
+          connections=[]
+          wrappers=[]
+          requests=[]
+          records=[]
+          blocked=[]
+          def deny(*a,**k):
+              blocked.append("non-allowlisted behavior")
+              raise AssertionError("Non-allowlisted behavior in live public fixture")
+          def addr(host,port,*a,**k):
+              global lookup_count
+              if not isinstance(host,str) or str(port) not in ("443","https"):return deny()
+              try:ip=ipaddress.ip_address(host)
+              except ValueError:ip=None
+              if host==HOST:
+                  lookup_count+=1
+              elif ip is None or ip.compressed not in allowed:return deny()
+              rows=real_getaddrinfo(host,port,*a,**k)
+              for row in rows:
+                  candidate=ipaddress.ip_address(row[4][0])
+                  if not candidate.is_global:return deny()
+                  allowed.add(candidate.compressed)
+              return rows
+          def permit_destination(address):
+              if not isinstance(address,tuple) or len(address)<2 or address[1]!=443:return deny()
+              ip=ipaddress.ip_address(address[0])
+              if not ip.is_global or ip.compressed not in allowed:return deny()
+              connections.append(ip.version)
+              if len(connections)>2:return deny()
+          def connect(sock,address):
+              permit_destination(address)
+              return real_connect(sock,address)
+          def connect_ex(sock,address):
+              permit_destination(address)
+              return real_connect_ex(sock,address)
+          def putrequest(conn,method,url,*a,**k):
+              if method!="GET" or len(requests)>=len(wrappers) or url!=PATHS[len(requests)]:return deny()
+              requests.append(url)
+              return real_putrequest(conn,method,url,*a,**k)
+          def putheader(conn,name,*values):
+              key=name.decode("ascii") if isinstance(name,bytes) else name
+              if key.casefold() in ("authorization","proxy-authorization","cookie","x-api-key","api-key","x-auth-token"):return deny()
+              if key.casefold()=="host" and tuple(v.decode("ascii") if isinstance(v,bytes) else v for v in values) not in ((HOST,),(HOST+":443",)):return deny()
+              return real_putheader(conn,name,*values)
+          def observed_date(value):
+              try:return parsedate_to_datetime(value).astimezone(timezone.utc).isoformat()
+              except (ValueError,TypeError,OverflowError,AttributeError):return "invalid_or_missing"
+          def observed_age(value):
+              return value if isinstance(value,str) and re.fullmatch(r"[0-9]{1,8}",value) else "invalid_or_missing"
+          def watched(url,*a,**k):
+              if a or k or len(wrappers)>=2 or url!=URLS[len(wrappers)]:return deny()
+              wrappers.append(url)
+              try:
+                  status,headers,raw=actual(url) # Real exact existing transport, no synthetic body.
+              except (nav.NavegacionError,OSError,ValueError) as error:
+                  print("GITHUB_RELEASE_LIVE_HTTP_ERROR",len(wrappers),type(error).__name__,flush=True)
+                  raise
+              record={"request":len(wrappers),"status":status,"date_utc":observed_date(headers.get("date")),"age_seconds":observed_age(headers.get("age")),"bytes":len(raw)}
+              print("GITHUB_RELEASE_LIVE_HTTP",json.dumps(record,sort_keys=True),flush=True)
+              records.append((status,headers,raw))
+              return status,headers,raw
+          with tempfile.TemporaryDirectory(dir=lab/"tmp") as d:
+              p=Path(d);owner_path=p/"owner";owner_path.write_text("42")
+              bot=Mock();bot.descargar_archivo.side_effect=deny
+              decisions=Mock();decisions.ordenar.side_effect=lambda tarea,candidatos,prior:list(candidatos)
+              text="En GitHub, ¿cuál es la última versión estable de termux/termux-app? Cita las fuentes oficiales."
+              with patch.object(tl,"ROOT",p),patch.object(tl,"SEARCH_STATS_FILE",p/"stats.json"),patch.object(gh,"_peticion",side_effect=watched),patch.object(tl,"search_web",side_effect=deny),patch.object(tl,"_abrir_api",side_effect=deny),patch.object(socket,"getaddrinfo",side_effect=addr),patch.object(socket.socket,"connect",connect),patch.object(socket.socket,"connect_ex",connect_ex),patch.object(socket.socket,"sendto",side_effect=deny),patch.object(http.client.HTTPConnection,"putrequest",putrequest),patch.object(http.client.HTTPConnection,"putheader",putheader):
+                  motor=tl.MotorIA({"LUNA_PROVIDERS":"openrouter","LUNA_AUTOCONTINUAR":"0"},solicitante=deny,rendimiento=_RendimientoFalso(),decisiones=decisions)
+                  app=tl.Aplicacion(bot,motor);app.propietario=tl.Propietario(owner_path)
+                  with patch.object(type(motor),"modo_motor",new_callable=PropertyMock,return_value="nube"),patch.object(motor,"responder",side_effect=deny) as model:
+                      before=time.monotonic()
+                      app.manejar({"chat":{"id":42,"type":"private"},"from":{"id":42,"is_bot":False},"text":text})
+                      elapsed=time.monotonic()-before
+                      assert not model.called
+              assert not bot.descargar_archivo.called and bot.enviar.call_count==1 and not blocked
+              ans=bot.enviar.call_args.args[1]
+              assert isinstance(ans,str) and 1<=len(wrappers)<=2 and len(requests)<=len(wrappers)
+              print("GITHUB_RELEASE_LIVE_COUNTS",len(wrappers),"http",len(requests),"connections",len(connections),"dns",lookup_count,"seconds",round(elapsed,3),flush=True)
+              if ans.startswith("No puedo confirmar la última versión estable actual de GitHub."):
+                  # The real resolver fails closed on stale/cache/rate limit/DNS/redirect. Do not retry.
+                  print("GITHUB_RELEASE_LIVE_NOT_VERIFIED",json.dumps(ans,ensure_ascii=False),flush=True)
+                  raise SystemExit(3)
+              assert len(wrappers)==len(requests)==len(records)==2 and len(connections)==2
+              stable=json.loads(records[0][2]);first=json.loads(records[1][2])[0]
+              assert stable["draft"] is False and stable["prerelease"] is False and first["draft"] is False
+              assert (first["id"]==stable["id"] and first["tag_name"]==stable["tag_name"]) or first["prerelease"] is True
+              assert f"última versión estable de termux/termux-app en GitHub es {stable['tag_name']}" in ans
+              assert stable["html_url"] in ans and first["html_url"] in ans and URLS[0] in ans and URLS[1] in ans
+              assert re.search(r"Consulta comprobada: \d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC",ans)
+              # Only the exact validated fields and renderer output; no raw response body.
+              fields=[{"id":r["id"],"tag":r["tag_name"],"prerelease":r["prerelease"],"published_at":r["published_at"],"url":r["html_url"]} for r in (stable,first)]
+              print("GITHUB_RELEASE_LIVE_VALIDATED_OFFICIAL_FIELDS",json.dumps(fields,ensure_ascii=False),flush=True)
+              print("GITHUB_RELEASE_LIVE_HANDLER_ANSWER",json.dumps(ans,ensure_ascii=False),flush=True)
+              print("GITHUB_RELEASE_LIVE_PUBLIC_TRANSPORT_PASS",flush=True)
           PY
-          echo GITHUB_RELEASE_COMBINED_FULL_OFFLINE_REGRESSION_PASS
+          # Actual network is allowed only for the two fixed public GitHub API calls above;
+          # no credentials, checkout env, private data, provider or download.
+          cd "$lab"
+          /usr/bin/timeout 90s /usr/bin/env -i HOME="$lab/home" TMPDIR="$lab/tmp" PATH="/usr/bin:/bin" LANG="C.UTF-8" /usr/bin/python3 -B -I "$lab/release_live.py" "$lab"
