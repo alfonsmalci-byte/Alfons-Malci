@@ -1,4 +1,4 @@
-name: Luna · combined real-model acceptance QA
+name: Luna · shared bundled turn deadline QA
 on:
   push:
     branches: [luna-android-device-status-qa-20261226]
@@ -6,10 +6,10 @@ on:
 permissions:
   contents: read
 jobs:
-  verify-real-combined-quality:
+  verify-turn-budget:
     if: github.event.repository.private == false
     runs-on: ubuntu-24.04
-    timeout-minutes: 32
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
         with:
@@ -58,17 +58,99 @@ jobs:
             "$LUNA_SDK_BIN/sdkmanager" --sdk_root="$ANDROID_HOME" 'platforms;android-35' 'build-tools;35.0.0'
           fi
       - uses: ./.github/actions/luna-android-exact-stage
-      - name: Reconstruct combined five-source receipt without fixture
+      - name: Reconstruct exact accepted source without replaying prior tests
         shell: bash
         run: |
           set -euo pipefail
           f="$RUNNER_TEMP/luna-completion"
-          mkdir -m 700 "$f"
+          mkdir -m 700 "$f" "$f/android" "$f/before" "$f/after"
           src=android-autonoma/app/src/main/java/org/luna/autonoma
           cpp=android-autonoma/app/src/main/cpp
           stage="$RUNNER_TEMP/luna-android-exact-stage"
           echo "e260d9355d8ef862f164372109e18b33c325f4b16c0b8cf13b152fd50bc19559  $stage/manifest.json" | sha256sum -c -
           python3 "$stage/manifest.py" "$stage" verify
+          echo "019922f635f76b361374921168525811a0039a0db868b30d77df878db1ae2dbd  $cpp/luna_gguf.cpp" | sha256sum -c -
+          # Deterministic API double, not a model: execute exact production loop and JNI.
+          cat >"$f/llama.h" <<'CPP'
+          #pragma once
+          #include <atomic>
+          #include <cstdint>
+          #include <cstdio>
+          #include <cstring>
+          #include <string>
+          using llama_token=int;
+          using llama_pos=int;
+          enum ggml_log_level {dummy_log};
+          enum {LLAMA_LOAD_MODE_MMAP, LLAMA_PROCESS_TYPE_DECODE};
+          struct llama_vocab {};
+          struct llama_model {std::string mode; llama_vocab vocab;};
+          struct llama_model_params {int n_gpu_layers,load_mode; bool(*progress_callback)(float,void*); void* progress_callback_user_data;};
+          struct llama_context_params {int n_ctx,n_batch,n_ubatch,n_threads,n_threads_batch; bool offload_kqv; bool(*abort_callback)(void*); void* abort_callback_data;};
+          struct llama_context {std::string mode; void* cancelled; int sampled=0;};
+          struct llama_batch_ext {};
+          struct llama_sampler {};
+          inline void llama_log_set(void(*)(ggml_log_level,const char*,void*),void*) {}
+          inline void llama_backend_init() {}
+          inline llama_model_params llama_model_default_params(){return {};}
+          inline llama_context_params llama_context_default_params(){return {};}
+          inline llama_model* llama_model_load_from_file(const char* x,llama_model_params) {
+              std::string p=x; return new llama_model{p.substr(p.rfind('/')+1),{}};
+          }
+          inline llama_model* llama_model_load_from_file_ptr(FILE*,llama_model_params){return nullptr;}
+          inline void llama_model_free(llama_model* p){delete p;}
+          inline const llama_vocab* llama_model_get_vocab(llama_model* p){return &p->vocab;}
+          inline llama_context* llama_init_from_model(llama_model* p,llama_context_params c){return new llama_context{p->mode,c.abort_callback_data,0};}
+          inline void llama_free(llama_context* p){delete p;}
+          inline int llama_tokenize(const llama_vocab*,const char*,int32_t,llama_token* out,int32_t size,bool,bool){
+              if(size<1)return -1; out[0]=42; return 1;
+          }
+          inline llama_batch_ext* llama_batch_ext_init(llama_context*){return new llama_batch_ext{};}
+          inline void llama_batch_ext_free(llama_batch_ext* p){delete p;}
+          inline void llama_batch_ext_clear(llama_batch_ext*){}
+          inline int llama_batch_ext_add_token(llama_batch_ext*,int,llama_token){return 0;}
+          inline bool llama_batch_ext_set_pos(llama_batch_ext*,int,const llama_pos*){return true;}
+          inline void llama_batch_ext_set_output_logits(llama_batch_ext*,int,bool){}
+          inline int llama_process(llama_context* c,int,llama_batch_ext*){
+              return c->mode=="decode" && c->sampled>0 ? -1 : 0;
+          }
+          inline int llama_sampler_chain_default_params(){return 0;}
+          inline llama_sampler* llama_sampler_chain_init(int){return new llama_sampler{};}
+          inline llama_sampler* llama_sampler_init_penalties(int,int,float,float,float){return new llama_sampler{};}
+          inline llama_sampler* llama_sampler_init_greedy(){return new llama_sampler{};}
+          inline int llama_vocab_n_tokens(const llama_vocab*){return 100;}
+          inline void llama_sampler_chain_add(llama_sampler*,llama_sampler* p){delete p;}
+          inline void llama_sampler_free(llama_sampler* p){delete p;}
+          inline llama_token llama_sampler_sample(llama_sampler*,llama_context* c,int){
+              int i=c->sampled++;
+              if(c->mode=="empty")return 0;
+              if(c->mode=="cancel"&&i==1){static_cast<std::atomic_bool*>(c->cancelled)->store(true);return 0;}
+              if(c->mode=="bytes")return i<8?4:1;
+              if(i==0)return 1;
+              if(c->mode=="token")return 2;
+              if(c->mode=="piece")return 3;
+              return 0;
+          }
+          inline bool llama_vocab_is_eog(const llama_vocab*,llama_token t){return t==0;}
+          inline int llama_token_to_piece(const llama_vocab*,llama_token t,char* p,int32_t cap,int32_t,bool){
+              const char* text="La muestra contiene una explicación breve.";
+              if(t==1){int n=static_cast<int>(std::strlen(text));if(n>cap)return -n;std::memcpy(p,text,n);return n;}
+              if(t==2)return 0;
+              if(t==3)return -1025;
+              if(t==4){if(cap<1024)return -1024;std::memset(p,'x',1024);return 1024;}
+              return -1;
+          }
+          CPP
+          cat >"$f/android/log.h" <<'CPP'
+          #pragma once
+          #define ANDROID_LOG_INFO 4
+          inline int __android_log_print(int,const char*,const char*,...){return 0;}
+          CPP
+          cat >"$f/BuildConfig.java" <<'JAVA'
+          package org.luna.autonoma;
+          final class BuildConfig {
+              static final boolean DEBUG=false,LUNA_COGNITIVE=false,LUNA_DIRECT_ASSET_QA=false,LUNA_DIRECT_ASSET_RELEASE_CANDIDATE=false;
+          }
+          JAVA
           cp "$src/LunaBrain.java" "$f/original-brain"
           python3 - "$cpp" "$src" "$stage/manifest.json" <<'PY'
           import hashlib,json,pathlib,sys
@@ -180,17 +262,193 @@ jobs:
           assert set(changed)=={str(b),str(b.with_name("LunaContext.java")),*(x for x in expected["product_tree"] if x.endswith(("/luna_gguf.cpp","/luna_gguf.hpp","/luna_gguf_jni.cpp")))},changed
           print("LUNA_COMBINED_EXACT_DELTA",json.dumps(changed,sort_keys=True),flush=True)
           PY
-          git show cdb764b8eb1f19da703c201bf955754b5af80129:.github/qa-manifests/luna-android-cumulative-source-QA.json > "$f/current.json"
-          echo "c07f987caa407db7a9049ad7200b855397e90d03143e34069c9d0e88dc98972a  $f/current.json" | sha256sum -c -
-          python3 - "$f/current.json" <<'PY'
+          git show cdb764b8eb1f19da703c201bf955754b5af80129:.github/qa-manifests/luna-android-cumulative-source-QA.json > "$f/exact-map.json"
+          echo "c07f987caa407db7a9049ad7200b855397e90d03143e34069c9d0e88dc98972a  $f/exact-map.json" | sha256sum -c -
+          python3 - "$f/exact-map.json" <<'PY'
           import hashlib,json,pathlib,sys
-          q=json.load(open(sys.argv[1]))["after"]
-          for tree in q.values():
+          m=json.loads(pathlib.Path(sys.argv[1]).read_text())["after"]
+          assert len(m["product_tree"])==61 and len(m["qa_tree"])==118
+          for tree in m.values():
               for path,digest in tree.items():
                   assert hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()==digest,path
-          print("REAL_QUALITY_COMBINED_SOURCE_EXACT_PASS",flush=True)
+          print("LUNA_TURN_BUDGET_EXACT_INPUT_179_PASS",flush=True)
           PY
-      - name: Build and verify a non-debug real-model QA APK
+      - name: Apply exact shared deadline and archive copy clarification
+        shell: bash
+        run: |
+          set -euo pipefail
+          f="$RUNNER_TEMP/luna-completion"
+          src=android-autonoma/app/src/main/java/org/luna/autonoma
+          git show f6f8fe76b84cd9713a28fb292aa76699f35706dd:.github/qa-patches/luna-android-profile-archive-disclosure-QA.patch > "$f/profile-disclosure.patch"
+          echo "3eb4638cafd7c8efdee3d04f0036aac3e2fd130fd513742976ee4dbd048288f9  $f/profile-disclosure.patch" | sha256sum -c -
+          echo "d565c1ada8019506b806d3e01036e6c40c28a50563c9e66784632b08fa6a432e  $src/MainActivity.java" | sha256sum -c -
+          patch -p1 --fuzz=0 < "$f/profile-disclosure.patch"
+          echo "c2ea9b5f83781bf885a7d33a6becfe4aba610d91699cb638fa4381055680246b  $src/MainActivity.java" | sha256sum -c -
+          python3 - "$src" "$f/exact-map.json" <<'PY'
+          import hashlib,json,pathlib,sys
+          src=pathlib.Path(sys.argv[1])
+          before=json.loads(pathlib.Path(sys.argv[2]).read_text())["after"]
+          def once(s,a,b):
+              assert s.count(a)==1,(a,s.count(a))
+              return s.replace(a,b,1)
+          p=src/"InferenceResourcePolicy.java";s=p.read_text()
+          s=once(s,"package org.luna.autonoma;","package org.luna.autonoma;\n\nimport java.io.InterruptedIOException;\nimport java.util.concurrent.CancellationException;\nimport java.util.function.LongSupplier;")
+          s=once(s,"Bounded, local-only GGUF running-session policy","Bounded, local-only bundled GGUF turn policy")
+          s=once(s,"MAX_SESSION_MS=120000","MAX_TURN_MS=120000")
+          s=once(s,"elapsed>=MAX_SESSION_MS","elapsed>=MAX_TURN_MS")
+          s=once(s,"    // Input is available memory *while loaded*",'''    /**
+               * One lazy monotonic clock per bundled chat submission. A corrective
+               * session cannot reset it. No clock read for deterministic routes.
+               */
+              static final class TurnBudget {
+                  private final LongSupplier clock;
+                  private long started=-1,last=-1;
+                  private Halt terminal;
+                  TurnBudget(LongSupplier clock){this.clock=java.util.Objects.requireNonNull(clock);}
+                  synchronized long elapsed(){
+                      if(terminal!=null)return terminal==Halt.TIME?MAX_TURN_MS:-1;
+                      long now=clock.getAsLong();
+                      if(now<0||(last>=0&&now<last)){
+                          terminal=Halt.UNKNOWN;return -1;
+                      }
+                      if(started<0)started=now;
+                      last=now;
+                      long elapsed=now-started;
+                      if(elapsed>=MAX_TURN_MS)terminal=Halt.TIME;
+                      return elapsed;
+                  }
+                  Halt problem(){
+                      long elapsed=elapsed();
+                      return elapsed<0?Halt.UNKNOWN:elapsed>=MAX_TURN_MS?Halt.TIME:null;
+                  }
+                  void check() throws InterruptedIOException {
+                      Halt problem=problem();
+                      if(problem!=null)throw new InterruptedIOException(problem.message);
+                  }
+                  // BundledGguf transfer uses a Runnable at bounded copy/checksum
+                  // checkpoints. Preserve the typed interruption outside it.
+                  void checkForCallback(){
+                      Halt problem=problem();
+                      if(problem!=null)throw new BudgetStopped(problem);
+                  }
+              }
+              static final class BudgetStopped extends CancellationException {
+                  final Halt halt;
+                  BudgetStopped(Halt halt){super(halt.message);this.halt=halt;}
+              }
+              // Input is available memory *while loaded*''')
+          p.write_text(s)
+          p=src/"LocalEngine.java";s=p.read_text()
+          s=once(s,"    String generateBundled(String prompt, Consumer<Stage> progress) throws IOException {","    String generateBundled(String prompt, InferenceResourcePolicy.TurnBudget turn, Consumer<Stage> progress) throws IOException {\n        turn.check();")
+          s=once(s,"            final File model = direct ? null : bundled.materialize(this::checkCancelled);","            final File model = direct ? null : bundled.materialize(() -> checkBundledTurn(turn));\n            checkBundledTurn(turn);")
+          s=once(s,"                resourceGuard = new ResourceGuard();","                resourceGuard = new ResourceGuard(turn);")
+          s=once(s,"                    checkCancelled();\n                    int budget = Math.min(initialThreads, availableThreads(BundledGguf.MODEL_BYTES));","                    checkBundledTurn(turn);\n                    int budget = Math.min(initialThreads, availableThreads(BundledGguf.MODEL_BYTES));")
+          s=once(s,"                }, flag, this::checkCancelled);","                }, flag, () -> checkBundledTurn(turn));")
+          s=once(s,"                progress.accept(Stage.GENERATING);\n                answer = BundledGguf.infer","                progress.accept(Stage.GENERATING);\n                checkBundledTurn(turn);\n                answer = BundledGguf.infer")
+          s=once(s,"            resourceGuard.sampleAndStop();\n            checkCancelled();","            resourceGuard.sampleAndStop();\n            checkCancelled();\n            turn.check();")
+          s=once(s,"        } catch (LinkageError loadFailure) {","        } catch (InferenceResourcePolicy.BudgetStopped expired) {\n            throw new InterruptedIOException(expired.halt.message);\n        } catch (LinkageError loadFailure) {")
+          s=once(s,"    /** Per-JNI-session guard; an old watcher cannot touch a released or new native flag.","    private void checkBundledTurn(InferenceResourcePolicy.TurnBudget turn) {\n        checkCancelled();\n        turn.checkForCallback();\n    }\n\n    /** Per-JNI-session watcher using the shared turn clock. An old watcher cannot touch a released or new native flag.")
+          s=once(s,"        final long started = SystemClock.elapsedRealtime();","        final InferenceResourcePolicy.TurnBudget turn;")
+          s=once(s,"        ResourceGuard(){watcher.setDaemon(true);}","        ResourceGuard(InferenceResourcePolicy.TurnBudget turn){this.turn=turn;watcher.setDaemon(true);}")
+          s=once(s,"            InferenceResourcePolicy.Halt problem;\n            try {","            InferenceResourcePolicy.Halt problem=turn.problem();\n            if(problem==null)try {")
+          s=once(s,"InferenceResourcePolicy.assess(SystemClock.elapsedRealtime()-started,","InferenceResourcePolicy.assess(turn.elapsed(),")
+          s=once(s,"import android.os.SystemClock;\n","")
+          p.write_text(s)
+          p=src/"MainActivity.java";s=p.read_text()
+          s=once(s,"        final InferenceStop stop=bundledModel?new InferenceStop():null;","        final InferenceStop stop=bundledModel?new InferenceStop():null;\n        final InferenceResourcePolicy.TurnBudget turn=bundledModel?\n            new InferenceResourcePolicy.TurnBudget(android.os.SystemClock::elapsedRealtime):null;")
+          s=once(s,"                    stop.check();\n                    checkBattery();\n                    return engine.generateBundled(input,stage->showStoppableStage(stop,stage));","                    stop.check();\n                    turn.check();\n                    checkBattery();\n                    return engine.generateBundled(input,turn,stage->showStoppableStage(stop,stage));")
+          s=once(s,"            if(stop!=null)stop.claimSave();","            if(turn!=null&&answer.route==LunaBrain.Route.LOCAL){\n                try{turn.check();}\n                catch(java.io.InterruptedIOException expired){stop.check();throw new LocalProblem(expired.getMessage());}\n            }\n            if(stop!=null)stop.claimSave();")
+          s=once(s," No incluye encargos, datos privados confirmados, claves, modelos ni ajustes. Usa una contraseña de al menos 10 caracteres. Luna no la guardará."," La copia contiene el texto guardado de tus chats de Luna, que puede incluir información privada. Queda dentro de la copia cifrada. No incluye encargos, los registros separados de «Datos privados confirmados», las claves configuradas, modelos ni ajustes. Usa una contraseña de al menos 10 caracteres. Luna no la guardará.")
+          p.write_text(s)
+          changed={}
+          for tree in before.values():
+              for path,digest in tree.items():
+                  actual=hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()
+                  if actual!=digest:changed[path]=(digest,actual)
+          assert set(changed)=={str(src/n) for n in ("InferenceResourcePolicy.java","LocalEngine.java","MainActivity.java")},changed
+          print("LUNA_TURN_BUDGET_EXACT_THREE_SOURCE_DELTA",json.dumps(changed,sort_keys=True),flush=True)
+          PY
+          cat >"$f/TurnBudgetQa.java" <<'JAVA'
+          package org.luna.autonoma;
+          import java.io.*;
+          import java.util.*;
+          import java.util.concurrent.atomic.*;
+          public final class TurnBudgetQa {
+              static final String NORMAL="Explica brevemente cómo se forma una nube.";
+              static final String PLAN="Dame dos opciones para estudiar, elige una y explica una desventaja.";
+              static final String PLAN_OK="A. Estudia con ejemplos cada mañana.\nB. Revisa las notas por la tarde.\nElijo A porque ayuda a recordar; desventaja: requiere más tiempo.";
+              static final String NORMAL_OK="La muestra contiene una explicación breve.";
+              static void require(boolean v,String m){if(!v)throw new AssertionError(m);}
+              static void time(Callable c)throws Exception{
+                  try{c.run();throw new AssertionError("deadline accepted");}
+                  catch(InterruptedIOException issue){require(issue.getMessage().contains("límite de tiempo"),"wrong terminal "+issue);}
+              }
+              interface Callable{void run()throws Exception;}
+              static void branch(String request,String answer,boolean baseline)throws Exception{
+                  AtomicLong now=new AtomicLong(1000);
+                  var budget=new InferenceResourcePolicy.TurnBudget(now::get);
+                  AtomicInteger calls=new AtomicInteger(),remote=new AtomicInteger();
+                  LunaBrain.Answerer local=p->{
+                      if(!baseline)budget.check();
+                      int n=calls.incrementAndGet();
+                      now.addAndGet(90000);
+                      if(!baseline)budget.check();
+                      return n==1?"":answer;
+                  };
+                  LunaBrain.Answerer external=p->{remote.incrementAndGet();throw new AssertionError("remote");};
+                  if(baseline){
+                      var r=LunaBrain.answer(request,List.of(),local,external);
+                      require(r.route==LunaBrain.Route.LOCAL,"baseline route");
+                  }else time(()->LunaBrain.answer(request,List.of(),local,external));
+                  require(calls.get()==2&&remote.get()==0,"call count "+calls+" remote "+remote);
+                  System.out.println("LUNA_TURN_BUDGET_BRAIN_"+(baseline?"BASELINE_TWO_SESSIONS":"SHARED_EXPIRED_NO_FALLBACK")+" "+(request.equals(PLAN)?"plan":"ordinary"));
+              }
+              public static void main(String[] args)throws Exception{
+                  require(LunaPlanShape.detect(PLAN)!=null,"plan fixture route");
+                  branch(NORMAL,NORMAL_OK,true);
+                  branch(PLAN,PLAN_OK,true);
+                  branch(NORMAL,NORMAL_OK,false);
+                  branch(PLAN,PLAN_OK,false);
+                  for(String kind:List.of("incomplete","cancel")){
+                      AtomicInteger calls=new AtomicInteger(),remote=new AtomicInteger();
+                      try{
+                          LunaBrain.answer(NORMAL,List.of(),p->{
+                              calls.incrementAndGet();
+                              if(kind.equals("incomplete"))throw new LunaBrain.IncompleteAnswer("fixture incomplete");
+                              throw new java.util.concurrent.CancellationException("fixture cancelled");
+                          },p->{remote.incrementAndGet();throw new AssertionError("remote");});
+                          throw new AssertionError("terminal result accepted");
+                      }catch(LunaBrain.IncompleteAnswer|java.util.concurrent.CancellationException expected){}
+                      require(calls.get()==1&&remote.get()==0,"terminal fallback/retry");
+                  }
+                  System.out.println("LUNA_TURN_BUDGET_EXISTING_TERMINAL_TYPES_PASS");
+                  AtomicLong now=new AtomicLong(25);
+                  var b=new InferenceResourcePolicy.TurnBudget(now::get);
+                  b.check();now.set(120024);b.check();
+                  now.set(120025);time(b::check);
+                  try{b.checkForCallback();throw new AssertionError("copy continued");}
+                  catch(InferenceResourcePolicy.BudgetStopped stopped){require(stopped.halt==InferenceResourcePolicy.Halt.TIME,"copy type");}
+                  now.set(25);time(b::check); // terminal even if fake time moves backward
+                  var fresh=new InferenceResourcePolicy.TurnBudget(now::get);fresh.check();
+                  now.set(24);
+                  try{fresh.check();throw new AssertionError("backward clock accepted");}
+                  catch(InterruptedIOException issue){require(issue.getMessage().contains("Android no informó"),"bad clock");}
+                  var lazy=new InferenceResourcePolicy.TurnBudget(()->{throw new AssertionError("deterministic route read clock");});
+                  AtomicInteger forbidden=new AtomicInteger();
+                  var simple=LunaBrain.answer("17+35×2",List.of(),p->{forbidden.incrementAndGet();lazy.check();return "wrong";},null);
+                  require(simple.route==LunaBrain.Route.TOOL&&simple.text.contains("87")&&forbidden.get()==0,"deterministic route");
+                  System.out.println("LUNA_TURN_BUDGET_MONOTONIC_COPY_AND_TOOL_PASS");
+              }
+          }
+          JAVA
+          jar="$ANDROID_HOME/platforms/android-35/android.jar"
+          common=(LunaBrain LunaContext LunaPlanShape GroundedComparison LocalTools ReferenceCheck InferenceResourcePolicy)
+          files=()
+          for n in "${common[@]}"; do files+=("$src/$n.java"); done
+          "$JAVA_HOME/bin/javac" -encoding UTF-8 -cp "$jar" -d "$f/after" "${files[@]}" "$f/TurnBudgetQa.java"
+          sudo unshare -n -- bash -c 'set -e; test "$(ip -o link show | wc -l)" = 1; exec "$1/bin/java" -cp "$2:$3" org.luna.autonoma.TurnBudgetQa' qa "$JAVA_HOME" "$f/after" "$jar"
+          echo LUNA_TURN_BUDGET_HOST_PASS_NO_WEIGHTS_NO_RELEASE
+      - name: Build disposable x86 Android UI/JNI fixture (no model weights)
         shell: bash
         run: |
           set -euo pipefail
@@ -218,23 +476,98 @@ jobs:
             -keyalg RSA -keysize 2048 -validity 2 -alias qa -dname 'CN=Luna comparison QA only'
 
           project=android-autonoma
-          echo "3d64ff107e0b767ab98d8a131e6f159deaa0c31fecf7f550bfba38c19b33e205  $project/release/prepare-cognitive-engine.sh" | sha256sum -c -
-          echo "5ca7fa457f9eed4cda6e90fe92f05494de40a084a16af724bd3c9a30440c88db  $project/app/build.gradle" | sha256sum -c -
-          "$LUNA_SDK_BIN/sdkmanager" --sdk_root="$ANDROID_HOME" 'ndk;28.2.13676358' 'cmake;3.22.1'
-          bash "$project/release/prepare-cognitive-engine.sh"
-          gradle -I "$RUNNER_TEMP/luna-maven-repository.init.gradle" --no-daemon --no-build-cache --max-workers=2 -p "$project" -PlunaCognitive=true -PlunaCognitiveQaAbi=x86_64 :app:assembleRelease
+          src="$project/app/src/main/java/org/luna/autonoma"
+          cpp="$project/app/src/main/cpp"
+          fixture="$RUNNER_TEMP/luna-completion"
+          # Synthetic QA-only asset and explicitly named fixture library. They are never distributable.
+          python3 - "$src" "$project" "$fixture" <<'PY'
+          import hashlib,pathlib,sys
+          p=pathlib.Path(sys.argv[1])/"BundledGguf.java"
+          project=pathlib.Path(sys.argv[2])
+          raw=b"QA FIXTURE - NO MODEL WEIGHTS\n"
+          asset=project/"app/src/main/assets/luna-cognitive/qwen2.5-0.5b-instruct-q4_k_m.gguf"
+          assert not asset.exists()
+          asset.parent.mkdir(parents=True,exist_ok=True);asset.write_bytes(raw)
+          s=p.read_text()
+          for a,b in [
+              ("491400032L",str(len(raw))+"L"),
+              ("Qwen2.5 0.5B · GGUF Q4_K_M","QA fixture - no model weights"),
+              ("74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db",hashlib.sha256(raw).hexdigest()),
+              ("        if (!BuildConfig.LUNA_COGNITIVE) return false;","        // Lab-only synthetic asset; QA fixture native API only."),
+          ]:
+              assert s.count(a)==1,a;s=s.replace(a,b)
+          p.write_text(s)
+          g=project/"app/build.gradle";s=g.read_text()
+          a="ndk { abiFilters (lunaCognitiveQa ?: 'arm64-v8a') }"
+          assert s.count(a)==1;s=s.replace(a,"ndk { abiFilters 'x86_64' }")
+          s += "\nandroid { androidResources { noCompress.add('gguf') } }\n"
+          g.write_text(s)
+          h=pathlib.Path(sys.argv[3])/"llama.h";s=h.read_text()
+          s=s.replace("struct llama_vocab {};","static thread_local std::string qa_mode;\nstruct llama_vocab {};")
+          s=s.replace("const llama_vocab*,const char*,int32_t,llama_token* out","const llama_vocab*,const char* in,int32_t,llama_token* out")
+          s=s.replace("if(size<1)return -1; out[0]=42; return 1;",'''if(size<1)return -1; out[0]=42;
+              std::string request(in);
+              qa_mode="eog";
+              if(request.find("QA_TIEMPO")!=std::string::npos &&
+                 request.find("Responde de forma breve y concreta a esta solicitud:")==std::string::npos)
+                  qa_mode="empty";
+              return 1;''')
+          s=s.replace("p->mode,c.abort_callback_data,0","qa_mode,c.abort_callback_data,0")
+          h.write_text(s)
+          # Lab-only deterministic clock and checkpoint advances; real app Send,
+          # LocalEngine, JNI fixture and policy are exercised without weights or wall-time claims.
+          main=pathlib.Path(sys.argv[1])/"MainActivity.java";s=main.read_text()
+          a="android.os.SystemClock::elapsedRealtime";assert s.count(a)==1
+          s=s.replace(a,"TurnBudgetFixture::now")
+          a="            if(turn!=null&&answer.route==LunaBrain.Route.LOCAL){"
+          assert s.count(a)==1;s=s.replace(a,"            TurnBudgetFixture.beforeSave(text);\n"+a)
+          main.write_text(s)
+          engine=pathlib.Path(sys.argv[1])/"LocalEngine.java";s=engine.read_text()
+          a="                answer = BundledGguf.infer(model, prompt, copyThreads, flag);"
+          assert s.count(a)==1;s=s.replace(a,a+"\n                TurnBudgetFixture.afterNative(prompt);")
+          engine.write_text(s)
+          clock=main.with_name("TurnBudgetFixture.java")
+          assert not clock.exists()
+          clock.write_text('''package org.luna.autonoma;
+          import java.util.concurrent.atomic.*;
+          final class TurnBudgetFixture {
+              static final AtomicLong elapsed=new AtomicLong(1000);
+              static final AtomicInteger calls=new AtomicInteger();
+              static long now(){return elapsed.get();}
+              static void afterNative(String prompt){
+                  if(prompt.contains("QA_TIEMPO")){
+                      int n=calls.incrementAndGet();
+                      elapsed.addAndGet(n==1?90000:30000);
+                  }
+              }
+              static void beforeSave(String input){
+                  if(input.contains("QA_SAVE"))elapsed.addAndGet(120000);
+              }
+          }
+          ''')
+          print("LUNA_LAB_CLOCK_INJECTION_ONLY",flush=True)
+          print("LUNA_LAB_FIXTURE_ONLY_ASSET",len(raw),hashlib.sha256(raw).hexdigest(),flush=True)
+          PY
+          ndk="$ANDROID_HOME/ndk/28.2.13676358"
+          if [[ ! -x "$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android35-clang++" ]]; then
+            "$LUNA_SDK_BIN/sdkmanager" --sdk_root="$ANDROID_HOME" 'ndk;28.2.13676358'
+          fi
+          mkdir -p "$project/app/src/main/jniLibs/x86_64"
+          "$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android35-clang++" \
+            -std=c++17 -O2 -shared -fPIC -static-libstdc++ -Wl,-z,max-page-size=16384 -I"$fixture" \
+            "$cpp/luna_gguf.cpp" "$cpp/luna_gguf_jni.cpp" \
+            -o "$project/app/src/main/jniLibs/x86_64/libluna_gguf_jni.so"
+          gradle -I "$RUNNER_TEMP/luna-maven-repository.init.gradle" --no-daemon --no-build-cache --max-workers=2 -p "$project" -PlunaCognitive=false :app:assembleRelease
           "$bt/apksigner" sign --ks "$f/lab.p12" --ks-key-alias qa --ks-pass env:QA_ONLY_PASS \
-            --out "$f/comparison.apk" "$project/app/build/outputs/apk/release/app-release-unsigned.apk"
-          "$bt/apksigner" verify --min-sdk-version 35 --max-sdk-version 35 "$f/comparison.apk"
-          "$bt/aapt" dump badging "$f/comparison.apk" > "$f/badge"
-          grep -F "package: name='org.luna.autonoma'" "$f/badge"
-          if grep -Fq 'application-debuggable' "$f/badge"; then exit 1; fi
-          unzip -Z1 "$f/comparison.apk" >"$f/entries"
-          test "$(grep -Ec '\.(gguf|litertlm)$' "$f/entries")" -eq 1
-          grep -Fx 'assets/luna-cognitive/qwen2.5-0.5b-instruct-q4_k_m.gguf' "$f/entries"
-          grep -Fx 'lib/x86_64/libluna_gguf_jni.so' "$f/entries"
-          unzip -p "$f/comparison.apk" assets/luna-cognitive/qwen2.5-0.5b-instruct-q4_k_m.gguf | sha256sum | grep -Fx '74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db  -'
-          sha256sum "$f/comparison.apk"
+            --out "$f/candidate.apk" "$project/app/build/outputs/apk/release/app-release-unsigned.apk"
+          "$bt/apksigner" verify --min-sdk-version 35 --max-sdk-version 35 "$f/candidate.apk"
+          "$bt/aapt" dump badging "$f/candidate.apk" > "$f/candidate.badge"
+          grep -F "package: name='org.luna.autonoma'" "$f/candidate.badge"
+          if grep -Fq 'application-debuggable' "$f/candidate.badge"; then exit 1; fi
+          test "$(unzip -p "$f/candidate.apk" assets/luna-cognitive/qwen2.5-0.5b-instruct-q4_k_m.gguf | wc -c)"  = 30
+          unzip -Z1 "$f/candidate.apk" | grep -Fx 'lib/x86_64/libluna_gguf_jni.so'
+          sha256sum "$f/candidate.apk"
+          echo LUNA_ANDROID_QA_ONLY_FIXTURE_BUILD_PASS
           mkdir -p "$f/device-test/classes" "$f/device-test/dex"
           cat >"$f/device-test/AndroidManifest.xml" <<'XML'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.luna.qa.device">
@@ -251,15 +584,19 @@ jobs:
           import android.widget.*;
           import java.lang.reflect.*;
           import java.util.*;
-          import java.io.*;
-          import org.json.*;
+          import java.util.regex.*;
           public final class DeviceTest extends Instrumentation {
+              static final String EOG="Explica brevemente cómo se forma una nube.";
+              static final String ANSWER="La muestra contiene una explicación breve.";
+              static final String CUT="Explica cómo se forman las olas. QA_TIEMPO";
+              static final String SAVE="Explica brevemente cómo funciona un molino. QA_SAVE";
+              Bundle args;
               Activity a;
               private static void require(boolean value,String what){if(!value)throw new AssertionError(what);}
               private static Object field(Object o,String n)throws Exception{
                   Field f=o.getClass().getDeclaredField(n);f.setAccessible(true);return f.get(o);
               }
-              @Override public void onCreate(Bundle b){super.onCreate(b);start();}
+              @Override public void onCreate(Bundle b){super.onCreate(b);args=b;start();}
               private void main(RunnableThrows task)throws Exception{
                   Throwable[] errors={null};
                   runOnMainSync(()->{try{task.run();}catch(Throwable e){errors[0]=e;}});
@@ -273,67 +610,85 @@ jobs:
                       result[1]=((TextView)field(a,"status")).getText().toString();
                       result[2]=(String)field(a,"lastAnswer");
                       result[3]=String.valueOf(field(a,"busy"));
-                  });return result;
+                  });
+                  return result;
               }
-              private long rss()throws Exception{
-                  try(BufferedReader r=new BufferedReader(new FileReader("/proc/self/status"))){
-                      for(String l;(l=r.readLine())!=null;)if(l.startsWith("VmRSS:"))return Long.parseLong(l.split("\\s+")[1]);
+              private String[] ready()throws Exception{
+                  for(int i=0;i<150;i++){
+                      String[] s=ui();
+                      if("false".equals(s[3]))return s;
+                      Thread.sleep(100);
                   }
-                  return -1;
+                  throw new AssertionError("busy timeout");
               }
-              private JSONObject turn(String tag,String text)throws Exception{
-                  String[] before=ui();require("false".equals(before[3]),"busy before new request");
-                  require(before[0].isEmpty()||before[0].equals(priorDraft),"unknown previous draft");
+              private String[] send(String text,boolean derived)throws Exception{
                   main(()->{
                       EditText p=(EditText)field(a,"prompt");
-                      p.setText(text);require(p.getText().toString().equals(text),"exact synthetic input");
+                      require(!((Boolean)field(a,"busy")),"not busy before click");
+                      if(text!=null){
+                          p.setText("");
+                          if(derived){
+                              Method d=a.getClass().getDeclaredMethod("appendPrivateDraft",String.class);
+                              d.setAccessible(true);d.invoke(a,text);
+                              require((Boolean)field(a,"draftHasAttachment"),"actual derived path");
+                          }else p.setText(text);
+                      }
                       require(((Button)field(a,"send")).performClick(),"actual Send");
                   });
-                  long start=SystemClock.elapsedRealtime(),maxRss=0,maxPss=0;
-                  boolean generating=false;String[] after;
-                  do{
-                      after=ui();maxRss=Math.max(maxRss,rss());maxPss=Math.max(maxPss,Debug.getPss());
-                      generating|=after[1].contains("Generando");
-                      if("false".equals(after[3]))break;
-                      if(SystemClock.elapsedRealtime()-start>=125000)throw new AssertionError("bounded turn timeout "+tag);
-                      Thread.sleep(500);
-                  }while(true);
-                  boolean retained=text.equals(after[0]),saved=after[0].isEmpty();
-                  require(saved||retained,"draft mutated");if(retained)require(Objects.equals(before[2],after[2]),"partial reply replaced earlier result");
-                  priorDraft=retained?text:"";
-                  JSONObject obj=new JSONObject();obj.put("tag",tag);obj.put("prompt_length",text.length());
-                  obj.put("saved",saved);obj.put("draft_retained",retained);obj.put("reply",after[2]);obj.put("status",after[1]);obj.put("sampled_generating",generating);
-                  obj.put("elapsed_ms",SystemClock.elapsedRealtime()-start);obj.put("peak_rss_kib",maxRss);obj.put("peak_pss_kib",maxPss);
-                  Bundle data=new Bundle();data.putString("turn",obj.toString());sendStatus(1,data);
-                  return obj;
+                  return ready();
               }
-              String priorDraft="";
-              static String longRequest(){
-                  String base="Un tren parte de Florencia. Durante el viaje pasan campos, puentes y pueblos. El destino final del tren es Roma. ";
-                  String context=base+"En el cuaderno se registran observaciones del paisaje. Se dejan notas breves para el visitante. ";
-                  String tail=" Escribe un titular de hasta ocho palabras sobre el destino final. Incluye Roma y termina exactamente con FIN.";
-                  StringBuilder b=new StringBuilder("Lee la nota y sigue la ultima instruccion. ");
-                  while(b.length()+context.length()+tail.length()<=1600)b.append(context);
-                  while(b.length()+base.length()+tail.length()<=1600)b.append(base);
-                  b.append(tail);return b.toString();
+              private int calls()throws Exception{
+                  Class<?> c=Class.forName("org.luna.autonoma.TurnBudgetFixture",true,a.getClassLoader());
+                  Field f=c.getDeclaredField("calls");f.setAccessible(true);
+                  return ((java.util.concurrent.atomic.AtomicInteger)f.get(null)).get();
+              }
+              private void disclosure(boolean restore)throws Exception{
+                  main(()->{
+                      Method m=a.getClass().getDeclaredMethod("askArchivePassword",android.net.Uri.class,boolean.class);
+                      m.setAccessible(true);
+                      m.invoke(a,restore?android.net.Uri.parse("content://qa.synthetic/archive"):null,true);
+                  });
+                  waitForIdleSync();
+                  main(()->{
+                      AlertDialog d=(AlertDialog)field(a,"archivePasswordDialog");
+                      require(d!=null&&d.isShowing(),"archive dialog");
+                      TextView v=d.findViewById(android.R.id.message);
+                      require(v!=null&&v.isShown()&&v.getLayout()!=null&&v.getLineCount()>0&&v.getHeight()>0,"message layout");
+                      String text=v.getText().toString();
+                      require(text.contains("no restaura la aceptación del nombre de perfil")&&text.contains("Me llamo …"),"profile disclosure");
+                      require(text.contains("texto guardado de tus chats de Luna, que puede incluir información privada")&&text.contains("registros separados de «Datos privados confirmados»")&&text.contains("las claves configuradas")&&text.contains("contraseña de al menos 10 caracteres"),"private chat caveat");
+                      require(d.getButton(DialogInterface.BUTTON_POSITIVE).isShown()&&d.getButton(DialogInterface.BUTTON_POSITIVE).isEnabled(),"dialog buttons");
+                      d.dismiss();
+                  });
               }
               @Override public void onStart(){
                   Bundle out=new Bundle();
                   try{
                       Intent i=getTargetContext().getPackageManager().getLaunchIntentForPackage("org.luna.autonoma");
                       require(i!=null,"launch");i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                      a=startActivitySync(i);waitForIdleSync();
-                      require((Boolean)field(a,"bundledModel"),"genuine bundled model expected");
-                      JSONArray results=new JSONArray();
-                      results.put(turn("social_hello","Hola"));
-                      results.put(turn("social_reply","Bien gracias"));
-                      results.put(turn("social_followup","Y tu?"));
-                      String longPrompt=longRequest();require(longPrompt.length()>1350&&longPrompt.length()<=1600,"long constraint test");
-                      JSONObject last=turn("long_tail",longPrompt);results.put(last);
-                      String reply=last.optString("reply","").trim();
-                      boolean strict=last.getBoolean("saved")&&reply.matches("(?is).*\\bRoma\\b.*\\bFIN$")&&reply.split("\\s+").length<=8;
-                      out.putString("results",results.toString());out.putString("tail_strict",String.valueOf(strict));
-                      out.putString("marker","LUNA_REAL_COMBINED_QUALITY_EVALUATION_COMPLETE");
+                      a=startActivitySync(i);waitForIdleSync();ready();
+                      require((Boolean)field(a,"bundledModel"),"lab synthetic fixture asset route");
+                      String mode=args.getString("mode");
+                      if("seed".equals(mode)){
+                          String[] normal=send(EOG,false);
+                          require(normal[0].isEmpty()&&ANSWER.equals(normal[2]),"EOG saved "+Arrays.toString(normal));
+                          String[] failed=send(CUT,false);
+                          require(CUT.equals(failed[0]),"draft lost");
+                          require(failed[1].contains("límite de tiempo"),"typed turn stop not surfaced "+failed[1]);
+                          require(ANSWER.equals(failed[2])&&calls()==2,"partial response or wrong attempt count");
+                          disclosure(false);disclosure(true);
+                          out.putString("seed","LUNA_TURN_BUDGET_ACTUAL_UI_RETRY_ABSTAIN_PASS");
+                          out.putString("archive","LUNA_ARCHIVE_PRIVATE_PROFILE_DIALOG_LAYOUT_PASS");
+                      }else{
+                          String[] reopened=ui();
+                          require(CUT.equals(reopened[0]),"encrypted draft not recovered");
+                          String[] failed=send(SAVE,false);
+                          require(SAVE.equals(failed[0])&&failed[1].contains("límite de tiempo"),"expired before save "+Arrays.toString(failed));
+                          require(ANSWER.equals(failed[2]),"expired EOG replaced prior answer");
+                          String[] normal=send(EOG,false);
+                          require(normal[0].isEmpty()&&ANSWER.equals(normal[2]),"new turn EOG after deadline");
+                          out.putString("candidate","LUNA_TURN_BUDGET_ACTUAL_UI_REOPEN_PERSIST_GATE_PASS");
+                      }
                       main(a::finish);finish(Activity.RESULT_OK,out);
                   }catch(Throwable e){out.putString("failure",android.util.Log.getStackTraceString(e));finish(Activity.RESULT_CANCELED,out);}
               }
@@ -394,7 +749,7 @@ jobs:
           done
           tail -80 "$RUNNER_TEMP/emulator.log"
           exit 1
-      - name: Actual isolated Android real-model quality check
+      - name: Actual isolated Android cross-path Send and history after reopen
         shell: bash
         run: |
           set -euo pipefail
@@ -439,26 +794,35 @@ jobs:
           echo 'luna_guest_only_loopback_up=PASS'
           f="$RUNNER_TEMP/comparison-fixture"
 
-          adb install "$f/comparison.apk"
+          adb install "$f/candidate.apk"
           adb install "$f/device-test/test.apk"
-          timeout 540 adb shell am instrument -w org.luna.qa.device/.DeviceTest | tee "$f/device-test/results"
-          grep -F 'LUNA_REAL_COMBINED_QUALITY_EVALUATION_COMPLETE' "$f/device-test/results"
-          grep -F 'INSTRUMENTATION_CODE: -1' "$f/device-test/results"
+          timeout 90 adb shell am instrument -w -e mode seed org.luna.qa.device/.DeviceTest | tee "$f/device-test/seed"
+          grep -F 'LUNA_TURN_BUDGET_ACTUAL_UI_RETRY_ABSTAIN_PASS' "$f/device-test/seed"
+          grep -F 'LUNA_ARCHIVE_PRIVATE_PROFILE_DIALOG_LAYOUT_PASS' "$f/device-test/seed"
+          grep -F 'INSTRUMENTATION_CODE: -1' "$f/device-test/seed"
           PYTHONPATH="$GITHUB_WORKSPACE/android-cognitive-qa" timeout 60 python3 -u - <<'PY'
           import json,os
           from core_rehearsal import read_history,offline
-          lines=open(os.environ["RUNNER_TEMP"]+"/comparison-fixture/device-test/results").read().splitlines()
-          result=json.loads(next(l.split("results=",1)[1] for l in lines if l.startswith("INSTRUMENTATION_RESULT: results=")))
           rows=read_history()
-          saved=[r for r in result if r["saved"]]
-          assert len(rows)==len(saved),(len(rows),len(saved))
-          for row,r in zip(rows,saved):
-              assert row[3]==r["reply"] and len(row[2])==r["prompt_length"],r["tag"]
-          print("LUNA_REAL_COMBINED_SQLITE_COMPLETE_ROWS",len(rows),flush=True)
+          assert len(rows)==1 and rows[0][3]=="La muestra contiene una explicación breve.",rows
+          with open(os.environ["RUNNER_TEMP"]+"/comparison-fixture/device-test/seed.json","w") as f:json.dump(rows,f)
           offline()
+          print("LUNA_TURN_BUDGET_UI_ONE_ROW_NO_PARTIAL_PASS",flush=True)
           PY
-          adb logcat -d -s LunaAssetQA:I '*:S' | tail -40 || true
-          echo LUNA_REAL_COMBINED_QA_ONLY_NO_RELEASE
+          adb shell am force-stop org.luna.autonoma
+          timeout 90 adb shell am instrument -w -e mode candidate org.luna.qa.device/.DeviceTest | tee "$f/device-test/candidate"
+          grep -F 'LUNA_TURN_BUDGET_ACTUAL_UI_REOPEN_PERSIST_GATE_PASS' "$f/device-test/candidate"
+          grep -F 'INSTRUMENTATION_CODE: -1' "$f/device-test/candidate"
+          PYTHONPATH="$GITHUB_WORKSPACE/android-cognitive-qa" timeout 60 python3 -u - <<'PY'
+          import json,os
+          from core_rehearsal import read_history,offline
+          rows=read_history()
+          with open(os.environ["RUNNER_TEMP"]+"/comparison-fixture/device-test/seed.json") as f:seed=json.load(f)
+          assert len(rows)==2 and [list(row) for row in rows[:1]]==seed and rows[1][3]=="La muestra contiene una explicación breve.",rows
+          offline()
+          print("LUNA_TURN_BUDGET_UI_OLD_ROW_PRESERVED_RECOVERY_PASS",flush=True)
+          PY
+          echo LUNA_TURN_BUDGET_ANDROID15_FIXTURE_NO_WEIGHTS_NO_RELEASE
       - name: Stop isolated emulator
         if: always()
         shell: bash
