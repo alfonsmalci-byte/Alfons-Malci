@@ -132,7 +132,30 @@ jobs:
           PY
           sudo unshare --net -- bash -c 'set -e; ip link set lo up; test "$(ip -o link show | wc -l)" -eq 1; exec runuser -u "$1" -- env -i HOME="$2" PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin LC_ALL=C.UTF-8 python3 "$2/pre.py" "$2"' _ "$(id -un)" "$work"
           # Exact original tiny artefact used only for pinned 80-mel filters and base vocabulary, NEVER infer with it again.
-          command -v ffmpeg >/dev/null
+          # Prior successful AlbEmo fixture used official signed Ubuntu Noble ffmpeg 7:6.1.1-3ubuntu5 (62.8 MB, 87 new packages, no upgrades/removals).
+          if ! command -v ffmpeg >/dev/null; then
+            sudo timeout 90 apt-get update -q
+            LC_ALL=C apt-get -s --no-install-recommends install 'ffmpeg=7:6.1.1-3ubuntu5' >"$work/ffmpeg-plan"
+            python3 - "$work/ffmpeg-plan" <<'PY'
+          import pathlib,re,sys
+          s=pathlib.Path(sys.argv[1]).read_text()
+          p=re.search(r'^0 upgraded, (\d+) newly installed, 0 to remove',s,re.M)
+          assert p and int(p.group(1))<=100
+          assert not re.search(r'^Remv ',s,re.M)
+          print('ALBEMO_FFMPEG_INSTALL_PLAN_BOUNDED',int(p.group(1)),flush=True)
+          PY
+            LC_ALL=C sudo apt-get -y --print-uris --no-install-recommends install 'ffmpeg=7:6.1.1-3ubuntu5' >"$work/ffmpeg-uris"
+            python3 - "$work/ffmpeg-uris" <<'PY'
+          import pathlib,shlex,sys
+          rows=[shlex.split(x) for x in pathlib.Path(sys.argv[1]).read_text().splitlines() if x.startswith("'")]
+          assert 1<=len(rows)<=100 and all(len(r)>=3 and r[2].isdecimal() for r in rows)
+          size=sum(int(r[2]) for r in rows);assert 0<size<=80_000_000
+          print('ALBEMO_FFMPEG_SIGNED_APT_DOWNLOAD_BOUND',len(rows),size,flush=True)
+          PY
+            sudo timeout 120 apt-get -y --no-install-recommends install 'ffmpeg=7:6.1.1-3ubuntu5'
+          fi
+          test "$(dpkg-query -W -f='${Version}' ffmpeg)" = '7:6.1.1-3ubuntu5'
+          echo ALBEMO_FFMPEG_EXACT_BASELINE_VERSION
           git init -q "$work/engine"
           git -C "$work/engine" fetch --no-tags --depth=1 https://github.com/ggml-org/whisper.cpp.git 96ec4d9823e9d0211944172da35f9f29134af990
           git -C "$work/engine" checkout -q --detach FETCH_HEAD
