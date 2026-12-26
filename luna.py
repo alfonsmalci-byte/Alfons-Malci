@@ -140,8 +140,13 @@ def _texto_limpio(texto):
 
 def _url_publica(url):
     url = unescape(str(url or "")).strip()
-    parsed = urllib.parse.urlparse(url)
-    return url if parsed.scheme in ("http", "https") and parsed.netloc else ""
+    try:
+        parsed = urllib.parse.urlsplit(url)
+        if parsed.scheme in ("http", "https") and parsed.hostname and not parsed.username and not parsed.password:
+            return url
+    except ValueError:
+        pass
+    return ""
 
 
 def es_consulta_actual(query):
@@ -579,7 +584,9 @@ def search_web(query, limit=8, providers=None):
     if not query:
         return [], ["La consulta está vacía"]
 
-    proveedores = providers or {
+    if limit <= 0:
+        return [], []
+    proveedores = providers if providers is not None else {
         "tavily": tavily_search,
         "brave": brave_search,
         "duckduckgo": duckduckgo_search,
@@ -623,7 +630,7 @@ def search_web(query, limit=8, providers=None):
                     errors.append(f"{nombre} devolvió 0 resultados")
             except Exception as error:
                 por_fuente[nombre] = []
-                errors.append(f"{nombre} falló: {type(error).__name__}: {error}")
+                errors.append(f"{nombre} falló: {type(error).__name__}")
 
     terminos = _terminos_relevantes(query)
     for nombre in orden:

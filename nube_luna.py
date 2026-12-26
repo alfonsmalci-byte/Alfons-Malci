@@ -31,7 +31,7 @@ def _primera(entorno: dict[str, str], nombres: tuple[str, ...], defecto: str = "
 
 
 def configuracion_nube(entorno: dict[str, str] | None = None) -> dict[str, object]:
-    entorno = entorno or dict(os.environ)
+    entorno = dict(os.environ) if entorno is None else entorno
     host = _primera(entorno, HOST_VARS)
     usuario = _primera(entorno, USER_VARS, "opc")
     puerto_texto = _primera(entorno, PORT_VARS, "22")
@@ -67,7 +67,7 @@ def comprobar_nube(
     ssh: str | None = None,
 ) -> dict[str, object]:
     """Comprueba SSH y el servicio remoto sin revelar rutas o credenciales."""
-    entorno = entorno or dict(os.environ)
+    entorno = dict(os.environ) if entorno is None else entorno
     if str(entorno.get("LUNA_RUNNING_IN_CLOUD", "")).strip().lower() in {
         "1", "true", "yes", "si", "sí",
     }:
@@ -102,7 +102,7 @@ def comprobar_nube(
     }
     if not config["configurada"]:
         salida["detalle"] = (
-            "la instancia existe, pero falta LUNA_CLOUD_HOST en .env para "
+            "falta LUNA_CLOUD_HOST en .env para "
             "comprobar Termux → Oracle"
         )
         return salida
@@ -146,8 +146,7 @@ def comprobar_nube(
         return salida
     lineas = (resultado.stdout or "").splitlines()
     if resultado.returncode != 0 or not lineas or lineas[0] != "LUNA_SSH_OK":
-        detalle = (resultado.stderr or "SSH rechazado").strip().splitlines()
-        salida["detalle"] = (detalle[-1] if detalle else "SSH rechazado")[:180]
+        salida["detalle"] = f"SSH no verificado (código {resultado.returncode})"
         return salida
     salida["ssh"] = True
     servicio = lineas[1].strip() if len(lineas) > 1 else "desconocido"
@@ -167,7 +166,7 @@ def formatear_estado_nube(estado: dict[str, object]) -> str:
         icono = "✅" if estado.get("servicio") == "active" else "❌"
         lineas.append(f"{icono} Servicio local systemd: {estado.get('servicio')}")
     elif not estado.get("configurada"):
-        lineas.append("✅ Instancia Oracle: confirmada por el propietario como Running")
+        lineas.append("➖ Estado actual de la instancia Oracle: no comprobado")
         lineas.append("➖ SSH Termux → Oracle: NO CONFIGURADO")
     elif estado.get("ssh"):
         lineas.append("✅ SSH Termux → Oracle: VERIFICADO")

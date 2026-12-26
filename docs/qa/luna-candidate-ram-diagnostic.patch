@@ -1,0 +1,78 @@
+--- a/android-autonoma/app/src/main/java/org/luna/autonoma/MainActivity.java
++++ b/android-autonoma/app/src/main/java/org/luna/autonoma/MainActivity.java
+@@ -328,7 +328,10 @@
+                 new AlertDialog.Builder(this).setTitle("Diagnóstico local")
+                     .setMessage("Android "+Build.VERSION.RELEASE+" · "+String.join(", ",Build.SUPPORTED_ABIS)+"\nRAM física visible: "+
+                         (m.totalMem/1048576)+" MiB\nRAM disponible: "+(m.availMem/1048576)+" MiB\nEstado térmico: "+temp+
+-                        (bundledModel ? "\nModelo: incluido, verificado por Luna al abrirlo. No usa Internet." :
++                        (bundledModel ? "\nRAM disponible mínima para el modelo incluido: "+
++                            asMiB(LocalEngine.minimumBundledFreeBytes(m.threshold))+" MiB"+
++                            (m.lowMemory?"\nAndroid indica memoria baja.":"")+
++                            "\nModelo: incluido, verificado por Luna al abrirlo. No usa Internet." :
+                             "\nRAM libre mínima para Qwen: "+asMiB(LocalEngine.minimumFreeBytes(QWEN_WEIGHT_BYTES,m.threshold))+
+                             " MiB\nModelo: "+(modelFile().isFile()?"importado":"sin importar"))+
+                         "\nEl modelo y los datos de chat se guardan en este móvil.")
+--- a/android-autonoma/app/src/main/java/org/luna/autonoma/LocalEngine.java
++++ b/android-autonoma/app/src/main/java/org/luna/autonoma/LocalEngine.java
+@@ -68,7 +68,7 @@
+             if (prompt.codePointCount(0, prompt.length()) > MAX_PROMPT_CHARS) {
+                 throw new IOException("El mensaje y el contexto son demasiado largos para este modo local.");
+             }
+-            int threads = availableThreads(file.length());
++            int threads = availableThreads(file.length(), false);
+             checkCancelled();
+             EngineConfig config = new EngineConfig(file.getPath(), new Backend.CPU(threads, null),
+                     null, null, MAX_CONTEXT, null, ":nocache");
+@@ -132,7 +132,7 @@
+             if (prompt.codePointCount(0, prompt.length()) > MAX_PROMPT_CHARS) {
+                 throw new IOException("El mensaje supera el límite local.");
+             }
+-            final int initialThreads = availableThreads(BundledGguf.MODEL_BYTES);
++            final int initialThreads = availableThreads(BundledGguf.MODEL_BYTES, true);
+             checkCancelled();
+             progress.accept(Stage.OPENING);
+             final boolean direct = bundled.alignedAssetQa();
+@@ -140,7 +140,7 @@
+                 throw new IOException("El modelo incluido no está alineado. El APK necesita revisión.");
+             }
+             final File model = direct ? null : bundled.materialize(this::checkCancelled);
+-            final int copyThreads = direct ? 0 : Math.min(initialThreads, availableThreads(BundledGguf.MODEL_BYTES));
++            final int copyThreads = direct ? 0 : Math.min(initialThreads, availableThreads(BundledGguf.MODEL_BYTES, true));
+             BundledGguf.ensureLibrary();
+             long flag;
+             synchronized (state) {
+@@ -151,7 +151,7 @@
+             if (direct) {
+                 answer = bundled.inferAssetQa(prompt, () -> {
+                     checkCancelled();
+-                    int budget = Math.min(initialThreads, availableThreads(BundledGguf.MODEL_BYTES));
++                    int budget = Math.min(initialThreads, availableThreads(BundledGguf.MODEL_BYTES, true));
+                     progress.accept(Stage.GENERATING);
+                     return budget;
+                 }, flag, this::checkCancelled);
+@@ -200,13 +200,24 @@
+         return Math.max(weightBytes + 450L * MIB, Math.max(systemThreshold + 350L * MIB, 768L * MIB));
+     }
+ 
+-    private int availableThreads(long weightBytes) throws IOException {
++    static long minimumBundledFreeBytes(long systemThreshold) {
++        return minimumFreeBytes(BundledGguf.MODEL_BYTES, systemThreshold);
++    }
++
++    private int availableThreads(long weightBytes, boolean bundledRoute) throws IOException {
+         ActivityManager manager = context.getSystemService(ActivityManager.class);
+         if (manager == null) throw new IOException("Android no informó la memoria disponible.");
+         ActivityManager.MemoryInfo info = new ActivityManager.MemoryInfo();
+         manager.getMemoryInfo(info);
+         long minimum = minimumFreeBytes(weightBytes, info.threshold);
+         if (info.lowMemory || info.availMem < minimum) {
++            if (bundledRoute) {
++                long neededMiB = (minimum + MIB - 1) / MIB;
++                throw new IOException("No hay RAM suficiente para el modelo incluido. Android informa "
++                        + info.availMem / MIB + " MiB disponibles; Luna requiere al menos "
++                        + neededMiB + " MiB y que Android no esté en memoria baja. "
++                        + "Cierra otras apps y vuelve a pulsar Enviar. Se conserva tu borrador.");
++            }
+             throw new IOException("RAM física disponible insuficiente. Cierra otras apps o usa un modelo más pequeño.");
+         }
+         PowerManager power = context.getSystemService(PowerManager.class);
