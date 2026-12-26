@@ -55,7 +55,10 @@ runs:
                       "source_reconstruction_action_git_blob":subprocess.check_output(["git","hash-object",".github/actions/luna-android-exact-stage/action.yml"],text=True).strip(),
                       "input_trees":{name:subprocess.check_output(["git","rev-parse","34a0e0fcafd34d2bad37dcf7a4d8fdba5a6ecb42:"+name],text=True).strip() for name in ("android-autonoma","android-cognitive-qa")},
                       "scope":"repository tracked and non-ignored staged source and QA files, no build outputs or weights; product_tree includes app/build configuration and docs; not an installation/dependency manifest",
-                      "prior_compiled_lab":"51935494043; resource guard source integrated from 51825099731; JNI and model weights not compiled/run by this model-free build",
+                      "prior_compiled_lab":"51961905183; prior 51948289429 speed and 51955130639 contextual distance; resource guard source from 51825099731; JNI and model weights not compiled/run by this model-free build",
+                      "utility_workflow_commit":"b31129a0c1f41b43ddaa259214e8184e405576f2",
+                      "utility_workflow_blob":"6d01bb9de878459c3cd8e55c5c36fbf9a4fc814f",
+                      "prior_staged_manifest_sha256":"16a0e5d212f442d23738d7a8424a4f3dd31643ded648f7adb71b20e0ff9de60f",
                       "before":before,"after":after,"delta":delta}
             dump(manifest,f/"manifest.json")
             print("LUNA_ANDROID_STAGE_MANIFEST_PREBUILD",hashlib.sha256((f/"manifest.json").read_bytes()).hexdigest(),{cat:{x:len(v) for x,v in delta[cat].items()} for cat in delta},flush=True)
@@ -612,6 +615,255 @@ runs:
         echo "dba46a2878a74f091ac79015ea7cc9504e91d1af1ddca09069d67706406fd973  $src/LocalEngine.java" | sha256sum -c -
         echo "ce8134aaea36dd68be79538a1253fac0a4ecd69bfc078c76884fc39834175210  $src/InferenceResourcePolicy.java" | sha256sum -c -
         test "$(git hash-object android-autonoma/app/src/main/cpp/luna_gguf_jni.cpp)" = '1868375ba111c2135a48c4e819c68ced962829c2'
+        # Compare the exact prior staged source map before applying the three tested deltas.
+        test "$(git rev-parse '2e01935fabeff33a2debdf7fee3f8131c129d761:.github/qa-manifests/luna-android-cumulative-source-QA.json')" = 'e85966a24778e4cac225f91ca34a4ce8668b3969'
+        git show '2e01935fabeff33a2debdf7fee3f8131c129d761:.github/qa-manifests/luna-android-cumulative-source-QA.json' > "$f/manifest.json"
+        echo "16a0e5d212f442d23738d7a8424a4f3dd31643ded648f7adb71b20e0ff9de60f  $f/manifest.json" | sha256sum -c -
+        python3 "$f/manifest.py" "$f" verify
+        echo LUNA_ANDROID_PREVIOUS_STAGE_EXACT_MAP_PASS
+        test "$(git rev-parse 'b31129a0c1f41b43ddaa259214e8184e405576f2:.github/workflows/luna-android-memory-punctuation-qa.yml')" = '6d01bb9de878459c3cd8e55c5c36fbf9a4fc814f'
+        python3 - "$src" "$f/source-before.sha256" <<'PY'
+        import hashlib,pathlib,sys
+        root=pathlib.Path(sys.argv[1])
+        before={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in root.glob("*.java")}
+        p=root/"MainActivity.java";old=p.read_text()
+        def once(s,a,b):
+            assert s.count(a)==1,(a,s.count(a))
+            return s.replace(a,b,1)
+        new=once(old,'            DeviceStatus.Kind deviceHealth=DeviceStatus.intent(text);',
+                      '            DeviceStatus.Kind deviceHealth=DeviceStatus.intent(text);\n            String speedResult=SpeedConversion.route(text);')
+        new=once(new,'if(deviceHealth!=null){','if(speedResult!=null){\n                literal=containsAttachment||!LiteralEvidence.eligible(text)\n                    ?"No hice la conversión. Escribe la pregunta directamente, sin adjuntos ni dictado."\n                    :speedResult;\n            }else if(deviceHealth!=null){')
+        new=once(new,'answer.text,!draft.attachment && deviceHealth==null && topic==null','answer.text,!draft.attachment && speedResult==null && deviceHealth==null && topic==null')
+        p.write_text(new)
+        pathlib.Path(sys.argv[2]).write_text("\n".join(f"{h}  {n}" for n,h in sorted(before.items()))+"\n")
+        PY
+        test ! -e "$src/SpeedConversion.java"
+        cat >"$src/SpeedConversion.java" <<'JAVA'
+        package org.luna.autonoma;
+
+        import java.math.BigDecimal;
+        import java.math.RoundingMode;
+        import java.text.Normalizer;
+        import java.util.Locale;
+        import java.util.regex.Pattern;
+
+        /** Only whole, explicit velocity conversions. Never infer units or a distance. */
+        final class SpeedConversion {
+            private static final BigDecimal FACTOR=new BigDecimal("1.609344");
+            private static final String NUM="(-?[0-9]{1,9}(?:[.,][0-9]{1,6})?)";
+            private static final String UNIT="(mph|km/h)";
+            private static final Pattern DIRECT=Pattern.compile("^(?:(?:convierte|convertir) +)?"+NUM+" *"+UNIT+" +(?:a|en) +"+UNIT+"$");
+            private static final Pattern QUERY=Pattern.compile("^cuanto +(?:es|son) +"+NUM+" *"+UNIT+"(?: +(?:a|en) +"+UNIT+")?$");
+            private static final Pattern KM_QUERY=Pattern.compile("^(?:cuantos?|cuanto|cuando|quando) +(?:kilometros|kilometros por hora|km/h) +(?:es|son) +"+NUM+" *mph$");
+            private static final Pattern MPH_QUERY=Pattern.compile("^cuant[oa]s? +(?:millas por hora|mph) +(?:es|son) +"+NUM+" *km/h$");
+            private SpeedConversion(){}
+            static String route(String input){
+                if(input==null||input.length()>120||input.indexOf('\n')>=0||input.indexOf('\r')>=0)return null;
+                String t=Normalizer.normalize(input.strip().toLowerCase(Locale.ROOT),Normalizer.Form.NFD)
+                    .replaceAll("\\p{M}+","").replaceFirst("^¿","").replaceFirst("[?]$","").replaceAll(" +"," ").strip();
+                var direct=DIRECT.matcher(t);
+                if(direct.matches())return convert(direct.group(1),direct.group(2),direct.group(3));
+                var km=KM_QUERY.matcher(t);
+                if(km.matches())return convert(km.group(1),"mph","km/h");
+                var mph=MPH_QUERY.matcher(t);
+                if(mph.matches())return convert(mph.group(1),"km/h","mph");
+                // For the generic question the target is mandatory; explicit target words
+                // are handled by the directional patterns above, not inferred from context.
+                var query=QUERY.matcher(t);
+                if(query.matches()){
+                    String target=query.group(3);
+                    if(target==null)return "Indica si quieres convertir la velocidad a mph o a km/h.";
+                    return convert(query.group(1),query.group(2),target);
+                }
+                return null;
+            }
+            private static String fmt(BigDecimal n){return n.stripTrailingZeros().toPlainString().replace('.',',');}
+            private static String convert(String number,String from,String to){
+                if(from.equals(to))return "Indica dos unidades distintas: mph y km/h.";
+                if(number.matches("-?[1-9][0-9]{0,2}[.,][0-9]{3}"))
+                    return "El número es ambiguo: puede indicar decimales o miles. Escríbelo sin separador de miles, o aclara el decimal.";
+                BigDecimal n=new BigDecimal(number.replace(',','.'));
+                if(n.signum()<0)return "Indica una velocidad no negativa.";
+                BigDecimal result=from.equals("mph")?n.multiply(FACTOR):n.divide(FACTOR,6,RoundingMode.HALF_UP);
+                boolean rounded=from.equals("km/h")&&result.multiply(FACTOR).compareTo(n)!=0;
+                return "Velocidad: "+fmt(n)+" "+from+(rounded?" ≈ ":" = ")+fmt(result)+" "+to+". No es una distancia.";
+            }
+        }
+        JAVA
+        python3 - "$src" "$f/source-before.sha256" <<'PY'
+        import hashlib,pathlib,sys
+        root=pathlib.Path(sys.argv[1]);before={line.split("  ")[1]:line.split("  ")[0] for line in pathlib.Path(sys.argv[2]).read_text().splitlines()}
+        after={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in root.glob("*.java")}
+        assert set(after)-set(before)=={"SpeedConversion.java"} and not set(before)-set(after)
+        assert {n for n in before if before[n]!=after[n]}=={"MainActivity.java"}
+        print("LUNA_SPEED_EXACT_TWO_SOURCE_DELTA",after["MainActivity.java"],after["SpeedConversion.java"],flush=True)
+        PY
+        echo "8eeb64edab1f50db527b3674046ca7640f945fa7fce9667d66ea235d83109bdb  $src/MainActivity.java" | sha256sum -c -
+        echo "d9abdad7d8cdbff3d92cef7b79a94121839722659ca8b9b75c2a7dd40cbd4212  $src/SpeedConversion.java" | sha256sum -c -
+        python3 - "$src" <<'PY'
+        import hashlib,pathlib,sys
+        root=pathlib.Path(sys.argv[1])
+        before={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in root.glob("*.java")}
+        p=root/"MainActivity.java";s=p.read_text()
+        def once(s,a,b):
+            assert s.count(a)==1,(a,s.count(a))
+            return s.replace(a,b,1)
+        # Reuse the authenticated last-attempt draft, not model history or new memory.
+        # Capture it before replacing it with this submission; require exact latest
+        # committed UUID+literal prompt. A failed/intervening/derived attempt cannot bind.
+        s=once(s,'            final SubmittedDraft.Entry draft;\n            try { draft=submittedDraft.save(rawText,containsAttachment); }',
+                 '''            final SubmittedDraft.Entry draft;
+                    String previousLocalInput=null;
+                    try {
+                        if(SpeedConversion.distanceIntent(text)&&!containsAttachment&&LiteralEvidence.eligible(text)){
+                            SubmittedDraft.Entry previous=submittedDraft.read();
+                            if(previous!=null&&!previous.attachment){
+                                List<LocalStore.Turn> last=store.recent(1);
+                                if(last.size()==1&&last.get(0).uid.equals(previous.id.toString())
+                                        &&last.get(0).prompt.equals(previous.text.strip())
+                                        &&LiteralEvidence.eligible(previous.text.strip()))
+                                    previousLocalInput=previous.text.strip();
+                            }
+                        }
+                        draft=submittedDraft.save(rawText,containsAttachment);
+                    }'''.replace("                      ","            ").replace("                          ","                "))
+        s=once(s,'            String speedResult=SpeedConversion.route(text);',
+                 '            String speedResult=SpeedConversion.route(text);\n            boolean speedDistance=SpeedConversion.distanceIntent(text);')
+        s=once(s,'            if(speedResult!=null){',
+                 '''            if(speedDistance){
+                    literal=containsAttachment||!LiteralEvidence.eligible(text)
+                        ?"No hice el cálculo. Escribe la pregunta directamente, sin adjuntos ni dictado."
+                        :SpeedConversion.distance(text,previousLocalInput);
+                }else if(speedResult!=null){'''.replace("                  ","            ").replace("                      ","                "))
+        s=once(s,'answer.text,!draft.attachment && speedResult==null && deviceHealth==null',
+                 'answer.text,!draft.attachment && !speedDistance && speedResult==null && deviceHealth==null')
+        p.write_text(s)
+        p=root/"SpeedConversion.java";s=p.read_text()
+        start=s.index('    static String route(String input){')
+        end=s.index('    private static String fmt(',start)
+        s=s[:start]+r'''    private record Input(String number,String from,String to){}
+            private static String normalized(String input){
+                if(input==null||input.length()>120||input.indexOf('\n')>=0||input.indexOf('\r')>=0)return null;
+                return Normalizer.normalize(input.strip().toLowerCase(Locale.ROOT),Normalizer.Form.NFD)
+                    .replaceAll("\\p{M}+","").replaceFirst("^¿","").replaceFirst("[?]$","").replaceAll(" +"," ").strip();
+            }
+            private static Input parse(String input){
+                String t=normalized(input);if(t==null)return null;
+                var direct=DIRECT.matcher(t);
+                if(direct.matches())return new Input(direct.group(1),direct.group(2),direct.group(3));
+                var km=KM_QUERY.matcher(t);
+                if(km.matches())return new Input(km.group(1),"mph","km/h");
+                var mph=MPH_QUERY.matcher(t);
+                if(mph.matches())return new Input(mph.group(1),"km/h","mph");
+                var query=QUERY.matcher(t);
+                if(query.matches())return new Input(query.group(1),query.group(2),query.group(3));
+                return null;
+            }
+            static String route(String input){
+                Input p=parse(input);
+                if(p==null)return null;
+                if(p.to()==null)return "Indica si quieres convertir la velocidad a mph o a km/h.";
+                return convert(p.number(),p.from(),p.to());
+            }
+            private static final Pattern DISTANCE=Pattern.compile("^(?:y +)?cuanto +recorreria +en +"+NUM+" +minutos? +a +esa +velocidad$");
+            static boolean distanceIntent(String input){
+                String t=normalized(input);
+                return t!=null&&DISTANCE.matcher(t).matches();
+            }
+            private static final String NEED_SPEED="¿A qué velocidad? Indica el valor y la unidad (mph o km/h); no voy a suponerlos.";
+            private static BigDecimal anchorKmh(String prior){
+                if(prior==null||!LiteralEvidence.eligible(prior))return null;
+                Input p=parse(prior);
+                if(p==null||p.to()==null||p.from().equals(p.to())||ambiguous(p.number()))return null;
+                BigDecimal n=new BigDecimal(p.number().replace(',','.'));
+                if(n.signum()<0)return null;
+                return p.from().equals("mph")?n.multiply(FACTOR):n;
+            }
+            static String distance(String input,String prior){
+                String t=normalized(input);
+                if(t==null)return null;
+                var m=DISTANCE.matcher(t);
+                if(!m.matches())return null;
+                String number=m.group(1);
+                if(ambiguous(number))return "El tiempo es ambiguo; indica los minutos sin separador de miles.";
+                BigDecimal minutes=new BigDecimal(number.replace(',','.'));
+                if(minutes.signum()<0||minutes.compareTo(new BigDecimal("1440"))>0)
+                    return "Indica un tiempo entre 0 y 1440 minutos.";
+                BigDecimal kmh=anchorKmh(prior);
+                if(kmh==null)return NEED_SPEED;
+                BigDecimal scaled=kmh.multiply(minutes),sixty=new BigDecimal("60");
+                BigDecimal km=scaled.divide(sixty,6,RoundingMode.HALF_UP);
+                boolean rounded=km.multiply(sixty).compareTo(scaled)!=0;
+                return "A velocidad constante de "+fmt(kmh)+" km/h durante "+fmt(minutes)+" minutos: "
+                    +(rounded?"≈ ":"")+fmt(km)+" km. Es una distancia calculada.";
+            }
+            private static boolean ambiguous(String n){return n.matches("-?[1-9][0-9]{0,2}[.,][0-9]{3}");}
+        '''+s[end:]
+        s=once(s,'if(number.matches("-?[1-9][0-9]{0,2}[.,][0-9]{3}"))','if(ambiguous(number))')
+        p.write_text(s)
+        after={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in root.glob("*.java")}
+        assert set(after)==set(before)
+        assert {n for n in before if before[n]!=after[n]}=={"MainActivity.java","SpeedConversion.java"}
+        print("LUNA_CONTEXT_DISTANCE_EXACT_TWO_SOURCE_DELTA",after["MainActivity.java"],after["SpeedConversion.java"],flush=True)
+        PY
+        echo "58c4cfc7956b0e9e689916f4de091ad123a83e46bd734e3d36c96378931f427e  $src/MainActivity.java" | sha256sum -c -
+        echo "60b695bee962a7f3d4a8a074375d4c70284961a6d85a57b2b2c0bd0bb6fc8a51  $src/SpeedConversion.java" | sha256sum -c -
+        echo "aa196bdf77cd72abd9ac13e134a8c899c366bc254f2eb546448874af4ef31443  $src/BudgetDialogue.java" | sha256sum -c -
+        python3 - "$src" <<'PY'
+        import hashlib,pathlib,sys
+        root=pathlib.Path(sys.argv[1])
+        before={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in root.glob("*.java")}
+        p=root/"MainActivity.java";s=p.read_text()
+        def once(s,a,b):
+            assert s.count(a)==1,(a,s.count(a))
+            return s.replace(a,b,1)
+        # Extend the already authenticated last-attempt input proof, without changing
+        # the stored draft, source chain, schema, retention or speed follow-up.
+        s=once(s,'if(SpeedConversion.distanceIntent(text)&&!containsAttachment&&LiteralEvidence.eligible(text)){',
+                 'if((SpeedConversion.distanceIntent(text)||BudgetDialogue.intent(text)!=null)&&!containsAttachment&&LiteralEvidence.eligible(text)){')
+        s=once(s,'            BudgetDialogue.Intent budgetDialogue=BudgetDialogue.intent(text);',
+                 '            BudgetDialogue.Intent budgetDialogue=BudgetDialogue.intent(text);\n            boolean budgetEvidence=true;')
+        # Replace by exact branch boundaries, verify original logic to rule out drift.
+        start=s.index('            }else if(budgetDialogue!=null&&!containsAttachment){')
+        end=s.index('            }else if(capabilityDialogue!=null&&!containsAttachment){',start)
+        old=s[start:end]
+        assert 'List<String> previous=budgetDialogue.kind().equals("initial")?List.of():store.recentDirectBudgetSubmissions();' in old,old
+        assert 'literal=BudgetDialogue.reply(text,previous);' in old,old
+        new='''            }else if(budgetDialogue!=null){
+                        if(containsAttachment||!LiteralEvidence.eligible(text)){
+                            literal="No consulté el cálculo: necesito un texto directo sin adjuntos, citas ni datos sensibles.";
+                            budgetEvidence=false;
+                        }else {
+                            try {
+                                boolean initial=budgetDialogue.kind().equals("initial");
+                                List<String> previous=List.of();
+                                if(!initial&&previousLocalInput!=null){
+                                    List<String> direct=store.recentDirectBudgetSubmissions();
+                                    if(!direct.isEmpty()&&direct.get(direct.size()-1).equals(previousLocalInput))previous=direct;
+                                }
+                                literal=BudgetDialogue.reply(text,previous);
+                                if(literal==null){
+                                    literal="Indica de nuevo la cantidad, el precio por unidad y el presupuesto; no voy a suponerlos.";
+                                    budgetEvidence=false; // Clarification is a barrier, never a new anchor.
+                                }
+                            }catch(IllegalStateException issue){
+                                literal="No pude comprobar el contexto guardado. Indica cantidad, precio por unidad y presupuesto; conservé el historial.";
+                                budgetEvidence=false;
+                            }
+                        }
+        '''
+        s=s[:start]+new+s[end:]
+        s=once(s,'answer.text,!draft.attachment && !speedDistance && speedResult==null',
+                 'answer.text,!draft.attachment && budgetEvidence && !speedDistance && speedResult==null')
+        p.write_text(s)
+        after={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in root.glob("*.java")}
+        assert set(after)==set(before)
+        assert {n for n in before if before[n]!=after[n]}=={"MainActivity.java"}
+        print("LUNA_BUDGET_CONTEXT_EXACT_ONE_SOURCE_DELTA",after["MainActivity.java"],flush=True)
+        PY
+        echo "d565c1ada8019506b806d3e01036e6c40c28a50563c9e66784632b08fa6a432e  $src/MainActivity.java" | sha256sum -c -
+        echo "60b695bee962a7f3d4a8a074375d4c70284961a6d85a57b2b2c0bd0bb6fc8a51  $src/SpeedConversion.java" | sha256sum -c -
+        echo LUNA_ANDROID_UTILITY_EXACT_SOURCE_PINS_PASS
         python3 "$f/manifest.py" "$f" after
         echo LUNA_ANDROID_QA_STAGE_RECONSTRUCTION_COMPLETE_NO_RELEASE
         
