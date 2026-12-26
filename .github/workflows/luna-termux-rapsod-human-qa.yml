@@ -336,6 +336,24 @@ jobs:
           cc="$LUNA_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android24-clang"
           "$cc" -std=c17 -O2 -Wall -Wextra "$work/launch.c" -o "$lab/payload/launch"
           cp "$work/build-x86_64/bin/whisper-cli" "$lab/payload/whisper-cli"
+          # Fixture transport is bounded to 200 MB total. The unstripped NDK
+          # executable exceeded the bundle ceiling; remove debug sections only
+          # on the disposable copy, preserving both original and executable ABI.
+          original="$work/build-x86_64/bin/whisper-cli"
+          copied="$lab/payload/whisper-cli"
+          cmp "$original" "$copied"
+          before_sha="$(sha256sum "$original" | cut -d' ' -f1)"
+          before_bytes="$(stat -c %s "$original")"
+          readelf -d "$original" | grep 'NEEDED' > "$lab/needed-before"
+          "$LUNA_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" --strip-debug "$copied"
+          readelf -h "$copied" | grep -E 'Machine:.*(X86-64|x86-64)'
+          readelf -h "$copied" | grep -E 'Type:.*DYN'
+          readelf -l "$copied" | grep -F 'Requesting program interpreter: /system/bin/linker64'
+          readelf -d "$copied" | grep 'NEEDED' > "$lab/needed-after"
+          diff -u "$lab/needed-before" "$lab/needed-after"
+          test "$(sha256sum "$original" | cut -d' ' -f1)" = "$before_sha"
+          test "$(stat -c %s "$copied")" -lt "$before_bytes"
+          echo "RAPSOD_NATIVE_STRIP_DEBUG_TRANSPORT_PASS original_bytes=$before_bytes original_sha=$before_sha copied_bytes=$(stat -c %s "$copied") copied_sha=$(sha256sum "$copied" | cut -d' ' -f1)"
           cp "$work/rapsod-q5.bin" "$lab/payload/q5.bin"
           python3 - "$lab/payload/silence.wav" <<'PY'
           import sys,wave
@@ -344,6 +362,7 @@ jobs:
           PY
           (cd "$lab/payload"; echo '20eaebffe1816e0ffa6f7f854f5ef4ea80d5349faaf0ce1fec1b713e7fde58fa  silence.wav' | sha256sum -c -; echo 'e93ac1ae2909f05942f380c0892615822a8311684e1dd0d450569d8ccaf4848e  q5.bin' | sha256sum -c -; sha256sum launch whisper-cli q5.bin silence.wav > native.sha256)
           tar -cf "$lab/serve/native.tar" -C "$lab/payload" launch whisper-cli q5.bin silence.wav native.sha256
+          echo "RAPSOD_NATIVE_TRANSPORT_BYTES $(stat -c %s "$lab/serve/native.tar")"
           test "$(stat -c %s "$lab/serve/native.tar")" -lt 200000000
           bundle_sha="$(sha256sum "$lab/serve/native.tar" | cut -d' ' -f1)"
           printf 'EXPECTED=%s\n' "$bundle_sha" > "$lab/serve/qa-run.sh"
