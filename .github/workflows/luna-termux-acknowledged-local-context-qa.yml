@@ -1,0 +1,317 @@
+name: Luna Termux acknowledged local continuity actual delivery QA
+on:
+  push:
+    branches: [luna-termux-release-clarification-qa-20261226]
+    paths: ['.github/workflows/luna-termux-acknowledged-local-context-qa.yml']
+permissions:
+  contents: read
+jobs:
+  exact-source:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify unchanged public applicators and exact reusable stage
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=dbabb99d26753f3c912c79eac3377b39d4d5e4a9
+          if ! git cat-file -e "$base^{commit}" 2>/dev/null; then git fetch --no-tags --depth=1 origin "$base"; fi
+          test "$(git rev-parse "$base^{commit}")" = "$base"
+          git diff --exit-code "$base" HEAD -- termux/desarrollo/qa
+          test "$(git hash-object .github/actions/luna-termux-exact-stage/action.yml)" = 8659af17b660c1b257ab5af066518b9af35d16ae
+          echo STAGE_IMMUTABLE_PUBLIC_INPUTS_PASS
+      - name: Use reusable exact-source reconstruction
+        uses: ./.github/actions/luna-termux-exact-stage
+      - name: Reconstruct exact prior context, then verify acknowledged local continuation
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$LUNA_RUNIT_LAB"
+          manifest="$GITHUB_WORKSPACE/termux/desarrollo/manifiesto-8.0.44-QA.json"
+          echo "8bff99c716a53aed0d1c39060bc9323232b6c7299e960bbed7486e9951b319ee  $manifest" | sha256sum -c -
+          cp "$manifest" "$lab/speed-base-manifest.json"
+          speed_workflow="$GITHUB_WORKSPACE/.github/workflows/luna-termux-speed-local-qa.yml"
+          test "$(git hash-object "$speed_workflow")" = 87152a291493342de63112a4a3b14d75d3a45502
+          python3 -I - "$lab" "$speed_workflow" <<'PY'
+          from pathlib import Path
+          import sys
+          lab=Path(sys.argv[1])
+          s=Path(sys.argv[2]).read_text()
+          for n in ("luna_conversion_velocidad.py","speed_case.py"):
+              anchor='          cat >"$lab/'+n+'" <<\'PY\'\n'
+              assert s.count(anchor)==1
+              part=s.split(anchor,1)[1].split("\n          PY\n",1)[0]
+              code="\n".join(line[10:] for line in part.split("\n"))+"\n"
+              compile(code,n,"exec")
+              (lab/n).write_text(code)
+          PY
+          context_workflow="$GITHUB_WORKSPACE/.github/workflows/luna-termux-speed-context-qa.yml"
+          test "$(git hash-object "$context_workflow")" = 2d60d80c265442bd2c6c1e2bfcc843f2e9240dc1
+          python3 -I - "$lab" "$context_workflow" <<'PY'
+          from pathlib import Path
+          import sys
+          lab=Path(sys.argv[1]);s=Path(sys.argv[2]).read_text();n="speed_context_case.py"
+          anchor='          cat >"$lab/'+n+'" <<\'PY\'\n'
+          assert s.count(anchor)==1
+          part=s.split(anchor,1)[1].split("\n          PY\n",1)[0]
+          code="\n".join(line[10:] for line in part.split("\n"))+"\n"
+          compile(code,n,"exec");(lab/n).write_text(code)
+          PY
+          cat >"$lab/local_ack_case.py" <<'PY'
+          import hashlib,json,sys,socket,tempfile,re
+          from pathlib import Path
+          from unittest.mock import Mock,PropertyMock,patch
+          lab=Path(sys.argv[1]);root=lab/"quietQA"
+          sys.path.insert(0,str(root))
+          def sha(p):return hashlib.sha256(p.read_bytes()).hexdigest()
+          def source_map():return {p.name:sha(p) for p in root.glob("*.py")}
+          expected=json.loads((lab/"speed-context-delta.json").read_text())
+          assert len(expected)==204
+          assert expected["telegram_luna.py"]=="c8dbb93a0cc1a1e31f90555a38dfd8b827d230d928080236fbb24886c7e78f0b"
+          assert expected["luna_conversion_velocidad.py"]=="f349d36e3bb164191a0dcfae912b25aad3a339c4b6355e0a51a6da39bf40b828"
+          action=sys.argv[2]
+          if action in ("baseline","apply"):
+              assert source_map()==expected
+              print("LOCAL_ACK_EXACT_204_BASE_PASS",flush=True)
+          if action=="apply":
+              h=root/"luna_conversion_velocidad.py"
+              source=h.read_text()
+              extra='''
+          def speed_fact(request):
+              raw,src,dst,quoted=request
+              n=_parse_number(raw)
+              if quoted or n is None or n<0 or src==dst or src not in ("mph","km/h"):
+                  return None
+              # Only the bounded parsed numeric input and its type, never the prompt
+              # or rounded assistant text. This is a local typed result, not memory.
+              return ("speed",raw,src)
+          
+          def bind_distance(request,fact):
+              if (request[2] is None and not request[4] and isinstance(fact,tuple)
+                      and len(fact)==3 and fact[0]=="speed"
+                      and fact[2] in ("mph","km/h") and isinstance(fact[1],str)):
+                  return request[:2]+(fact[1],fact[2],False)
+              return request
+          '''
+              compile(source+extra,str(h),"exec");h.write_text(source+extra)
+              p=root/"telegram_luna.py";s=p.read_text()
+              anchor="        from luna_conversion_velocidad import parse_speed, convert_speed\n"
+              assert s.count(anchor)==1
+              s=s.replace(anchor,"        from luna_conversion_velocidad import parse_speed, convert_speed, speed_fact\n",1)
+              anchor="            self.telegram.enviar(chat_id,convert_speed(speed_request))\n"
+              assert s.count(anchor)==1
+              s=s.replace(anchor,anchor+'''
+                      turno=getattr(self,"_local_turno",None)
+                      if (isinstance(turno,dict) and turno.get("chat")==chat_id
+                              and turno.get("message")==original_mensaje):
+                          turno["fact"]=speed_fact(speed_request)
+          '''.lstrip("\n"),1)
+              anchor="        from luna_conversion_velocidad import parse_distance, distance_answer\n"
+              assert s.count(anchor)==1
+              s=s.replace(anchor,"        from luna_conversion_velocidad import parse_distance, distance_answer, bind_distance\n",1)
+              anchor="            self.telegram.enviar(chat_id,distance_answer(distance_request))\n"
+              assert s.count(anchor)==1
+              s=s.replace(anchor,'''
+                      turno=getattr(self,"_local_turno",None)
+                      if (isinstance(turno,dict) and turno.get("chat")==chat_id
+                              and turno.get("message")==original_mensaje):
+                          distance_request=bind_distance(distance_request,turno.get("previous"))
+          '''.lstrip("\n")+anchor,1)
+              anchor="def procesar_lote(registro,aplicacion,telegram,actualizaciones):\n    for actualizacion in registro.planificar(actualizaciones):\n"
+              assert s.count(anchor)==1
+              s=s.replace(anchor,'''
+          def procesar_lote(registro,aplicacion,telegram,actualizaciones):
+              # A single transient, generic typed fact for the immediately preceding
+              # acknowledged local turn. Not a durable delivery receipt or history.
+              local=(type(aplicacion) is Aplicacion and type(telegram) is TelegramBot
+                     and aplicacion.telegram is telegram and type(registro) is RegistroEntrega)
+              try:
+                  lote=registro.planificar(actualizaciones)
+              except BaseException:
+                  if local:aplicacion.__dict__.pop("_local_confirmado",None)
+                  raise
+              for actualizacion in lote:
+                  previo=aplicacion.__dict__.pop("_local_confirmado",None) if local else None
+          '''.lstrip("\n"),1)
+              anchor="        registro.reservar(uid,owner,firma,fecha)\n        try:\n"
+              assert s.count(anchor)==1
+              s=s.replace(anchor,'''
+                  registro.reservar(uid,owner,firma,fecha)
+                  turno=None
+                  if local and owner is not None and type(registro.d.get("bot")) is int:
+                      scope=(registro.d["bot"],registro.d["epoca"],owner)
+                      now=time.monotonic()
+                      fact=previo[2] if (isinstance(previo,tuple) and len(previo)==3
+                              and previo[0]==scope and 0<=now-previo[1]<=600) else None
+                      turno={"chat":owner,"message":mensaje,"previous":fact,"fact":None}
+                      aplicacion._local_turno=turno
+                  try:
+          '''.lstrip("\n"),1)
+              anchor="        else:\n            registro.finalizar(True)\n    return registro.offset\n"
+              assert s.count(anchor)==1
+              s=s.replace(anchor,'''
+                  else:
+                      registro.finalizar(True)
+                      # Only a successfully acknowledged actual send sets a typed
+                      # fact in the handler; durable reservation alone never does.
+                      if turno is not None and turno["fact"] is not None:
+                          aplicacion._local_confirmado=(scope,time.monotonic(),turno["fact"])
+                  finally:
+                      if local:aplicacion.__dict__.pop("_local_turno",None)
+              return registro.offset
+          '''.lstrip("\n"),1)
+              # A polling fault potentially hides an intervening input; expire the
+              # one-turn context on all existing network/epoch recovery paths.
+              for anchor in ("            except EpocaNoComprobable as error:\n                ciclo.cancelar()\n",
+                             "            except HttpJsonError as error:\n                ciclo.cancelar()\n",
+                             "            except LunaError as error:\n                ciclo.cancelar()\n"):
+                  assert s.count(anchor)==1,anchor
+                  s=s.replace(anchor,anchor+'                aplicacion.__dict__.pop("_local_confirmado",None)\n',1)
+              # Direct handler use outside the reserved loop cannot consume or retain
+              # the last acknowledged turn.
+              anchor="    def manejar(self, mensaje: dict, *, _derivado=False) -> None:\n"
+              assert s.count(anchor)==1
+              s=s.replace(anchor,anchor+'        if not hasattr(self,"_local_turno"):self.__dict__.pop("_local_confirmado",None)\n',1)
+              compile(s,str(p),"exec");p.write_text(s)
+              after=source_map()
+              assert set(after)==set(expected)
+              assert {k for k in expected if expected[k]!=after[k]}=={"telegram_luna.py","luna_conversion_velocidad.py"}
+              (lab/"local-ack-delta.json").write_text(json.dumps(after,sort_keys=True))
+              print("LOCAL_ACK_EXACT_TWO_SOURCE_DELTA",after["telegram_luna.py"],after["luna_conversion_velocidad.py"],flush=True)
+              raise SystemExit(0)
+          
+          import telegram_luna as tl
+          import luna_github_releases as gh
+          from luna_entrega_telegram import RegistroEntrega,GAP
+          from test_telegram_luna import _RendimientoFalso
+          MODEL="NO_LOCAL_RESULT_SYNTHETIC"
+          A="Quando kilómetros son 160mph"
+          B="Convierte 100mph a km/h"
+          F="¿Y cuánto recorrería en 20 minutos a esa velocidad?"
+          E="¿Cuánto recorrería en 20 minutos a 160 mph?"
+          def deny(*a,**k):raise AssertionError("Unexpected external transport")
+          class NoNetwork(socket.socket):
+              def connect(self,*a,**k):return deny()
+              def connect_ex(self,*a,**k):return deny()
+              def sendto(self,*a,**k):return deny()
+          def scenario(case):
+              with tempfile.TemporaryDirectory() as d:
+                  path=Path(d);owner=path/"owner";owner.write_text("42")
+                  sends=[];fail=[];models=[]
+                  def transport(url,*a,**kw):
+                      method=str(url).rsplit("/",1)[-1]
+                      body=kw.get("cuerpo")
+                      if method=="sendChatAction":return {"ok":True,"result":True}
+                      assert method=="sendMessage" and isinstance(body,dict),method
+                      text=body["text"];sends.append((body["chat_id"],text))
+                      if fail and fail[0] in text:
+                          fail.pop(0)
+                          raise TimeoutError("synthetic uncertain acceptance")
+                      return {"ok":True,"result":{"message_id":len(sends),"chat":{"id":body["chat_id"]}}}
+                  bot=tl.TelegramBot("123:synthetic",solicitante=transport)
+                  decisions=Mock();decisions.ordenar.side_effect=lambda tarea,candidatos,prior:list(candidatos)
+                  with patch.object(tl,"ROOT",path),patch.object(tl,"SEARCH_STATS_FILE",path/"stats.json"),patch.object(gh,"_peticion",side_effect=deny),patch.object(tl,"search_web",side_effect=deny),patch.object(tl,"_abrir_api",side_effect=deny),patch.object(socket,"socket",NoNetwork),patch.object(socket,"getaddrinfo",side_effect=deny),patch.object(socket,"create_connection",side_effect=deny):
+                      motor=tl.MotorIA({"LUNA_PROVIDERS":"openrouter","LUNA_AUTOCONTINUAR":"0"},solicitante=deny,rendimiento=_RendimientoFalso(),decisiones=decisions)
+                      def make():
+                          app=tl.Aplicacion(bot,motor);app.propietario=tl.Propietario(owner)
+                          reg=RegistroEntrega(path,bot_id=123);app.registro_entrega=reg
+                          return app,reg
+                      app,reg=make()
+                      with patch.object(type(motor),"modo_motor",new_callable=PropertyMock,return_value="local"),patch.object(motor,"responder",return_value=(MODEL,"local","fixture")) as model:
+                          n=100
+                          def send(q,meta=None,chat=42,delta=7,epoch=False):
+                              nonlocal n
+                              if epoch:
+                                  reg.confirmar_sondeo(reg.offset,[])
+                                  n=5
+                              else:n+=delta
+                              date=1790000000+(GAP+100 if epoch else n)
+                              msg={"message_id":n+50,"date":date,"chat":{"id":chat,"type":"private"},"from":{"id":chat,"is_bot":False},"text":q}
+                              if meta:msg.update(meta)
+                              item={"update_id":n,"message":msg}
+                              start=len(sends);model.reset_mock()
+                              reg.confirmar_sondeo(None if epoch else reg.offset,[item])
+                              tl.procesar_lote(reg,app,bot,[item])
+                              assert not hasattr(app,"_local_turno")
+                              models.append(model.call_count)
+                              return sends[start:],item
+                          def one(q,**kw):
+                              rows,it=send(q,**kw)
+                              assert len(rows)==1,(q,rows)
+                              return rows[0][1]
+                          def clarify(out):
+                              assert "No pude comprobar a qué velocidad" in out and "no he calculado" in out and "85,83168" not in out
+                          if case=="baseline":
+                              assert "257,49504" in one(A)
+                              clarify(one(F))
+                              assert models==[0,0]
+                              print("LOCAL_ACK_BASELINE_CLARIFIES_NO_IMPLICIT_ANCHOR",flush=True)
+                              return
+                          if case=="positive":
+                              assert "257,49504" in one(A)
+                              assert "85,83168 km" in one(F)
+                              clarify(one(F)) # consumed one-step fact, not older history
+                              print("LOCAL_ACK_ACTUAL_IMMEDIATE_ACK_POSITIVE_PASS",flush=True)
+                          elif case=="uncertain":
+                              assert "257,49504" in one(A)
+                              fail.append("100 mph =")
+                              rows,item=send(B)
+                              assert not fail and len(rows)==2 and "100 mph =" in rows[0][1] and "No pude confirmar" in rows[1][1]
+                              assert reg.d["incidencias"]==1
+                              # Exact retry of observed B is already reserved/finalized;
+                              # use the existing registry plan, not a second dedup guard.
+                              before=len(sends)
+                              reg.confirmar_sondeo(None,[item])
+                              tl.procesar_lote(reg,app,bot,[item])
+                              assert len(sends)==before
+                              clarify(one(F))
+                              assert sum("100 mph =" in t for _,t in sends)==1
+                              print("LOCAL_ACK_UNCERTAIN_INTERVENING_B_NO_REPLAY_CLARIFY_PASS",flush=True)
+                          elif case=="no-anchor":clarify(one(F))
+                          elif case=="topic":one(A);assert "87" in one("17+35×2");clarify(one(F))
+                          elif case=="quoted":one(A);one("«"+B+"»");clarify(one(F))
+                          elif case=="forwarded":one(A);one(B,meta={"forward_origin":{"type":"user"}});clarify(one(F))
+                          elif case=="other-chat":one(A);send(B,chat=43);clarify(one(F))
+                          elif case=="restart":one(A);app,reg=make();clarify(one(F))
+                          elif case=="epoch":one(A);clarify(one(F,epoch=True))
+                          elif case=="expired":
+                              with patch.object(tl.time,"monotonic",return_value=1000.):one(A)
+                              with patch.object(tl.time,"monotonic",return_value=1601.):clarify(one(F))
+                          elif case=="inverse":
+                              assert "62,137119" in one("¿Cuánto son 100 km/h en mph?")
+                              assert "50 km" in one("¿Y cuánto recorrería en 30 minutos a esa velocidad?")
+                          elif case=="bad-ack":
+                              one(A);fail.append("100 mph =");send(B);clarify(one(F))
+                          else:raise AssertionError(case)
+                          assert all(n==0 for n in models),(case,models)
+                          assert not hasattr(app,"_local_turno")
+                          assert not any(key in reg.d for key in ("_local_confirmado","_local_turno"))
+                          print("LOCAL_ACK_ACTUAL_CASE_PASS",case,flush=True)
+          if action=="baseline":
+              scenario("baseline");raise SystemExit(0)
+          assert action=="fixed"
+          for case in ("positive","uncertain","no-anchor","topic","quoted","forwarded","other-chat","restart","epoch","expired","inverse"):
+              scenario(case)
+          assert source_map()==json.loads((lab/"local-ack-delta.json").read_text())
+          print("LOCAL_ACK_ACTUAL_DELIVERY_QA_PASS_NO_RELEASE",flush=True)
+          PY
+          sudo unshare --net -- /bin/bash -c '
+            set -e
+            /usr/sbin/ip link set lo up
+            test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
+            if /usr/sbin/ip route get 192.0.2.1; then exit 1; fi
+            if /usr/sbin/ip -6 route get 2001:db8::1; then exit 1; fi
+            echo LOCAL_ACK_NO_EGRESS_PASS
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" TMPDIR="$2/tmp" PATH="/usr/bin:/bin" LANG=C.UTF-8 /bin/bash -c "
+              set -e
+              /usr/bin/python3 -B -I \"$2/speed_case.py\" \"$2\" apply
+              /usr/bin/python3 -B -I \"$2/speed_context_case.py\" \"$2\" apply
+              /usr/bin/python3 -B -I \"$2/local_ack_case.py\" \"$2\" baseline
+              /usr/bin/python3 -B -I \"$2/local_ack_case.py\" \"$2\" apply
+              /usr/bin/python3 -B -I \"$2/local_ack_case.py\" \"$2\" fixed
+            "
+          ' _ "$(id -un)" "$lab"
