@@ -1,4 +1,4 @@
-name: Luna Termux - tiny resident memory and cancellation supervisor (QA only)
+name: Luna Termux - Rapsod Q5 measured resident guarded Android UID (QA only)
 on:
   push:
     branches: [luna-termux-rapsod-native-qa-20261226]
@@ -9,7 +9,7 @@ jobs:
   stt:
     if: github.event.repository.private == false
     runs-on: ubuntu-24.04
-    timeout-minutes: 13
+    timeout-minutes: 28
     steps:
       - name: Locate Android SDK and exact official NDK
         shell: bash
@@ -30,11 +30,228 @@ jobs:
           test -x "$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/clang"
           "$sdk_bin/sdkmanager" --sdk_root="$sdk_root" 'build-tools;35.0.0'
           echo "LUNA_NDK=$ndk" >> "$GITHUB_ENV"
-      - name: Verify pinned official Termux APK and compile bounded synthetic resident supervisor
+      - name: Exact source and NDK Bionic build, then known Q5 conversion
         shell: bash
         run: |
           set -euo pipefail
           umask 077
+          work="$RUNNER_TEMP/luna-rapsod-native"
+          mkdir -m 700 "$work"
+          test "$(awk '/MemAvailable:/{print $2}' /proc/meminfo)" -ge 4194304
+          test "$(df -Pk "$work" | awk 'NR==2{print $4}')" -ge 4194304
+          export GIT_TERMINAL_PROMPT=0 GIT_CONFIG_GLOBAL=/dev/null
+          # Model attribution: alitinart/rapsod-small Apache-2.0, exact revision 53a257f9fd734c1b4220aefb960e115c4146e23b. Model card does not name AlbEmo; overlap not independently excluded.
+          tiny=https://huggingface.co/ggerganov/whisper.cpp/resolve/fb5ed9369c26eaf08392504d8446da431e0fffb9/ggml-tiny.bin
+          curl -q --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 120 --max-filesize 85000000 -o "$work/tiny.bin" "$tiny"
+          echo "be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21  $work/tiny.bin" | sha256sum -c -
+          base=https://huggingface.co/alitinart/rapsod-small/resolve/53a257f9fd734c1b4220aefb960e115c4146e23b
+          for n in LICENSE README.md config.json generation_config.json tokenizer.json; do
+            curl -q --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 60 --max-redirs 4 --max-filesize 4000000 -o "$work/$n" "$base/$n"
+          done
+          cat >"$work/convert.py" <<'PY'
+          # Lab-only format-conforming conversion. Uses standard Python only: no Torch, pickle, pip, external custom code.
+          # Tensor name mapping is read as a literal from pinned upstream converter; serialization follows its F16 rule.
+          import ast, hashlib, json, math, pathlib, struct, sys
+          root=pathlib.Path(sys.argv[1]); stage=sys.argv[2]
+          def unique(pairs):
+              out={}
+              for k,v in pairs:
+                  assert k not in out
+                  out[k]=v
+              return out
+          def jsondata(b):return json.loads(b,object_pairs_hook=unique,parse_constant=lambda _: (_ for _ in ()).throw(ValueError()))
+          def file_sha(p):
+              with p.open("rb") as f:return hashlib.file_digest(f,"sha256").hexdigest()
+          def blob(name,size,sha):
+              data=(root/name).read_bytes()
+              assert len(data)==size and hashlib.sha1(f"blob {size}\0".encode()+data).hexdigest()==sha
+              return data
+          def fields(f,n):
+              b=f.read(4*n);assert len(b)==4*n
+              return struct.unpack("<"+"i"*n,b)
+          def tokenizer_header():
+              lic=blob("LICENSE",11357,"261eeb9e9f8b2b4b0d119366dda99c6fd7d35c64")
+              card=blob("README.md",1878,"c8dc6f86b360b3b33f83e05f3592fae2a662b031")
+              assert b"Apache License" in lic and b"Version 2.0" in lic and b"apache-2.0" in card
+              c=jsondata(blob("config.json",1302,"12125bf0acf330e13855e6aca48be65a537c1da0"))
+              assert c["architectures"]==["WhisperForConditionalGeneration"] and c["model_type"]=="whisper"
+              shape={"vocab_size":51865,"max_source_positions":1500,"max_target_positions":448,"d_model":768,"encoder_attention_heads":12,"decoder_attention_heads":12,"encoder_layers":12,"decoder_layers":12,"num_mel_bins":80,"encoder_ffn_dim":3072,"decoder_ffn_dim":3072,"bos_token_id":50257,"eos_token_id":50257,"decoder_start_token_id":50258}
+              assert all(c[k]==v for k,v in shape.items()) and c["tie_word_embeddings"] is True
+              g=jsondata(blob("generation_config.json",4865,"24010e2da3b6f8cb9d16bd6b6ae2cec9a245a7f6"))
+              assert g["lang_to_id"]["<|sq|>"]==50317 and g["task_to_id"]["transcribe"]==50359 and g["no_timestamps_token_id"]==50363
+              t=jsondata(blob("tokenizer.json",3931230,"55632854127a2837ccdc13364f235c29e0b7703c"))
+              assert t["model"]["type"]=="BPE"; vs=t["model"]["vocab"]
+              assert isinstance(vs,dict)
+              ids={}
+              for k,v in vs.items():
+                  assert isinstance(k,str) and type(v) is int and 0<=v<51865 and v not in ids
+                  ids[v]=k
+              for a in t["added_tokens"]:
+                  v=a["id"];k=a["content"]
+                  assert type(v) is int and 0<=v<51865 and isinstance(k,str) and ids.get(v,k)==k
+                  ids[v]=k
+              expected={50257:"<|endoftext|>",50258:"<|startoftranscript|>",50317:"<|sq|>",50358:"<|translate|>",50359:"<|transcribe|>",50363:"<|notimestamps|>",50364:"<|0.00|>",51864:"<|30.00|>"}
+              assert all(ids.get(v)==k for v,k in expected.items()) and len(ids)==51865
+              bs=list(range(33,127))+list(range(161,173))+list(range(174,256));cs=bs[:];n=0
+              for b in range(256):
+                  if b not in bs:bs.append(b);cs.append(256+n);n+=1
+              byte_decoder={chr(c):b for b,c in zip(bs,cs)}
+              with (root/"tiny.bin").open("rb") as f:
+                  hd=fields(f,12);assert hd[0]==0x67676d6c and hd[1]==51865 and hd[10]==80 and hd[11]==1
+                  nm,nfft=fields(f,2);assert (nm,nfft)==(80,201)
+                  mel=f.read(4*nm*nfft);assert len(mel)==4*nm*nfft
+                  (nv,)=fields(f,1);assert nv==50257
+                  prefix=bytearray(struct.pack("<ii",nm,nfft)+mel+struct.pack("<i",nv))
+                  for i in range(nv):
+                      (ln,)=fields(f,1);assert ((i==50256 and ln==0 and ids[i]=='') or (i!=50256 and 0<ln<=128)), f'vocab-length-{i}'
+                      tok=f.read(ln);assert len(tok)==ln and tok==bytes(byte_decoder[ch] for ch in ids[i]), f'vocab-byte-{i}'
+                      prefix+=struct.pack("<i",ln)+tok
+              hd=struct.pack("<12i",0x67676d6c,51865,1500,768,12,12,448,768,12,12,80,1)
+              print("RAPSOD_EXACT_LICENSE_CONFIG_TOKENIZER_MATCH",len(ids),nv,hashlib.sha256(prefix).hexdigest(),flush=True)
+              return hd+prefix
+          def convert(prefix):
+              # Only use known literal name table; no Python imports/execution from downloaded repositories.
+              tree=ast.parse((root/"engine/models/convert-h5-to-ggml.py").read_text())
+              maps=[ast.literal_eval(node.value) for node in tree.body if isinstance(node,ast.Assign) and any(isinstance(v,ast.Name) and v.id=="conv_map" for v in node.targets)]
+              assert len(maps)==1 and isinstance(maps[0],dict)
+              mapping=maps[0]
+              p=root/"model.safetensors"
+              assert p.stat().st_size==966995080 and file_sha(p)=="f6f33f4cbff760b44f5f576e21b3fbb84748da0fdae3d0d2ff75a38563f3cb36"
+              # Expected native tensor names and shapes; all 12 encoder/decoder layers and every projection.
+              d=768;ff=3072
+              dims={"encoder.positional_embedding":(1500,d),"decoder.positional_embedding":(448,d),"decoder.token_embedding.weight":(51865,d),"encoder.conv1.weight":(d,80,3),"encoder.conv1.bias":(d,),"encoder.conv2.weight":(d,d,3),"encoder.conv2.bias":(d,)}
+              for side in ("encoder.ln_post","decoder.ln"):
+                  dims[side+".weight"]=(d,);dims[side+".bias"]=(d,)
+              for side in ("encoder","decoder"):
+                  for i in range(12):
+                      b=f"{side}.blocks.{i}."
+                      for k in ("attn","cross_attn") if side=="decoder" else ("attn",):
+                          for v in ("key","query","value","out"):
+                              dims[b+k+"."+v+".weight"]=(d,d)
+                              if v!="key":dims[b+k+"."+v+".bias"]=(d,)
+                          dims[b+k+"_ln.weight"]=(d,);dims[b+k+"_ln.bias"]=(d,)
+                      dims[b+"mlp.0.weight"]=(ff,d);dims[b+"mlp.0.bias"]=(ff,)
+                      dims[b+"mlp.2.weight"]=(d,ff);dims[b+"mlp.2.bias"]=(d,)
+                      dims[b+"mlp_ln.weight"]=(d,);dims[b+"mlp_ln.bias"]=(d,)
+              def native(name):
+                  assert name.startswith("model.")
+                  nn=name.split(".")[1:]
+                  if nn[1]=="layers":
+                      nn[1]="blocks"; k=".".join(nn[3:-1])
+                      mapped="cross_attn.key" if k=="encoder_attn.k_proj" and nn[0]=="decoder" else "attn.key" if k=="encoder_attn.k_proj" else mapping[k]
+                      return ".".join(nn[:3]+[mapped]+nn[-1:])
+                  k=".".join(nn)
+                  return mapping.get(k,k)
+              with p.open("rb") as f:
+                  (hlen,)=struct.unpack("<Q",f.read(8));assert 1<=hlen<=1000000
+                  obj=jsondata(f.read(hlen));start=8+hlen
+                  meta=obj.pop("__metadata__",{})
+                  assert isinstance(meta,dict) and set(meta)<= {"format"} and meta.get("format","pt")=="pt"
+                  entries=[];seen=set();params=0
+                  for src,v in obj.items():
+                      assert set(v)=={"dtype","shape","data_offsets"} and v["dtype"]=="F32"
+                      shp=tuple(v["shape"]);a,b=v["data_offsets"]
+                      assert all(type(x) is int and x>0 for x in shp) and 1<=len(shp)<=4
+                      assert type(a) is int and type(b) is int and 0<=a<b<=p.stat().st_size-start and b-a==4*math.prod(shp)
+                      assert src!="proj_out.weight","unexpected untied duplicate tensor"
+                      dest=native(src);assert dest in dims and dims[dest]==shp and dest not in seen
+                      seen.add(dest);params+=math.prod(shp);entries.append((a,b,dest,shp))
+                  assert seen==set(dims) and params==241734912
+                  entries.sort();cursor=0
+                  for a,b,_,_ in entries:
+                      assert a==cursor;cursor=b
+                  assert start+cursor==p.stat().st_size
+                  out=root/"rapsod-f16.bin"
+                  with out.open("xb") as o:
+                      o.write(prefix)
+                      for a,b,dest,shp in entries:
+                          special=dest in {"encoder.conv1.bias","encoder.conv2.bias","encoder.positional_embedding","decoder.positional_embedding"}
+                          typ=0 if special or len(shp)<2 else 1
+                          ds=shp+(1,) if dest in {"encoder.conv1.bias","encoder.conv2.bias"} else shp
+                          name=dest.encode("ascii")
+                          o.write(struct.pack("<iii",len(ds),len(name),typ))
+                          o.write(struct.pack("<"+"i"*len(ds),*reversed(ds)));o.write(name)
+                          f.seek(start+a);remain=(b-a)//4
+                          while remain:
+                              count=min(remain,262144)
+                              v=struct.unpack("<"+"f"*count,f.read(4*count));assert all(map(math.isfinite,v))
+                              half=struct.pack("<"+"e"*count,*v)
+                              if typ==0:half=struct.pack("<"+"f"*count,*struct.unpack("<"+"e"*count,half))
+                              o.write(half);remain-=count
+                  assert 450000000<=out.stat().st_size<=520000000
+                  print("RAPSOD_SAFE_F32_TO_GGML_F16_PASS",len(entries),params,out.stat().st_size,file_sha(out),flush=True)
+          try:
+              prefix=tokenizer_header()
+              if stage=="convert":convert(prefix)
+              else:assert stage=="preflight"
+          except Exception as e:
+              tb=e.__traceback__
+              while tb.tb_next is not None:tb=tb.tb_next
+              print("RAPSOD_CONVERTER_REJECTED",stage,type(e).__name__,"line="+str(tb.tb_lineno),flush=True)
+              raise SystemExit(1)
+          PY
+          # Before heavyweight download, prove pinned model's tokenizer and required native vocab match.
+          sudo unshare --net -- bash -c 'set -e; ip link set lo up; test "$(ip -o link show | wc -l)" -eq 1; exec runuser -u "$1" -- env -i HOME="$2" PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin LC_ALL=C.UTF-8 python3 "$2/convert.py" "$2" preflight' _ "$(id -un)" "$work"
+          echo RAPSOD_STAGED_METADATA_GATE_PASS
+          git init -q "$work/engine"
+          git -C "$work/engine" fetch --no-tags --depth=1 https://github.com/ggml-org/whisper.cpp.git 96ec4d9823e9d0211944172da35f9f29134af990
+          git -C "$work/engine" checkout -q --detach FETCH_HEAD
+          test "$(git -C "$work/engine" rev-parse HEAD)" = 96ec4d9823e9d0211944172da35f9f29134af990
+          # First prove both conservative Bionic builds, before downloading the large HF tensor file.
+          cat >"$work/build-native.sh" <<'SH'
+          set -euo pipefail
+          cd "$1"; ndk="$2"
+          test "$(ip -o link show | wc -l)" = 1
+          if ip route get 192.0.2.1; then exit 1; fi
+          if ip -6 route get 2001:db8::1; then exit 1; fi
+          echo RAPSOD_NATIVE_BUILD_NO_EGRESS_PASS
+          for abi in x86_64 arm64-v8a; do
+            extra=()
+            if [ "$abi" = x86_64 ]; then
+              extra=(-DGGML_AVX=OFF -DGGML_AVX2=OFF -DGGML_AVX512=OFF -DGGML_FMA=OFF -DGGML_F16C=OFF)
+            else
+              extra=(-DGGML_CPU_ARM_ARCH=armv8-a)
+            fi
+            cmake -S engine -B "build-$abi" -DCMAKE_TOOLCHAIN_FILE="$ndk/build/cmake/android.toolchain.cmake" -DANDROID_ABI="$abi" -DANDROID_PLATFORM=android-24 -DANDROID_STL=c++_static -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF -DGGML_CUDA=OFF -DGGML_VULKAN=OFF -DWHISPER_CURL=OFF -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_EXAMPLES=ON -DBUILD_SHARED_LIBS=OFF "${extra[@]}"
+            cmake --build "build-$abi" --target whisper-cli -j2
+            x="build-$abi/bin/whisper-cli"; test -x "$x"
+            readelf -h "$x" | tee "$abi.header"
+            readelf -l "$x" | grep -F 'Requesting program interpreter: /system/bin/linker64'
+            readelf -d "$x" | tee "$abi.dynamic"
+            if grep -E 'NEEDED.*(libc[+][+]|libstdc[+][+]|libgcc_s|libgomp|libomp)' "$abi.dynamic"; then exit 1; fi
+            if [ "$abi" = x86_64 ]; then grep -E 'Machine:.*(X86-64|x86-64)' "$abi.header"; else grep -E 'Machine:.*AArch64' "$abi.header"; fi
+            grep -E 'Type:.*DYN' "$abi.header"
+            echo "RAPSOD_NATIVE_ELF_PASS $abi $(stat -c %s "$x") $(sha256sum "$x" | cut -d' ' -f1)"
+          done
+          SH
+          sudo unshare --net -- bash -c 'set -e; ip link set lo up; exec runuser -u "$1" -- env -i HOME="$2" PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin LC_ALL=C.UTF-8 bash "$2/build-native.sh" "$2" "$3"' _ "$(id -un)" "$work" "$LUNA_NDK"
+          curl -q --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-redirs 5 --max-time 180 --max-filesize 966995080 -o "$work/model.safetensors" "$base/model.safetensors"
+          test "$(stat -c %s "$work/model.safetensors")" = 966995080
+          echo "f6f33f4cbff760b44f5f576e21b3fbb84748da0fdae3d0d2ff75a38563f3cb36  $work/model.safetensors" | sha256sum -c -
+          cat >"$work/offline.sh" <<'BASH'
+          set -euo pipefail
+          cd "$1"
+          test "$(ip -o link show | wc -l)" -eq 1
+          if ip route get 192.0.2.1; then exit 1; fi
+          if ip -6 route get 2001:db8::1; then exit 1; fi
+          echo RAPSOD_DIAGNOSTIC_NO_EGRESS_PASS
+          cmake -S engine -B build -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF -DGGML_CUDA=OFF -DGGML_VULKAN=OFF -DWHISPER_CURL=OFF -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_EXAMPLES=ON -DBUILD_SHARED_LIBS=OFF
+          cmake --build build --target whisper-quantize -j2
+          test -x build/bin/whisper-quantize
+          (ulimit -v 2097152; timeout 180 python3 convert.py . convert)
+          (ulimit -v 2097152; timeout 180 build/bin/whisper-quantize rapsod-f16.bin rapsod-q5.bin q5_0 >quantize.log 2>&1) || { echo RAPSOD_QUANTIZE_FAILED; exit 1; }
+          test "$(stat -c %s rapsod-q5.bin)" -gt 100000000 && test "$(stat -c %s rapsod-q5.bin)" -lt 300000000
+          echo RAPSOD_Q5_BYTES "$(stat -c %s rapsod-q5.bin)" SHA256 "$(sha256sum rapsod-q5.bin | cut -d' ' -f1)"
+          echo "165d50979b4bf2d8ccc425c0a6a61b5bb3d4f049469fed95574395c2e3c7fc5b  rapsod-f16.bin" | sha256sum -c -
+          echo "e93ac1ae2909f05942f380c0892615822a8311684e1dd0d450569d8ccaf4848e  rapsod-q5.bin" | sha256sum -c -
+          BASH
+          sudo unshare --net -- bash -c 'set -e; ip link set lo up; exec runuser -u "$1" -- env -i HOME="$2" PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin LC_ALL=C.UTF-8 bash "$2/offline.sh" "$2"' _ "$(id -un)" "$work"
+      - name: Verify pinned public Termux APK and prepare only synthetic native inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$RUNNER_TEMP/luna-rapsod-native"
           lab="$RUNNER_TEMP/luna-rapsod-lab"
           mkdir -m700 "$lab" "$lab/serve" "$lab/payload"
           curl -q --proto '=https' --proto-redir '=https' -fLsS --max-time 120 --max-filesize 35189933 'https://github.com/termux/termux-app/releases/download/v0.118.3/termux-app_v0.118.3%2Bgithub-debug_x86_64.apk' -o "$lab/termux.apk"
@@ -42,132 +259,180 @@ jobs:
           echo "3550e61f4d9eb49b712fd1bd9519dc37085a4d8eb597c57a340f0a64859b7144  $lab/termux.apk" | sha256sum -c -
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$lab/termux.apk" > "$lab/cert.txt"
           grep -Fx 'Signer #1 certificate SHA-256 digest: b6da01480eefd5fbf2cd3771b8d1021ec791304bdd6c4bf41d3faabad48ee5e1' "$lab/cert.txt"
-          cat >"$lab/probe.c" <<'C'
+          cat >"$work/launch.c" <<'C'
           #define _POSIX_C_SOURCE 200809L
+          #define _DEFAULT_SOURCE
           #include <sys/types.h>
+          #include <sys/stat.h>
           #include <sys/resource.h>
           #include <sys/wait.h>
           #include <unistd.h>
           #include <fcntl.h>
+          #include <errno.h>
           #include <signal.h>
           #include <stdio.h>
-          #include <stdlib.h>
           #include <string.h>
-          #include <errno.h>
           #include <time.h>
-          #define ALLOC_BYTES (32u*1024u*1024u)
-          #define CEILING_KIB 16384
-          #define HEADROOM_KIB 1048576
-          static double now(void){
-              struct timespec t;if(clock_gettime(CLOCK_MONOTONIC,&t))exit(85);
+          #include <stdlib.h>
+          #define CEILING_KIB 524288
+          #define PREFLIGHT_KIB 1572864
+          #define RESERVE_KIB 1048576
+          static double now_s(void) {
+              struct timespec t;
+              if (clock_gettime(CLOCK_MONOTONIC, &t)) _exit(70);
               return (double)t.tv_sec+(double)t.tv_nsec/1e9;
           }
-          static void nap(long ns){struct timespec t={0,ns};nanosleep(&t,NULL);}
-          static long status(const char *path,const char *prefix){
-              FILE *f=fopen(path,"r");if(!f)return -1;
-              char line[256];long value=-1;
-              while(fgets(line,sizeof line,f)){
-                  if(!strncmp(line,prefix,strlen(prefix))){sscanf(line+strlen(prefix),"%ld",&value);break;}
-              }
-              fclose(f);return value;
+          static void nap(void) { struct timespec t={0,20000000}; nanosleep(&t,NULL); }
+          static size_t readerr(char *buf, size_t cap) {
+              FILE *f=fopen("qa.err","rb"); if(!f){buf[0]=0;return 0;}
+              size_t n=fread(buf,1,cap-1,f); fclose(f);buf[n]=0;return n;
           }
-          static long headroom(void){return status("/proc/meminfo","MemAvailable:");}
-          static int worker(int fd,int grow){
-              if(signal(SIGTERM,SIG_DFL)==SIG_ERR)return 81;
-              volatile unsigned char *p=malloc(grow?ALLOC_BYTES:65536);
-              if(!p)return 82;
-              for(size_t i=0;i<65536;i+=4096)p[i]=1;
-              if(write(fd,"R",1)!=1)return 83;
-              if(grow){
-                  /* Controlled, one MiB per 80ms. Bound total synthetic memory,
-                     independent of supervisor observations and stop latency. */
-                  for(size_t start=65536;start<ALLOC_BYTES;start+=1048576){
-                      nap(80000000);
-                      size_t stop=start+1048576;
-                      if(stop>ALLOC_BYTES)stop=ALLOC_BYTES;
-                      for(size_t k=start;k<stop;k+=4096)p[k]=1;
-                  }
+          static void limit(int res, rlim_t v) {
+              struct rlimit a={v,v}, b={0,0};
+              if(setrlimit(res,&a)||getrlimit(res,&b)||b.rlim_cur!=v||b.rlim_max!=v) _exit(71);
+          }
+          static long headroom(void) {
+              FILE *f=fopen("/proc/meminfo","r");if(!f)return -1;
+              long available=-1;char line[256];
+              while(fgets(line,sizeof line,f)){
+                  if(!strncmp(line,"MemAvailable:",13)){sscanf(line+13,"%ld",&available);break;}
               }
-              for(;;)nap(50000000);
+              fclose(f);return available;
+          }
+          static int sample(pid_t child,long *rss,long *vm){
+              char path[128],line[256];long pid=-1,ppid=-1,uid=-1,euid=-1;
+              *rss=-1;*vm=-1;
+              snprintf(path,sizeof path,"/proc/%ld/status",(long)child);
+              FILE *f=fopen(path,"r");if(!f)return 0;
+              while(fgets(line,sizeof line,f)){
+                  if(!strncmp(line,"VmRSS:",6))sscanf(line+6,"%ld",rss);
+                  else if(!strncmp(line,"VmSize:",7))sscanf(line+7,"%ld",vm);
+                  else if(!strncmp(line,"Pid:",4))sscanf(line+4,"%ld",&pid);
+                  else if(!strncmp(line,"PPid:",5))sscanf(line+5,"%ld",&ppid);
+                  else if(!strncmp(line,"Uid:",4))sscanf(line+4,"%ld%ld",&uid,&euid);
+              }
+              fclose(f);
+              return *rss>=0&&*vm>=0&&pid==child&&ppid==getpid()&&uid==getuid()&&euid==geteuid();
           }
           int main(int argc,char **argv){
-              if(getuid()<10000||getuid()!=geteuid())return 2;
-              if(argc==4&&!strcmp(argv[1],"worker"))return worker(atoi(argv[2]),atoi(argv[3]));
-              if(argc!=2)return 2;
-              int resource=!strcmp(argv[1],"resident"),cancel=!strcmp(argv[1],"cancel"),deadline=!strcmp(argv[1],"deadline");
-              if(!resource&&!cancel&&!deadline)return 3;
-              struct rlimit as;if(getrlimit(RLIMIT_AS,&as))return 4;
-              if(as.rlim_cur!=(rlim_t)RLIM_INFINITY)return 5;
-              long available=headroom(),min_headroom=available;
-              if(available<HEADROOM_KIB)return 6;
-              int pipes[2];if(pipe(pipes)||fcntl(pipes[0],F_SETFL,O_NONBLOCK))return 7;
-              char descriptor[16];snprintf(descriptor,sizeof descriptor,"%d",pipes[1]);
-              double start=now();
-              pid_t pid=fork();if(pid<0)return 8;
-              if(!pid){
-                  close(pipes[0]);
-                  struct rlimit core={0,0},fsize={65536,65536};
-                  if(setrlimit(RLIMIT_CORE,&core)||setrlimit(RLIMIT_FSIZE,&fsize))_exit(70);
-                  execl("./probe","probe","worker",descriptor,resource?"1":"0",(char*)0);
-                  _exit(71);
+              if(argc!=2||getuid()<10000||getuid()!=geteuid())return 2;
+              int cancel=!strcmp(argv[1],"cancel");
+              if(!cancel&&strcmp(argv[1],"decode"))return 2;
+              struct rlimit as={0,0};long available=headroom(),min_headroom=available;
+              if(getrlimit(RLIMIT_AS,&as)||as.rlim_cur!=(rlim_t)RLIM_INFINITY||available<PREFLIGHT_KIB){
+                  printf("RAPSOD_BIONIC_PREFLIGHT_REFUSED uid=%u available_kib=%ld inherited_as=%llu\n",(unsigned)getuid(),available,(unsigned long long)as.rlim_cur);
+                  return 3;
               }
-              close(pipes[1]);
-              char statpath[128];snprintf(statpath,sizeof statpath,"/proc/%ld/status",(long)pid);
-              printf("RSS_PROBE_START mode=%s child_pid=%ld uid=%u ceiling_kib=%d reserve_kib=%d available_kib=%ld\n",argv[1],(long)pid,(unsigned)getuid(),CEILING_KIB,HEADROOM_KIB,available);fflush(stdout);
-              int state=0,ready=0,forced=0,reason=0,term=0;
-              double stopped_at=0;long rss_max=0,vm_size=0,trigger_rss=-1;
-              struct rusage ru={0};
+              struct stat w={0},q={0};
+              if(lstat("silence.wav",&w)||!S_ISREG(w.st_mode)||w.st_size!=64044||
+                 lstat("q5.bin",&q)||!S_ISREG(q.st_mode)||q.st_size!=175209663)return 4;
+              unlink("qa.err");unlink("out.txt");
+              pid_t pid=fork();if(pid<0)return 5;
+              if(!pid){
+                  /* Lab only: inherit Bionic VA mapping. Enforce file/core limits,
+                     and supervise actual resident usage and available RAM externally. */
+                  limit(RLIMIT_FSIZE,(rlim_t)65536);
+                  limit(RLIMIT_CORE,(rlim_t)0);
+                  if(signal(SIGTERM,SIG_DFL)==SIG_ERR)_exit(71);
+                  int fd=open("qa.err",O_WRONLY|O_CREAT|O_EXCL,0600);
+                  int null=open("/dev/null",O_WRONLY);
+                  if(fd<0||null<0||dup2(fd,STDERR_FILENO)<0||dup2(null,STDOUT_FILENO)<0)_exit(72);
+                  close(fd);close(null);
+                  execl("./whisper-cli","whisper-cli","-m","q5.bin","-f","silence.wav","-l","sq","-ng","-t","2","-bs","1","-bo","1","-nt","-otxt","-of","out",(char*)0);
+                  _exit(73);
+              }
+              int status=0,stopped=0,forced=0,reason=0,seen_processing=0,reaped=0;
+              unsigned samples=0;long rss_max=0,vm_max=0,trigger_rss=-1;
+              struct rusage ru={0};char buf[65537];
+              double start=now_s(),stop_time=0;
               for(;;){
-                  pid_t r=wait4(pid,&state,WNOHANG,&ru);
-                  if(r==pid)break;
-                  if(r<0)return 9;
-                  if(!term){
-                      char ch;ssize_t n=read(pipes[0],&ch,1);
-                      if(n==1&&ch=='R'){
-                          if(ready)reason=5;
-                          else {ready=1;puts("RSS_PROBE_WORKER_READY");fflush(stdout);}
-                      } else if(n<0&&errno!=EAGAIN&&errno!=EINTR)reason=5;
-                      long rss=status(statpath,"VmRSS:"),vm=status(statpath,"VmSize:");
-                      available=headroom();if(available<min_headroom)min_headroom=available;
-                      if(rss<0||vm<0||available<0)reason=5;
-                      if(rss>rss_max)rss_max=rss;
-                      if(vm>vm_size)vm_size=vm;
-                      if(!reason&&available<HEADROOM_KIB)reason=4;
-                      if(!reason&&rss>CEILING_KIB)reason=1;
-                      if(!reason&&cancel&&ready)reason=2;
-                      if(!reason&&now()-start>(deadline?0.35:5.0))reason=3;
+                  pid_t r=wait4(pid,&status,WNOHANG,&ru);
+                  if(r==pid){reaped=1;break;}
+                  if(r<0){if(errno==EINTR)continue;return 6;}
+                  if(!stopped){
+                      long rss=-1,vm=-1;
+                      int valid=sample(pid,&rss,&vm);
+                      available=headroom();
+                      if(!valid){
+                          /* A normal exit can race /proc reads: accept only actual
+                             wait4 reaping. Otherwise missing or wrong identity fails closed. */
+                          do{r=wait4(pid,&status,WNOHANG,&ru);}while(r<0&&errno==EINTR);
+                          if(r==pid){reaped=1;break;}
+                          if(r<0)return 6;
+                          reason=5;
+                      }else{
+                          samples++;
+                          if(rss>rss_max)rss_max=rss;
+                          if(vm>vm_max)vm_max=vm;
+                      }
+                      if(available<min_headroom)min_headroom=available;
+                      if(!reason&&available<RESERVE_KIB)reason=3;
+                      if(!reason&&rss>CEILING_KIB)reason=2;
+                      readerr(buf,sizeof buf);
+                      if(strstr(buf,"main: processing"))seen_processing=1;
+                      if(!reason&&cancel&&seen_processing)reason=1;
+                      if(!reason&&now_s()-start>120)reason=4;
                       if(reason){
                           trigger_rss=rss;
-                          if(kill(pid,SIGTERM)&&errno!=ESRCH)reason=5;
-                          term=1;stopped_at=now();
+                          if(kill(pid,SIGTERM)!=0&&errno!=ESRCH)reason=5;
+                          stopped=1;stop_time=now_s();
                       }
-                  } else if(now()-stopped_at>1.0){
+                  }else if(now_s()-stop_time>3){
                       kill(pid,SIGKILL);
-                      if(wait4(pid,&state,0,&ru)!=pid)return 10;
-                      forced=1;break;
+                      do{r=wait4(pid,&status,0,&ru);}while(r<0&&errno==EINTR);
+                      if(r!=pid)return 7;
+                      reaped=1;forced=1;break;
                   }
-                  nap(20000000);
+                  nap();
               }
-              close(pipes[0]);
-              int sig=WIFSIGNALED(state)?WTERMSIG(state):0;
-              int expected=resource?1:cancel?2:3;
-              printf("RSS_PROBE_RESULT mode=%s child_pid=%ld rc=%d signal=%d trigger=%d ready=%d term=%d forced=%d child_reaped=1 peak_rss_kib=%ld sampled_rss_kib=%ld trigger_rss_kib=%ld vm_kib=%ld min_headroom_kib=%ld wall_s=%.3f\n",argv[1],(long)pid,WIFEXITED(state)?WEXITSTATUS(state):-1,sig,reason,ready,term,forced,ru.ru_maxrss,rss_max,trigger_rss,vm_size,min_headroom,now()-start);
-              if(sig!=SIGTERM||forced||!ready||!term||reason!=expected||min_headroom<HEADROOM_KIB||vm_size<=1073741824/1024)return 11;
-              if(resource&&!(trigger_rss>CEILING_KIB&&trigger_rss<=CEILING_KIB+4096&&ru.ru_maxrss<=CEILING_KIB+4096))return 12;
-              if(!resource&&!(trigger_rss>=0&&trigger_rss<=CEILING_KIB&&ru.ru_maxrss<=CEILING_KIB))return 13;
-              if(deadline&&now()-start>1.5)return 14;
-              return 0;
+              size_t errlen=readerr(buf,sizeof buf);struct stat st={0};
+              int file_ok=lstat("out.txt",&st)==0&&S_ISREG(st.st_mode)&&st.st_size<=65536;
+              unsigned decode_runs=0;char *t=strstr(buf,"decode time");
+              if(t){char *slash=strchr(t,'/');if(slash)sscanf(slash,"/ %u runs",&decode_runs);}
+              int rc=WIFEXITED(status)?WEXITSTATUS(status):-1;
+              int sig=WIFSIGNALED(status)?WTERMSIG(status):0;
+              int loaded=strstr(buf,"model size")!=NULL;
+              if(strstr(buf,"main: processing"))seen_processing=1;
+              int alloc_failed=strstr(buf,"failed to allocate")!=NULL||strstr(buf,"failed to map")!=NULL;
+              int good_resources=samples>0&&ru.ru_maxrss<=CEILING_KIB&&rss_max<=CEILING_KIB&&min_headroom>=RESERVE_KIB&&vm_max>0;
+              printf("RAPSOD_BIONIC_CHILD mode=%s child_pid=%ld uid=%u inherited_as=%llu rc=%d signal=%d rss_kib=%ld sampled_rss_kib=%ld vm_kib=%ld min_headroom_kib=%ld samples=%u trigger=%d trigger_rss_kib=%ld wall_s=%.3f output_file=%d decode_runs=%u model_loaded=%d allocation_failed=%d error_bytes=%zu processing=%d resources_ok=%d cancelled=%d forced=%d child_reaped=%d\n",argv[1],(long)pid,(unsigned)getuid(),(unsigned long long)as.rlim_cur,rc,sig,ru.ru_maxrss,rss_max,vm_max,min_headroom,samples,reason,trigger_rss,now_s()-start,file_ok,decode_runs,loaded,alloc_failed,errlen,seen_processing,good_resources,reason==1,forced,reaped);
+              if(cancel)return !(reason==1&&seen_processing&&loaded&&good_resources&&!alloc_failed&&!forced&&sig==SIGTERM&&reaped);
+              return !(reason==0&&rc==0&&!sig&&!forced&&file_ok&&decode_runs>0&&loaded&&seen_processing&&good_resources&&!alloc_failed&&reaped);
           }
           C
           cc="$LUNA_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android24-clang"
-          "$cc" -std=c17 -D_DEFAULT_SOURCE -O2 -Wall -Wextra -Werror "$lab/probe.c" -o "$lab/payload/probe"
-          readelf -h "$lab/payload/probe" | grep -E 'Machine:.*(X86-64|x86-64)'
-          readelf -l "$lab/payload/probe" | grep -F 'Requesting program interpreter: /system/bin/linker64'
-          (cd "$lab/payload"; sha256sum probe > probe.sha256)
-          sha256sum "$lab/probe.c" "$lab/payload/probe"
-          tar -cf "$lab/serve/native.tar" -C "$lab/payload" probe probe.sha256
-          test "$(stat -c %s "$lab/serve/native.tar")" -lt 1000000
-          printf 'EXPECTED=%s\n' "$(sha256sum "$lab/serve/native.tar" | cut -d' ' -f1)" > "$lab/serve/qa-run.sh"
+          "$cc" -std=c17 -O2 -Wall -Wextra "$work/launch.c" -o "$lab/payload/launch"
+          cp "$work/build-x86_64/bin/whisper-cli" "$lab/payload/whisper-cli"
+          # Fixture transport is bounded to 200 MB total. The unstripped NDK
+          # executable exceeded the bundle ceiling; remove debug sections only
+          # on the disposable copy, preserving both original and executable ABI.
+          original="$work/build-x86_64/bin/whisper-cli"
+          copied="$lab/payload/whisper-cli"
+          cmp "$original" "$copied"
+          before_sha="$(sha256sum "$original" | cut -d' ' -f1)"
+          before_bytes="$(stat -c %s "$original")"
+          readelf -d "$original" | grep 'NEEDED' > "$lab/needed-before"
+          "$LUNA_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" --strip-debug "$copied"
+          readelf -h "$copied" | grep -E 'Machine:.*(X86-64|x86-64)'
+          readelf -h "$copied" | grep -E 'Type:.*DYN'
+          readelf -l "$copied" | grep -F 'Requesting program interpreter: /system/bin/linker64'
+          readelf -d "$copied" | grep 'NEEDED' > "$lab/needed-after"
+          diff -u "$lab/needed-before" "$lab/needed-after"
+          test "$(sha256sum "$original" | cut -d' ' -f1)" = "$before_sha"
+          test "$(stat -c %s "$copied")" -lt "$before_bytes"
+          echo "RAPSOD_NATIVE_STRIP_DEBUG_TRANSPORT_PASS original_bytes=$before_bytes original_sha=$before_sha copied_bytes=$(stat -c %s "$copied") copied_sha=$(sha256sum "$copied" | cut -d' ' -f1)"
+          cp "$work/rapsod-q5.bin" "$lab/payload/q5.bin"
+          python3 - "$lab/payload/silence.wav" <<'PY'
+          import sys,wave
+          with wave.open(sys.argv[1],"wb") as w:
+              w.setnchannels(1);w.setsampwidth(2);w.setframerate(16000);w.writeframes(b"\x00\x00"*32000)
+          PY
+          (cd "$lab/payload"; echo '20eaebffe1816e0ffa6f7f854f5ef4ea80d5349faaf0ce1fec1b713e7fde58fa  silence.wav' | sha256sum -c -; echo 'e93ac1ae2909f05942f380c0892615822a8311684e1dd0d450569d8ccaf4848e  q5.bin' | sha256sum -c -; sha256sum launch whisper-cli q5.bin silence.wav > native.sha256)
+          tar -cf "$lab/serve/native.tar" -C "$lab/payload" launch whisper-cli q5.bin silence.wav native.sha256
+          echo "RAPSOD_NATIVE_TRANSPORT_BYTES $(stat -c %s "$lab/serve/native.tar")"
+          test "$(stat -c %s "$lab/serve/native.tar")" -lt 200000000
+          bundle_sha="$(sha256sum "$lab/serve/native.tar" | cut -d' ' -f1)"
+          printf 'EXPECTED=%s\n' "$bundle_sha" > "$lab/serve/qa-run.sh"
           cat >>"$lab/serve/qa-run.sh" <<'SH'
           set -eu
           umask 077
@@ -177,28 +442,27 @@ jobs:
           test "$(id -u)" = "$(stat -c %u "$HOME")"
           test "$PREFIX" = /data/data/com.termux/files/usr
           logqa "RAPSOD_NATIVE_UID=$(id -u)"
-          test "$(awk '/MemAvailable:/{print $2}' /proc/meminfo)" -ge 1048576
-          logqa "PROBE_HEADROOM_KIB=$(awk '/MemAvailable:/{print $2}' /proc/meminfo)"
-          mkdir -m700 "$HOME/luna-startup-probe"
-          cd "$HOME/luna-startup-probe"
-          curl -q -fsS --max-time 30 http://127.0.0.1:8765/native.tar -o bundle.tar
+          mkdir -m700 "$HOME/luna-rapsod-qa"
+          cd "$HOME/luna-rapsod-qa"
+          curl -q -fsS --max-time 120 http://127.0.0.1:8765/native.tar -o bundle.tar
           printf '%s  %s\n' "$EXPECTED" bundle.tar | sha256sum -c -
           tar -xf bundle.tar
-          sha256sum -c probe.sha256
+          rm -- bundle.tar
+          sha256sum -c native.sha256
           logqa RAPSOD_NATIVE_GUEST_HASHES_PASS
-          for mode in resident cancel deadline; do
-            rc=0
-            ./probe "$mode" > "$mode.txt" 2>&1 || rc=$?
-            test "$(stat -c %s "$mode.txt")" -le 65536
-            while IFS= read -r line; do
-              case "$line" in RSS_PROBE_*) logqa "$line";; esac
-            done < "$mode.txt"
-            test "$rc" = 0
-            grep -q "RSS_PROBE_RESULT mode=$mode " "$mode.txt"
-          done
-          sha256sum -c probe.sha256
+          rc=0
+          ./launch decode > result.txt 2>&1 || rc=$?
+          while IFS= read -r line; do logqa "$line"; done < result.txt
+          logqa "RAPSOD_NATIVE_DECODE_EXIT=$rc"
+          test "$rc" = 0
+          rc=0
+          ./launch cancel > result.txt 2>&1 || rc=$?
+          while IFS= read -r line; do logqa "$line"; done < result.txt
+          logqa "RAPSOD_NATIVE_CANCEL_EXIT=$rc"
+          test "$rc" = 0
+          sha256sum -c native.sha256
           logqa RAPSOD_NATIVE_GUEST_HASHES_AFTER_PASS
-          logqa BIONIC_RESIDENT_PROBE_COMPLETE
+          logqa RAPSOD_NATIVE_UID_DECODE_CANCEL_PASS
           trap - EXIT
           SH
       - name: Boot a clean Android 15 emulator
@@ -322,20 +586,29 @@ jobs:
           encoded="echo%s\"$script_sha%s%sqa-run.sh\"%s|%ssha256sum%s-c%s-%s&&%s/system/bin/log%s-t%sLunaTermuxQA%sTERMUX_SCRIPT_SHA_PASS%s&&%sbash%sqa-run.sh"
           terminal_command "$encoded"
           if ! marker TERMUX_SCRIPT_SHA_PASS 20; then echo TERMUX_SCRIPT_SHA_NOT_CONFIRMED; diagnose; exit 1; fi
-          for i in $(seq 1 90); do
+          for i in $(seq 1 420); do
             log="$(adb logcat -d -s 'LunaTermuxQA:I' '*:S')"
-            if grep -Fq BIONIC_RESIDENT_PROBE_COMPLETE <<<"$log"; then
+            if grep -Fq RAPSOD_NATIVE_UID_DECODE_CANCEL_PASS <<<"$log"; then
               printf '%s\n' "$log"
               grep -Eq 'RAPSOD_NATIVE_UID=[1-9][0-9]{4,}' <<<"$log"
-              grep -Fq RAPSOD_NATIVE_GUEST_HASHES_PASS <<<"$log"
-              grep -Fq RAPSOD_NATIVE_GUEST_HASHES_AFTER_PASS <<<"$log"
-              for mode in resident cancel deadline; do
-                grep -E "RSS_PROBE_RESULT mode=$mode .*rc=-1 signal=15 .*ready=1 term=1 forced=0 child_reaped=1 " <<<"$log"
-              done
-              echo "BIONIC_RESIDENT_SUPERVISOR_UID_PASS (synthetic allocations only; no model)"
+              grep -Fq 'RAPSOD_NATIVE_GUEST_HASHES_PASS' <<<"$log"
+              grep -Fq 'RAPSOD_NATIVE_GUEST_HASHES_AFTER_PASS' <<<"$log"
+              grep -Fq 'RAPSOD_NATIVE_DECODE_EXIT=0' <<<"$log"
+              grep -Fq 'RAPSOD_NATIVE_CANCEL_EXIT=0' <<<"$log"
+              grep -E 'RAPSOD_BIONIC_CHILD mode=decode .*rc=0 signal=0 .*decode_runs=[1-9][0-9]* model_loaded=1 allocation_failed=0 .*processing=1 resources_ok=1 cancelled=0 forced=0 child_reaped=1' <<<"$log"
+              grep -E 'RAPSOD_BIONIC_CHILD mode=cancel .*signal=15 .*model_loaded=1 allocation_failed=0 .*processing=1 resources_ok=1 cancelled=1 forced=0 child_reaped=1' <<<"$log"
+              echo "RAPSOD_Q5_ANDROID15_X86_64_OFFICIAL_TERMUX_UID_PASS; ARM64 ELF only, no Redmi, no product installation"
               exit 0
             fi
-            if grep -Fq RAPSOD_NATIVE_QA_FAIL <<<"$log"; then printf '%s\n' "$log"; exit 1; fi
+            if grep -Fq RAPSOD_NATIVE_QA_FAIL <<<"$log"; then
+              printf '%s\n' "$log"
+              # PID-specific fatal diagnostics only; never raw model output.
+              for pid in $(grep 'RAPSOD_BIONIC_CHILD mode=' <<<"$log" | sed -nE 's/.*child_pid=([0-9]+) .*/\1/p'); do
+                [[ "$pid" =~ ^[0-9]+$ ]]
+                adb logcat -d -b main -b crash --pid="$pid" -v brief | grep -Ei 'Scudo|allocator|Fatal signal|abort message|failed to map' | cut -c1-400 | head -20 || true
+              done
+              exit 1
+            fi
             sleep 1
           done
           diagnose
