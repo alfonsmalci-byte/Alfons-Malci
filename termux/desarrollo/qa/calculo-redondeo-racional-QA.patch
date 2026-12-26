@@ -1,0 +1,36 @@
+--- a/luna_herramientas_v10.py
++++ b/luna_herramientas_v10.py
+@@ -11,7 +11,7 @@
+ import unicodedata
+ from luna_evidencia_chat import memory_display,memory_safe
+ from contextlib import closing
+-from decimal import Decimal, InvalidOperation, localcontext
++from decimal import Decimal, InvalidOperation, localcontext, ROUND_HALF_EVEN
+ from pathlib import Path
+ 
+ VERSION = '10.0.0'
+@@ -58,6 +58,24 @@
+         contexto.prec=28
+         resultado=evaluar(raiz.body)
+     if not resultado.is_finite() or abs(resultado.adjusted())>100: raise ValueError('Resultado fuera del límite permitido.')
++    # For the already-bounded rational grammar, avoid rounding at each
++    # intermediate operation. Keep the existing calculator and its display
++    # for modulo, scientific notation, longer expressions and unchanged values.
++    if len(expresion)<=160:
++        from luna_verificador import _valor_racional
++        try:
++            exacto=_valor_racional(expresion)
++        except (ValueError,SyntaxError,ZeroDivisionError,OverflowError,RecursionError):
++            pass
++        else:
++            with localcontext() as contexto:
++                contexto.prec=28
++                contexto.rounding=ROUND_HALF_EVEN
++                final=Decimal(exacto.numerator)/Decimal(exacto.denominator)
++            if not final.is_finite() or abs(final.adjusted())>100:
++                raise ValueError('Resultado fuera del límite permitido.')
++            if final!=resultado:
++                resultado=final
+     return format(resultado,'f')
+ 
+ def revisar_codigo(nombre,texto):
