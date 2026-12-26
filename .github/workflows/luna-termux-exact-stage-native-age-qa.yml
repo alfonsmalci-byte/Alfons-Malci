@@ -1,4 +1,4 @@
-name: Luna Termux exact staged native age omissions QA
+name: Luna Termux cumulative context exact native age omissions QA
 on:
   push:
     branches: [luna-termux-release-clarification-qa-20261226]
@@ -28,6 +28,53 @@ jobs:
           echo STAGE_IMMUTABLE_PUBLIC_INPUTS_PASS
       - name: Use one reusable exact-source reconstruction
         uses: ./.github/actions/luna-termux-exact-stage
+      - name: Reconstruct the verified cumulative context source without rerunning host tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$LUNA_RUNIT_LAB"
+          recipe="$GITHUB_WORKSPACE/.github/workflows/luna-termux-cumulative-context-qa.yml"
+          manifest="$GITHUB_WORKSPACE/termux/desarrollo/manifiesto-8.0.44-contexto-QA.json"
+          test "$(git hash-object "$recipe")" = 8256d43de598cb73b5bfd2458b2fb82bc152292c
+          echo "bd665c4e8956a8fdf1a8d7c9cf10585b5f5a10de8f5e9cc38610d08cde3b6ef0  $manifest" | sha256sum -c -
+          # Reuse the pinned reconstruction recipe's fixture definitions only.
+          # Run the same applicators under a loopback-only namespace and use the
+          # verified baseline decisions from the exact published QA source map.
+          /usr/bin/python3 -I - "$lab" "$recipe" "$manifest" <<'PY'
+          import json,sys
+          from pathlib import Path
+          lab,recipe,manifest=map(Path,sys.argv[1:])
+          s=recipe.read_text()
+          anchor='      - name: Reconstruct exact prior context, then integrate acknowledged local continuation and dialogue checks\n        shell: bash\n        run: |\n'
+          end='          sudo unshare --net -- /bin/bash -c '
+          assert s.count(anchor)==1 and s.count(end)==1
+          part=s.split(anchor,1)[1].split(end,1)[0].rstrip("\n")
+          assert all(l.startswith("          ") or not l for l in part.splitlines())
+          (lab/"context-recipe-definitions.sh").write_text("\n".join(l[10:] for l in part.splitlines())+"\n")
+          m=json.loads(manifest.read_text())
+          assert m["context_deltas"]["dialogue"]=={"budget":True,"web":True}
+          (lab/"dialogue-baseline.json").write_text(json.dumps(m["context_deltas"]["dialogue"],sort_keys=True))
+          PY
+          bash -n "$lab/context-recipe-definitions.sh"
+          bash "$lab/context-recipe-definitions.sh"
+          sudo unshare --net -- /bin/bash -c '
+            set -e
+            /usr/sbin/ip link set lo up
+            test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
+            if /usr/sbin/ip route get 192.0.2.1; then exit 1; fi
+            if /usr/sbin/ip -6 route get 2001:db8::1; then exit 1; fi
+            echo STAGE_CONTEXT_RECONSTRUCTION_NO_EGRESS_PASS
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" TMPDIR="$2/tmp" PATH="/usr/bin:/bin" LANG=C.UTF-8 /bin/bash -c "
+              set -euo pipefail
+              /usr/bin/python3 -B -I \"$2/speed_case.py\" \"$2\" apply
+              /usr/bin/python3 -B -I \"$2/speed_context_case.py\" \"$2\" apply
+              /usr/bin/python3 -B -I \"$2/local_ack_case.py\" \"$2\" apply
+              /usr/bin/python3 -B -I \"$2/dialogue_case.py\" \"$2\" apply
+              /usr/bin/python3 -B -I \"$2/stage_manifest.py\" \"$2\" before
+            "
+          ' _ "$(id -un)" "$lab"
+          cmp "$lab/stage-manifest.json" "$manifest"
+          echo EXACT_CUMULATIVE_CONTEXT_SOURCE_MANIFEST_MATCH_PASS
       - name: Locate Android SDK
         shell: bash
         run: |
@@ -63,15 +110,15 @@ jobs:
           "$bt/aapt" dump badging "$lab/termux.apk" | grep -F "package: name='com.termux'"
           mkdir -m 700 "$lab/serve"
           # Compare complete saved exact source QA manifest before staging; transport only pinned Python files.
-          manifest="$GITHUB_WORKSPACE/termux/desarrollo/manifiesto-8.0.44-QA.json"
-          echo "8bff99c716a53aed0d1c39060bc9323232b6c7299e960bbed7486e9951b319ee  $manifest" | sha256sum -c -
+          manifest="$GITHUB_WORKSPACE/termux/desarrollo/manifiesto-8.0.44-contexto-QA.json"
+          echo "bd665c4e8956a8fdf1a8d7c9cf10585b5f5a10de8f5e9cc38610d08cde3b6ef0  $manifest" | sha256sum -c -
           /usr/bin/python3 -I - "$LUNA_RUNIT_LAB" "$lab" "$manifest" <<'PY'
           import hashlib,json,re,shutil,sys
           from pathlib import Path
           source,lab,manifest=map(Path,sys.argv[1:])
           m=json.loads(manifest.read_text())
           assert m["schema"]=="luna-p1-qa-source-stage-v1"
-          for entry,src,dst,count in (("before","exact43","exact43",112),("after","quietQA","qa-src",203)):
+          for entry,src,dst,count in (("before","exact43","exact43",112),("after","quietQA","qa-src",204)):
               expected={**m[entry]["product"],**m[entry]["test_fixture"]}
               files=list((source/src).glob("*.py"))
               assert len(files)==len(expected)==count
@@ -80,7 +127,7 @@ jobs:
               assert actual==expected
               (lab/dst).mkdir(mode=0o700)
               for f in files:shutil.copyfile(f,lab/dst/f.name)
-          print("NATIVE_EXACT_SAVED_STAGE_FULL_315_PY_MAP_PASS",flush=True)
+          print("NATIVE_EXACT_SAVED_STAGE_FULL_316_PY_MAP_PASS",flush=True)
           PY
           cat >"$lab/expected-tests.json" <<'JSON'
           ["test_luna_ingreso_local_qa.NativeMenu.test_prepare_cancel_and_existing_copy_never_changes","test_luna_ingreso_local_qa.NativeMenu.test_recovery_preflights_existing_invalid_artifacts_before_any_write","test_luna_ingreso_local_qa.NativeMenu.test_separate_copy_and_activation_cancel_then_restore_both","test_luna_ingreso_local_qa.NativeMenu.test_wrong_identity_or_insecure_file_refuses_activation","test_luna_ingreso_privado_qa.Activated.test_actual_durable_delivery_no_replay_after_uncertain_send","test_luna_ingreso_privado_qa.Activated.test_alternate_valid_capsule_refuses_restore_and_no_overwrite","test_luna_ingreso_privado_qa.Activated.test_capacity_refuses_without_discarding_old_records","test_luna_ingreso_privado_qa.Activated.test_cipher_byte_bound_preserves_existing_records","test_luna_ingreso_privado_qa.Activated.test_corrupt_envelope_query_and_delivery_preserve_everything","test_luna_ingreso_privado_qa.Activated.test_corrupt_envelope_refuses_missing_key_or_capsule_recovery","test_luna_ingreso_privado_qa.Activated.test_deep_local_key_query_and_save_preserve_bytes","test_luna_ingreso_privado_qa.Activated.test_duplicate_conflict_secret_forward_and_invalid_owner","test_luna_ingreso_privado_qa.Activated.test_failed_query_forwarded_never_reproduces","test_luna_ingreso_privado_qa.Activated.test_failed_real_handler_and_read_after_reopen_no_model_history","test_luna_ingreso_privado_qa.Activated.test_failure_after_prior_success_does_not_pollute_next_prompt","test_luna_ingreso_privado_qa.Activated.test_missing_capsule_and_missing_key_fail_closed","test_luna_ingreso_privado_qa.Activated.test_old_writer_retains_activation_and_ciphertext","test_luna_ingreso_privado_qa.Activated.test_prepared_but_disabled_requires_copied_capsule","test_luna_ingreso_privado_qa.Activated.test_real_process_death_after_encrypted_save_before_failure_send","test_luna_ingreso_privado_qa.Activated.test_send_failure_still_durable_and_not_primary","test_luna_ingreso_privado_qa.Activated.test_wrong_recovery_identity_and_invalid_public_recipient"]
@@ -123,7 +170,7 @@ jobs:
           print("NATIVE_AGE_ALL_21_DISTINCT_PASS",flush=True)
           PY
           (cd "$lab" && { find qa-src exact43 -maxdepth 1 -type f -name '*.py' -print0 | sort -z | xargs -0 sha256sum; sha256sum native_age_runner.py expected-tests.json; } > native-map.sha256)
-          test "$(wc -l < "$lab/native-map.sha256")" = 317
+          test "$(wc -l < "$lab/native-map.sha256")" = 318
           echo NATIVE_EXACT_STAGE_HOST_MAP_READY
           # The old official bootstrap's APT failed in Android 15 fdsan.
           # Do not suppress fdsan or force dpkg. Stage authenticated package
