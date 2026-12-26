@@ -1,4 +1,4 @@
-name: Luna Termux - strict typed public GitHub release resolver QA
+name: Luna Termux - cumulative 1224 release intent and strict resolver QA
 on:
   push:
     branches: [luna-termux-audio-draft-privacy-qa-20261226]
@@ -437,7 +437,7 @@ jobs:
               echo EXACT_1224_SOURCE_RECONSTRUCTED
             "
           ' _ "$(id -un)" "$lab"
-      - name: Exact cumulative audio delta then bounded generic release resolver QA
+      - name: Exact cumulative audio and release intent before/after plus offline regression
         shell: bash
         run: |
           set -euo pipefail
@@ -883,7 +883,7 @@ jobs:
               headers={"content-type":"application/json; charset=utf-8","date":NOW_HTTP,"age":"0"}
               headers.update(changes.pop("headers",{}))
               return changes.pop("status",200),headers,changes.pop("raw",json.dumps(obj).encode())
-          def run(text,owner="sample-org",repo="atlas",stable_tag="v1.2.3",beta_tag="v2.0.0-beta.2",variant="ok",meta=None,local=False,voice=False):
+          def run(text,owner="sample-org",repo="atlas",stable_tag="v1.2.3",beta_tag="v2.0.0-beta.2",variant="ok",meta=None,local=False,voice=False,observe=False):
               base=f"https://api.github.com/repos/{owner}/{repo}/releases"
               stable=release(owner,repo,111,stable_tag)
               first=release(owner,repo,112,beta_tag,True)
@@ -933,6 +933,9 @@ jobs:
                   ans=bot.enviar.call_args.args[1]
                   assert bot.descargar_archivo.call_count==(1 if voice else 0)
               assert not reason
+              if observe:
+                  print("GITHUB_RELEASE_INTENT_BASELINE",json.dumps(text,ensure_ascii=False),"calls",len(urls),json.dumps(ans,ensure_ascii=False),flush=True)
+                  return len(urls),ans
               assert len(urls)==count,(variant,urls,ans)
               if count>=1:assert urls[0]==base+"/latest"
               if count==2:assert urls[1]==base+"?per_page=1"
@@ -950,6 +953,16 @@ jobs:
               print("GITHUB_RELEASE_HANDLER_CASE",variant,"calls",len(urls),json.dumps(ans,ensure_ascii=False),flush=True)
               return ans
           q="En GitHub, ¿cuál es la última versión estable de sample-org/atlas? Dame las fuentes oficiales."
+          if sys.argv[2:]==["baseline"]:
+              quoted=[chr(39)+q+chr(39),chr(34)+q+chr(34),"«"+q+"»","‘"+q+"’"]
+              observed=[run(qt,observe=True) for qt in quoted]
+              counts=[c for c,_ in observed]
+              assert all(c in (0,2) for c in counts),counts
+              cita=run(q+" Cita las fuentes oficiales.",observe=True)
+              assert cita[0]==0 and "No consulté GitHub" in cita[1],cita
+              print("GITHUB_RELEASE_INTENT_BASELINE_COUNTS",counts,"citation",cita[0],flush=True)
+              raise SystemExit(0)
+          assert sys.argv[2:]==["fixed"]
           run(q)
           canonical="En GitHub, ¿cuál es la última versión estable de https://github.com/termux/termux-app ? Dame las fuentes oficiales."
           canonical_url="https://github.com/termux/termux-app"
@@ -974,6 +987,34 @@ jobs:
           assert "No consulté GitHub porque" in run(q+" Sin búsqueda pública.",variant="none")
           assert not gh.release_intent("¿Qué es GitHub?")
           print("GITHUB_RELEASE_HANDLER_33_CASES_PASS",flush=True)
+          for qt in (chr(39)+q+chr(39),chr(34)+q+chr(34),"«"+q+"»","‘"+q+"’"):
+              assert "No consulté GitHub" in run(qt,variant="none")
+          run(q+" Cita las fuentes oficiales.")
+          run(q+" Cita las fuentes.")
+          assert "No consulté GitHub" in run("Cita la pregunta siguiente: En GitHub, ¿cuál es la última versión estable de sample-org/atlas?",variant="none")
+          print("GITHUB_RELEASE_INTENT_GUARD_7_CASES_PASS",flush=True)
+          print("GITHUB_RELEASE_HANDLER_40_CASES_PASS",flush=True)
+          PY
+          cat >"$lab/apply_release_intent.py" <<'PY'
+          import hashlib,sys
+          from pathlib import Path
+          root=Path(sys.argv[1])/"quietQA"
+          def sha(p):return hashlib.sha256(p.read_bytes()).hexdigest()
+          before={p.name:sha(p) for p in root.glob("*.py")}
+          f=root/"luna_github_releases.py"
+          assert before[f.name]=="fa8c89dc49702a977a1ebf27e84bec85157dda91fd72e91481c1be3fc3c6bc9f"
+          assert before["telegram_luna.py"]=="990cea96da4c49f9a5b8b70390feda85b2713330cf50fbc502d4077b1773c474"
+          assert before["luna_navegacion.py"]=="f228a2598c91016461bb3580ee037e4468f6b697382ccae688b43b6b265f99b7"
+          assert before["luna_voz_local.py"]=="053bb788739c59097a4b16dda1798918e8b4a5b48a841142eb03cbc1edc34639"
+          s=f.read_text()
+          old='    n=normal(text)\n    if re.search(r"\b(?:traduce|traducir|traduccion|transcribe|transcribir|repite|repetir|cita|citar)\b",n):'.replace("\x08",r"\b")
+          # Explicitly quote-only leading markers include single quotes that plain_evidence does not reject.
+          new='    n=normal(text)\n    if text.lstrip().startswith(("\\x27","‘","’","\\x22","“","”","«","»","\\x60")):\n        raise ReleaseError("No consulté GitHub: la solicitud empieza con una cita de texto, no una consulta pública inequívoca.")\n    n_cita=re.sub(r"\\b(?:cita|citar)\\s+las\\s+fuentes(?:\\s+oficiales)?(?=\\s*[.!?]?\\s*$)","",n,count=1)\n    if re.search(r"\\b(?:traduce|traducir|traduccion|transcribe|transcribir|repite|repetir|cita|citar)\\b",n_cita):'
+          assert s.count(old)==1,repr(old)
+          s=s.replace(old,new,1);compile(s,str(f),"exec");f.write_text(s)
+          after={p.name:sha(p) for p in root.glob("*.py")}
+          assert set(after)==set(before) and {n for n in before if before[n]!=after[n]}=={f.name}
+          print("GITHUB_RELEASE_INTENT_EXACT_DELTA",before[f.name],after[f.name],flush=True)
           PY
           sudo unshare --net -- /bin/bash -c '
             set -e
@@ -987,7 +1028,30 @@ jobs:
               /usr/bin/python3 -B -I \"$2/apply_audio_draft.py\" \"$2\"
               /usr/bin/python3 -B -I \"$2/adapt_voice_test.py\" \"$2\"
               /usr/bin/python3 -B -I \"$2/apply_release_route.py\" \"$2\"
-              /usr/bin/python3 -B -I \"$2/release_fixture.py\" \"$2\"
+              /usr/bin/python3 -B -I \"$2/release_fixture.py\" \"$2\" baseline
+              /usr/bin/python3 -B -I \"$2/apply_release_intent.py\" \"$2\"
+              /usr/bin/python3 -B -I \"$2/release_fixture.py\" \"$2\" fixed
+              cd \"$2/quietQA\"
+              set -o pipefail
+              /usr/bin/python3 -B -m unittest discover -v 2>&1 | tee \"$2/release-full-tests.log\"
             "
           ' _ "$(id -un)" "$lab"
           echo GITHUB_RELEASE_STRICT_OFFLINE_QA_PASS
+          /usr/bin/python3 - "$lab/release-full-tests.log" <<'PY'
+          import sys,re
+          from pathlib import Path
+          s=Path(sys.argv[1]).read_text()
+          match=re.search(r"Ran ([0-9]+) tests in ([0-9.]+)s",s)
+          ok=re.search(r"^OK(?: \(skipped=([0-9]+)\))?$",s,re.M)
+          assert match and int(match.group(1))==1224 and ok,(match,ok)
+          skipped=int(ok.group(1) or "0")
+          assert skipped==22,skipped
+          assert re.search(r"^test_voice_without_public_caption_not_searched .* \.\.\. ok$",s,re.M)
+          assert re.search(r"^test_attachment_origins_are_unknown_even_for_matching_caption .* \.\.\. ok$",s,re.M)
+          for name,count in (("test_luna_producto_jsonld_qa",9),("test_luna_sonda_cerrada_qa",5),("test_luna_comprobar_referencia_qa",5),("test_luna_autoconfiguracion_842",6)):
+              actual=sum(1 for line in s.splitlines() if f"({name}." in line and line.endswith("... ok"))
+              assert actual==count,(name,actual,count)
+              print("GITHUB_RELEASE_COMBINED_ENTRYPOINT_RESULTS",name,actual,flush=True)
+          print("GITHUB_RELEASE_COMBINED_FULL_OFFLINE_REGRESSION",match.group(1),skipped,match.group(2),flush=True)
+          PY
+          echo GITHUB_RELEASE_COMBINED_FULL_OFFLINE_REGRESSION_PASS
