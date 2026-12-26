@@ -1,4 +1,4 @@
-name: Luna Termux - exact 1224 audio draft privacy QA
+name: Luna Termux - cumulative 1224 voice and audio draft privacy full regression
 on:
   push:
     branches: [luna-termux-audio-draft-privacy-qa-20261226]
@@ -9,7 +9,7 @@ jobs:
   evidence-local:
     if: github.event.repository.private == false
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -594,6 +594,38 @@ jobs:
           assert set(after)==set(before) and {n for n in before if before[n]!=after[n]}=={f.name}
           print("LUNA_AUDIO_DRAFT_EXACT_ONE_SOURCE_DELTA",after[f.name],flush=True)
           PY
+          cat >"$lab/adapt_voice_test.py" <<'PY'
+          from pathlib import Path
+          import hashlib,sys
+          root=Path(sys.argv[1])/"quietQA"
+          def sha(p):return hashlib.sha256(p.read_bytes()).hexdigest()
+          before={p.name:sha(p) for p in root.glob("*.py")}
+          f=root/"test_luna_navigator_privacidad_844.py"
+          assert before[f.name]=="c70740861e26db88d575f9e207a27ca2e11c268c652d880662192a69a5401e24"
+          s=f.read_text()
+          old="""        entry=EntradaUsuario('Busca esto '+MARKER,'[Audio] '+MARKER,'Busca esto '+MARKER)
+                  with patch('telegram_luna.ROOT',self.root),patch.object(app,'_preparar_entrada',return_value=entry),patch('telegram_luna.buscar_contexto') as search:
+                      app.manejar({'chat':{'id':1,'type':'private'},'voice':{'file_id':'synthetic'}})
+                  search.assert_not_called();motor.responder.assert_not_called()
+                  self.assertIn('transcripción privada',app.telegram.enviados[-1][1])"""
+          # YAML code indent strips ten spaces from Python continuation lines;
+          # the remaining eight are the actual method indent.
+          assert s.count(old)==1, "original fixture changed"
+          new="""        entry=EntradaUsuario('Busca esto '+MARKER,'[Audio] '+MARKER,'')
+                  with patch('telegram_luna.ROOT',self.root),patch.object(app,'_preparar_entrada',return_value=entry) as preparar,patch('telegram_luna.buscar_contexto') as search,patch.object(app,'_guardar_conversacion',side_effect=AssertionError('derived audio must not persist')):
+                      app.manejar({'chat':{'id':1,'type':'private'},'from':{'id':1,'is_bot':False},'voice':{'file_id':'synthetic'}})
+                  preparar.assert_called_once_with({'voice':{'file_id':'synthetic'}})
+                  search.assert_not_called();motor.responder.assert_not_called();motor.responder_imagen.assert_not_called()
+                  self.assertIn('Borrador de transcripción',app.telegram.enviados[-1][1])
+                  self.assertIn('Escribe el texto',app.telegram.enviados[-1][1])
+                  self.assertIn(MARKER,app.telegram.enviados[-1][1])"""
+          s=s.replace(old,new,1);compile(s,str(f),"exec");f.write_text(s)
+          after={p.name:sha(p) for p in root.glob("*.py")}
+          assert set(after)==set(before) and {n for n in before if before[n]!=after[n]}=={f.name}
+          assert after["telegram_luna.py"]=="9e73dbef575d190de62b571d359614240a096dc3f6e38ec9fe2567820e6af8b0"
+          assert after["luna_voz_local.py"]=="053bb788739c59097a4b16dda1798918e8b4a5b48a841142eb03cbc1edc34639"
+          print("AUDIO_DRAFT_EXACT_TEST_ADAPTATION",before[f.name],after[f.name],flush=True)
+          PY
           sudo unshare --net -- /bin/bash -c '
             set -e
             /usr/sbin/ip link set lo up
@@ -606,5 +638,26 @@ jobs:
               /usr/bin/python3 -B -I \"$2/audio_fixture.py\" \"$2\" baseline
               /usr/bin/python3 -B -I \"$2/apply_audio_draft.py\" \"$2\"
               /usr/bin/python3 -B -I \"$2/audio_fixture.py\" \"$2\" fixed
+              /usr/bin/python3 -B -I \"$2/adapt_voice_test.py\" \"$2\"
+              cd \"$2/quietQA\"
+              set -o pipefail
+              /usr/bin/python3 -B -m unittest discover -v 2>&1 | tee \"$2/audio-full-tests.log\"
             "
           ' _ "$(id -un)" "$lab"
+          /usr/bin/python3 - "$lab/audio-full-tests.log" <<'PY'
+          import sys,re
+          from pathlib import Path
+          s=Path(sys.argv[1]).read_text()
+          match=re.search(r"Ran ([0-9]+) tests in ([0-9.]+)s",s)
+          ok=re.search(r"^OK(?: \(skipped=([0-9]+)\))?$",s,re.M)
+          assert match and int(match.group(1))==1224 and ok,(match,ok)
+          skipped=int(ok.group(1) or "0")
+          assert skipped==22,skipped
+          assert re.search(r"^test_voice_without_public_caption_not_searched .* \.\.\. ok$",s,re.M)
+          for name,count in (("test_luna_producto_jsonld_qa",9),("test_luna_sonda_cerrada_qa",5),("test_luna_comprobar_referencia_qa",5),("test_luna_autoconfiguracion_842",6)):
+              actual=sum(1 for line in s.splitlines() if f"({name}." in line and line.endswith("... ok"))
+              assert actual==count,(name,actual,count)
+              print("AUDIO_DRAFT_COMBINED_ENTRYPOINT_RESULTS",name,actual,flush=True)
+          print("AUDIO_DRAFT_COMBINED_FULL_OFFLINE_REGRESSION",match.group(1),skipped,match.group(2),flush=True)
+          PY
+          echo AUDIO_DRAFT_COMBINED_FULL_OFFLINE_REGRESSION_PASS
