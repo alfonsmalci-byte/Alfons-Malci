@@ -1,0 +1,116 @@
+name: Luna Termux - signed ARM64 local voice dependency audit
+on:
+  push:
+    branches: [luna-termux-uid-1224-opusenc-qa]
+    paths: ['.github/workflows/luna-termux-arm64-voice-closure-qa.yml']
+permissions:
+  contents: read
+jobs:
+  signed-aarch64:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Verify signed ARM64 voice package bytes, no install
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d /tmp/luna-voice-arm64.XXXXXX)"
+          curl -q --proto '=https' --proto-redir '=https' -fLsS --max-time 60 'https://raw.githubusercontent.com/alfonsmalci-byte/Alfons-Malci/52aed5e0154a0572ee39cb307146c2db1a5ff561/termux/desarrollo/qa/fetch_termux_python_runtime_qa.py' > "$work/signed.py"
+          echo "903700c38194d2b9d8b3b7781f06214878631dd385d7b0de0a3292ecd6df1b94  $work/signed.py" | sha256sum -c -
+          cat >"$work/audit.py" <<'PY'
+          import concurrent.futures, gzip, hashlib, importlib.util, io, re, subprocess, sys, tarfile, urllib.parse
+          from pathlib import Path
+          root=Path(sys.argv[1])
+          root.mkdir(mode=0o700)
+          spec=importlib.util.spec_from_file_location("signed",sys.argv[2])
+          mod=importlib.util.module_from_spec(spec);spec.loader.exec_module(mod)
+          key=root/"key.gpg";mod.download(mod.KEY_URL,key,100000,mod.KEY_SHA)
+          release=root/"InRelease";mod.download(mod.BASE+"dists/stable/InRelease",release,200000)
+          verified=root/"Release"
+          sig=subprocess.run(["gpgv","--keyring",str(key),"--status-fd","1","--output",str(verified),str(release)],capture_output=True,text=True,check=True)
+          assert any(x.startswith("[GNUPG:] VALIDSIG "+mod.FPR+" ") and x.split()[-1]==mod.FPR for x in sig.stdout.splitlines()),"signer mismatch"
+          text=verified.read_text()
+          assert "Suite: stable\n" in text
+          hashes=text.split("\nSHA256:\n",1)[1].split("\nSHA512:",1)[0]
+          target="main/binary-aarch64/Packages.gz"
+          rows=[(h,int(n)) for h,n,p in [x.split() for x in hashes.splitlines() if x.strip()] if p==target]
+          assert len(rows)==1
+          sha,size=rows[0];assert re.fullmatch(r"[a-f0-9]{64}",sha)
+          data=mod.download(mod.BASE+"dists/stable/"+target,root/"aarch64.gz",3_000_000,sha,size)
+          with gzip.GzipFile(fileobj=io.BytesIO(data)) as gz: raw=gz.read(32_000_001)
+          assert len(raw)<=32_000_000
+          ix={};duplicates=set()
+          for stanza in raw.decode().split("\n\n"):
+              p={}
+              for line in stanza.splitlines():
+                  if line.startswith((" ","\t")) or ": " not in line:continue
+                  k,v=line.split(": ",1)
+                  if k in p:raise ValueError("duplicate field "+k)
+                  p[k]=v
+              n=p.get("Package")
+              if n:
+                  if n in ix:duplicates.add(n)
+                  ix[n]=p
+          print("VOICE_ARM64_SIGNED_INDEX_PASS",sha,size,hashlib.sha256(release.read_bytes()).hexdigest(),flush=True)
+          rx=re.compile(r"([a-z0-9+.-]+)(?:\s*\((>=|<=|=|>>|<<)\s*([^()\s]+)\))?")
+          def choose(expr):
+              for arm in expr.split("|"):
+                  m=rx.fullmatch(arm.strip())
+                  if not m:raise ValueError("unparsed dependency: "+arm)
+                  n,op,v=m.groups();p=ix.get(n)
+                  if not p or n in duplicates:continue
+                  if p["Architecture"] not in ("aarch64","all"):continue
+                  if op and subprocess.run(["dpkg","--compare-versions",p["Version"],op,v]).returncode:continue
+                  return n
+              raise ValueError("no unambiguous signed dependency alternative: "+expr)
+          chosen=set()
+          def visit(n):
+              if n in chosen:return
+              assert n in ix and n not in duplicates,n
+              p=ix[n];assert p["Architecture"] in ("aarch64","all")
+              chosen.add(n);assert len(chosen)<110,"bounded dependency closure"
+              for k in ("Depends","Pre-Depends"):
+                  for item in p.get(k,"").split(","):
+                      if item.strip():visit(choose(item.strip()))
+          for n in ("espeak","opus-tools"):visit(n)
+          total=0;debs=root/"debs";debs.mkdir(mode=0o700)
+          for n in sorted(chosen):
+              p=ix[n];s=int(p["Size"]);sha=p["SHA256"]
+              assert 0<s<35_000_000 and re.fullmatch(r"[a-f0-9]{64}",sha)
+              total+=s
+              print("VOICE_ARM64_CLOSURE_ROW",n,p["Version"],p["Architecture"],s,sha,"conflicts",p.get("Conflicts","-"),"breaks",p.get("Breaks","-"),flush=True)
+          print("VOICE_ARM64_CLOSURE_BOUND",len(chosen),total,flush=True)
+          assert len(chosen)<=85 and total<=128*1024*1024
+          def get(n):
+              p=ix[n];f=p["Filename"];size=int(p["Size"]);target=debs/(n+".deb")
+              assert re.fullmatch(r"pool/main/[a-z0-9+.-]+/[a-z0-9+.-]+/[A-Za-z0-9._:+~-]+\.deb",f)
+              mod.download(mod.BASE+urllib.parse.quote(f,safe="/:+~"),target,size,p["SHA256"],size)
+              actual=subprocess.check_output(["dpkg-deb","-f",str(target),"Package","Version","Architecture"],text=True)
+              for k in ("Package","Version","Architecture"):assert k+": "+p[k] in actual
+          with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:list(pool.map(get,sorted(chosen)))
+          print("VOICE_ARM64_ALL_CLOSURE_BYTES_PASS",len(chosen),total,flush=True)
+          # Read package archive members only, no extraction/installation, no maintainer scripts.
+          for n,wanted in (("espeak",{"espeak","espeak-ng"}),("opus-tools",{"opusenc","opusdec"})):
+              proc=subprocess.Popen(["dpkg-deb","--fsys-tarfile",str(debs/(n+".deb"))],stdout=subprocess.PIPE)
+              found=set()
+              with tarfile.open(fileobj=proc.stdout,mode="r|") as archive:
+                  for member in archive:
+                      path=member.name.removeprefix("./")
+                      if not path.startswith("data/data/com.termux/files/usr/bin/"):continue
+                      base=Path(path).name
+                      if base not in wanted:continue
+                      if member.issym() or member.islnk():
+                          print("VOICE_ARM64_EXECUTABLE_LINK",n,base,member.linkname,flush=True)
+                          continue
+                      assert member.isfile() and member.size>=20 and member.mode&0o111
+                      with archive.extractfile(member) as f:header=f.read(20)
+                      assert header[:5]==b"\x7fELF\x02" and header[5]==1 and int.from_bytes(header[18:20],"little")==183
+                      found.add(base)
+                      print("VOICE_ARM64_ELF_PASS",n,base,member.size,flush=True)
+              proc.stdout.close();assert proc.wait(timeout=15)==0
+              assert found and (n!="opus-tools" or "opusenc" in found), (n,found)
+          print("VOICE_ARM64_PACKAGE_PROVENANCE_PASS_NOT_INSTALLED",flush=True)
+          print("VOICE_ARM64_ACTUAL_DEVICE_PACKAGE_STATUS_UNKNOWN; APT_PLAN_AND_USER_CONSENT_REQUIRED; NO_INSTALLATION",flush=True)
+          PY
+          /usr/bin/python3 -I "$work/audit.py" "$work/lab" "$work/signed.py"
