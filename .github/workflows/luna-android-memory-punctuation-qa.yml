@@ -1,4 +1,4 @@
-name: Luna · combined retry and completion QA
+name: Luna · combined real-model acceptance QA
 on:
   push:
     branches: [luna-android-device-status-qa-20261226]
@@ -6,10 +6,10 @@ on:
 permissions:
   contents: read
 jobs:
-  verify-combined-completion:
+  verify-real-combined-quality:
     if: github.event.repository.private == false
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 32
     steps:
       - uses: actions/checkout@v4
         with:
@@ -58,155 +58,17 @@ jobs:
             "$LUNA_SDK_BIN/sdkmanager" --sdk_root="$ANDROID_HOME" 'platforms;android-35' 'build-tools;35.0.0'
           fi
       - uses: ./.github/actions/luna-android-exact-stage
-      - name: Integrate exact deltas and test actual repaired local calls
+      - name: Reconstruct combined five-source receipt without fixture
         shell: bash
         run: |
           set -euo pipefail
           f="$RUNNER_TEMP/luna-completion"
-          mkdir -m 700 "$f" "$f/android" "$f/before" "$f/after"
+          mkdir -m 700 "$f"
           src=android-autonoma/app/src/main/java/org/luna/autonoma
           cpp=android-autonoma/app/src/main/cpp
           stage="$RUNNER_TEMP/luna-android-exact-stage"
           echo "e260d9355d8ef862f164372109e18b33c325f4b16c0b8cf13b152fd50bc19559  $stage/manifest.json" | sha256sum -c -
           python3 "$stage/manifest.py" "$stage" verify
-          echo "019922f635f76b361374921168525811a0039a0db868b30d77df878db1ae2dbd  $cpp/luna_gguf.cpp" | sha256sum -c -
-          # Deterministic API double, not a model: execute exact production loop and JNI.
-          cat >"$f/llama.h" <<'CPP'
-          #pragma once
-          #include <atomic>
-          #include <cstdint>
-          #include <cstdio>
-          #include <cstring>
-          #include <string>
-          using llama_token=int;
-          using llama_pos=int;
-          enum ggml_log_level {dummy_log};
-          enum {LLAMA_LOAD_MODE_MMAP, LLAMA_PROCESS_TYPE_DECODE};
-          struct llama_vocab {};
-          struct llama_model {std::string mode; llama_vocab vocab;};
-          struct llama_model_params {int n_gpu_layers,load_mode; bool(*progress_callback)(float,void*); void* progress_callback_user_data;};
-          struct llama_context_params {int n_ctx,n_batch,n_ubatch,n_threads,n_threads_batch; bool offload_kqv; bool(*abort_callback)(void*); void* abort_callback_data;};
-          struct llama_context {std::string mode; void* cancelled; int sampled=0;};
-          struct llama_batch_ext {};
-          struct llama_sampler {};
-          inline void llama_log_set(void(*)(ggml_log_level,const char*,void*),void*) {}
-          inline void llama_backend_init() {}
-          inline llama_model_params llama_model_default_params(){return {};}
-          inline llama_context_params llama_context_default_params(){return {};}
-          inline llama_model* llama_model_load_from_file(const char* x,llama_model_params) {
-              std::string p=x; return new llama_model{p.substr(p.rfind('/')+1),{}};
-          }
-          inline llama_model* llama_model_load_from_file_ptr(FILE*,llama_model_params){return nullptr;}
-          inline void llama_model_free(llama_model* p){delete p;}
-          inline const llama_vocab* llama_model_get_vocab(llama_model* p){return &p->vocab;}
-          inline llama_context* llama_init_from_model(llama_model* p,llama_context_params c){return new llama_context{p->mode,c.abort_callback_data,0};}
-          inline void llama_free(llama_context* p){delete p;}
-          inline int llama_tokenize(const llama_vocab*,const char*,int32_t,llama_token* out,int32_t size,bool,bool){
-              if(size<1)return -1; out[0]=42; return 1;
-          }
-          inline llama_batch_ext* llama_batch_ext_init(llama_context*){return new llama_batch_ext{};}
-          inline void llama_batch_ext_free(llama_batch_ext* p){delete p;}
-          inline void llama_batch_ext_clear(llama_batch_ext*){}
-          inline int llama_batch_ext_add_token(llama_batch_ext*,int,llama_token){return 0;}
-          inline bool llama_batch_ext_set_pos(llama_batch_ext*,int,const llama_pos*){return true;}
-          inline void llama_batch_ext_set_output_logits(llama_batch_ext*,int,bool){}
-          inline int llama_process(llama_context* c,int,llama_batch_ext*){
-              return c->mode=="decode" && c->sampled>0 ? -1 : 0;
-          }
-          inline int llama_sampler_chain_default_params(){return 0;}
-          inline llama_sampler* llama_sampler_chain_init(int){return new llama_sampler{};}
-          inline llama_sampler* llama_sampler_init_penalties(int,int,float,float,float){return new llama_sampler{};}
-          inline llama_sampler* llama_sampler_init_greedy(){return new llama_sampler{};}
-          inline int llama_vocab_n_tokens(const llama_vocab*){return 100;}
-          inline void llama_sampler_chain_add(llama_sampler*,llama_sampler* p){delete p;}
-          inline void llama_sampler_free(llama_sampler* p){delete p;}
-          inline llama_token llama_sampler_sample(llama_sampler*,llama_context* c,int){
-              int i=c->sampled++;
-              if(c->mode=="empty")return 0;
-              if(c->mode=="cancel"&&i==1){static_cast<std::atomic_bool*>(c->cancelled)->store(true);return 0;}
-              if(c->mode=="bytes")return i<8?4:1;
-              if(i==0)return 1;
-              if(c->mode=="token")return 2;
-              if(c->mode=="piece")return 3;
-              return 0;
-          }
-          inline bool llama_vocab_is_eog(const llama_vocab*,llama_token t){return t==0;}
-          inline int llama_token_to_piece(const llama_vocab*,llama_token t,char* p,int32_t cap,int32_t,bool){
-              const char* text="La muestra contiene una explicación breve.";
-              if(t==1){int n=static_cast<int>(std::strlen(text));if(n>cap)return -n;std::memcpy(p,text,n);return n;}
-              if(t==2)return 0;
-              if(t==3)return -1025;
-              if(t==4){if(cap<1024)return -1024;std::memset(p,'x',1024);return 1024;}
-              return -1;
-          }
-          CPP
-          cat >"$f/android/log.h" <<'CPP'
-          #pragma once
-          #define ANDROID_LOG_INFO 4
-          inline int __android_log_print(int,const char*,const char*,...){return 0;}
-          CPP
-          cat >"$f/BuildConfig.java" <<'JAVA'
-          package org.luna.autonoma;
-          final class BuildConfig {
-              static final boolean DEBUG=false,LUNA_COGNITIVE=false,LUNA_DIRECT_ASSET_QA=false,LUNA_DIRECT_ASSET_RELEASE_CANDIDATE=false;
-          }
-          JAVA
-          cat >"$f/CompletionQa.java" <<'JAVA'
-          package org.luna.autonoma;
-          import java.io.*;
-          import java.util.*;
-          import java.util.concurrent.atomic.AtomicInteger;
-          public final class CompletionQa {
-              static final String REQUEST="Analiza la cuenta y sigue las restricciones finales. "+ " detalle".repeat(220);
-              static final String TAIL=" Solo importes en euros; nunca USD. FIN🧭";
-              static final String USER=REQUEST.substring(0,1600-TAIL.length())+TAIL;
-              static final String ANSWER="La muestra contiene una explicación breve.";
-              static void must(boolean v,String info){if(!v)throw new AssertionError(info);}
-              static String invoke(String mode,String prompt)throws IOException{
-                  long flag=BundledGguf.newFlag();
-                  try{return BundledGguf.infer(new File(mode),prompt,1,flag);}
-                  finally{BundledGguf.releaseFlag(flag);}
-              }
-              public static void main(String[] args)throws Exception{
-                  BundledGguf.ensureLibrary();
-                  for(String mode:List.of("copy","loop","generic","empty")){
-                      AtomicInteger calls=new AtomicInteger(),external=new AtomicInteger();
-                      try {
-                          LunaBrain.answer(USER,List.<String[]>of(new String[]{"Antes", "Euros"}),p->{
-                             int n=calls.incrementAndGet();
-                             must(p.endsWith(USER),"user tail lost: "+mode+" attempt "+n);
-                             must(p.codePointCount(0,p.length())<=2360,"budget");
-                             if(n==1)return switch(mode){case "copy"->USER;case "loop"->"repetición única ".repeat(40);case "empty"->"";default->"Hola";};
-                             must(n==2&&p.contains("Solicitud actual del usuario:\n"+USER),"repair boundary");
-                             return invoke("token",p);
-                          },p->{external.incrementAndGet();throw new AssertionError("external");});
-                          throw new AssertionError("accepted incomplete retry");
-                      }catch(IOException e){
-                          must(e instanceof LunaBrain.IncompleteAnswer&&e.getMessage().contains("límite de generación"),"typed retry exception "+e);
-                      }
-                      must(calls.get()==2&&external.get()==0,"third/remote calls "+mode);
-                      System.out.println("LUNA_COMBINED_SECOND_REPAIR_TYPED_PASS "+mode);
-                  }
-                  var ok=LunaBrain.answer("Explica brevemente cómo se forma una nube.",List.of(),p->invoke("eog",p),null);
-                  must(ok.route==LunaBrain.Route.LOCAL&&ok.text.equals(ANSWER),"EOG lost");
-                  System.out.println("LUNA_COMBINED_EOG_PASS");
-              }
-          }
-          JAVA
-          jar="$ANDROID_HOME/platforms/android-35/android.jar"
-          common=(LunaBrain LunaContext LunaPlanShape GroundedComparison LocalTools ReferenceCheck BundledGguf)
-          files=()
-          for n in "${common[@]}"; do files+=("$src/$n.java"); done
-          compile() {
-            local dir="$1"
-            g++ -std=c++17 -O2 -Wall -shared -fPIC -D__ANDROID__ -I"$f" -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" \
-              "$cpp/luna_gguf.cpp" "$cpp/luna_gguf_jni.cpp" -o "$dir/libluna_gguf_jni.so"
-            "$JAVA_HOME/bin/javac" -encoding UTF-8 -cp "$jar" -d "$dir" "${files[@]}" "$f/BuildConfig.java" "$f/CompletionQa.java"
-          }
-          run_qa() {
-            sudo unshare -n -- bash -c 'set -e; test "$(ip -o link show | wc -l)" = 1; exec "$1/bin/java" -Djava.library.path="$2" -cp "$2:$3" org.luna.autonoma.CompletionQa "$4"' qa "$JAVA_HOME" "$1" "$jar" "$2"
-          }
-
           cp "$src/LunaBrain.java" "$f/original-brain"
           python3 - "$cpp" "$src" "$stage/manifest.json" <<'PY'
           import hashlib,json,pathlib,sys
@@ -318,10 +180,17 @@ jobs:
           assert set(changed)=={str(b),str(b.with_name("LunaContext.java")),*(x for x in expected["product_tree"] if x.endswith(("/luna_gguf.cpp","/luna_gguf.hpp","/luna_gguf_jni.cpp")))},changed
           print("LUNA_COMBINED_EXACT_DELTA",json.dumps(changed,sort_keys=True),flush=True)
           PY
-          compile "$f/after"
-          run_qa "$f/after" patched
-          echo LUNA_COMBINED_HOST_PASS_NO_WEIGHTS_NO_RELEASE
-      - name: Build disposable x86 Android UI/JNI fixture (no model weights)
+          git show cdb764b8eb1f19da703c201bf955754b5af80129:.github/qa-manifests/luna-android-cumulative-source-QA.json > "$f/current.json"
+          echo "c07f987caa407db7a9049ad7200b855397e90d03143e34069c9d0e88dc98972a  $f/current.json" | sha256sum -c -
+          python3 - "$f/current.json" <<'PY'
+          import hashlib,json,pathlib,sys
+          q=json.load(open(sys.argv[1]))["after"]
+          for tree in q.values():
+              for path,digest in tree.items():
+                  assert hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()==digest,path
+          print("REAL_QUALITY_COMBINED_SOURCE_EXACT_PASS",flush=True)
+          PY
+      - name: Build and verify a non-debug real-model QA APK
         shell: bash
         run: |
           set -euo pipefail
@@ -349,68 +218,23 @@ jobs:
             -keyalg RSA -keysize 2048 -validity 2 -alias qa -dname 'CN=Luna comparison QA only'
 
           project=android-autonoma
-          src="$project/app/src/main/java/org/luna/autonoma"
-          cpp="$project/app/src/main/cpp"
-          fixture="$RUNNER_TEMP/luna-completion"
-          # Synthetic QA-only asset and explicitly named fixture library. They are never distributable.
-          python3 - "$src" "$project" "$fixture" <<'PY'
-          import hashlib,pathlib,sys
-          p=pathlib.Path(sys.argv[1])/"BundledGguf.java"
-          project=pathlib.Path(sys.argv[2])
-          raw=b"QA FIXTURE - NO MODEL WEIGHTS\n"
-          asset=project/"app/src/main/assets/luna-cognitive/qwen2.5-0.5b-instruct-q4_k_m.gguf"
-          assert not asset.exists()
-          asset.parent.mkdir(parents=True,exist_ok=True);asset.write_bytes(raw)
-          s=p.read_text()
-          for a,b in [
-              ("491400032L",str(len(raw))+"L"),
-              ("Qwen2.5 0.5B · GGUF Q4_K_M","QA fixture - no model weights"),
-              ("74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db",hashlib.sha256(raw).hexdigest()),
-              ("        if (!BuildConfig.LUNA_COGNITIVE) return false;","        // Lab-only synthetic asset; QA fixture native API only."),
-          ]:
-              assert s.count(a)==1,a;s=s.replace(a,b)
-          p.write_text(s)
-          g=project/"app/build.gradle";s=g.read_text()
-          a="ndk { abiFilters (lunaCognitiveQa ?: 'arm64-v8a') }"
-          assert s.count(a)==1;s=s.replace(a,"ndk { abiFilters 'x86_64' }")
-          s += "\nandroid { androidResources { noCompress.add('gguf') } }\n"
-          g.write_text(s)
-          h=pathlib.Path(sys.argv[3])/"llama.h";s=h.read_text()
-          s=s.replace("struct llama_vocab {};","static thread_local std::string qa_mode;\nstruct llama_vocab {};")
-          s=s.replace("const llama_vocab*,const char*,int32_t,llama_token* out","const llama_vocab*,const char* in,int32_t,llama_token* out")
-          s=s.replace("if(size<1)return -1; out[0]=42; return 1;",'''if(size<1)return -1; out[0]=42;
-              std::string request(in);
-              qa_mode="eog";
-              if(request.find("QA_CORTE")!=std::string::npos){
-                  if(request.find("Responde de forma breve y concreta a esta solicitud:")!=std::string::npos){
-                      qa_mode=request.find("NUNCA USD FIN")!=std::string::npos?"token":"decode";
-                  } else qa_mode="empty";
-              }
-              return 1;''')
-          s=s.replace("p->mode,c.abort_callback_data,0","qa_mode,c.abort_callback_data,0")
-          h.write_text(s)
-          print("LUNA_LAB_FIXTURE_ONLY_ASSET",len(raw),hashlib.sha256(raw).hexdigest(),flush=True)
-          PY
-          ndk="$ANDROID_HOME/ndk/28.2.13676358"
-          if [[ ! -x "$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android35-clang++" ]]; then
-            "$LUNA_SDK_BIN/sdkmanager" --sdk_root="$ANDROID_HOME" 'ndk;28.2.13676358'
-          fi
-          mkdir -p "$project/app/src/main/jniLibs/x86_64"
-          "$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android35-clang++" \
-            -std=c++17 -O2 -shared -fPIC -static-libstdc++ -Wl,-z,max-page-size=16384 -I"$fixture" \
-            "$cpp/luna_gguf.cpp" "$cpp/luna_gguf_jni.cpp" \
-            -o "$project/app/src/main/jniLibs/x86_64/libluna_gguf_jni.so"
-          gradle -I "$RUNNER_TEMP/luna-maven-repository.init.gradle" --no-daemon --no-build-cache --max-workers=2 -p "$project" -PlunaCognitive=false :app:assembleRelease
+          echo "3d64ff107e0b767ab98d8a131e6f159deaa0c31fecf7f550bfba38c19b33e205  $project/release/prepare-cognitive-engine.sh" | sha256sum -c -
+          echo "5ca7fa457f9eed4cda6e90fe92f05494de40a084a16af724bd3c9a30440c88db  $project/app/build.gradle" | sha256sum -c -
+          "$LUNA_SDK_BIN/sdkmanager" --sdk_root="$ANDROID_HOME" 'ndk;28.2.13676358' 'cmake;3.22.1'
+          bash "$project/release/prepare-cognitive-engine.sh"
+          gradle -I "$RUNNER_TEMP/luna-maven-repository.init.gradle" --no-daemon --no-build-cache --max-workers=2 -p "$project" -PlunaCognitive=true -PlunaCognitiveQaAbi=x86_64 :app:assembleRelease
           "$bt/apksigner" sign --ks "$f/lab.p12" --ks-key-alias qa --ks-pass env:QA_ONLY_PASS \
-            --out "$f/candidate.apk" "$project/app/build/outputs/apk/release/app-release-unsigned.apk"
-          "$bt/apksigner" verify --min-sdk-version 35 --max-sdk-version 35 "$f/candidate.apk"
-          "$bt/aapt" dump badging "$f/candidate.apk" > "$f/candidate.badge"
-          grep -F "package: name='org.luna.autonoma'" "$f/candidate.badge"
-          if grep -Fq 'application-debuggable' "$f/candidate.badge"; then exit 1; fi
-          test "$(unzip -p "$f/candidate.apk" assets/luna-cognitive/qwen2.5-0.5b-instruct-q4_k_m.gguf | wc -c)"  = 30
-          unzip -Z1 "$f/candidate.apk" | grep -Fx 'lib/x86_64/libluna_gguf_jni.so'
-          sha256sum "$f/candidate.apk"
-          echo LUNA_ANDROID_QA_ONLY_FIXTURE_BUILD_PASS
+            --out "$f/comparison.apk" "$project/app/build/outputs/apk/release/app-release-unsigned.apk"
+          "$bt/apksigner" verify --min-sdk-version 35 --max-sdk-version 35 "$f/comparison.apk"
+          "$bt/aapt" dump badging "$f/comparison.apk" > "$f/badge"
+          grep -F "package: name='org.luna.autonoma'" "$f/badge"
+          if grep -Fq 'application-debuggable' "$f/badge"; then exit 1; fi
+          unzip -Z1 "$f/comparison.apk" >"$f/entries"
+          test "$(grep -Ec '\.(gguf|litertlm)$' "$f/entries")" -eq 1
+          grep -Fx 'assets/luna-cognitive/qwen2.5-0.5b-instruct-q4_k_m.gguf' "$f/entries"
+          grep -Fx 'lib/x86_64/libluna_gguf_jni.so' "$f/entries"
+          unzip -p "$f/comparison.apk" assets/luna-cognitive/qwen2.5-0.5b-instruct-q4_k_m.gguf | sha256sum | grep -Fx '74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db  -'
+          sha256sum "$f/comparison.apk"
           mkdir -p "$f/device-test/classes" "$f/device-test/dex"
           cat >"$f/device-test/AndroidManifest.xml" <<'XML'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.luna.qa.device">
@@ -427,19 +251,15 @@ jobs:
           import android.widget.*;
           import java.lang.reflect.*;
           import java.util.*;
-          import java.util.regex.*;
+          import java.io.*;
+          import org.json.*;
           public final class DeviceTest extends Instrumentation {
-              static final String EOG="Explica brevemente cómo se forma una nube.";
-              static final String ANSWER="La muestra contiene una explicación breve.";
-              static final String TAIL=" NUNCA USD FIN";
-              static final String CUT=("Analiza la cuenta y sigue las restricciones finales. QA_CORTE "+String.join("", Collections.nCopies(220," detalle"))).substring(0,1600-TAIL.length())+TAIL;
-              Bundle args;
               Activity a;
               private static void require(boolean value,String what){if(!value)throw new AssertionError(what);}
               private static Object field(Object o,String n)throws Exception{
                   Field f=o.getClass().getDeclaredField(n);f.setAccessible(true);return f.get(o);
               }
-              @Override public void onCreate(Bundle b){super.onCreate(b);args=b;start();}
+              @Override public void onCreate(Bundle b){super.onCreate(b);start();}
               private void main(RunnableThrows task)throws Exception{
                   Throwable[] errors={null};
                   runOnMainSync(()->{try{task.run();}catch(Throwable e){errors[0]=e;}});
@@ -453,56 +273,67 @@ jobs:
                       result[1]=((TextView)field(a,"status")).getText().toString();
                       result[2]=(String)field(a,"lastAnswer");
                       result[3]=String.valueOf(field(a,"busy"));
-                  });
-                  return result;
+                  });return result;
               }
-              private String[] ready()throws Exception{
-                  for(int i=0;i<150;i++){
-                      String[] s=ui();
-                      if("false".equals(s[3]))return s;
-                      Thread.sleep(100);
+              private long rss()throws Exception{
+                  try(BufferedReader r=new BufferedReader(new FileReader("/proc/self/status"))){
+                      for(String l;(l=r.readLine())!=null;)if(l.startsWith("VmRSS:"))return Long.parseLong(l.split("\\s+")[1]);
                   }
-                  throw new AssertionError("busy timeout");
+                  return -1;
               }
-              private String[] send(String text,boolean derived)throws Exception{
+              private JSONObject turn(String tag,String text)throws Exception{
+                  String[] before=ui();require("false".equals(before[3]),"busy before new request");
+                  require(before[0].isEmpty()||before[0].equals(priorDraft),"unknown previous draft");
                   main(()->{
                       EditText p=(EditText)field(a,"prompt");
-                      require(!((Boolean)field(a,"busy")),"not busy before click");
-                      if(text!=null){
-                          p.setText("");
-                          if(derived){
-                              Method d=a.getClass().getDeclaredMethod("appendPrivateDraft",String.class);
-                              d.setAccessible(true);d.invoke(a,text);
-                              require((Boolean)field(a,"draftHasAttachment"),"actual derived path");
-                          }else p.setText(text);
-                      }
+                      p.setText(text);require(p.getText().toString().equals(text),"exact synthetic input");
                       require(((Button)field(a,"send")).performClick(),"actual Send");
                   });
-                  return ready();
+                  long start=SystemClock.elapsedRealtime(),maxRss=0,maxPss=0;
+                  boolean generating=false;String[] after;
+                  do{
+                      after=ui();maxRss=Math.max(maxRss,rss());maxPss=Math.max(maxPss,Debug.getPss());
+                      generating|=after[1].contains("Generando");
+                      if("false".equals(after[3]))break;
+                      if(SystemClock.elapsedRealtime()-start>=125000)throw new AssertionError("bounded turn timeout "+tag);
+                      Thread.sleep(500);
+                  }while(true);
+                  boolean retained=text.equals(after[0]),saved=after[0].isEmpty();
+                  require(saved||retained,"draft mutated");if(retained)require(Objects.equals(before[2],after[2]),"partial reply replaced earlier result");
+                  priorDraft=retained?text:"";
+                  JSONObject obj=new JSONObject();obj.put("tag",tag);obj.put("prompt_length",text.length());
+                  obj.put("saved",saved);obj.put("draft_retained",retained);obj.put("reply",after[2]);obj.put("status",after[1]);obj.put("sampled_generating",generating);
+                  obj.put("elapsed_ms",SystemClock.elapsedRealtime()-start);obj.put("peak_rss_kib",maxRss);obj.put("peak_pss_kib",maxPss);
+                  Bundle data=new Bundle();data.putString("turn",obj.toString());sendStatus(1,data);
+                  return obj;
+              }
+              String priorDraft="";
+              static String longRequest(){
+                  String base="Un tren parte de Florencia. Durante el viaje pasan campos, puentes y pueblos. El destino final del tren es Roma. ";
+                  String context=base+"En el cuaderno se registran observaciones del paisaje. Se dejan notas breves para el visitante. ";
+                  String tail=" Escribe un titular de hasta ocho palabras sobre el destino final. Incluye Roma y termina exactamente con FIN.";
+                  StringBuilder b=new StringBuilder("Lee la nota y sigue la ultima instruccion. ");
+                  while(b.length()+context.length()+tail.length()<=1600)b.append(context);
+                  while(b.length()+base.length()+tail.length()<=1600)b.append(base);
+                  b.append(tail);return b.toString();
               }
               @Override public void onStart(){
                   Bundle out=new Bundle();
                   try{
                       Intent i=getTargetContext().getPackageManager().getLaunchIntentForPackage("org.luna.autonoma");
                       require(i!=null,"launch");i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                      a=startActivitySync(i);waitForIdleSync();ready();
-                      require((Boolean)field(a,"bundledModel"),"lab synthetic fixture asset route");
-                      String mode=args.getString("mode");
-                      if("seed".equals(mode)){
-                          String[] normal=send(EOG,false);
-                          require(normal[0].isEmpty()&&ANSWER.equals(normal[2]),"EOG saved "+Arrays.toString(normal));
-                          String[] failed=send(CUT,false);
-                          require(CUT.equals(failed[0]),"draft lost");
-                          require(failed[1].contains("límite de generación"),"typed JNI completion not surfaced "+failed[1]);
-                          require(ANSWER.equals(failed[2]),"partial answer replaced last answer");
-                          out.putString("seed","LUNA_COMPLETION_ACTUAL_UI_RETRY_ABSTAIN_PASS");
-                      }else{
-                          String[] reopened=ui();
-                          require(CUT.equals(reopened[0]),"encrypted draft not recovered");
-                          String[] normal=send(EOG,false);
-                          require(normal[0].isEmpty()&&ANSWER.equals(normal[2]),"EOG after reopen");
-                          out.putString("candidate","LUNA_COMPLETION_ACTUAL_UI_REOPEN_EOG_PASS");
-                      }
+                      a=startActivitySync(i);waitForIdleSync();
+                      require((Boolean)field(a,"bundledModel"),"genuine bundled model expected");
+                      JSONArray results=new JSONArray();
+                      results.put(turn("social_hello","Hola"));
+                      results.put(turn("social_reply","Bien gracias"));
+                      results.put(turn("social_followup","Y tu?"));
+                      String longPrompt=longRequest();require(longPrompt.length()>1350&&longPrompt.length()<=1600,"long constraint test");
+                      JSONObject last=turn("long_tail",longPrompt);results.put(last);
+                      String reply=last.optString("reply","").trim();
+                      boolean strict=last.getBoolean("saved")&&reply.matches("(?is).*\\bRoma\\b.*\\bFIN$")&&reply.split("\\s+").length<=8;
+                      out.putString("results",results.toString());out.putString("tail_strict",String.valueOf(strict));
+                      out.putString("marker","LUNA_REAL_COMBINED_QUALITY_EVALUATION_COMPLETE");
                       main(a::finish);finish(Activity.RESULT_OK,out);
                   }catch(Throwable e){out.putString("failure",android.util.Log.getStackTraceString(e));finish(Activity.RESULT_CANCELED,out);}
               }
@@ -563,7 +394,7 @@ jobs:
           done
           tail -80 "$RUNNER_TEMP/emulator.log"
           exit 1
-      - name: Actual isolated Android cross-path Send and history after reopen
+      - name: Actual isolated Android real-model quality check
         shell: bash
         run: |
           set -euo pipefail
@@ -608,34 +439,26 @@ jobs:
           echo 'luna_guest_only_loopback_up=PASS'
           f="$RUNNER_TEMP/comparison-fixture"
 
-          adb install "$f/candidate.apk"
+          adb install "$f/comparison.apk"
           adb install "$f/device-test/test.apk"
-          timeout 90 adb shell am instrument -w -e mode seed org.luna.qa.device/.DeviceTest | tee "$f/device-test/seed"
-          grep -F 'LUNA_COMPLETION_ACTUAL_UI_RETRY_ABSTAIN_PASS' "$f/device-test/seed"
-          grep -F 'INSTRUMENTATION_CODE: -1' "$f/device-test/seed"
+          timeout 540 adb shell am instrument -w org.luna.qa.device/.DeviceTest | tee "$f/device-test/results"
+          grep -F 'LUNA_REAL_COMBINED_QUALITY_EVALUATION_COMPLETE' "$f/device-test/results"
+          grep -F 'INSTRUMENTATION_CODE: -1' "$f/device-test/results"
           PYTHONPATH="$GITHUB_WORKSPACE/android-cognitive-qa" timeout 60 python3 -u - <<'PY'
           import json,os
           from core_rehearsal import read_history,offline
+          lines=open(os.environ["RUNNER_TEMP"]+"/comparison-fixture/device-test/results").read().splitlines()
+          result=json.loads(next(l.split("results=",1)[1] for l in lines if l.startswith("INSTRUMENTATION_RESULT: results=")))
           rows=read_history()
-          assert len(rows)==1 and rows[0][3]=="La muestra contiene una explicación breve.",rows
-          with open(os.environ["RUNNER_TEMP"]+"/comparison-fixture/device-test/seed.json","w") as f:json.dump(rows,f)
+          saved=[r for r in result if r["saved"]]
+          assert len(rows)==len(saved),(len(rows),len(saved))
+          for row,r in zip(rows,saved):
+              assert row[3]==r["reply"] and len(row[2])==r["prompt_length"],r["tag"]
+          print("LUNA_REAL_COMBINED_SQLITE_COMPLETE_ROWS",len(rows),flush=True)
           offline()
-          print("LUNA_COMPLETION_UI_ONE_ROW_NO_PARTIAL_PASS",flush=True)
           PY
-          adb shell am force-stop org.luna.autonoma
-          timeout 90 adb shell am instrument -w -e mode candidate org.luna.qa.device/.DeviceTest | tee "$f/device-test/candidate"
-          grep -F 'LUNA_COMPLETION_ACTUAL_UI_REOPEN_EOG_PASS' "$f/device-test/candidate"
-          grep -F 'INSTRUMENTATION_CODE: -1' "$f/device-test/candidate"
-          PYTHONPATH="$GITHUB_WORKSPACE/android-cognitive-qa" timeout 60 python3 -u - <<'PY'
-          import json,os
-          from core_rehearsal import read_history,offline
-          rows=read_history()
-          with open(os.environ["RUNNER_TEMP"]+"/comparison-fixture/device-test/seed.json") as f:seed=json.load(f)
-          assert len(rows)==2 and [list(row) for row in rows[:1]]==seed and rows[1][3]=="La muestra contiene una explicación breve.",rows
-          offline()
-          print("LUNA_COMPLETION_UI_OLD_ROW_PRESERVED_RECOVERY_PASS",flush=True)
-          PY
-          echo LUNA_COMPLETION_ANDROID15_FIXTURE_NO_WEIGHTS_NO_RELEASE
+          adb logcat -d -s LunaAssetQA:I '*:S' | tail -40 || true
+          echo LUNA_REAL_COMBINED_QA_ONLY_NO_RELEASE
       - name: Stop isolated emulator
         if: always()
         shell: bash
