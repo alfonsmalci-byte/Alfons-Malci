@@ -1,0 +1,133 @@
+name: Luna Termux - bounded standalone voice detection host QA
+on:
+  push:
+    branches: [luna-termux-vad-preflight-qa-20261226]
+    paths: ['.github/workflows/luna-termux-vad-preflight-qa.yml']
+permissions:
+  contents: read
+jobs:
+  vad:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Fetch exact public source and small voice detector
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          lab="$RUNNER_TEMP/luna-vad-preflight"
+          mkdir -m700 "$lab" "$lab/home"
+          test "$(awk '/MemAvailable:/{print $2}' /proc/meminfo)" -ge 2097152
+          export GIT_TERMINAL_PROMPT=0 GIT_CONFIG_GLOBAL=/dev/null
+          git init -q "$lab/engine"
+          git -C "$lab/engine" -c credential.helper= fetch --no-tags --depth=1 https://github.com/ggml-org/whisper.cpp.git 96ec4d9823e9d0211944172da35f9f29134af990
+          git -C "$lab/engine" checkout -q --detach FETCH_HEAD
+          test "$(git -C "$lab/engine" rev-parse HEAD)" = 96ec4d9823e9d0211944172da35f9f29134af990
+          test "$(git -C "$lab/engine" hash-object LICENSE)" = e7dca554bcb802f98408383a864404e3aa4eacca
+          test "$(git -C "$lab/engine" hash-object examples/vad-speech-segments/CMakeLists.txt)" = 857b88c9a59739bd5e88ad83a54712746b079d00
+          test "$(git -C "$lab/engine" hash-object examples/vad-speech-segments/speech.cpp)" = 469a30c304fd97ff20ffc97856ea1487c5827f27
+          # Original US government public-domain recording: JFK inaugural speech, 1961.
+          # https://commons.wikimedia.org/wiki/File:JFK_inaugural_address.ogg
+          # Sample excerpt distributed by the pinned MIT engine with test examples.
+          # No user recording, redistribution, transcription, or voice identification.
+          test "$(git -C "$lab/engine" hash-object samples/jfk.wav)" = 3184d372cd2f8b804d3a540c70ec50d927b335d2
+          cp "$lab/engine/samples/jfk.wav" "$lab/public-clip.wav"
+          test "$(stat -c %s "$lab/public-clip.wav")" -lt 400000
+          # ggml Silero VAD v5.1.2, MIT model publisher and upstream:
+          # https://huggingface.co/ggml-org/whisper-vad/blob/e5614ed76a5dd4b03fad5068c89efcd2617a9d1e/ggml-silero-v5.1.2.bin
+          # https://github.com/snakers4/silero-vad/blob/v5.1.2/LICENSE
+          curl -q --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --max-redirs 4 --max-time 60 --max-filesize 1000000 -o "$lab/vad.bin" https://huggingface.co/ggml-org/whisper-vad/resolve/e5614ed76a5dd4b03fad5068c89efcd2617a9d1e/ggml-silero-v5.1.2.bin
+          echo "29940d98d42b91fbd05ce489f3ecf7c72f0a42f027e4875919a28fb4c04ea2cf  $lab/vad.bin" | sha256sum -c -
+          echo "VAD_PINNED_INPUTS_PASS model_bytes=$(stat -c %s "$lab/vad.bin") clip_bytes=$(stat -c %s "$lab/public-clip.wav")"
+          cat >"$lab/offline.sh" <<'SH'
+          set -euo pipefail
+          cd "$1"
+          test "$(ip -o link show | wc -l)" = 1
+          if ip route get 192.0.2.1; then exit 1; fi
+          if ip -6 route get 2001:db8::1; then exit 1; fi
+          echo VAD_HOST_NO_EGRESS_PASS
+          cmake -S engine -B build -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF -DGGML_CUDA=OFF -DGGML_VULKAN=OFF -DWHISPER_CURL=OFF -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_EXAMPLES=ON -DBUILD_SHARED_LIBS=OFF > build-config.log 2>&1 || { tail -30 build-config.log; exit 1; }
+          cmake --build build --target whisper-vad-speech-segments -j2 > build-out.log 2>&1 || { tail -30 build-out.log; exit 1; }
+          test -x build/bin/whisper-vad-speech-segments
+          echo VAD_ONLY_BINARY_BUILT
+          /usr/bin/python3 -I probe.py
+          echo VAD_HOST_QA_COMPLETE
+          SH
+          cat >"$lab/probe.py" <<'PY'
+          import hashlib,math,os,random,re,resource,struct,subprocess,time,wave
+          from pathlib import Path
+          P=Path(".")
+          model=P/"vad.bin";binary=P/"build/bin/whisper-vad-speech-segments"
+          exact=lambda p: hashlib.sha256(p.read_bytes()).hexdigest()
+          assert exact(model)=="29940d98d42b91fbd05ce489f3ecf7c72f0a42f027e4875919a28fb4c04ea2cf"
+          count=32000
+          rng=random.Random(137)
+          def write(name,samples):
+              assert len(samples)==count and all(-32768<=x<=32767 for x in samples)
+              with wave.open(str(P/f"{name}.wav"),"wb") as w:
+                  w.setnchannels(1);w.setsampwidth(2);w.setframerate(16000)
+                  w.writeframes(struct.pack("<%dh"%count,*samples))
+          write("silence",[0]*count)
+          write("low-noise",[rng.randrange(-64,65) for _ in range(count)])
+          write("tone",[round(2048*math.sin(2*math.pi*440*i/16000)) for i in range(count)])
+          def validate(name):
+              p=P/f"{name}.wav"
+              assert p.is_file() and not p.is_symlink() and 44<=p.stat().st_size<=400000
+              with wave.open(str(p),"rb") as w:
+                  assert w.getnchannels()==1 and w.getsampwidth()==2 and w.getframerate()==16000 and w.getcomptype()=="NONE"
+                  n=w.getnframes(); assert 16000<=n<=192000
+                  raw=w.readframes(n)
+                  assert len(raw)==2*n and not w.readframes(1)
+                  vals=struct.unpack("<%dh"%n,raw)
+                  if name=="silence":assert n==count and not any(vals)
+                  elif name=="low-noise":assert n==count and max(abs(x) for x in vals)<=64 and any(vals)
+                  elif name=="tone":assert n==count and max(abs(x) for x in vals)<=2048 and any(vals)
+                  else:assert any(vals)
+              return p,n
+          def limits():
+              resource.setrlimit(resource.RLIMIT_AS,(512*1024*1024,)*2)
+              resource.setrlimit(resource.RLIMIT_FSIZE,(65536,)*2)
+              resource.setrlimit(resource.RLIMIT_CORE,(0,0))
+              resource.setrlimit(resource.RLIMIT_CPU,(20,20))
+          def run(name):
+              p,n=validate(name)
+              out=P/f"{name}.out";err=P/f"{name}.err";rss=P/f"{name}.rss"
+              cmd=["/usr/bin/time","-f","%M","-o",str(rss),str(binary.resolve()),"-vm",str(model.resolve()),"-f",str(p.resolve()),"-t","2","-vt","0.5","-vspd","250","-vsd","100","-vp","30","-np"]
+              started=time.monotonic()
+              try:
+                  with out.open("xb") as f,err.open("xb") as e:
+                      r=subprocess.run(cmd,stdout=f,stderr=e,timeout=30,preexec_fn=limits,check=False)
+              except subprocess.TimeoutExpired:
+                  print("VAD_CASE_TIMEOUT",name,flush=True);return False
+              dt=time.monotonic()-started
+              if r.returncode or not 1<=out.stat().st_size<=65536 or err.stat().st_size>65536 or not rss.is_file():
+                  print("VAD_CASE_EXEC_FAILURE",name,"rc",r.returncode,"wall_s",round(dt,3),flush=True);return False
+              m=re.fullmatch(r"([0-9]+)\s*",rss.read_text())
+              if not m:print("VAD_CASE_RSS_MISSING",name,flush=True);return False
+              maxrss=int(m.group(1))
+              # Pinned speech.cpp help defines centiseconds; do not infer units from README.
+              lines=[line.strip() for line in out.read_text().splitlines() if line.strip()]
+              m=re.fullmatch(r"Detected ([0-9]+) speech segments:",lines[0]) if lines else None
+              if not m:print("VAD_CASE_MALFORMED",name,flush=True);return False
+              segments=int(m.group(1));assert segments<=100 and len(lines)==segments+1
+              spans=[]
+              for i,line in enumerate(lines[1:]):
+                  match=re.fullmatch(r"Speech segment ([0-9]+): start = ([0-9]+\.[0-9]+), end = ([0-9]+\.[0-9]+)",line)
+                  assert match and int(match.group(1))==i
+                  a,b=map(float,match.groups()[1:]);assert 0<=a<b<=n/160+5 and (not spans or a>=spans[-1][0])
+                  spans.append((a,b))
+              measured=sum(b-a for a,b in spans)/100
+              accepted=(segments>0 if name=="public-clip" else segments==0) and 0<maxrss<=131072
+              print("VAD_CASE",name,"samples",n,"duration_s",round(n/16000,3),"segments",segments,"detected_s",round(measured,3),"wall_s",round(dt,3),"peak_rss_kib",maxrss,"accepted",accepted,flush=True)
+              return accepted
+          hashes={name:exact(P/f"{name}.wav") for name in ("silence","low-noise","tone","public-clip")}
+          print("VAD_PCM_PROVENANCE_PASS",hashes,flush=True)
+          results=[run(name) for name in hashes]
+          assert all(exact(P/f"{name}.wav")==value for name,value in hashes.items())
+          assert exact(model)=="29940d98d42b91fbd05ce489f3ecf7c72f0a42f027e4875919a28fb4c04ea2cf"
+          print("VAD_RESULT_SUMMARY",sum(results),len(results),flush=True)
+          if not all(results):raise SystemExit(4)
+          print("VAD_SYNTHETIC_3_NEGATIVE_PUBLIC_1_POSITIVE_HOST_ONLY_PASS",flush=True)
+          PY
+          sudo unshare --net -- bash -c 'set -e; ip link set lo up; exec runuser -u "$1" -- env -i HOME="$2/home" PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin LC_ALL=C.UTF-8 bash "$2/offline.sh" "$2"' _ "$(id -un)" "$lab"
