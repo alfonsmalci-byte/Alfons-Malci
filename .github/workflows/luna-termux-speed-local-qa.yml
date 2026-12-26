@@ -1,0 +1,254 @@
+name: Luna Termux speed conversion actual local handler QA
+on:
+  push:
+    branches: [luna-termux-release-clarification-qa-20261226]
+    paths: ['.github/workflows/luna-termux-speed-local-qa.yml']
+permissions:
+  contents: read
+jobs:
+  exact-source:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify unchanged public applicators and exact reusable stage
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=dbabb99d26753f3c912c79eac3377b39d4d5e4a9
+          if ! git cat-file -e "$base^{commit}" 2>/dev/null; then git fetch --no-tags --depth=1 origin "$base"; fi
+          test "$(git rev-parse "$base^{commit}")" = "$base"
+          git diff --exit-code "$base" HEAD -- termux/desarrollo/qa
+          test "$(git hash-object .github/actions/luna-termux-exact-stage/action.yml)" = 8659af17b660c1b257ab5af066518b9af35d16ae
+          echo STAGE_IMMUTABLE_PUBLIC_INPUTS_PASS
+      - name: Use reusable exact-source reconstruction
+        uses: ./.github/actions/luna-termux-exact-stage
+      - name: Actual baseline, narrow speed conversion delta and owner guard
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$LUNA_RUNIT_LAB"
+          manifest="$GITHUB_WORKSPACE/termux/desarrollo/manifiesto-8.0.44-QA.json"
+          echo "8bff99c716a53aed0d1c39060bc9323232b6c7299e960bbed7486e9951b319ee  $manifest" | sha256sum -c -
+          cp "$manifest" "$lab/speed-base-manifest.json"
+          cat >"$lab/luna_conversion_velocidad.py" <<'PY'
+          """Bounded natural speed conversion only; no model, state, or network."""
+          import re
+          import unicodedata
+          from decimal import Decimal, localcontext, ROUND_HALF_UP
+          
+          FACTOR=Decimal("1.609344")  # exact international mile in km
+          _NUM=r"[+-]?[0-9][0-9.,]{0,40}"
+          _MPH=r"(?:mph|mi/h|millas\s+por\s+hora)"
+          _KPH=r"(?:km/h|kmh|kph|kil[oó]metros\s+por\s+hora|kil[oó]metros/hora)"
+          _UNIT=rf"(?:{_MPH}|{_KPH})"
+          # Bare 'kilómetros' as destination is allowed solely here, since the
+          # source is explicitly a speed and the answer makes clear km/h, not km.
+          _TARGET=rf"(?:{_UNIT}|kil[oó]metros)"
+          _Q=r"(?:cu[aá]nt(?:o|a)s?|quanto[s]?|quando)"
+          _PREFIX=r"(?:(?:convierte|convertir|pasa|p[aá]same)\s+|(?:me puedes decir\s+)?"+_Q+r"\s+(?:son|es)\s+)?"
+          _QUESTION=re.compile(rf"{_Q}\s+({_TARGET})\s+(?:son|es|equivalen\s+a)\s*({_NUM})\s*({_UNIT})",re.I)
+          _DIRECT=re.compile(rf"{_PREFIX}({_NUM})\s*({_UNIT})\s+(?:a|en)\s+({_TARGET})",re.I)
+          _QUOTE_PAIRS=(('"','"'),("'","'"),("“","”"),("‘","’"),("«","»"),(chr(96),chr(96)))
+          
+          def _unit(s):
+              return "mph" if re.fullmatch(_MPH,s,re.I) else "km/h"
+          
+          def parse_speed(text):
+              if not isinstance(text,str) or not text or len(text)>200 or any(ord(c)<32 or ord(c)==127 for c in text):
+                  return None
+              t=unicodedata.normalize("NFC",text.strip())
+              quoted=False
+              for a,b in _QUOTE_PAIRS:
+                  if t.startswith(a) and t.endswith(b) and len(t)>2:
+                      quoted=True;t=t[len(a):-len(b)].strip();break
+              if t.startswith("¿"):t=t[1:].strip()
+              if t.endswith("?"):t=t[:-1].strip()
+              m=_QUESTION.fullmatch(t)
+              if m:
+                  dest,number,src=m.groups()
+              else:
+                  m=_DIRECT.fullmatch(t)
+                  if not m:return None
+                  number,src,dest=m.groups()
+              return number,_unit(src),_unit(dest),quoted
+          
+          def _format(n):
+              s=format(n,"f")
+              return (s.rstrip("0").rstrip(".") if "." in s else s).replace(".",",")
+          
+          def _parse_number(raw):
+              if not re.fullmatch(r"[+-]?[0-9]{1,12}(?:[.,][0-9]{1,6})?",raw):
+                  return None
+              # No thousands separators or guessing locale for three digits.
+              if re.search(r"[.,][0-9]{3}$",raw):return None
+              return Decimal(raw.replace(",","."))
+          
+          def convert_speed(request):
+              raw,src,dst,quoted=request
+              if quoted:
+                  return "No hice la conversión: escribe la pregunta directamente, sin citarla."
+              n=_parse_number(raw)
+              if n is None:
+                  return ("No hice la conversión: número ambiguo o fuera de límite. "
+                          "Escribe los miles sin separador (1200) o un decimal inequívoco.")
+              if n<0:return "No hice la conversión: indica una velocidad no negativa."
+              if src==dst:return "No hice la conversión: indica dos unidades distintas (mph y km/h)."
+              with localcontext() as ctx:
+                  ctx.prec=40
+                  if src=="mph":
+                      out=n*FACTOR
+                      rounded=out.quantize(Decimal("0.01"),rounding=ROUND_HALF_UP)
+                      answer=f"{_format(n)} mph = {_format(out)} km/h"
+                      if rounded!=out:answer+=f" (≈ {format(rounded,'.2f').replace('.',',')} km/h)"
+                  else:
+                      # Exact iff six-decimal result multiplied by factor is input.
+                      out=(n/FACTOR).quantize(Decimal("0.000001"),rounding=ROUND_HALF_UP)
+                      exact=(out*FACTOR==n)
+                      answer=f"{_format(n)} km/h {'=' if exact else '≈'} {_format(out)} mph"
+              return answer+".\nFactor exacto: 1 mph = 1,609344 km/h. Es una conversión de velocidad, no de distancia."
+          PY
+          cat >"$lab/speed_case.py" <<'PY'
+          import hashlib,json,sys
+          from pathlib import Path
+          lab=Path(sys.argv[1])
+          root=lab/"quietQA"
+          def sha(p):return hashlib.sha256(p.read_bytes()).hexdigest()
+          def source_map():return {p.name:sha(p) for p in root.glob("*.py")}
+          saved=json.loads((lab/"speed-base-manifest.json").read_text())
+          expected={**saved["after"]["product"],**saved["after"]["test_fixture"]}
+          action=sys.argv[2]
+          if action=="apply":
+              before=source_map()
+              assert before==expected and len(before)==203
+              p=root/"telegram_luna.py";assert sha(p)=="2e9295e4b284757939faa871eb6e82cdbcb82e0eb18b8ab0feff6c16cd7ca54b"
+              s=p.read_text()
+              anchor="        solicitud_web = bool(entrada.texto_web) and necesita_web(entrada.texto_web)\n"
+              assert s.count(anchor)==1
+              delta=(
+                  "        # Explicit direct-owner speed conversions; no model, memory or web.\n"
+                  "        from luna_conversion_velocidad import parse_speed, convert_speed\n"
+                  "        speed_request = parse_speed(original_mensaje.get('text'))\n"
+                  "        if speed_request is not None:\n"
+                  "            if not owner_text or speed_request[3]:\n"
+                  "                self.telegram.enviar(chat_id,'No hice la conversión: escribe la pregunta directamente desde tu cuenta privada, sin cita ni adjunto.')\n"
+                  "                return\n"
+                  "            self.telegram.enviar(chat_id,convert_speed(speed_request))\n"
+                  "            return\n")
+              s=s.replace(anchor,delta+anchor,1);compile(s,str(p),"exec");p.write_text(s)
+              new=root/"luna_conversion_velocidad.py";assert not new.exists()
+              raw=(lab/new.name).read_bytes();compile(raw,str(new),"exec");new.write_bytes(raw)
+              after=source_map()
+              assert set(after)==set(before)|{new.name}
+              assert {k for k in before if before[k]!=after[k]}=={p.name}
+              print("SPEED_EXACT_TWO_SOURCE_DELTA",after[p.name],after[new.name],flush=True)
+              raise SystemExit(0)
+          if action=="baseline":
+              assert source_map()==expected and len(expected)==203
+              print("SPEED_EXACT_203_BASE_SOURCE_PASS",flush=True)
+          source=(lab/"release_fixture.py").read_text()
+          anchor='q="En GitHub, ¿cuál es la última versión estable de sample-org/atlas? Dame las fuentes oficiales."'
+          assert source.count(anchor)==1
+          src=source[:source.index(anchor)]
+          # Actual MotorIA/Application with only model response replaced by
+          # a marker, all external transport denied as in the pinned harness.
+          old='patch.object(motor,"responder",side_effect=deny) as model'
+          assert src.count(old)==1
+          src=src.replace(old,'patch.object(motor,"responder",return_value=("NO_LOCAL_RESULT_SYNTHETIC","local","fixture")) as model')
+          assert src.count('assert not model.called')==1
+          src=src.replace('assert not model.called','model_counts.append(model.call_count)')
+          model_counts=[]
+          exec(compile(src,str(lab/"release_fixture.py"),"exec"))
+          def ask(q,**kw):
+              model_counts.clear()
+              out=run(q,variant="none",local=True,**kw)
+              assert len(model_counts)==1
+              return out,model_counts[0]
+          historic="Quando kilómetros son 160mph"
+          if action=="baseline":
+              out,n=ask(historic)
+              print("SPEED_BASELINE_ACTUAL_HANDLER",json.dumps(out,ensure_ascii=False),"model_stub_calls",n,flush=True)
+              if n==0 and any(v in out for v in ("257,49504","257.49504","257,50","257.50")):
+                  print("SPEED_ALREADY_SUPPORTED_NO_PATCH",flush=True)
+                  raise SystemExit(2)
+              assert not any(v in out for v in ("257,49504","257.49504")),"baseline already has exact conversion; do not duplicate"
+              print("SPEED_BASELINE_LOCAL_GAP_CONFIRMED",flush=True)
+              raise SystemExit(0)
+          assert action=="fixed"
+          import luna_conversion_velocidad as cv
+          positives=[
+              (historic,"160 mph = 257,49504 km/h (≈ 257,50 km/h)"),
+              ("¿Cuántos km/h son 160 mph?","160 mph = 257,49504 km/h"),
+              ("Convierte 160mph a km/h","160 mph = 257,49504 km/h"),
+              ("¿Cuánto son 100 km/h en mph?","100 km/h ≈ 62,137119 mph"),
+              ("1,609344 km/h a mph","1,609344 km/h = 1 mph"),
+              ("0 mph a km/h","0 mph = 0 km/h"),
+              ("0 km/h a mph","0 km/h = 0 mph"),
+              ("convierte 12,5 mph a km/h","12,5 mph = 20,1168 km/h"),
+          ]
+          for q,needle in positives:
+              out,n=ask(q)
+              assert needle in out and "velocidad, no de distancia" in out and n==0,(q,out,n)
+              print("SPEED_ACTUAL_OWNER_POSITIVE_PASS",json.dumps(q,ensure_ascii=False),json.dumps(out,ensure_ascii=False),flush=True)
+          for q,needle in (
+              ("convierte 1.200 mph a km/h","número ambiguo"),
+              ("convierte 1,200 mph a km/h","número ambiguo"),
+              ("convierte 1.200,5 mph a km/h","número ambiguo"),
+              ("convierte -160 mph a km/h","no negativa"),
+              ("convierte 160 mph a mph","dos unidades distintas"),
+              ("«Quando kilómetros son 160mph»","desde tu cuenta privada"),
+              ("'Quando kilómetros son 160mph'","desde tu cuenta privada"),
+          ):
+              out,n=ask(q);assert needle in out and n==0 and "257,49504" not in out,(q,out,n)
+              print("SPEED_ACTUAL_SAFE_REFUSAL_PASS",json.dumps(q,ensure_ascii=False),flush=True)
+          for meta in (
+              {"forward_origin":{"type":"user"}},
+              {"quote":{"text":"synthetic"}},
+              {"reply_to_message":{"text":"synthetic"}},
+              {"photo":[]},
+              {"document":None},
+              {"entities":[{"type":"bold","offset":0,"length":4}]},
+          ):
+              out,n=ask(historic,meta=meta)
+              assert "257,49504" not in out,(meta,out)
+              assert "No hice la conversión" in out and n==0,(meta,out,n)
+              print("SPEED_ACTUAL_PROVENANCE_REFUSAL_PASS",next(iter(meta)),flush=True)
+          for q in (
+              "No conviertas 160 mph a km/h",
+              "Cita: convierte 160 mph a km/h",
+              "160 km a mph",
+              "Convierte 160 mph a km/h y 100 km/h a mph",
+              "Compra 160 mph a km/h",
+              "https://example.invalid/160mph",
+          ):
+              assert cv.parse_speed(q) is None,q
+          # Existing local arithmetic still gets its own actual path.
+          out,n=ask("17+35×2")
+          assert "87" in out and n==0,(out,n)
+          print("SPEED_EXISTING_ARITHMETIC_ROUTE_PASS",flush=True)
+          after=source_map()
+          assert set(after)==set(expected)|{"luna_conversion_velocidad.py"}
+          assert {k for k in expected if expected[k]!=after[k]}=={"telegram_luna.py"}
+          print("SPEED_EXACT_DELTA_STABLE_AFTER_TESTS",after["telegram_luna.py"],after["luna_conversion_velocidad.py"],flush=True)
+          print("SPEED_ACTUAL_OFFLINE_OWNER_ROUTE_QA_PASS_NO_RELEASE",flush=True)
+          PY
+          sudo unshare --net -- /bin/bash -c '
+            set -e
+            /usr/sbin/ip link set lo up
+            test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
+            if /usr/sbin/ip route get 192.0.2.1; then exit 1; fi
+            if /usr/sbin/ip -6 route get 2001:db8::1; then exit 1; fi
+            echo SPEED_NO_EGRESS_PASS
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" TMPDIR="$2/tmp" PATH="/usr/bin:/bin" LANG=C.UTF-8 /bin/bash -c "
+              set -e
+              code=0
+              /usr/bin/python3 -B -I \"$2/speed_case.py\" \"$2\" baseline || code=\$?
+              if [ \"\$code\" -eq 2 ]; then exit 0; fi
+              test \"\$code\" -eq 0
+              /usr/bin/python3 -B -I \"$2/speed_case.py\" \"$2\" apply
+              /usr/bin/python3 -B -I \"$2/speed_case.py\" \"$2\" fixed
+            "
+          ' _ "$(id -un)" "$lab"
