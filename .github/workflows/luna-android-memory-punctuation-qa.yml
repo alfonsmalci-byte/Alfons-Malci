@@ -1,12 +1,12 @@
-name: Luna · cumulative exact value and profile UI QA
+name: Luna · exact local dictation provenance QA
 on:
   push:
-    branches: [luna-android-memory-case-profile-ui-qa-20261226]
+    branches: [luna-android-dictation-provenance-qa-20261226]
     paths: ['.github/workflows/luna-android-memory-punctuation-qa.yml']
 permissions:
   contents: read
 jobs:
-  verify-case-profile-ui:
+  verify-dictation-provenance:
     if: github.event.repository.private == false
     runs-on: ubuntu-24.04
     timeout-minutes: 65
@@ -489,6 +489,33 @@ jobs:
           echo "6cda5940d91ad00a839d5b08279f0bd6552f97df12b0e75d0af99a429c76770e  $src/ExplicitMemory.java" | sha256sum -c -
           echo "79e0bdc1e6b958888ad1e41e3f37f2b2ca610071bf232238b935a1fa151dd774  $src/LunaContext.java" | sha256sum -c -
           echo LUNA_CASE_PROFILE_UI_EXACT_SOURCE_MANIFEST_PASS
+
+          # Dictated speech is derived (like OCR): keep manual editing and Send,
+          # but never implicitly grant literal-evidence or external-route authority.
+          python3 - "$src" <<'PY'
+          import hashlib,pathlib,sys
+          root=pathlib.Path(sys.argv[1])
+          before={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in root.glob("*.java")}
+          p=root/"MainActivity.java"; old=p.read_text()
+          anchor="dictation=new LunaDictation(this,status::setText,this::appendDraft);"
+          replacement="dictation=new LunaDictation(this,status::setText,this::appendPrivateDraft);"
+          assert old.count(anchor)==1
+          new=old.replace(anchor,replacement,1)
+          assert "if(!before.equals(prompt.getText().toString())) draftHasAttachment=true;" in new
+          assert "final boolean containsAttachment=draftHasAttachment;" in new
+          assert "LunaContext.introducedNameFromDraft(text,containsAttachment)" in new
+          assert "FREE_ACCOUNT_POLICY_VERIFIED&&!containsAttachment" in new
+          assert "!draft.attachment" in new
+          p.write_text(new)
+          after={q.name:hashlib.sha256(q.read_bytes()).hexdigest() for q in root.glob("*.java")}
+          assert set(before)==set(after)
+          assert {n for n in before if before[n]!=after[n]}=={"MainActivity.java"}
+          d=(root/"LunaDictation.java").read_text()
+          assert "SpeechRecognizer.createOnDeviceSpeechRecognizer(context)" in d
+          assert "SpeechRecognizer.createSpeechRecognizer" not in d and "triggerModelDownload" not in d
+          assert "session.destroy()" in d
+          print("LUNA_DICTATION_EXACT_ONE_SOURCE_DELTA",after[p.name],flush=True)
+          PY
           project=android-autonoma
           echo "5ca7fa457f9eed4cda6e90fe92f05494de40a084a16af724bd3c9a30440c88db  $project/app/build.gradle" | sha256sum -c -
           gradle -I "$RUNNER_TEMP/luna-maven-repository.init.gradle" --no-daemon --no-build-cache --max-workers=2 -p "$project" -PlunaCognitive=false :app:assembleRelease
@@ -502,6 +529,104 @@ jobs:
           if grep -E '\.(gguf|litertlm)$|libluna_gguf_jni\.so$' "$f/entries"; then exit 1; fi
           echo LUNA_MEMORY_APK_NO_MODEL_ASSETS_PASS
           sha256sum "$f/comparison.apk"
+
+          # A same-disposable-signer instrumentation fixture exercises the actual
+          # compiled callback without capturing any microphone audio.
+          mkdir -p "$f/dictation-test/classes" "$f/dictation-test/dex"
+          cat >"$f/dictation-test/AndroidManifest.xml" <<'XML'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.luna.qa.dictation">
+            <uses-sdk android:minSdkVersion="35" android:targetSdkVersion="35"/>
+            <application android:label="Luna synthetic dictation QA"/>
+            <instrumentation android:name=".CallbackTest" android:targetPackage="org.luna.autonoma" android:label="Synthetic callback only"/>
+          </manifest>
+          XML
+          cat >"$f/dictation-test/CallbackTest.java" <<'JAVA'
+          package org.luna.qa.dictation;
+          import android.app.*;
+          import android.content.*;
+          import android.content.pm.PackageManager;
+          import android.os.*;
+          import android.speech.SpeechRecognizer;
+          import android.widget.*;
+          import java.lang.reflect.*;
+          import java.util.function.Consumer;
+          public final class CallbackTest extends Instrumentation {
+            private static void require(boolean value,String what){if(!value)throw new AssertionError(what);}
+            private static Object field(Object o,String n)throws Exception{
+              Field f=o.getClass().getDeclaredField(n);f.setAccessible(true);return f.get(o);
+            }
+            @Override public void onCreate(Bundle b){super.onCreate(b);start();}
+            @Override public void onStart(){
+              Bundle out=new Bundle();
+              try{
+                Intent i=getTargetContext().getPackageManager().getLaunchIntentForPackage("org.luna.autonoma");
+                require(i!=null,"launch");i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                Activity a=startActivitySync(i);waitForIdleSync();
+                Throwable[] fail={null};
+                runOnMainSync(()->{
+                  try{
+                    EditText p=(EditText)field(a,"prompt");
+                    TextView status=(TextView)field(a,"status");
+                    Button button=(Button)field(a,"dictationButton");
+                    Object d=field(a,"dictation");
+                    require(!((Boolean)field(a,"draftHasAttachment")),"clean provenance");
+                    p.setText("Borrador");
+                    if(!SpeechRecognizer.isOnDeviceRecognitionAvailable(a)){
+                      button.performClick();
+                      require(status.getText().toString().contains("no ofrece dictado local"),"no-service status");
+                      require(p.getText().toString().equals("Borrador"),"no-service keeps draft");
+                      require(a.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_DENIED,"no-service no permission request");
+                      out.putString("availability","LUNA_DICTAR_NO_SERVICE_FAIL_CLOSED_PASS");
+                    }else out.putString("availability","LUNA_DICTAR_SERVICE_PRESENT_NOT_USED");
+                    p.setText("");
+                    @SuppressWarnings("unchecked") Consumer<String> result=(Consumer<String>)field(d,"result");
+                    result.accept("Me llamo Irene");
+                    require(p.getText().toString().equals("Me llamo Irene"),"callback populates editable draft");
+                    require((Boolean)field(a,"draftHasAttachment"),"derived provenance");
+                    require(status.getText().toString().contains("Revísalo antes de enviar"),"review status");
+                    Class<?> ctx=Class.forName("org.luna.autonoma.LunaContext",true,a.getClassLoader());
+                    Method intro=ctx.getDeclaredMethod("introducedNameFromDraft",String.class,boolean.class);
+                    intro.setAccessible(true);
+                    require("Irene".equals(intro.invoke(null,p.getText().toString(),false)),"typed name positive control");
+                    require(intro.invoke(null,p.getText().toString(),true)==null,"derived name rejected");
+                    p.append(" revisado");
+                    require(p.getText().toString().endsWith("revisado"),"remains editable");
+                    require((Boolean)field(a,"draftHasAttachment"),"derived flag survives edit");
+                    p.setText(new String(new char[1600]).replace((char)0, 'x')); result.accept("extra"); 
+                    require(p.getText().length()==1600 && status.getText().toString().contains("Conservé"),"bounded draft retained");
+                    p.setText("");result.accept("17+35×2");
+                    require((Boolean)field(a,"draftHasAttachment"),"manual send remains derived");
+                    ((Button)field(a,"send")).performClick();
+                    out.putString("callback","LUNA_DICTATION_ACTUAL_COMPILED_CALLBACK_DERIVED_PASS");
+                  }catch(Throwable e){fail[0]=e;}
+                });
+                if(fail[0]!=null)throw new AssertionError(fail[0]);
+                boolean[] clear={false};
+                for(int n=0;n<100;n++){
+                  runOnMainSync(()->{
+                    try{clear[0]=((EditText)field(a,"prompt")).getText().length()==0 &&
+                        !((Boolean)field(a,"draftHasAttachment"));}
+                    catch(Exception e){fail[0]=e;}
+                  });
+                  if(fail[0]!=null)throw new AssertionError(fail[0]);
+                  if(clear[0])break;
+                  Thread.sleep(200);
+                }
+                require(clear[0],"manual local send persisted, then reset provenance");
+                runOnMainSync(a::finish);
+                out.putString("manual_send","LUNA_DICTATION_MANUAL_LOCAL_SEND_PASS");
+                finish(Activity.RESULT_OK,out);
+              }catch(Throwable e){out.putString("failure",e.toString());finish(Activity.RESULT_CANCELED,out);}
+            }
+          }
+          JAVA
+          androidjar="$ANDROID_HOME/platforms/android-35/android.jar"
+          javac -source 8 -target 8 -cp "$androidjar" -d "$f/dictation-test/classes" "$f/dictation-test/CallbackTest.java"
+          "$bt/d8" --min-api 35 --lib "$androidjar" --output "$f/dictation-test/dex" "$f/dictation-test/classes/org/luna/qa/dictation/CallbackTest.class"
+          "$bt/aapt" package -f -M "$f/dictation-test/AndroidManifest.xml" -I "$androidjar" -F "$f/dictation-test/unsigned.apk"
+          (cd "$f/dictation-test/dex"; "$bt/aapt" add "$f/dictation-test/unsigned.apk" classes.dex)
+          "$bt/zipalign" -f 4 "$f/dictation-test/unsigned.apk" "$f/dictation-test/aligned.apk"
+          "$bt/apksigner" sign --ks "$f/lab.p12" --ks-key-alias qa --ks-pass env:QA_ONLY_PASS --out "$f/dictation-test/test.apk" "$f/dictation-test/aligned.apk"
       - name: Boot a clean Android 15 emulator
         shell: bash
         run: |
@@ -550,7 +675,7 @@ jobs:
           done
           tail -80 "$RUNNER_TEMP/emulator.log"
           exit 1
-      - name: Actual isolated Android value correction and profile queries after reopen
+      - name: Actual isolated Android synthetic callback and manual local Send
         shell: bash
         run: |
           set -euo pipefail
@@ -594,35 +719,22 @@ jobs:
           test "$offline" = 1
           echo 'luna_guest_only_loopback_up=PASS'
           f="$RUNNER_TEMP/comparison-fixture"
-          PYTHONPATH="$GITHUB_WORKSPACE/android-cognitive-qa" timeout 300 python3 -u - "$f/comparison.apk" <<'PY' | tee "$f/owner-ui.out"
-          import pathlib,sys
-          from core_rehearsal import APP, adb, installed_activity, offline, read_history, require_no_model_copy, restart
-          from explicit_comparison_rehearsal import guest, turn
-          apk=pathlib.Path(sys.argv[1]).resolve(strict=True)
-          guest();offline()
-          assert f"package:{APP}" not in adb("shell","pm","list","packages",APP)
-          adb("install",str(apk),timeout=180)
-          activity=installed_activity();restart(activity)
-          assert not read_history()
-          turn(activity,"Que sabes de mi nombre","Todavía no tengo tu nombre guardado.",())
-          turn(activity,"Me llamo Irene","Entendido, Irene.",("Tú eres Irene",))
-          turn(activity,"Que recuerdas de mi nombre","Me dijiste que te llamas Irene.",("Yo soy Luna",))
-          turn(activity,"Recuerda que mi limite de archivo es 100 MB","Anoté tu dato explícito",("«100 MB»",))
-          turn(activity,"Cual es mi limite de archivo","Tengo anotado:",("«100 MB»",),forbidden=("«100 Mb»",))
-          turn(activity,"Corrige mi limite de archivo: ahora es 100 Mb, ya no 100 MB","Anoté la corrección:",("«100 Mb»",),forbidden=("«100 MB»",))
-          # The helper force-stops/reopens the actual app and compares every old SQLite turn.
-          restart(activity)
-          turn(activity,"Que sabes de mi limite de archivo","Tengo anotado:",("«100 Mb»",),forbidden=("«100 MB»",))
-          turn(activity,"Recuerda que mi limite de archivo es 100 MB","Ya tengo otro valor anotado:",("«100 Mb»","No lo cambié"))
-          turn(activity,"Corrige mi limite de archivo: ahora es 10 Mb, ya no 200 MB","No pude comprobar el valor anterior indicado.",("No cambié ese recuerdo",))
-          restart(activity)
-          turn(activity,"Cual es mi limite de archivo","Tengo anotado:",("«100 Mb»",),forbidden=("«100 MB»","«10 Mb»"))
-          turn(activity,"Que sabes de mi nombre","Me dijiste que te llamas Irene.",("Yo soy Luna",))
-          assert len(read_history())==11
-          guest();offline();require_no_model_copy()
-          print("LUNA_CASE_PROFILE_11_ACTUAL_UI_TURNS_PERSISTED_PASS",flush=True)
+
+          adb install "$f/comparison.apk"
+          adb install "$f/dictation-test/test.apk"
+          timeout 90 adb shell am instrument -w org.luna.qa.dictation/.CallbackTest | tee "$f/dictation-test/result"
+          grep -F 'LUNA_DICTATION_ACTUAL_COMPILED_CALLBACK_DERIVED_PASS' "$f/dictation-test/result"
+          grep -F 'INSTRUMENTATION_CODE: -1' "$f/dictation-test/result"
+
+          grep -F 'LUNA_DICTATION_MANUAL_LOCAL_SEND_PASS' "$f/dictation-test/result"
+          PYTHONPATH="$GITHUB_WORKSPACE/android-cognitive-qa" timeout 60 python3 -u - <<'PY'
+          from core_rehearsal import read_history, offline, require_no_model_copy
+          rows=read_history()
+          assert len(rows)==1,rows
+          assert rows[0][2]=="17+35×2" and "87" in rows[0][3],rows
+          offline();require_no_model_copy()
+          print("LUNA_DICTATION_ONLY_MANUAL_LOCAL_TURN_PERSISTED_PASS",flush=True)
           PY
-          grep -Fx LUNA_CASE_PROFILE_11_ACTUAL_UI_TURNS_PERSISTED_PASS "$f/owner-ui.out"
       - name: Stop isolated emulator
         if: always()
         shell: bash
