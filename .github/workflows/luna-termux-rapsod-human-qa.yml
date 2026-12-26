@@ -22,6 +22,158 @@ jobs:
           test "$(df -Pk "$work" | awk 'NR==2{print $4}')" -ge 4194304
           export GIT_TERMINAL_PROMPT=0 GIT_CONFIG_GLOBAL=/dev/null
           # Model attribution: alitinart/rapsod-small Apache-2.0, exact revision 53a257f9fd734c1b4220aefb960e115c4146e23b. Model card does not name AlbEmo; overlap not independently excluded.
+          tiny=https://huggingface.co/ggerganov/whisper.cpp/resolve/fb5ed9369c26eaf08392504d8446da431e0fffb9/ggml-tiny.bin
+          curl -q --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 120 --max-filesize 85000000 -o "$work/tiny.bin" "$tiny"
+          echo "be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21  $work/tiny.bin" | sha256sum -c -
+          base=https://huggingface.co/alitinart/rapsod-small/resolve/53a257f9fd734c1b4220aefb960e115c4146e23b
+          for n in LICENSE README.md config.json generation_config.json tokenizer.json; do
+            curl -q --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 60 --max-redirs 4 --max-filesize 4000000 -o "$work/$n" "$base/$n"
+          done
+          cat >"$work/convert.py" <<'PY'
+          # Lab-only format-conforming conversion. Uses standard Python only: no Torch, pickle, pip, external custom code.
+          # Tensor name mapping is read as a literal from pinned upstream converter; serialization follows its F16 rule.
+          import ast, hashlib, json, math, pathlib, struct, sys
+          root=pathlib.Path(sys.argv[1]); stage=sys.argv[2]
+          def unique(pairs):
+              out={}
+              for k,v in pairs:
+                  assert k not in out
+                  out[k]=v
+              return out
+          def jsondata(b):return json.loads(b,object_pairs_hook=unique,parse_constant=lambda _: (_ for _ in ()).throw(ValueError()))
+          def file_sha(p):
+              with p.open("rb") as f:return hashlib.file_digest(f,"sha256").hexdigest()
+          def blob(name,size,sha):
+              data=(root/name).read_bytes()
+              assert len(data)==size and hashlib.sha1(f"blob {size}\0".encode()+data).hexdigest()==sha
+              return data
+          def fields(f,n):
+              b=f.read(4*n);assert len(b)==4*n
+              return struct.unpack("<"+"i"*n,b)
+          def tokenizer_header():
+              lic=blob("LICENSE",11357,"261eeb9e9f8b2b4b0d119366dda99c6fd7d35c64")
+              card=blob("README.md",1878,"c8dc6f86b360b3b33f83e05f3592fae2a662b031")
+              assert b"Apache License" in lic and b"Version 2.0" in lic and b"apache-2.0" in card
+              c=jsondata(blob("config.json",1302,"12125bf0acf330e13855e6aca48be65a537c1da0"))
+              assert c["architectures"]==["WhisperForConditionalGeneration"] and c["model_type"]=="whisper"
+              shape={"vocab_size":51865,"max_source_positions":1500,"max_target_positions":448,"d_model":768,"encoder_attention_heads":12,"decoder_attention_heads":12,"encoder_layers":12,"decoder_layers":12,"num_mel_bins":80,"encoder_ffn_dim":3072,"decoder_ffn_dim":3072,"bos_token_id":50257,"eos_token_id":50257,"decoder_start_token_id":50258}
+              assert all(c[k]==v for k,v in shape.items()) and c["tie_word_embeddings"] is True
+              g=jsondata(blob("generation_config.json",4865,"24010e2da3b6f8cb9d16bd6b6ae2cec9a245a7f6"))
+              assert g["lang_to_id"]["<|sq|>"]==50317 and g["task_to_id"]["transcribe"]==50359 and g["no_timestamps_token_id"]==50363
+              t=jsondata(blob("tokenizer.json",3931230,"55632854127a2837ccdc13364f235c29e0b7703c"))
+              assert t["model"]["type"]=="BPE"; vs=t["model"]["vocab"]
+              assert isinstance(vs,dict)
+              ids={}
+              for k,v in vs.items():
+                  assert isinstance(k,str) and type(v) is int and 0<=v<51865 and v not in ids
+                  ids[v]=k
+              for a in t["added_tokens"]:
+                  v=a["id"];k=a["content"]
+                  assert type(v) is int and 0<=v<51865 and isinstance(k,str) and ids.get(v,k)==k
+                  ids[v]=k
+              expected={50257:"<|endoftext|>",50258:"<|startoftranscript|>",50317:"<|sq|>",50358:"<|translate|>",50359:"<|transcribe|>",50363:"<|notimestamps|>",50364:"<|0.00|>",51864:"<|30.00|>"}
+              assert all(ids.get(v)==k for v,k in expected.items()) and len(ids)==51865
+              bs=list(range(33,127))+list(range(161,173))+list(range(174,256));cs=bs[:];n=0
+              for b in range(256):
+                  if b not in bs:bs.append(b);cs.append(256+n);n+=1
+              byte_decoder={chr(c):b for b,c in zip(bs,cs)}
+              with (root/"tiny.bin").open("rb") as f:
+                  hd=fields(f,12);assert hd[0]==0x67676d6c and hd[1]==51865 and hd[10]==80 and hd[11]==1
+                  nm,nfft=fields(f,2);assert (nm,nfft)==(80,201)
+                  mel=f.read(4*nm*nfft);assert len(mel)==4*nm*nfft
+                  (nv,)=fields(f,1);assert nv==50257
+                  prefix=bytearray(struct.pack("<ii",nm,nfft)+mel+struct.pack("<i",nv))
+                  for i in range(nv):
+                      (ln,)=fields(f,1);assert ((i==50256 and ln==0 and ids[i]=='') or (i!=50256 and 0<ln<=128)), f'vocab-length-{i}'
+                      tok=f.read(ln);assert len(tok)==ln and tok==bytes(byte_decoder[ch] for ch in ids[i]), f'vocab-byte-{i}'
+                      prefix+=struct.pack("<i",ln)+tok
+              hd=struct.pack("<12i",0x67676d6c,51865,1500,768,12,12,448,768,12,12,80,1)
+              print("RAPSOD_EXACT_LICENSE_CONFIG_TOKENIZER_MATCH",len(ids),nv,hashlib.sha256(prefix).hexdigest(),flush=True)
+              return hd+prefix
+          def convert(prefix):
+              # Only use known literal name table; no Python imports/execution from downloaded repositories.
+              tree=ast.parse((root/"engine/models/convert-h5-to-ggml.py").read_text())
+              maps=[ast.literal_eval(node.value) for node in tree.body if isinstance(node,ast.Assign) and any(isinstance(v,ast.Name) and v.id=="conv_map" for v in node.targets)]
+              assert len(maps)==1 and isinstance(maps[0],dict)
+              mapping=maps[0]
+              p=root/"model.safetensors"
+              assert p.stat().st_size==966995080 and file_sha(p)=="f6f33f4cbff760b44f5f576e21b3fbb84748da0fdae3d0d2ff75a38563f3cb36"
+              # Expected native tensor names and shapes; all 12 encoder/decoder layers and every projection.
+              d=768;ff=3072
+              dims={"encoder.positional_embedding":(1500,d),"decoder.positional_embedding":(448,d),"decoder.token_embedding.weight":(51865,d),"encoder.conv1.weight":(d,80,3),"encoder.conv1.bias":(d,),"encoder.conv2.weight":(d,d,3),"encoder.conv2.bias":(d,)}
+              for side in ("encoder.ln_post","decoder.ln"):
+                  dims[side+".weight"]=(d,);dims[side+".bias"]=(d,)
+              for side in ("encoder","decoder"):
+                  for i in range(12):
+                      b=f"{side}.blocks.{i}."
+                      for k in ("attn","cross_attn") if side=="decoder" else ("attn",):
+                          for v in ("key","query","value","out"):
+                              dims[b+k+"."+v+".weight"]=(d,d)
+                              if v!="key":dims[b+k+"."+v+".bias"]=(d,)
+                          dims[b+k+"_ln.weight"]=(d,);dims[b+k+"_ln.bias"]=(d,)
+                      dims[b+"mlp.0.weight"]=(ff,d);dims[b+"mlp.0.bias"]=(ff,)
+                      dims[b+"mlp.2.weight"]=(d,ff);dims[b+"mlp.2.bias"]=(d,)
+                      dims[b+"mlp_ln.weight"]=(d,);dims[b+"mlp_ln.bias"]=(d,)
+              def native(name):
+                  assert name.startswith("model.")
+                  nn=name.split(".")[1:]
+                  if nn[1]=="layers":
+                      nn[1]="blocks"; k=".".join(nn[3:-1])
+                      mapped="cross_attn.key" if k=="encoder_attn.k_proj" and nn[0]=="decoder" else "attn.key" if k=="encoder_attn.k_proj" else mapping[k]
+                      return ".".join(nn[:3]+[mapped]+nn[-1:])
+                  k=".".join(nn)
+                  return mapping.get(k,k)
+              with p.open("rb") as f:
+                  (hlen,)=struct.unpack("<Q",f.read(8));assert 1<=hlen<=1000000
+                  obj=jsondata(f.read(hlen));start=8+hlen
+                  meta=obj.pop("__metadata__",{})
+                  assert isinstance(meta,dict) and set(meta)<= {"format"} and meta.get("format","pt")=="pt"
+                  entries=[];seen=set();params=0
+                  for src,v in obj.items():
+                      assert set(v)=={"dtype","shape","data_offsets"} and v["dtype"]=="F32"
+                      shp=tuple(v["shape"]);a,b=v["data_offsets"]
+                      assert all(type(x) is int and x>0 for x in shp) and 1<=len(shp)<=4
+                      assert type(a) is int and type(b) is int and 0<=a<b<=p.stat().st_size-start and b-a==4*math.prod(shp)
+                      assert src!="proj_out.weight","unexpected untied duplicate tensor"
+                      dest=native(src);assert dest in dims and dims[dest]==shp and dest not in seen
+                      seen.add(dest);params+=math.prod(shp);entries.append((a,b,dest,shp))
+                  assert seen==set(dims) and params==241734912
+                  entries.sort();cursor=0
+                  for a,b,_,_ in entries:
+                      assert a==cursor;cursor=b
+                  assert start+cursor==p.stat().st_size
+                  out=root/"rapsod-f16.bin"
+                  with out.open("xb") as o:
+                      o.write(prefix)
+                      for a,b,dest,shp in entries:
+                          special=dest in {"encoder.conv1.bias","encoder.conv2.bias","encoder.positional_embedding","decoder.positional_embedding"}
+                          typ=0 if special or len(shp)<2 else 1
+                          ds=shp+(1,) if dest in {"encoder.conv1.bias","encoder.conv2.bias"} else shp
+                          name=dest.encode("ascii")
+                          o.write(struct.pack("<iii",len(ds),len(name),typ))
+                          o.write(struct.pack("<"+"i"*len(ds),*reversed(ds)));o.write(name)
+                          f.seek(start+a);remain=(b-a)//4
+                          while remain:
+                              count=min(remain,262144)
+                              v=struct.unpack("<"+"f"*count,f.read(4*count));assert all(map(math.isfinite,v))
+                              half=struct.pack("<"+"e"*count,*v)
+                              if typ==0:half=struct.pack("<"+"f"*count,*struct.unpack("<"+"e"*count,half))
+                              o.write(half);remain-=count
+                  assert 450000000<=out.stat().st_size<=520000000
+                  print("RAPSOD_SAFE_F32_TO_GGML_F16_PASS",len(entries),params,out.stat().st_size,file_sha(out),flush=True)
+          try:
+              prefix=tokenizer_header()
+              if stage=="convert":convert(prefix)
+              else:assert stage=="preflight"
+          except Exception as e:
+              tb=e.__traceback__
+              while tb.tb_next is not None:tb=tb.tb_next
+              print("RAPSOD_CONVERTER_REJECTED",stage,type(e).__name__,"line="+str(tb.tb_lineno),flush=True)
+              raise SystemExit(1)
+          PY
+          # Before heavyweight download, prove pinned model's tokenizer and required native vocab match.
+          sudo unshare --net -- bash -c 'set -e; ip link set lo up; test "$(ip -o link show | wc -l)" -eq 1; exec runuser -u "$1" -- env -i HOME="$2" PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin LC_ALL=C.UTF-8 python3 "$2/convert.py" "$2" preflight' _ "$(id -un)" "$work"
+          echo RAPSOD_STAGED_METADATA_GATE_PASS
           # Primary citation: Loka et al., AlbEmo, doi:10.5281/zenodo.21638085, CC BY 4.0.
           # The published Table 3 gives six fixed reference hashes, not copied transcripts.
           # Attempt ordinary API metadata only; indexed primary deposit and article independently identify archive/hash/licence.
@@ -160,155 +312,6 @@ jobs:
           git -C "$work/engine" fetch --no-tags --depth=1 https://github.com/ggml-org/whisper.cpp.git 96ec4d9823e9d0211944172da35f9f29134af990
           git -C "$work/engine" checkout -q --detach FETCH_HEAD
           test "$(git -C "$work/engine" rev-parse HEAD)" = 96ec4d9823e9d0211944172da35f9f29134af990
-          tiny=https://huggingface.co/ggerganov/whisper.cpp/resolve/fb5ed9369c26eaf08392504d8446da431e0fffb9/ggml-tiny.bin
-          curl -q --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 120 --max-filesize 85000000 -o "$work/tiny.bin" "$tiny"
-          echo "be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21  $work/tiny.bin" | sha256sum -c -
-          base=https://huggingface.co/alitinart/rapsod-small/resolve/53a257f9fd734c1b4220aefb960e115c4146e23b
-          for n in LICENSE README.md config.json generation_config.json tokenizer.json; do
-            curl -q --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 60 --max-redirs 4 --max-filesize 4000000 -o "$work/$n" "$base/$n"
-          done
-          cat >"$work/convert.py" <<'PY'
-          # Lab-only format-conforming conversion. Uses standard Python only: no Torch, pickle, pip, external custom code.
-          # Tensor name mapping is read as a literal from pinned upstream converter; serialization follows its F16 rule.
-          import ast, hashlib, json, math, pathlib, struct, sys
-          root=pathlib.Path(sys.argv[1]); stage=sys.argv[2]
-          def unique(pairs):
-              out={}
-              for k,v in pairs:
-                  assert k not in out
-                  out[k]=v
-              return out
-          def jsondata(b):return json.loads(b,object_pairs_hook=unique,parse_constant=lambda _: (_ for _ in ()).throw(ValueError()))
-          def file_sha(p):
-              with p.open("rb") as f:return hashlib.file_digest(f,"sha256").hexdigest()
-          def blob(name,size,sha):
-              data=(root/name).read_bytes()
-              assert len(data)==size and hashlib.sha1(f"blob {size}\0".encode()+data).hexdigest()==sha
-              return data
-          def fields(f,n):
-              b=f.read(4*n);assert len(b)==4*n
-              return struct.unpack("<"+"i"*n,b)
-          def tokenizer_header():
-              lic=blob("LICENSE",11357,"261eeb9e9f8b2b4b0d119366dda99c6fd7d35c64")
-              card=blob("README.md",1878,"c8dc6f86b360b3b33f83e05f3592fae2a662b031")
-              assert b"Apache License" in lic and b"Version 2.0" in lic and b"apache-2.0" in card
-              c=jsondata(blob("config.json",1302,"12125bf0acf330e13855e6aca48be65a537c1da0"))
-              assert c["architectures"]==["WhisperForConditionalGeneration"] and c["model_type"]=="whisper"
-              shape={"vocab_size":51865,"max_source_positions":1500,"max_target_positions":448,"d_model":768,"encoder_attention_heads":12,"decoder_attention_heads":12,"encoder_layers":12,"decoder_layers":12,"num_mel_bins":80,"encoder_ffn_dim":3072,"decoder_ffn_dim":3072,"bos_token_id":50257,"eos_token_id":50257,"decoder_start_token_id":50258}
-              assert all(c[k]==v for k,v in shape.items()) and c["tie_word_embeddings"] is True
-              g=jsondata(blob("generation_config.json",4865,"24010e2da3b6f8cb9d16bd6b6ae2cec9a245a7f6"))
-              assert g["lang_to_id"]["<|sq|>"]==50317 and g["task_to_id"]["transcribe"]==50359 and g["no_timestamps_token_id"]==50363
-              t=jsondata(blob("tokenizer.json",3931230,"55632854127a2837ccdc13364f235c29e0b7703c"))
-              assert t["model"]["type"]=="BPE"; vs=t["model"]["vocab"]
-              assert isinstance(vs,dict)
-              ids={}
-              for k,v in vs.items():
-                  assert isinstance(k,str) and type(v) is int and 0<=v<51865 and v not in ids
-                  ids[v]=k
-              for a in t["added_tokens"]:
-                  v=a["id"];k=a["content"]
-                  assert type(v) is int and 0<=v<51865 and isinstance(k,str) and ids.get(v,k)==k
-                  ids[v]=k
-              expected={50257:"<|endoftext|>",50258:"<|startoftranscript|>",50317:"<|sq|>",50358:"<|translate|>",50359:"<|transcribe|>",50363:"<|notimestamps|>",50364:"<|0.00|>",51864:"<|30.00|>"}
-              assert all(ids.get(v)==k for v,k in expected.items()) and len(ids)==51865
-              bs=list(range(33,127))+list(range(161,173))+list(range(174,256));cs=bs[:];n=0
-              for b in range(256):
-                  if b not in bs:bs.append(b);cs.append(256+n);n+=1
-              byte_decoder={chr(c):b for b,c in zip(bs,cs)}
-              with (root/"tiny.bin").open("rb") as f:
-                  hd=fields(f,12);assert hd[0]==0x67676d6c and hd[1]==51865 and hd[10]==80 and hd[11]==1
-                  nm,nfft=fields(f,2);assert (nm,nfft)==(80,201)
-                  mel=f.read(4*nm*nfft);assert len(mel)==4*nm*nfft
-                  (nv,)=fields(f,1);assert nv==50257
-                  prefix=bytearray(struct.pack("<ii",nm,nfft)+mel+struct.pack("<i",nv))
-                  for i in range(nv):
-                      (ln,)=fields(f,1);assert 0<ln<=128
-                      tok=f.read(ln);assert len(tok)==ln and tok==bytes(byte_decoder[ch] for ch in ids[i])
-                      prefix+=struct.pack("<i",ln)+tok
-              hd=struct.pack("<12i",0x67676d6c,51865,1500,768,12,12,448,768,12,12,80,1)
-              print("RAPSOD_EXACT_LICENSE_CONFIG_TOKENIZER_MATCH",len(ids),nv,hashlib.sha256(prefix).hexdigest(),flush=True)
-              return hd+prefix
-          def convert(prefix):
-              # Only use known literal name table; no Python imports/execution from downloaded repositories.
-              tree=ast.parse((root/"engine/models/convert-h5-to-ggml.py").read_text())
-              maps=[ast.literal_eval(node.value) for node in tree.body if isinstance(node,ast.Assign) and any(isinstance(v,ast.Name) and v.id=="conv_map" for v in node.targets)]
-              assert len(maps)==1 and isinstance(maps[0],dict)
-              mapping=maps[0]
-              p=root/"model.safetensors"
-              assert p.stat().st_size==966995080 and file_sha(p)=="f6f33f4cbff760b44f5f576e21b3fbb84748da0fdae3d0d2ff75a38563f3cb36"
-              # Expected native tensor names and shapes; all 12 encoder/decoder layers and every projection.
-              d=768;ff=3072
-              dims={"encoder.positional_embedding":(1500,d),"decoder.positional_embedding":(448,d),"decoder.token_embedding.weight":(51865,d),"encoder.conv1.weight":(d,80,3),"encoder.conv1.bias":(d,),"encoder.conv2.weight":(d,d,3),"encoder.conv2.bias":(d,)}
-              for side in ("encoder.ln_post","decoder.ln"):
-                  dims[side+".weight"]=(d,);dims[side+".bias"]=(d,)
-              for side in ("encoder","decoder"):
-                  for i in range(12):
-                      b=f"{side}.blocks.{i}."
-                      for k in ("attn","cross_attn") if side=="decoder" else ("attn",):
-                          for v in ("key","query","value","out"):
-                              dims[b+k+"."+v+".weight"]=(d,d)
-                              if v!="key":dims[b+k+"."+v+".bias"]=(d,)
-                          dims[b+k+"_ln.weight"]=(d,);dims[b+k+"_ln.bias"]=(d,)
-                      dims[b+"mlp.0.weight"]=(ff,d);dims[b+"mlp.0.bias"]=(ff,)
-                      dims[b+"mlp.2.weight"]=(d,ff);dims[b+"mlp.2.bias"]=(d,)
-                      dims[b+"mlp_ln.weight"]=(d,);dims[b+"mlp_ln.bias"]=(d,)
-              def native(name):
-                  assert name.startswith("model.")
-                  nn=name.split(".")[1:]
-                  if nn[1]=="layers":
-                      nn[1]="blocks"; k=".".join(nn[3:-1])
-                      mapped="cross_attn.key" if k=="encoder_attn.k_proj" and nn[0]=="decoder" else "attn.key" if k=="encoder_attn.k_proj" else mapping[k]
-                      return ".".join(nn[:3]+[mapped]+nn[-1:])
-                  k=".".join(nn)
-                  return mapping.get(k,k)
-              with p.open("rb") as f:
-                  (hlen,)=struct.unpack("<Q",f.read(8));assert 1<=hlen<=1000000
-                  obj=jsondata(f.read(hlen));start=8+hlen
-                  meta=obj.pop("__metadata__",{})
-                  assert isinstance(meta,dict) and set(meta)<= {"format"} and meta.get("format","pt")=="pt"
-                  entries=[];seen=set();params=0
-                  for src,v in obj.items():
-                      assert set(v)=={"dtype","shape","data_offsets"} and v["dtype"]=="F32"
-                      shp=tuple(v["shape"]);a,b=v["data_offsets"]
-                      assert all(type(x) is int and x>0 for x in shp) and 1<=len(shp)<=4
-                      assert type(a) is int and type(b) is int and 0<=a<b<=p.stat().st_size-start and b-a==4*math.prod(shp)
-                      assert src!="proj_out.weight","unexpected untied duplicate tensor"
-                      dest=native(src);assert dest in dims and dims[dest]==shp and dest not in seen
-                      seen.add(dest);params+=math.prod(shp);entries.append((a,b,dest,shp))
-                  assert seen==set(dims) and params==241734912
-                  entries.sort();cursor=0
-                  for a,b,_,_ in entries:
-                      assert a==cursor;cursor=b
-                  assert start+cursor==p.stat().st_size
-                  out=root/"rapsod-f16.bin"
-                  with out.open("xb") as o:
-                      o.write(prefix)
-                      for a,b,dest,shp in entries:
-                          special=dest in {"encoder.conv1.bias","encoder.conv2.bias","encoder.positional_embedding","decoder.positional_embedding"}
-                          typ=0 if special or len(shp)<2 else 1
-                          ds=shp+(1,) if dest in {"encoder.conv1.bias","encoder.conv2.bias"} else shp
-                          name=dest.encode("ascii")
-                          o.write(struct.pack("<iii",len(ds),len(name),typ))
-                          o.write(struct.pack("<"+"i"*len(ds),*reversed(ds)));o.write(name)
-                          f.seek(start+a);remain=(b-a)//4
-                          while remain:
-                              count=min(remain,262144)
-                              v=struct.unpack("<"+"f"*count,f.read(4*count));assert all(map(math.isfinite,v))
-                              half=struct.pack("<"+"e"*count,*v)
-                              if typ==0:half=struct.pack("<"+"f"*count,*struct.unpack("<"+"e"*count,half))
-                              o.write(half);remain-=count
-                  assert 450000000<=out.stat().st_size<=520000000
-                  print("RAPSOD_SAFE_F32_TO_GGML_F16_PASS",len(entries),params,out.stat().st_size,file_sha(out),flush=True)
-          try:
-              prefix=tokenizer_header()
-              if stage=="convert":convert(prefix)
-              else:assert stage=="preflight"
-          except Exception as e:
-              print("RAPSOD_CONVERTER_REJECTED",type(e).__name__,flush=True)
-              raise SystemExit(1)
-          PY
-          # Before heavyweight download, prove pinned model's tokenizer and required native vocab match.
-          sudo unshare --net -- bash -c 'set -e; ip link set lo up; test "$(ip -o link show | wc -l)" -eq 1; exec runuser -u "$1" -- env -i HOME="$2" PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin LC_ALL=C.UTF-8 python3 "$2/convert.py" "$2" preflight' _ "$(id -un)" "$work"
           curl -q --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-redirs 5 --max-time 180 --max-filesize 966995080 -o "$work/model.safetensors" "$base/model.safetensors"
           test "$(stat -c %s "$work/model.safetensors")" = 966995080
           echo "f6f33f4cbff760b44f5f576e21b3fbb84748da0fdae3d0d2ff75a38563f3cb36  $work/model.safetensors" | sha256sum -c -
