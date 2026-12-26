@@ -1,4 +1,4 @@
-name: Luna Termux actual UID history recovery coherence QA
+name: Luna Termux objective decimal verification QA
 on:
   push:
     branches: [luna-termux-release-clarification-qa-20261226]
@@ -9,7 +9,7 @@ jobs:
   exact-source:
     if: github.event.repository.private == false
     runs-on: ubuntu-24.04
-    timeout-minutes: 24
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -183,163 +183,6 @@ jobs:
           cat >"$lab/history-stage-changes.json" <<'JSON'
           {"candidate1":[["def _daily(raiz,destino,write):","HISTORY=(\"memoria_telegram.json\",\"memoria_telegram_reserva.json\")\n\ndef _history_expected(root,dirs):\n    locations=(root,*dirs)\n    if any(os.path.lexists(d/HISTORY[1]) for d in locations):return HISTORY\n    return HISTORY[:1] if any(os.path.lexists(d/HISTORY[0]) for d in locations) else ()\n\ndef _history_snapshot(root,folder,names,receipts):\n    \"\"\"Confirm a synchronized generation, not merely two valid JSON files.\n    The guard intentionally permits pending/rolling recovery separately;\n    those are not falsely reported here as a synchronized daily copy.\"\"\"\n    import luna_historial_guard as guard\n    raw={}\n    for n in names:\n        limit=guard.LIMIT if n==HISTORY[0] else guard.RESERVE_LIMIT\n        data=guard.read(folder/n,limit=limit,private=True)\n        if data is None:raise ValueError(\"historial incompleto\")\n        if receipts:\n            r=_read_receipt(root,folder,n)\n            _confirm(root,folder/n,r)\n            if len(data)!=r[\"size\"] or hashlib.sha256(data).hexdigest()!=r[\"sha256\"]:\n                raise ValueError(\"huella de copia de historial cambiada\")\n        raw[n]=data\n    guard.parse(raw[HISTORY[0]])\n    if len(names)==2:\n        _,current,data,_=guard.validate_reserve(raw[HISTORY[1]])\n        # Same invariant as evidence_rows/inspect: current digest and the\n        # exact authenticated reserve payload must match the saved primary.\n        if current!=hashlib.sha256(raw[HISTORY[0]]).hexdigest() or data!=raw[HISTORY[0]]:\n            raise ValueError(\"generación de historial no sincronizada; copias conservadas\")\n    return raw\n\ndef _daily_history(root,dest,write):\n    import luna_historial_guard as guard\n    names=_history_expected(root,(dest,))\n    if not names:return 0,0\n    try:\n        if write:\n            with guard.lock(root/HISTORY[0]):\n                names=_history_expected(root,(dest,))\n                _history_snapshot(root,root,names,False)\n                for n in names:\n                    if not _conservar(root,ruta_segura(root,n),dest,n):\n                        raise ValueError(\"copia previa no confirmada\")\n                _history_snapshot(root,dest,names,True)\n        else:\n            _history_snapshot(root,dest,names,True)\n        return len(names),0\n    except (OSError,ValueError,guard.HistorialError):\n        return 0,len(names)\n\ndef _daily(raiz,destino,write):",1],["        for n in names:\n            try:\n                src=(ruta_segura(Path.home().resolve(),INCOME_REL) if n==INCOME else ruta_segura(root,n))","        done,pending=_daily_history(root,dest,write)\n        state['confirmadas']+=done;state['pendientes']+=pending\n        for n in names:\n            if n in HISTORY:continue\n            try:\n                src=(ruta_segura(Path.home().resolve(),INCOME_REL) if n==INCOME else ruta_segura(root,n))",1],["    with tempfile.TemporaryDirectory(prefix='luna-restauracion-qa-') as t:\n        for d in dirs:\n            for nombre in names:\n                if nombre in vistos:continue","    history_names=_history_expected(raiz,dirs)\n    with tempfile.TemporaryDirectory(prefix='luna-restauracion-qa-') as t:\n        if history_names:\n            import luna_historial_guard as guard\n            # One generation from the newest history-bearing slot. Never\n            # silently combine files from different days or hide a bad slot\n            # by replacing it with an older one. Legacy primary-only slots\n            # remain readable when no reserve is expected.\n            chosen=next((d for d in dirs if any(os.path.lexists(d/n) for n in history_names)),None)\n            if chosen is not None:\n                present={n for n in history_names if os.path.lexists(chosen/n)}\n                vistos.update(present)\n                try:\n                    has_receipts=len(history_names)==2 or any(os.path.lexists(_recibo(chosen,n)) for n in history_names)\n                    raw=_history_snapshot(raiz,chosen,history_names,has_receipts)\n                    isolated=Path(t)\n                    for n,data in raw.items():\n                        q=isolated/n;q.write_bytes(data);q.chmod(0o600)\n                    if _history_snapshot(raiz,isolated,history_names,False)!=raw:\n                        raise ValueError(\"copia aislada no comprobable\")\n                    buenos+=len(history_names)\n                except (OSError,ValueError,guard.HistorialError):\n                    errores+=len(present)\n        for d in dirs:\n            for nombre in names:\n                if nombre in HISTORY or nombre in vistos:continue",1],["    if include_income:esperados.add(INCOME)\n    return buenos,errores,len(esperados-vistos)","    esperados.update(history_names)\n    if include_income:esperados.add(INCOME)\n    return buenos,errores,len(esperados-vistos)",1]],"candidate2":[["def _history_expected(root,dirs):","def _history_slots(root):\n    base=ruta_segura(root,'.luna_backups/automejora')\n    return sorted((d for d in base.glob('memoria-*') if d.is_dir() and not d.is_symlink()),reverse=True)[:3]\n\ndef _history_expected(root,dirs):",1],["_history_expected(root,(dest,))","_history_expected(root,(dest,*_history_slots(root)))",2],["    raiz=Path(raiz).resolve();base=ruta_segura(raiz,'.luna_backups/automejora')\n    include_income=_income_expected(raiz)\n    names=JSONS+BASES+((INCOME,) if include_income else ())\n    dirs=sorted((d for d in base.glob('memoria-*') if d.is_dir() and not d.is_symlink()),reverse=True)[:3]","    raiz=Path(raiz).resolve();include_income=_income_expected(raiz)\n    names=JSONS+BASES+((INCOME,) if include_income else ())\n    dirs=_history_slots(raiz)",1]]}
           JSON
-          cat >"$lab/history-coherence-test.py" <<'PY'
-          import sys, tempfile, hashlib, json, os
-          from pathlib import Path
-          assert sys.flags.isolated and len(sys.argv)==3
-          stage=Path(sys.argv[1]).resolve(); sys.path.insert(0,str(stage))
-          import luna_recuperacion_datos as d
-          import luna_historial_guard as g
-          candidate=sys.argv[2]=="candidate"
-          P="memoria_telegram.json"; R="memoria_telegram_reserva.json"
-          def new():
-              t=tempfile.TemporaryDirectory(prefix="history-case-");r=Path(t.name)
-              (r/".luna_backups"/"automejora").mkdir(parents=True,mode=0o700)
-              return t,r
-          def slot(r,day):
-              q=r/".luna_backups"/"automejora"/("memoria-"+day)
-              q.mkdir(mode=0o700); return q
-          def legacy(r):
-              p=r/P;p.write_text(json.dumps({"1":[{"role":"user","content":"synthetic old"},{"role":"assistant","content":"synthetic reply"}]},ensure_ascii=False,indent=2))
-              p.chmod(0o600)
-          def append(r,v):
-              def mutate(x):
-                  x.setdefault("1",[]).extend([{"role":"user","content":v},{"role":"assistant","content":"synthetic response"}])
-              g.update(r/P,mutate)
-          def snapshot(r):
-              return {str(p.relative_to(r)):(p.read_bytes(),p.stat().st_ino,p.stat().st_mode) for p in r.rglob("*") if p.is_file() and not p.is_symlink()}
-          def unchanged(r,before):assert snapshot(r)==before
-          def audit(r,q,expected,restore):
-              before=snapshot(r);assert d.comprobar_diario(r,q)==expected,d.comprobar_diario(r,q)
-              assert d.ensayar(r)==restore,d.ensayar(r);unchanged(r,before)
-          # Valid paired snapshot, active later append still valid prior generation; no rewriting.
-          t,r=new()
-          with t:
-              append(r,"one");q=slot(r,"20261225")
-              assert d.guardar_diario(r,q)=={"confirmadas":2,"pendientes":0}
-              assert d.ensayar(r)==(2,0,0)
-              saved=(q/P).read_bytes(),(q/R).read_bytes()
-              append(r,"later");audit(r,q,{"confirmadas":2,"pendientes":0},(2,0,0))
-              assert d.guardar_diario(r,q)=={"confirmadas":2,"pendientes":0}
-              assert ((q/P).read_bytes(),(q/R).read_bytes())==saved
-          print("HISTORY_EXACT_PAIR_AND_LATER_APPEND_PASS",flush=True)
-          # Legacy primary first; next update generates reserve, same day snapshot retains old primary.
-          t,r=new()
-          with t:
-              legacy(r);q=slot(r,"20261225")
-              assert d.guardar_diario(r,q)=={"confirmadas":1,"pendientes":0}
-              assert d.ensayar(r)==(1,0,0)
-              old=(q/P).read_bytes();append(r,"new generation");live=(r/P).read_bytes(),(r/R).read_bytes()
-              result=d.guardar_diario(r,q)
-              assert (q/P).read_bytes()==old and ((r/P).read_bytes(),(r/R).read_bytes())==live
-              assert (q/R).is_file()
-              assert g.validate_reserve((q/R).read_bytes())[2]!=(q/P).read_bytes()
-              exp={"confirmadas":0,"pendientes":2} if candidate else {"confirmadas":2,"pendientes":0}
-              assert result==exp,result
-              audit(r,q,exp,(0,2,0) if candidate else (2,0,0))
-          print("HISTORY_SAME_SLOT_MISMATCH_"+("REJECTED" if candidate else "FALSE_CONFIRMED"),flush=True)
-          # Newer primary-only slot and older reserve-only slot: receipt-confirmed bytes but not a pair.
-          t,r=new()
-          with t:
-              append(r,"one");older=slot(r,"20261224");newer=slot(r,"20261225")
-              assert d._conservar(r,r/R,older,R);append(r,"two")
-              assert d._conservar(r,r/P,newer,P)
-              before=snapshot(r);expected=(0,1,1) if candidate else (2,0,0)
-              assert d.ensayar(r)==expected,d.ensayar(r)
-              unchanged(r,before)
-          print("HISTORY_CROSS_SLOT_"+("REJECTED" if candidate else "FALSE_CONFIRMED"),flush=True)
-          # Corrupt reserve, no fallback to older good pair: originals untouched.
-          t,r=new()
-          with t:
-              append(r,"one");older=slot(r,"20261224");assert d.guardar_diario(r,older)=={"confirmadas":2,"pendientes":0}
-              q=slot(r,"20261225");assert d._conservar(r,r/P,q,P)
-              # This malformed backup is a separate synthetic copy, never active source.
-              (q/R).write_bytes(b"corrupt");(q/R).chmod(0o600)
-              before=snapshot(r)
-              assert d.ensayar(r)==((0,2,0) if candidate else (1,1,0)),d.ensayar(r)
-              unchanged(r,before)
-          print("HISTORY_CORRUPT_RESERVE_"+("PAIR_REJECTED" if candidate else "INDEPENDENT_PRIMARY"),flush=True)
-          if candidate:
-              # Paired snapshot in progress: writer lock prevents half capture.
-              t,r=new()
-              with t:
-                  append(r,"one");q=slot(r,"20261225");old=(r/P).read_bytes(),(r/R).read_bytes()
-                  with g.lock(r/P):assert d.guardar_diario(r,q)=={"confirmadas":0,"pendientes":2}
-                  assert not (q/P).exists() and not (q/R).exists()
-                  assert ((r/P).read_bytes(),(r/R).read_bytes())==old
-                  assert d.guardar_diario(r,q)=={"confirmadas":2,"pendientes":0}
-              print("HISTORY_BUSY_WRITER_DEFERRED_PASS",flush=True)
-              # Newest pair with no receipts is not accepted as a proven backup.
-              t,r=new()
-              with t:
-                  append(r,"one");q=slot(r,"20261225")
-                  for n in (P,R):
-                      (q/n).write_bytes((r/n).read_bytes());(q/n).chmod(0o600)
-                  before=snapshot(r);assert d.ensayar(r)==(0,2,0);unchanged(r,before)
-              print("HISTORY_UNCONFIRMED_PAIR_REJECTED_PASS",flush=True)
-          print("HISTORY_COHERENCE_"+sys.argv[2].upper()+"_PASS",flush=True)
-          PY
-          cat >"$lab/history-older-reserve-test.py" <<'PY'
-          import sys,tempfile,shutil,os,json
-          from pathlib import Path
-          assert sys.flags.isolated and len(sys.argv)==3
-          sys.path.insert(0,str(Path(sys.argv[1]).resolve()))
-          import luna_recuperacion_datos as d
-          import luna_historial_guard as g
-          fixed=sys.argv[2]=="candidate2"
-          P="memoria_telegram.json";R="memoria_telegram_reserva.json"
-          def setup():
-              t=tempfile.TemporaryDirectory(prefix="history-loss-");r=Path(t.name)
-              (r/".luna_backups"/"automejora").mkdir(parents=True,mode=0o700);return t,r
-          def slot(r,day):
-              q=r/".luna_backups"/"automejora"/("memoria-"+day);q.mkdir(mode=0o700);return q
-          def seed(r):
-              g.update(r/P,lambda x:x.update({"1":[{"role":"user","content":"synthetic one"},{"role":"assistant","content":"synthetic reply"}]}))
-          def snapshot(r):
-              return {str(p.relative_to(r)):(p.read_bytes(),p.stat().st_ino,p.stat().st_mode) for p in r.rglob("*") if p.is_file() and not p.is_symlink()}
-          # Reconstruct live primary without reserve; retain older coherent independent copy.
-          t,donor=setup();u,r=setup()
-          with t,u:
-              seed(donor);prev=slot(donor,"20261224");assert d.guardar_diario(donor,prev)=={"confirmadas":2,"pendientes":0}
-              older=slot(r,"20261224")
-              for p in prev.iterdir():
-                  if p.is_file():shutil.copy2(p,older/p.name)
-              shutil.copy2(donor/P,r/P);assert not (r/R).exists()
-              current=slot(r,"20261225")
-              old=snapshot(older);live=(r/P).read_bytes()
-              assert d.ensayar(r)==(2,0,0) # old coherent copy can be rehearsed
-              result=d.guardar_diario(r,current);check=d.comprobar_diario(r,current)
-              expected={"confirmadas":0,"pendientes":2} if fixed else {"confirmadas":1,"pendientes":0}
-              assert result==check==expected,(result,check)
-              assert (r/P).read_bytes()==live and not (r/R).exists() and snapshot(older)==old
-              if fixed:
-                  assert not (current/P).exists() and not (current/R).exists()
-                  before=snapshot(r);assert d.ensayar(r)==(2,0,0);assert snapshot(r)==before
-              else:
-                  assert (current/P).is_file() and not (current/R).exists()
-                  before=snapshot(r);assert d.ensayar(r)==(0,1,1);assert snapshot(r)==before
-          print("HISTORY_OLDER_RESERVE_EXPECTED_"+("DEFERRED" if fixed else "FALSE_LEGACY_CONFIRM"),flush=True)
-          # Genuine never-reserve legacy remains readable and confirmable.
-          t,r=setup()
-          with t:
-              (r/P).write_bytes(b'{"1":[{"role":"user","content":"synthetic legacy"},{"role":"assistant","content":"reply"}]}')
-              (r/P).chmod(0o600);q=slot(r,"20261225")
-              expected={"confirmadas":1,"pendientes":0}
-              assert d.guardar_diario(r,q)==d.comprobar_diario(r,q)==expected
-              before=snapshot(r);assert d.ensayar(r)==(1,0,0);assert snapshot(r)==before
-          print("HISTORY_NEVER_RESERVE_LEGACY_PASS",flush=True)
-          # Current pair still confirmed; older coherent slot doesn't block newer coherent active pair.
-          t,r=setup()
-          with t:
-              seed(r);old=slot(r,"20261224")
-              assert d.guardar_diario(r,old)=={"confirmadas":2,"pendientes":0}
-              g.update(r/P,lambda x:x["1"].extend([{"role":"user","content":"new"},{"role":"assistant","content":"reply"}]))
-              q=slot(r,"20261225")
-              assert d.guardar_diario(r,q)==d.comprobar_diario(r,q)=={"confirmadas":2,"pendientes":0}
-              before=snapshot(r);assert d.ensayar(r)==(2,0,0);assert snapshot(r)==before
-          print("HISTORY_CURRENT_PAIR_WITH_OLDER_PAIR_PASS",flush=True)
-          print("HISTORY_OLDER_RESERVE_"+sys.argv[2].upper()+"_PASS",flush=True)
-          PY
           manifest="$GITHUB_WORKSPACE/termux/desarrollo/manifiesto-8.0.44-ciclo-manual-QA.json"
           echo "06e8ba334ab2d5d3e3232918b32fb1534888916f507dd21d9fe7b02673133b5d  $manifest" | sha256sum -c -
           sudo unshare --net -- /bin/bash -c '
@@ -354,265 +197,184 @@ jobs:
               /usr/bin/python3 -B -I \"$2/history-older-reserve-stage.py\" \"$2\" \"$3\" candidate2
             "
           ' _ "$(id -un)" "$lab" "$manifest"
-          cat >"$lab/native-history-driver.py" <<'PY'
-          import hashlib,json,os,subprocess,sys,unittest
+      - name: Test real local objective handler and gate narrow source correction
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$LUNA_RUNIT_LAB"
+          cat >"$lab/decimal-objective-qa.py" <<'PY'
+          import hashlib,json,sqlite3,sys,tempfile
           from pathlib import Path
-          assert sys.flags.isolated and sys.flags.dont_write_bytecode and len(sys.argv)==2
-          fixture=Path(sys.argv[1]).resolve(); stage=fixture/"source"
-          assert os.getuid()>=10000
-          sdk=subprocess.check_output(["/system/bin/getprop","ro.build.version.sdk"],text=True).strip();assert sdk=="35"
-          assert os.uname().machine=="x86_64" and sys.version_info[:3]==(3,14,11)
-          assert Path.home().resolve().is_relative_to(fixture.parent) and "com.termux" in str(fixture)
-          print("NATIVE_HISTORY_RUNTIME",sys.platform,sdk,os.getuid(),sys.version.split()[0],os.uname().machine,"has_os_link",hasattr(os,"link"),flush=True)
-          manifest=(fixture/"map.json").read_bytes()
-          assert hashlib.sha256(manifest).hexdigest()=="06e8ba334ab2d5d3e3232918b32fb1534888916f507dd21d9fe7b02673133b5d"
-          obj=json.loads(manifest); expected={**obj["new"]["product"],**obj["new"]["test_fixture"]}
-          name="luna_recuperacion_datos.py"; assert expected[name]=="68c519223988465b32bd74c32f816e98f0cdaa5c86c3b3ce96b03c723f4cd8c5"
-          expected[name]="508017fbb93db617908eed4b433fdced512f4975520de953f371c8dc2703d50d"
-          def source_map():return {p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in stage.glob("*.py")}
-          def verify(marker):
-              assert len(expected)==204 and source_map()==expected
-              print(marker,len(expected),expected[name],flush=True)
-          verify("NATIVE_HISTORY_EXACT_204_BEFORE_PASS")
-          try:
-              for file,arg in [("history-coherence-test.py","candidate"),("history-older-reserve-test.py","candidate2")]:
-                  subprocess.run([sys.executable,"-B","-I",str(fixture/file),str(stage),arg],check=True,timeout=100)
-              sys.path.insert(0,str(stage))
-              suite=unittest.defaultTestLoader.loadTestsFromNames(["test_luna_voz_recuperacion_843.Recuperacion843","test_luna_ingresos_backup_844"])
-              assert suite.countTestCases()==15
-              result=unittest.TextTestRunner(verbosity=2).run(suite)
-              assert result.wasSuccessful() and len(result.skipped)==0 and result.testsRun==15
-              print("NATIVE_HISTORY_TARGETED_REGRESSIONS_15_PASS",flush=True)
-          finally:
-              verify("NATIVE_HISTORY_EXACT_204_AFTER_PASS")
-          print("NATIVE_HISTORY_COHERENCE_CANDIDATE2_QA_ONLY_NO_RELEASE",flush=True)
+          from unittest.mock import Mock,patch
+          from contextlib import closing
+          root=Path(sys.argv[1]);mf=Path(sys.argv[2]);mode=sys.argv[3]
+          assert hashlib.sha256(mf.read_bytes()).hexdigest()=="362a762b6454c2fb97335e1bfe452562962ca127eb96075325b6b7b330eedc45"
+          m=json.loads(mf.read_bytes());expected={**m["new"]["product"],**m["new"]["test_fixture"]}
+          def src():return {p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in root.glob("*.py")}
+          changes=("luna_verificador.py","luna_objetivos.py","luna_estado_local.py")
+          assert len(expected)==204
+          assert expected["luna_objetivos.py"]=="8fd6f6f6564a9526fb6c0b08634840f832790b32b467fb58ee38ca863255d836"
+          assert expected["luna_verificador.py"]=="9e958ecb70ff610b3628425727f7adadf583b251da2776e96f14491282fea9e6"
+          assert expected["luna_estado_local.py"]=="cd930a14c7c1513159eafe04d97130803fc2ecccd4ba57cfe78a5c66eabb09dd"
+          if mode in ("baseline","apply"):
+              assert src()==expected
+              print("DECIMAL_OBJECTIVE_EXACT_INPUT_204_PASS",mode,flush=True)
+          flag=root.parent/"decimal-objective-baseline.json"
+          delta=root.parent/"decimal-objective-delta.json"
+          def once(s,a,b):
+              assert s.count(a)==1,a[:150]
+              return s.replace(a,b)
+          if mode=="apply":
+              assert json.loads(flag.read_text())=={"baseline":"valid 1/3 blocked","rows":2}
+              p=root/changes[0];s=p.read_text()
+              s=once(s,"from fractions import Fraction\n","from fractions import Fraction\nfrom decimal import Decimal, InvalidOperation, localcontext, ROUND_HALF_EVEN\n")
+              a=s.index("        def valor(expresion):")
+              b=s.index("        a,b=valor(izq),valor(der)",a)
+              body=s[a:b];assert all(x.startswith("        ") for x in body.splitlines())
+              shared="\n".join(x[8:] for x in body.splitlines()).replace("def valor(expresion):","def _valor_racional(expresion):",1)+"\n\n"
+              s=s[:a]+s[b:];s=once(s,"a,b=valor(izq),valor(der)","a,b=_valor_racional(izq),_valor_racional(der)")
+              s=once(s,"def verificar_calculo(entrada):",shared+"def verificar_calculo(entrada):")
+              s+='''
+          def verificar_resultado_decimal(expresion, texto, permitir_aproximacion=False):
+              """Validate the saved local calculator value, not arbitrary proposed equalities.
+              
+              Exact fractions use the existing bounded AST verifier. Only a terminal
+              result may be accepted as an explicitly labelled approximation, when
+              it agrees numerically with the independently rounded exact rational.
+              Disagreement from intermediate rounding remains blocked; nothing
+              downstream is executed relying on approximate equality.
+              """
+              try:
+                  if not isinstance(expresion,str) or not 1<=len(expresion)<=160:
+                      raise ValueError()
+                  if not isinstance(texto,str) or len(texto)>132 or not re.fullmatch(r"[+-]?[0-9]+(?:\.[0-9]+)?",texto):
+                      raise ValueError()
+                  valor_decimal=Decimal(texto)
+                  if not valor_decimal.is_finite() or abs(valor_decimal.adjusted())>100:
+                      raise ValueError()
+                  exacto=_valor_racional(expresion)
+                  guardado=Fraction(valor_decimal)
+                  if exacto==guardado:
+                      return f"Correcto. Comprobación exacta: {exacto} = {guardado}."
+                  with localcontext() as contexto:
+                      contexto.prec=28
+                      contexto.rounding=ROUND_HALF_EVEN
+                      redondeado=Decimal(exacto.numerator)/Decimal(exacto.denominator)
+                  if valor_decimal!=redondeado:
+                      return "Incorrecto. El valor guardado no coincide con el valor racional exacto ni con su redondeo decimal de 28 cifras significativas; no se verificó."
+                  if not permitir_aproximacion:
+                      return "No pude verificar una igualdad exacta: el resultado es una aproximación decimal. Corrige el objetivo antes de ejecutar otros pasos."
+                  return (f"Correcto. Aproximación decimal verificada a 28 cifras significativas: {texto}. "
+                          f"Valor racional exacto: {exacto}. No son una igualdad exacta.")
+              except (ValueError,SyntaxError,ZeroDivisionError,OverflowError,RecursionError,InvalidOperation,ArithmeticError):
+                  return "No pude verificar el resultado decimal con los límites de cálculo racional."
+          '''
+              # Appended triple-quoted block retains source indentation after YAML stripping.
+              compile(s,str(p),"exec");p.write_text(s)
+              p=root/changes[1];s=p.read_text()
+              s=once(s,"from luna_verificador import verificar_calculo\n","from luna_verificador import verificar_calculo, verificar_resultado_decimal\n")
+              s=once(s,'            r=verificar_calculo(previo[1]+"="+previo[2].removeprefix("Resultado local: "))',
+                    '            r=verificar_resultado_decimal(previo[1],previo[2].removeprefix("Resultado local: "),len(previo)==4 and previo[3] is True)')
+              s=once(s,'                db.execute("UPDATE pasos SET estado=\'en_curso\',inicio=?,intentos=intentos+1 WHERE objetivo=? AND orden=?",(ahora,id_,orden))',
+                    '                if h=="verificar_resultado" and previo:\n                    terminal=not db.execute("SELECT 1 FROM pasos WHERE objetivo=? AND orden>? LIMIT 1",(id_,orden)).fetchone()\n                    previo=(*previo,terminal)\n                db.execute("UPDATE pasos SET estado=\'en_curso\',inicio=?,intentos=intentos+1 WHERE objetivo=? AND orden=?",(ahora,id_,orden))')
+              compile(s,str(p),"exec");p.write_text(s)
+              p=root/changes[2];s=p.read_text()
+              s=once(s,'    if h in _PLAN_TOOLS or h=="verificar_resultado":',
+                    '    if h=="verificar_resultado" and r.startswith("Correcto. Aproximación decimal verificada a 28 cifras significativas: ") and r.endswith("No son una igualdad exacta."):\n        return "completado"\n    if h in _PLAN_TOOLS or h=="verificar_resultado":')
+              compile(s,str(p),"exec");p.write_text(s)
+              after=src();assert set(after)==set(expected) and set(k for k in expected if expected[k]!=after[k])==set(changes)
+              print("DECIMAL_OBJECTIVE_ONLY_SOURCE_DELTAS",json.dumps({k:[expected[k],after[k]] for k in changes},sort_keys=True),flush=True)
+              delta.write_text(json.dumps(after,sort_keys=True))
+              raise SystemExit(0)
+          if mode=="candidate":assert src()==json.loads(delta.read_text())
+          sys.path.insert(0,str(root))
+          from test_telegram_luna import _aplicacion_falsa
+          from luna_verificador import verificar_calculo
+          import telegram_luna as tl
+          from luna_objetivos import Objetivos
+          from unittest import TestCase
+          tc=TestCase()
+          def run(expr,expected_step,expected_state,*,change=None,tail=False,baseline=False):
+              with tempfile.TemporaryDirectory(prefix="luna-decimal-") as tmp:
+                  r=Path(tmp);app=_aplicacion_falsa(Mock());app.memoria_chat=Mock()
+                  def send(t):
+                      with patch.object(tl,"ROOT",r),patch("luna_objetivos.mantenimiento_disponible",return_value=(True,"laboratorio")):
+                          app.manejar({"chat":{"id":1,"type":"private"},"from":{"id":1,"is_bot":False},"text":t})
+                      app.motor.responder.assert_not_called();assert not app.memoria_chat.mock_calls
+                      return app.telegram.enviados[-1][1]
+                  draft=("Prepara un objetivo: Ensayo | calcular "+expr+" | verificar_resultado | calcular 4*5") if tail else ("Prepara un objetivo para calcular "+expr)
+                  q=send(draft);assert "borrador" in q and "Nada ejecutado" in q,q
+                  assert "No hay pasos autorizados" in send("Avanza el objetivo 1")
+                  assert "activo" in send("Autoriza el objetivo 1")
+                  a=send("Avanza el objetivo 1")
+                  with closing(sqlite3.connect(r/"objetivos_luna.sqlite3")) as db:
+                      first=db.execute("SELECT estado,resultado FROM pasos WHERE orden=1").fetchone()
+                  if first[0]=="bloqueado":
+                      assert expected_state=="calculation_blocked",a
+                      assert "No hay pasos autorizados" in send("Avanza el objetivo 1")
+                      print("DECIMAL_OBJECTIVE_CALC_REJECT",expr[:120],first[0],flush=True);return
+                  assert first[0]=="completado",a
+                  if change is not None:
+                      with closing(sqlite3.connect(r/"objetivos_luna.sqlite3")) as db,db:
+                          db.execute("UPDATE pasos SET resultado=? WHERE orden=1",("Resultado local: "+change,))
+                  # Recreate the application: objective state must survive process reconstruction.
+                  app=_aplicacion_falsa(Mock());app.memoria_chat=Mock()
+                  b=send("Avanza el objetivo 1")
+                  state=send("¿Cómo va el objetivo 1?")
+                  with closing(sqlite3.connect(r/"objetivos_luna.sqlite3")) as db:
+                      rows=db.execute("SELECT orden,estado,resultado FROM pasos ORDER BY orden").fetchall()
+                      overall=db.execute("SELECT estado FROM objetivos").fetchone()[0]
+                  assert expected_step in b,(expr,b,state,rows)
+                  assert overall==expected_state,(expr,b,state,rows)
+                  assert rows[1][1]==("completado" if overall=="completado" else "bloqueado")
+                  if expected_state=="completado":
+                      assert "2/2 marcados completados" in state and "estado guardado completado" in state,state
+                  elif tail:
+                      assert rows[2][1:]==("pendiente",None) and "No hay pasos autorizados" in send("Avanza el objetivo 1")
+                  assert rows[0][2]==("Resultado local: "+change if change is not None else first[1])
+                  print("DECIMAL_OBJECTIVE_HANDLER",expr[:120],overall,rows[1][2],flush=True)
+                  if baseline:
+                      assert first[1]=="Resultado local: 0.3333333333333333333333333333"
+                      flag.write_text(json.dumps({"baseline":"valid 1/3 blocked","rows":2}))
+          if mode=="baseline":
+              run("1/3","No pude verificar","bloqueado",baseline=True)
+              assert src()==expected
+              raise SystemExit(0)
+          assert mode=="candidate"
+          run("1/3","Aproximación decimal verificada","completado")
+          run("-2/3","Aproximación decimal verificada","completado")
+          run("2/-3","Aproximación decimal verificada","completado")
+          run("25*18","Comprobación exacta","completado")
+          run("1/2","Comprobación exacta","completado")
+          run("1/(100000000000000*100000000000000)","Comprobación exacta","completado")
+          for val in ("0.34","0.33333","0.3333333333333333333333333334"):
+              run("1/3","Incorrecto.","bloqueado",change=val)
+          run("1/3*3","Incorrecto.","bloqueado")
+          run("1/3","No pude verificar una igualdad exacta","bloqueado",tail=True)
+          run("1/0","","calculation_blocked")
+          run("9"*55+"*"+"9"*55,"","calculation_blocked")
+          from luna_verificador import verificar_resultado_decimal
+          for expr,val in (("2**999999","0"),("1/0","0"),("1+"*80+"1","0"),("1/3","1"*133),("1/3","NaN"),("1/3","0.33333")):
+              out=verificar_resultado_decimal(expr,val,True)
+              assert not out.startswith("Correcto."),(expr,val,out)
+          for x,expected in (("1/3 = 2/6","Correcto."),("1/3 = 0.33333","Incorrecto."),("1/3 = 0.3333333333333333333333333333","No pude verificar"),("2**999999 = 0","No pude verificar"),("1/0 = 0","No pude verificar")):
+              assert verificar_calculo(x).startswith(expected),(x,verificar_calculo(x))
+          assert src()==json.loads(delta.read_text())
+          print("DECIMAL_OBJECTIVE_HANDLER_EXACT_APPROX_REJECT_PRESERVE_PASS_NO_RELEASE",flush=True)
           PY
-      - name: Locate Android SDK
-        shell: bash
-        run: |
-          set -euo pipefail
-          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-          sdk_bin=
-          for candidate in "$sdk_root/cmdline-tools/latest/bin" "$sdk_root"/cmdline-tools/*/bin; do
-            if [[ -x "$candidate/sdkmanager" && -x "$candidate/avdmanager" ]]; then sdk_bin="$candidate"; break; fi
-          done
-          test -n "$sdk_bin"
-          printf 'ANDROID_HOME=%s\nANDROID_SDK_ROOT=%s\nLUNA_SDK_BIN=%s\n' "$sdk_root" "$sdk_root" "$sdk_bin" >> "$GITHUB_ENV"
-          printf '%s\n' "$sdk_bin" "$sdk_root/platform-tools" "$sdk_root/emulator" >> "$GITHUB_PATH"
-      - name: Verify public APK, signed package index and exact Luna source
-        shell: bash
-        run: |
-          set -euo pipefail
-          "$LUNA_SDK_BIN/sdkmanager" --sdk_root="$ANDROID_HOME" 'build-tools;35.0.0'
-          bt="$ANDROID_HOME/build-tools/35.0.0"
-          src=termux/desarrollo/qa
-          echo "48b4ff4665e663e914a306be698f7cee0555f2f28ca97548518fd9ae6535447e  $src/termux_age_runtime_pins_qa.json" | sha256sum -c -
-          echo "903700c38194d2b9d8b3b7781f06214878631dd385d7b0de0a3292ecd6df1b94  $src/fetch_termux_python_runtime_qa.py" | sha256sum -c -
-          echo "00bc4244008a0162c811441d849e458cb9dcce25e50c9847302b45eac44b0580  $src/materialize_age_ingress_qa.py" | sha256sum -c -
-          lab="$RUNNER_TEMP/luna-termux-official"
-          /usr/bin/python3 -I "$src/fetch_termux_python_runtime_qa.py" "$lab" "$src/termux_age_runtime_pins_qa.json"
-          "$bt/apksigner" verify --print-certs "$lab/termux.apk"
-          "$bt/aapt" dump badging "$lab/termux.apk" | grep -E "package:|targetSdkVersion:"
-          "$bt/aapt" dump badging "$lab/termux.apk" | grep -F "package: name='com.termux'"
-          mkdir -m 700 "$lab/serve" "$lab/native-entry" "$lab/native-entry/source"
-          cp "$LUNA_RUNIT_LAB/quietQA/"*.py "$lab/native-entry/source/"
-          cp "$LUNA_RUNIT_LAB/"{history-coherence-test.py,history-older-reserve-test.py,native-history-driver.py} "$lab/native-entry/"
-          cp "$GITHUB_WORKSPACE/termux/desarrollo/manifiesto-8.0.44-ciclo-manual-QA.json" "$lab/native-entry/map.json"
-          test "$(find "$lab/native-entry/source" -maxdepth 1 -name '*.py' -type f | wc -l)" = 204
-          for n in history-coherence-test.py history-older-reserve-test.py native-history-driver.py; do cmp "$LUNA_RUNIT_LAB/$n" "$lab/native-entry/$n"; done
-          # The old official bootstrap's APT failed in Android 15 fdsan.
-          # Do not suppress fdsan or force dpkg. Stage authenticated package
-          # payloads under a new lab HOME, no package scripts or bootstrap changes.
-          mkdir -m 700 "$lab/payload"
-          for deb in "$lab"/debs/*.deb; do dpkg-deb -x "$deb" "$lab/payload"; done
-          mv "$lab/payload/data/data/com.termux/files/usr" "$lab/runtime"
-          test -f "$lab/runtime/bin/python3.14"
-          test -f "$lab/runtime/bin/runsv"
-          readelf -h "$lab/runtime/bin/python3.14" | grep -E 'Machine:.*X86-64'
-          readelf -h "$lab/runtime/bin/age" | grep -E 'Machine:.*X86-64'
-          tar -czf "$lab/serve/luna-qa.tar.gz" -C "$lab" runtime native-entry
-          bundle_sha="$(sha256sum "$lab/serve/luna-qa.tar.gz" | cut -d' ' -f1)"
-          printf 'EXPECTED=%s\n' "$bundle_sha" > "$lab/serve/qa-run.sh"
-          cat >>"$lab/serve/qa-run.sh" <<'SH'
-          set -eu
-          logqa() { /system/bin/log -t LunaTermuxQA "QA: $1"; }
-          trap 'logqa TERMUX_PYTHON_GUARD_QA_FAIL' EXIT
-          test "$(id -u)" -ge 10000
-          test "$PREFIX" = /data/data/com.termux/files/usr
-          cd "$HOME"
-          mkdir -m 700 luna-qa
-          cd luna-qa
-          curl -q -fsS --max-time 60 http://127.0.0.1:8765/luna-qa.tar.gz -o bundle.tar.gz
-          printf '%s  %s\n' "$EXPECTED" bundle.tar.gz | sha256sum -c -
-          tar -xzf bundle.tar.gz
-          logqa TERMUX_LAB_SIGNED_PAYLOAD_STAGED
-          export LUNA_QA_APP_PREFIX="$PREFIX"
-          mv runtime usr
-          export PREFIX="$PWD/usr"
-          test -x "$PREFIX/bin/python3.14"
-          test -x "$PREFIX/bin/runsv"
-          test ! -e "$PREFIX/bin/sh"
-          ln -s "$LUNA_QA_APP_PREFIX/bin/sh" "$PREFIX/bin/sh"
-          export LD_LIBRARY_PATH="$PREFIX/lib:$LUNA_QA_APP_PREFIX/lib"
-          export PATH="$PREFIX/bin:$LUNA_QA_APP_PREFIX/bin:$PATH"
-          # Exact binary and libraries, still actual app UID, normal
-          # bootstrap unchanged. Verify isolated invocation discovers stdlib.
-          if ! "$PREFIX/bin/python" -I -c 'import sys,ctypes,fcntl,sqlite3; assert sys.version_info[:3]==(3,14,11); print(sys.prefix)' > runtime.log 2>&1; then
-              cat runtime.log | while IFS= read -r line; do logqa "$line"; done
-              exit 1
-          fi
-          logqa TERMUX_LAB_SIGNED_PAYLOAD_PYTHON_PASS
-          rc=0
-          mkdir -m 700 "$PWD/test-home" "$PWD/test-tmp"
-          export HOME="$PWD/test-home" TMPDIR="$PWD/test-tmp"
-          "$PREFIX/bin/python" -B -I "$PWD/native-entry/native-history-driver.py" "$PWD/native-entry" > qa.log 2>&1 || rc=$?
-          logqa "TERMUX_NATIVE_HISTORY_TEST_EXIT=$rc"
-          while IFS= read -r line; do logqa "$line"; done < qa.log
-          test "$rc" = 0
-          logqa TERMUX_NATIVE_HISTORY_GATE_RESULT
-          trap - EXIT
-          SH
-      - name: Boot a clean Android 15 emulator
-        shell: bash
-        run: |
-          set -euo pipefail
-          test -c /dev/kvm
-          sudo chmod a+rw /dev/kvm
-          IMAGE='system-images;android-35;google_apis;x86_64'
-          "$LUNA_SDK_BIN/sdkmanager" --sdk_root="$ANDROID_HOME" "$IMAGE" 'platform-tools' emulator
-          export ANDROID_USER_HOME="$RUNNER_TEMP/luna-android-user"
-          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
-          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
-          mkdir -p "$ANDROID_AVD_HOME"
-          printf 'no\n' | "$LUNA_SDK_BIN/avdmanager" create avd --name luna-qa --package "$IMAGE" --path "$ANDROID_AVD_HOME/luna-qa.avd" --force
-          test -f "$ANDROID_AVD_HOME/luna-qa.ini"
-          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx luna-qa
-          # Download tooling before isolation; no physical, veth, or bridge interface
-          # is added to the namespace where emulator and its adb server run.
-          sudo ip netns add luna-qa
-          sudo ip -n luna-qa link set lo up
-          sudo ip -n luna-qa -brief link show
-          test "$(sudo ip -n luna-qa -o link show | wc -l)" = 1
-          if sudo ip -n luna-qa route get 192.0.2.1; then exit 1; fi
-          if sudo ip -n luna-qa -6 route get 2001:db8::1; then exit 1; fi
-          echo 'luna_host_netns_no_egress=PASS'
-          mkdir -p "$RUNNER_TEMP/luna-netns-bin"
-          cat >"$RUNNER_TEMP/luna-netns-bin/adb" <<'SH'
-          #!/usr/bin/env bash
-          set -euo pipefail
-          exec sudo nsenter --net=/run/netns/luna-qa --setgid "$(id -g)" --setuid "$(id -u)" -- \
-            /usr/bin/env HOME="$HOME" "$ANDROID_HOME/platform-tools/adb" "$@"
-          SH
-          chmod +x "$RUNNER_TEMP/luna-netns-bin/adb"
-          echo "$RUNNER_TEMP/luna-netns-bin" >> "$GITHUB_PATH"
-          export PATH="$RUNNER_TEMP/luna-netns-bin:$PATH"
-          nohup sudo nsenter --net=/run/netns/luna-qa --setgid "$(id -g)" --setuid "$(id -u)" -- \
-            /usr/bin/env HOME="$HOME" ANDROID_USER_HOME="$ANDROID_USER_HOME" ANDROID_EMULATOR_HOME="$ANDROID_EMULATOR_HOME" ANDROID_AVD_HOME="$ANDROID_AVD_HOME" \
-            "$ANDROID_HOME/emulator/emulator" -avd luna-qa -partition-size 4096 -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -memory 4096 > "$RUNNER_TEMP/emulator.log" 2>&1 < /dev/null &
-          timeout 240 adb wait-for-device || { tail -80 "$RUNNER_TEMP/emulator.log"; exit 1; }
-          for i in $(seq 1 90); do
-            if [[ $(adb shell getprop sys.boot_completed | tr -d '\r') == 1 ]]; then
-              adb shell getprop ro.build.version.sdk
-              adb shell getprop ro.product.cpu.abilist
-              exit 0
-            fi
-            sleep 3
-          done
-          tail -80 "$RUNNER_TEMP/emulator.log"
-          exit 1
-      - name: Execute in actual disposable Termux terminal app domain
-        shell: bash
-        run: |
-          set -euo pipefail
-          lab="$RUNNER_TEMP/luna-termux-official"
-          test "$(adb shell -n getprop ro.kernel.qemu | tr -d '\r')" = 1
-          test "$(adb shell -n getprop ro.build.version.sdk | tr -d '\r')" = 35
-          test "$(adb shell -n getprop ro.product.cpu.abi | tr -d '\r')" = x86_64
-          test "$(sudo ip -n luna-qa -o link show | wc -l)" = 1
-          adb shell -n cmd connectivity airplane-mode enable
-          adb shell -n svc wifi disable
-          adb shell -n svc data disable
-          nohup sudo nsenter --net=/run/netns/luna-qa --setgid "$(id -g)" --setuid "$(id -u)" -- \
-            /usr/bin/python3 -m http.server 8765 --bind 127.0.0.1 --directory "$lab/serve" > "$lab/server.log" 2>&1 < /dev/null &
-          # Confirm the loopback server and exact script before opening the app.
-          script_sha="$(sha256sum "$lab/serve/qa-run.sh" | cut -d' ' -f1)"
-          for i in $(seq 1 20); do
-            if sudo nsenter --net=/run/netns/luna-qa curl -q -fsS --max-time 2 http://127.0.0.1:8765/qa-run.sh -o "$lab/loopback-script"; then break; fi
-            sleep 1
-          done
-          printf '%s  %s\n' "$script_sha" "$lab/loopback-script" | sha256sum -c -
-          echo TERMUX_HOST_LOOPBACK_SCRIPT_VERIFIED
-          adb reverse tcp:8765 tcp:8765
-          adb reverse --list | grep -E 'tcp:8765[[:space:]]+tcp:8765'
-          adb install "$lab/termux.apk"
-          # Only the disposable lab app; never configure RUN_COMMAND,
-          # external apps, storage permissions or root on a user's device.
-          adb shell -n pm grant com.termux android.permission.POST_NOTIFICATIONS || true
-          adb shell -n input keyevent KEYCODE_WAKEUP
-          adb shell -n wm dismiss-keyguard
-          adb logcat -c
-          adb shell -n am start -n com.termux/.app.TermuxActivity
-          sleep 20
-          terminal_command() {
-            local encoded="$1"
-            adb shell -n dumpsys window | grep -E 'mCurrentFocus=.*com.termux/.*TermuxActivity'
-            adb shell -n input tap 160 200
-            sleep 1
-            adb shell -n "input text '$encoded'"
-            sleep 1
-            adb shell -n input keyevent 66
-          }
-          marker() {
-            local name="$1" tries="$2"
-            for ((i=0;i<tries;i++)); do
-              if adb logcat -d -s 'LunaTermuxQA:I' '*:S' | grep -F "$name" >/dev/null; then return 0; fi
-              sleep 1
-            done
-            return 1
-          }
-          diagnose() {
-            adb logcat -d -s 'LunaTermuxQA:I' '*:S' || true
-            tail -10 "$lab/server.log" || true
-            adb shell -n uiautomator dump /sdcard/qa-window.xml || true
-            adb shell -n cat /sdcard/qa-window.xml | head -c 6000 || true
-            # This is a fresh synthetic test app only; no owner data is present.
-            if command -v tesseract >/dev/null; then
-              adb exec-out screencap -p > "$lab/lab-terminal.png" && tesseract "$lab/lab-terminal.png" stdout --psm 6 2>/dev/null | head -c 1500 || true
-            fi
-          }
-          # Previous attempt had no HTTP request or log marker. Prove terminal
-          # keyboard/Enter execution independently; do not retry an actual script.
-          ready=0
-          for attempt in 1 2 3; do
-            terminal_command '/system/bin/log%s-t%sLunaTermuxQA%sTERMUX_KEYBOARD_PASS'
-            if marker TERMUX_KEYBOARD_PASS 12; then ready=1; break; fi
-          done
-          if [[ "$ready" != 1 ]]; then echo TERMUX_KEYBOARD_NOT_CONFIRMED; diagnose; exit 1; fi
-          terminal_command 'curl%s-q%s-fsS%s--max-time%s60%shttp://127.0.0.1:8765/qa-run.sh%s-o%sqa-run.sh%s&&%s/system/bin/log%s-t%sLunaTermuxQA%sTERMUX_GUEST_FETCH_PASS'
-          if ! marker TERMUX_GUEST_FETCH_PASS 75; then echo TERMUX_GUEST_FETCH_NOT_CONFIRMED; diagnose; exit 1; fi
-          encoded="echo%s\"$script_sha%s%sqa-run.sh\"%s|%ssha256sum%s-c%s-%s&&%s/system/bin/log%s-t%sLunaTermuxQA%sTERMUX_SCRIPT_SHA_PASS%s&&%sbash%sqa-run.sh"
-          terminal_command "$encoded"
-          if ! marker TERMUX_SCRIPT_SHA_PASS 20; then echo TERMUX_SCRIPT_SHA_NOT_CONFIRMED; diagnose; exit 1; fi
-          for i in $(seq 1 250); do
-            log="$(adb logcat -d -s 'LunaTermuxQA:I' '*:S')"
-            if grep -Fq TERMUX_NATIVE_HISTORY_GATE_RESULT <<<"$log"; then
-              printf '%s\n' "$log"
-              grep -Fq TERMUX_LAB_SIGNED_PAYLOAD_PYTHON_PASS <<<"$log"
-              grep -Fq TERMUX_NATIVE_HISTORY_TEST_EXIT=0 <<<"$log"
-              for marker in NATIVE_HISTORY_RUNTIME NATIVE_HISTORY_EXACT_204_BEFORE_PASS HISTORY_EXACT_PAIR_AND_LATER_APPEND_PASS HISTORY_SAME_SLOT_MISMATCH_REJECTED HISTORY_CROSS_SLOT_REJECTED HISTORY_CORRUPT_RESERVE_PAIR_REJECTED HISTORY_BUSY_WRITER_DEFERRED_PASS HISTORY_UNCONFIRMED_PAIR_REJECTED_PASS HISTORY_OLDER_RESERVE_EXPECTED_DEFERRED HISTORY_NEVER_RESERVE_LEGACY_PASS HISTORY_CURRENT_PAIR_WITH_OLDER_PAIR_PASS NATIVE_HISTORY_TARGETED_REGRESSIONS_15_PASS NATIVE_HISTORY_EXACT_204_AFTER_PASS NATIVE_HISTORY_COHERENCE_CANDIDATE2_QA_ONLY_NO_RELEASE; do
-                grep -Fq "$marker" <<<"$log"
-              done
-              echo "CURRENT_204_NATIVE_RECOVERY_COHERENCE_QA_PASS_NO_RELEASE"
-              exit 0
-            fi
-            if grep -Fq TERMUX_PYTHON_GUARD_QA_FAIL <<<"$log"; then printf '%s\n' "$log"; exit 1; fi
-            sleep 1
-          done
-          diagnose
-          exit 1
-      - name: Stop disposable emulator
-        if: always()
-        shell: bash
-        run: |
-          adb emu kill || true
-          sudo ip netns del luna-qa || true
+          manifest="$GITHUB_WORKSPACE/termux/desarrollo/manifiesto-8.0.44-recuperacion-coherente-UID-QA.json"
+          echo "362a762b6454c2fb97335e1bfe452562962ca127eb96075325b6b7b330eedc45  $manifest" | sha256sum -c -
+          sudo unshare --net -- /bin/bash -c '
+            set -e
+            /usr/sbin/ip link set lo up
+            test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
+            if /usr/sbin/ip route get 192.0.2.1; then exit 1; fi
+            if /usr/sbin/ip -6 route get 2001:db8::1; then exit 1; fi
+            echo DECIMAL_OBJECTIVE_LOOPBACK_ONLY_PASS
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" TMPDIR="$2/tmp" PATH="/usr/bin:/bin" LANG=C.UTF-8 /bin/bash -c "
+              set -euo pipefail
+              /usr/bin/python3 -B -I \"$2/decimal-objective-qa.py\" \"$2/quietQA\" \"$3\" baseline
+              /usr/bin/python3 -B -I \"$2/decimal-objective-qa.py\" \"$2/quietQA\" \"$3\" apply
+              /usr/bin/python3 -B -I \"$2/decimal-objective-qa.py\" \"$2/quietQA\" \"$3\" candidate
+            "
+          ' _ "$(id -un)" "$lab" "$manifest"
