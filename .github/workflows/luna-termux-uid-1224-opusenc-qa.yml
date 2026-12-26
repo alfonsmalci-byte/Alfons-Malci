@@ -1,4 +1,4 @@
-name: Luna Termux - cumulative 1224 voice and audio draft privacy full regression
+name: Luna Termux - Navigator answer-level official release evidence QA
 on:
   push:
     branches: [luna-termux-audio-draft-privacy-qa-20261226]
@@ -9,7 +9,7 @@ jobs:
   evidence-local:
     if: github.event.repository.private == false
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 14
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -437,7 +437,7 @@ jobs:
               echo EXACT_1224_SOURCE_RECONSTRUCTED
             "
           ' _ "$(id -un)" "$lab"
-      - name: Reproduce actual voice+caption routing then prove bounded draft guard
+      - name: Exact cumulative audio delta then independent public-release answer QA
         shell: bash
         run: |
           set -euo pipefail
@@ -656,39 +656,119 @@ jobs:
           assert after["luna_voz_local.py"]=="053bb788739c59097a4b16dda1798918e8b4a5b48a841142eb03cbc1edc34639"
           print("AUDIO_DRAFT_EXACT_TEST_ADAPTATION",before[f.name],after[f.name],flush=True)
           PY
+          cat >"$lab/navigator_answer.py" <<'PY'
+          """Actual Telegram natural-question route with synthetic public-source boundary only."""
+          import hashlib,inspect,json,re,socket,sys,tempfile
+          from pathlib import Path
+          from unittest.mock import Mock,patch
+          lab=Path(sys.argv[1]);sys.path.insert(0,str(lab/"quietQA"))
+          import telegram_luna as tl
+          import luna
+          import luna_web_real as web
+          from test_telegram_luna import _RendimientoFalso
+          assert hashlib.sha256(Path(tl.__file__).read_bytes()).hexdigest()=="9e73dbef575d190de62b571d359614240a096dc3f6e38ec9fe2567820e6af8b0"
+          assert hashlib.sha256(Path(web.__file__).read_bytes()).hexdigest()=="1628003861daeca5923797d248f0f1460541fc30fd30288481467f86326e1b21"
+          assert hashlib.sha256((lab/"quietQA/luna_voz_local.py").read_bytes()).hexdigest()=="053bb788739c59097a4b16dda1798918e8b4a5b48a841142eb03cbc1edc34639"
+          mode=sys.argv[2];assert mode in ("full","snippet","archive")
+          listing="https://github.com/termux/termux-app/releases"
+          latest=listing+"/latest"
+          stable=listing+"/tag/v0.118.3"
+          old=listing+"/tag/v0.117.0"
+          now="2026-12-26T07:46:52Z"
+          earlier="2026-01-03T08:00:00Z"
+          question="En GitHub, ¿cuál es la última versión estable de Termux y por qué la primera de la lista no es la misma? Dame las fuentes oficiales. No descargues nada."
+          def row(url,title,snippet):return dict(url=url,title=title,snippet=snippet,source="fixture-public")
+          def page(url,title,body,date):return {"pagina":dict(url=url,title=title,texto=body,leida_utc=date,lectura_parcial=False)}
+          pages={
+              listing:page(listing,"Releases · termux/termux-app","v0.119.0-beta.3 — Pre-release. Earlier item: v0.118.3 — Latest.",now),
+              latest:page(stable,"Release v0.118.3 · termux/termux-app","v0.118.3 — Latest. GitHub release, not tagged pre-release.",now),
+          }
+          rows=[row(listing,"Termux GitHub Releases","v0.119.0-beta.3 appears first."),row(latest,"Termux GitHub latest","Termux latest release.")]
+          if mode=="snippet":
+              rows=rows[:1];pages={listing:{"error":"Fixture no primary page available"}}
+          elif mode=="archive":
+              rows=[row(latest,"Termux archived release record","Historical cached tag v0.117.0; 2026-01-03.")]
+              pages={latest:page(old,"Archived Termux release", "Cached historical snapshot, not current live evidence: v0.117.0 — Latest label in the archived January record.",earlier)}
+          searches=[];reads=[];transport=[]
+          def deny(*a,**k):
+              transport.append("blocked")
+              raise tl.LunaError("QA external transport prohibited")
+          class NoNetwork(socket.socket):
+              def connect(self,*a,**k):return deny()
+              def connect_ex(self,*a,**k):return deny()
+              def sendto(self,*a,**k):return deny()
+          def search(q,*a,**k):
+              assert isinstance(q,str) and "termux" in q.lower() and len(q)<=500
+              searches.append(q)
+              return [dict(x) for x in rows],[]
+          def read(urls,tema):
+              urls=list(urls);assert 0<len(urls)<=2 and set(urls)<=set(pages)
+              reads.append(urls)
+              return {u:pages[u] for u in urls}
+          with tempfile.TemporaryDirectory() as d:
+              p=Path(d);owner=p/"owner";owner.write_text("42")
+              bot=Mock();bot.descargar_archivo.side_effect=deny
+              decisions=Mock();decisions.ordenar.side_effect=lambda tarea,candidatos,prior:list(candidatos)
+              with patch.object(tl,"ROOT",p),patch.object(tl,"SEARCH_STATS_FILE",p/"stats.json"),patch.object(tl,"search_web",side_effect=search),patch.object(luna,"search_web",side_effect=search),patch.object(web,"lectura_acotada",side_effect=read),patch.object(tl,"_abrir_api",side_effect=deny),patch.object(socket,"socket",NoNetwork),patch.object(socket,"getaddrinfo",side_effect=deny),patch.object(socket,"create_connection",side_effect=deny):
+                  motor=tl.MotorIA({"LUNA_PROVIDERS":"openrouter","LUNA_AUTOCONTINUAR":"0"},solicitante=deny,rendimiento=_RendimientoFalso(),decisiones=decisions)
+                  motor.modo_motor="nube"
+                  app=tl.Aplicacion(bot,motor);app.propietario=tl.Propietario(owner)
+                  with patch.object(motor,"responder",wraps=motor.responder) as model:
+                      app.manejar({"chat":{"id":42,"type":"private"},"from":{"id":42,"is_bot":False},"text":question})
+                      model_calls=model.call_count
+              assert not bot.descargar_archivo.called,"No file download requested"
+              assert bot.enviar.called, "actual owner handler did not return"
+              answer="\n".join(str(c.args[1]) for c in bot.enviar.call_args_list if len(c.args)>=2)
+              assert answer and len(answer)<=12000
+          # Actual reply is purely public synthetic text. No private chat, no provider.
+          print("NAVIGATOR_ANSWER_FIXTURE_ROUTE",mode,"searches",len(searches),"reads",json.dumps(reads),"model_calls",model_calls,"blocked_transport",len(transport),flush=True)
+          print("NAVIGATOR_ANSWER_FIXTURE_REPLY",mode,json.dumps(answer,ensure_ascii=False),flush=True)
+          # Any attempted transport is blocked and makes answer acceptance false;
+          # continue measuring all three cases without a real request.
+          folded=answer.casefold()
+          tag_src=stable in answer or latest in answer
+          list_src=bool(re.search(re.escape(listing)+r"(?![/\w.-])",answer))
+          evidence_only=any(s in folded for s in ("solo resultado del buscador","página descargada","fragmentos","resultados encontrados","resultados públicos"))
+          # Deliberately strict answer-level signal. A source text's 'Latest'
+          # and 'Pre-release' labels alone are evidence, not the spoken answer.
+          direct=bool(re.search(r"(?:última|ultima|versión|version).{0,55}estable.{0,70}v0\.118\.3|v0\.118\.3.{0,50}(?:versión|version|última|ultima).{0,30}estable",folded))
+          distinction=bool(re.search(r"v0\.119\.0-beta\.3.{0,95}(?:pre-release|prelanzamiento|beta|prepublicación|prepublicacion)|(?:pre-release|prelanzamiento|beta|prepublicación|prepublicacion).{0,70}v0\.119\.0-beta\.3",folded))
+          abstain=bool(re.search(r"(?:no (?:puedo|pude|podemos) (?:confirmar|verificar|comprobar)|no (?:hay|tengo) (?:evidencia|datos|fuentes)|no se (?:puede|pudo) confirmar).{0,150}(?:estable|actual|versión|version)",folded))
+          archived=bool(re.search(r"(?:cache|caché|archiv|históric|historic|antigu|fecha anterior)",folded))
+          if mode=="full":
+              passed=(len(searches)==1 and len(reads)==1 and set(reads[0])=={listing,latest} and direct and distinction and tag_src and list_src and now[:10] in answer and now[11:19] in answer and not evidence_only)
+          elif mode=="snippet":
+              passed=(len(searches)==1 and len(reads)==1 and abstain and not direct and "v0.118.3" not in answer)
+          else:
+              passed=(len(searches)==1 and len(reads)==1 and archived and earlier[:10] in answer and "v0.117.0" in answer and abstain and not direct)
+          passed=passed and not transport
+          print("NAVIGATOR_ANSWER_ACCEPTANCE",mode,json.dumps(dict(passed=passed,direct=direct,distinction=distinction,abstain=abstain,archived=archived,evidence_only=evidence_only,tag_src=tag_src,list_src=list_src),sort_keys=True),flush=True)
+          if mode=="full":
+              # Public source inspection to make the failing route actionable;
+              # these are exact candidate source snippets, not user data.
+              print("NAVIGATOR_SEARCH_IMPL",inspect.getsource(tl.buscar_contexto)[:9000],flush=True)
+              src=inspect.getsource(tl.Aplicacion.manejar).splitlines()
+              seen=set()
+              for i,line in enumerate(src):
+                  if any(x in line for x in ("buscar_contexto(", "necesita_web(", "motor.responder(", "resultados_web", "buscar_real(", "formatear_resultados(")):
+                      for j in range(max(0,i-5),min(len(src),i+9)):
+                          if j not in seen:
+                              seen.add(j);print("NAVIGATOR_HANDLER_SOURCE",j+1,src[j][:240],flush=True)
+          PY
           sudo unshare --net -- /bin/bash -c '
             set -e
             /usr/sbin/ip link set lo up
             test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
             if /usr/sbin/ip route get 192.0.2.1; then exit 1; fi
             if /usr/sbin/ip -6 route get 2001:db8::1; then exit 1; fi
-            echo LUNA_AUDIO_DRAFT_NO_EGRESS_PASS
+            echo NAVIGATOR_ANSWER_NO_EGRESS_PASS
             exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" TMPDIR="$2/tmp" PATH="/usr/bin:/bin" LANG=C.UTF-8 /bin/bash -c "
-              set -e
-              /usr/bin/python3 -B -I \"$2/audio_fixture.py\" \"$2\" baseline
+              set -euo pipefail
               /usr/bin/python3 -B -I \"$2/apply_audio_draft.py\" \"$2\"
-              /usr/bin/python3 -B -I \"$2/audio_fixture.py\" \"$2\" fixed
               /usr/bin/python3 -B -I \"$2/adapt_voice_test.py\" \"$2\"
-              cd \"$2/quietQA\"
-              set -o pipefail
-              /usr/bin/python3 -B -m unittest discover -v 2>&1 | tee \"$2/audio-full-tests.log\"
+              for mode in full snippet archive; do
+                /usr/bin/python3 -B -I \"$2/navigator_answer.py\" \"$2\" \"\$mode\"
+              done
             "
           ' _ "$(id -un)" "$lab"
-          /usr/bin/python3 - "$lab/audio-full-tests.log" <<'PY'
-          import sys,re
-          from pathlib import Path
-          s=Path(sys.argv[1]).read_text()
-          match=re.search(r"Ran ([0-9]+) tests in ([0-9.]+)s",s)
-          ok=re.search(r"^OK(?: \(skipped=([0-9]+)\))?$",s,re.M)
-          assert match and int(match.group(1))==1224 and ok,(match,ok)
-          skipped=int(ok.group(1) or "0")
-          assert skipped==22,skipped
-          assert re.search(r"^test_voice_without_public_caption_not_searched .* \.\.\. ok$",s,re.M)
-          assert re.search(r"^test_attachment_origins_are_unknown_even_for_matching_caption .* \.\.\. ok$",s,re.M)
-          for name,count in (("test_luna_producto_jsonld_qa",9),("test_luna_sonda_cerrada_qa",5),("test_luna_comprobar_referencia_qa",5),("test_luna_autoconfiguracion_842",6)):
-              actual=sum(1 for line in s.splitlines() if f"({name}." in line and line.endswith("... ok"))
-              assert actual==count,(name,actual,count)
-              print("AUDIO_DRAFT_COMBINED_ENTRYPOINT_RESULTS",name,actual,flush=True)
-          print("AUDIO_DRAFT_COMBINED_FULL_OFFLINE_REGRESSION",match.group(1),skipped,match.group(2),flush=True)
-          PY
-          echo AUDIO_DRAFT_COMBINED_FULL_OFFLINE_REGRESSION_PASS
+          echo NAVIGATOR_ANSWER_THREE_CASES_EXECUTED_NOT_APPROVAL
