@@ -1,0 +1,926 @@
+name: Luna · Immediate fictional character context boundary QA
+on:
+  push:
+    branches: [luna-android-fiction-character-context-qa-20261227]
+    paths: ['.github/workflows/luna-android-fiction-character-context-qa.yml']
+permissions:
+  contents: read
+jobs:
+  verify-fiction-context:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+          cache-disabled: true
+          dependency-graph: disabled
+      - name: Locate and check the Android SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [[ ! -d "$sdk_root" ]]; then
+            echo "::error::Android SDK directory not found: $sdk_root"
+            exit 1
+          fi
+          sdk_bin=
+          for candidate in "$sdk_root/cmdline-tools/latest/bin" "$sdk_root"/cmdline-tools/*/bin; do
+            if [[ -x "$candidate/sdkmanager" && -x "$candidate/avdmanager" ]]; then
+              sdk_bin="$candidate"
+              break
+            fi
+          done
+          if [[ -z "$sdk_bin" ]]; then
+            echo "::error::No executable sdkmanager and avdmanager pair under $sdk_root/cmdline-tools"
+            ls -la "$sdk_root/cmdline-tools" || true
+            exit 1
+          fi
+          printf 'Android SDK: %s\nAndroid CLI: %s\n' "$sdk_root" "$sdk_bin"
+          printf 'ANDROID_HOME=%s\nANDROID_SDK_ROOT=%s\nLUNA_SDK_BIN=%s\n' "$sdk_root" "$sdk_root" "$sdk_bin" >> "$GITHUB_ENV"
+          printf '%s\n' "$sdk_bin" "$sdk_root/platform-tools" "$sdk_root/emulator" >> "$GITHUB_PATH"
+          "$sdk_bin/sdkmanager" --sdk_root="$sdk_root" --version
+      - name: Verify the exact stage and prepare Android platform
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git hash-object .github/actions/luna-android-exact-stage/action.yml)" = '090f5d66b2b8d1a2ed072cda94c192be6262324d'
+          if [[ ! -f "$ANDROID_HOME/platforms/android-35/android.jar" || ! -x "$ANDROID_HOME/build-tools/35.0.0/aapt" ]]; then
+            "$LUNA_SDK_BIN/sdkmanager" --sdk_root="$ANDROID_HOME" 'platforms;android-35' 'build-tools;35.0.0'
+          fi
+      - uses: ./.github/actions/luna-android-exact-stage
+      - name: Reconstruct immutable source then apply pinned previous and new GroundedComparison deltas
+        shell: bash
+        run: |
+          set -euo pipefail
+          prior="$RUNNER_TEMP/luna-reviewed-angle-workflow.yml"
+          git show e1fd97528cae3272217f54037f9a94e8675bd7f5:.github/workflows/luna-android-memory-punctuation-qa.yml > "$prior"
+          test "$(git hash-object "$prior")" = 594b2e2c10982654a330ca651e036739ce38150a
+          # Reuse the previously verified, pinned source reconstruction only.
+          # Fixture generation is harmless; no earlier Java/C++ tests are re-run.
+          python3 - "$prior" "$RUNNER_TEMP/luna-reconstruct-reviewed.sh" <<'PY'
+          import pathlib,sys
+          p=pathlib.Path(sys.argv[1]).read_text().splitlines()
+          assert len(p)==899,(len(p), "Unexpected pinned workflow size")
+          assert p[60].startswith("      - name: Reconstruct exact")
+          assert p[275].startswith("      - name: Apply exact shared deadline")
+          assert p[412].startswith("      - name: Verify literal loss")
+          assert "literal-map.json" in p[505] and p[565].strip()=="PY"
+          spans=[(64,275),(279,412),(416,430),(506,566)]
+          lines=[]
+          for start,end in spans:
+              for line in p[start-1:end]:
+                  assert not line or line.startswith("          "),repr(line)
+                  lines.append(line[10:] if line else "")
+          pathlib.Path(sys.argv[2]).write_text("\n".join(lines)+"\n")
+          PY
+          bash -n "$RUNNER_TEMP/luna-reconstruct-reviewed.sh"
+          bash "$RUNNER_TEMP/luna-reconstruct-reviewed.sh"
+          map="$RUNNER_TEMP/luna-grounded-parent-map.json"
+          git show 2df4fb6d6b17f98dd5a5ad1d0af6fbe9689a6d0d:.github/qa-manifests/luna-android-literal-angle-boundary-source-QA.json > "$map"
+          echo "006dd0372c194219ae23be7f70db83efb7891fcb9085583dfd121e4499af9a03  $map" | sha256sum -c -
+          python3 - "$map" <<'PY'
+          import hashlib,json,pathlib,subprocess,sys
+          m=json.load(open(sys.argv[1]))["after"]
+          assert len(m["product_tree"])==61 and len(m["qa_tree"])==118
+          for tree in m.values():
+              for path,digest in tree.items():
+                  assert hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()==digest,path
+          patch="25b92db1a76e7428efc9ff3cfed01cfd7129d20d"
+          changed={
+            "android-autonoma/app/src/main/java/org/luna/autonoma/GroundedComparison.java":"b42ee689518180e45c56e2c2b1f91e75b37e83cc39354f84bc2474e911bf234e",
+            "android-autonoma/tests/GroundedComparisonTest.java":"e150441adbafb1aea9da8b030f9d6ab69704b3c9d536568084aa97cc2dc1fbe6"
+          }
+          for filename,digest in changed.items():
+              data=subprocess.check_output(["git","show",patch+":"+filename])
+              assert hashlib.sha256(data).hexdigest()==digest,filename
+              pathlib.Path(filename).write_bytes(data)
+          actual={}
+          for tree in m.values():
+              for path,digest in tree.items():
+                  value=hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()
+                  if value!=digest:actual[path]=value
+          assert actual==changed,actual
+          print("LUNA_GROUNDED_EXACT_PARENT_179_AND_TWO_FILE_DELTA_PASS",json.dumps(actual,sort_keys=True),flush=True)
+          parent=subprocess.check_output(["git","show","0044a338465f3a99a100e62cad02d6f096ab6839:.github/qa-manifests/luna-android-grounded-ascii-source-QA.json"])
+          assert hashlib.sha256(parent).hexdigest()=="4d885cc4f8e9c07675d4014e4ecaf699b344b1c16ffe133847dc3e7a6bf0d8e4"
+          m=json.loads(parent)["after"]
+          assert len(m["product_tree"])==61 and len(m["qa_tree"])==118
+          for tree in m.values():
+              for path,digest in tree.items():
+                  assert hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()==digest,path
+          patch="82a5ed6a133d3ec58914899729f5026d2f5e1244"
+          changed={
+            "android-autonoma/app/src/main/java/org/luna/autonoma/GroundedComparison.java":"245237dd4a15e707725ffbb8433b42633cc7273afd5b9ec56b97e8245a31c06d",
+            "android-autonoma/tests/GroundedComparisonTest.java":"4b89e9432aeffd41bdf38a4204f7256e6ff04d5a327371676560893f6dbb4a54"
+          }
+          for filename,digest in changed.items():
+              data=subprocess.check_output(["git","show",patch+":"+filename])
+              assert hashlib.sha256(data).hexdigest()==digest,filename
+              pathlib.Path(filename).write_bytes(data)
+          actual={}
+          for tree in m.values():
+              for path,digest in tree.items():
+                  value=hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()
+                  if value!=digest:actual[path]=value
+          assert actual==changed,actual
+          print("LUNA_GROUNDED_WORD_EXACT_PARENT_179_AND_TWO_FILE_DELTA_PASS",json.dumps(actual,sort_keys=True),flush=True)
+          PY
+      - name: Reconstruct the pinned rational arithmetic delta without rerunning its tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          map="$RUNNER_TEMP/luna-rational-exact-parent.json"
+          git show f2ffb1835d4f6d007d8567cd5ac545e53a7f3be2:.github/qa-manifests/luna-android-grounded-word-grammar-source-QA.json > "$map"
+          echo "464139ccb78122e85f01c0f6719c9c2caafd1b16a33c67d433bc230f6c40a533  $map" | sha256sum -c -
+          python3 - "$map" <<'PY'
+          import hashlib,json,pathlib,subprocess,sys
+          m=json.load(open(sys.argv[1]))["after"]
+          assert len(m["product_tree"])==61 and len(m["qa_tree"])==118
+          names=subprocess.check_output(["git","ls-files","--cached","--others","--exclude-standard","-z","--","android-autonoma","android-cognitive-qa"]).decode().split("\0")
+          listed={name for name in names if name and pathlib.Path(name).is_file() and not any(part in {"build",".gradle",".cxx","__pycache__"} for part in pathlib.Path(name).parts)}
+          assert listed==set(m["product_tree"])|set(m["qa_tree"]),sorted(listed^(set(m["product_tree"])|set(m["qa_tree"])))
+          for tree in m.values():
+              for path,digest in tree.items():
+                  assert hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()==digest,path
+          print("LUNA_P2_RATIONAL_EXACT_179_PARENT_PASS",flush=True)
+          PY
+          src=android-autonoma/app/src/main/java/org/luna/autonoma/LocalTools.java
+          python3 - "$src" "$map" <<'PY'
+          import hashlib,json,pathlib,sys
+          src=pathlib.Path(sys.argv[1]); m=json.load(open(sys.argv[2]))["after"]
+          old=src.read_bytes()
+          assert hashlib.sha256(old).hexdigest()=="0b431ba86352ddde778a4c18429bdbb4fce55c4c50239d5a4f83fcf9034d55cb"
+          replacements=json.loads(r'''[["import java.math.BigDecimal;","import java.math.BigDecimal;\nimport java.math.BigInteger;"],["            BigDecimal result = parser.expression(0);","            Fraction result = parser.expression(0);"],["            return pretty(result,numericOnly);\n        } catch (ArithmeticException exception)","            return result.render(numericOnly);\n        } catch (ArithmeticException exception)"],["        BigDecimal expression(int depth) {\n            BigDecimal v = product(depth);","        Fraction expression(int depth) {\n            Fraction v = product(depth);"],["                if (take('+')) v = bound(v.add(product(depth), MATH));\n                else if (take('-')) v = bound(v.subtract(product(depth), MATH));","                if (take('+')) v = v.add(product(depth));\n                else if (take('-')) v = v.subtract(product(depth));"],["        BigDecimal product(int depth) {\n            BigDecimal v = atom(depth);","        Fraction product(int depth) {\n            Fraction v = atom(depth);"],["                if (take('*')) v = bound(v.multiply(atom(depth), MATH));\n                else if (take('/')) v = bound(v.divide(atom(depth), MATH));","                if (take('*')) v = v.multiply(atom(depth));\n                else if (take('/')) v = v.divide(atom(depth));"],["        BigDecimal atom(int depth) {","        Fraction atom(int depth) {"],["                BigDecimal value = expression(depth + 1);","                Fraction value = expression(depth + 1);"],["            return new BigDecimal(text.substring(begin, pos).replace(',', '.'));","            return Fraction.decimal(new BigDecimal(text.substring(begin, pos).replace(',', '.')));"],["    private static BigDecimal bound(BigDecimal result) {","    // The expression grammar bounds input length/depth/digits. Also cap reduced\n    // integer size and magnitude at every operation; do not round intermediates.\n    private static final class Fraction {\n        private static final int MAX_BITS = 1024;\n        private static final BigInteger MAX = MAX_MAGNITUDE.toBigIntegerExact();\n        final BigInteger n, d;\n        Fraction(BigInteger num, BigInteger den) {\n            if (den.signum() == 0) throw new ArithmeticException();\n            if (den.signum() < 0) { num = num.negate(); den = den.negate(); }\n            BigInteger gcd = num.gcd(den);\n            n = num.divide(gcd); d = den.divide(gcd);\n            if (n.bitLength() > MAX_BITS || d.bitLength() > MAX_BITS\n                    || n.abs().compareTo(MAX.multiply(d)) > 0) throw new ArithmeticException();\n        }\n        static Fraction decimal(BigDecimal value) {\n            return new Fraction(value.unscaledValue(), BigInteger.TEN.pow(value.scale()));\n        }\n        Fraction add(Fraction v) { return new Fraction(n.multiply(v.d).add(v.n.multiply(d)), d.multiply(v.d)); }\n        Fraction subtract(Fraction v) { return new Fraction(n.multiply(v.d).subtract(v.n.multiply(d)), d.multiply(v.d)); }\n        Fraction multiply(Fraction v) { return new Fraction(n.multiply(v.n), d.multiply(v.d)); }\n        Fraction divide(Fraction v) { return new Fraction(n.multiply(v.d), d.multiply(v.n)); }\n        Fraction negate() { return new Fraction(n.negate(), d); }\n        String render(boolean numericOnly) {\n            BigDecimal numerator = new BigDecimal(n);\n            BigDecimal divisor = new BigDecimal(d);\n            BigDecimal rounded = numerator.divide(divisor, 24, RoundingMode.HALF_EVEN);\n            if (rounded.multiply(divisor).compareTo(numerator) == 0) return pretty(rounded,numericOnly);\n            return \"≈ \" + pretty(rounded,true);\n        }\n    }\n\n    private static BigDecimal bound(BigDecimal result) {"],["multiply(BigDecimal.valueOf(2),MATH)","multiply(BigDecimal.valueOf(2))"],["            return \"≈ \" + pretty(rounded,true);","            if (rounded.signum() == 0 && n.signum() != 0)\n                return \"≈ 0 (resultado distinto de cero, inferior al límite de precisión)\";\n            return \"≈ \" + pretty(rounded,true);"]]''')
+          text=old.decode("utf-8")
+          for a,b in replacements:
+              assert text.count(a)==1,(a,text.count(a))
+              text=text.replace(a,b,1)
+          new=text.encode("utf-8")
+          assert hashlib.sha256(new).hexdigest()=="58f57f9340fe052e5fdb469733e54400bfeb812ae852485d03e88084a0dd7e40"
+          src.write_bytes(new)
+          actual={}
+          for tree in m.values():
+              for path,digest in tree.items():
+                  value=hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()
+                  if value!=digest:actual[path]=value
+          assert actual=={str(src):"58f57f9340fe052e5fdb469733e54400bfeb812ae852485d03e88084a0dd7e40"},actual
+          print("LUNA_P2_RATIONAL_EXACT_ONE_PRODUCT_DELTA_PASS",actual,flush=True)
+          PY
+      - name: Reconstruct only the tested explicit-distance change; verify cumulative source without replaying host tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          map="$RUNNER_TEMP/luna-explicit-distance-input.json"
+          git show f1b32de78c719df83872aaf1370c5c8bdec27b02:.github/qa-manifests/luna-android-rational-arithmetic-source-QA.json > "$map"
+          echo "28814a83c967688b91da49b6b619b08fcf6c41ef003d818d9d99356a29796eff  $map" | sha256sum -c -
+          python3 - "$map" <<'PY'
+          import hashlib,json,pathlib,subprocess,sys
+          m=json.load(open(sys.argv[1]))["after"]
+          assert len(m["product_tree"])==61 and len(m["qa_tree"])==118
+          names=subprocess.check_output(["git","ls-files","--cached","--others","--exclude-standard","-z","--","android-autonoma","android-cognitive-qa"]).decode().split("\0")
+          listed={name for name in names if name and pathlib.Path(name).is_file() and not any(part in {"build",".gradle",".cxx","__pycache__"} for part in pathlib.Path(name).parts)}
+          assert listed==set(m["product_tree"])|set(m["qa_tree"])
+          for tree in m.values():
+              for path,digest in tree.items():
+                  assert hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()==digest,path
+          print("LUNA_EXPLICIT_DISTANCE_EXACT_179_PARENT_PASS",flush=True)
+          PY
+          src=android-autonoma/app/src/main/java/org/luna/autonoma
+          python3 - "$src/SpeedConversion.java" "$map" <<'PY'
+          import hashlib,json,pathlib,sys
+          p=pathlib.Path(sys.argv[1]);m=json.load(open(sys.argv[2]))["after"]
+          original=p.read_bytes()
+          assert hashlib.sha256(original).hexdigest()=="60b695bee962a7f3d4a8a074375d4c70284961a6d85a57b2b2c0bd0bb6fc8a51"
+          s=original.decode("utf-8")
+          def once(a,b):
+              global s
+              assert s.count(a)==1,(a,s.count(a))
+              s=s.replace(a,b,1)
+          once('    static String route(String input){\n        Input p=parse(input);',
+               '    private static final String DISTANCE_QUESTION="(?:cuanto|cuantos (?:km|kilometros)|que distancia) +recorreria";\n'
+               '    private static final Pattern DIRECT_DISTANCE_SPEED=Pattern.compile("^(?:"+DISTANCE_QUESTION+" +a +)?"+NUM+" *"+UNIT+" +durante +"+NUM+" +minutos?$");\n'
+               '    private static final Pattern DIRECT_DISTANCE_TIME=Pattern.compile("^"+DISTANCE_QUESTION+" +en +"+NUM+" +minutos? +a +"+NUM+" *"+UNIT+"$");\n'
+               '    static String route(String input){\n'
+               '        String normalized=normalized(input);\n'
+               '        if(normalized!=null){\n'
+               '            var speedFirst=DIRECT_DISTANCE_SPEED.matcher(normalized);\n'
+               '            if(speedFirst.matches())return explicitDistance(speedFirst.group(1),speedFirst.group(2),speedFirst.group(3));\n'
+               '            var timeFirst=DIRECT_DISTANCE_TIME.matcher(normalized);\n'
+               '            if(timeFirst.matches())return explicitDistance(timeFirst.group(2),timeFirst.group(3),timeFirst.group(1));\n'
+               '        }\n'
+               '        Input p=parse(input);')
+          once('        BigDecimal scaled=kmh.multiply(minutes),sixty=new BigDecimal("60");',
+               '        return renderDistance(kmh,minutes);\n'
+               '    }\n'
+               '    private static String explicitDistance(String speed,String unit,String duration){\n'
+               '        if(ambiguous(speed))return "La velocidad es ambigua; indica el número sin separador de miles.";\n'
+               '        if(ambiguous(duration))return "El tiempo es ambiguo; indica los minutos sin separador de miles.";\n'
+               "        BigDecimal n=new BigDecimal(speed.replace(',','.'));\n"
+               '        if(n.signum()<0)return "Indica una velocidad no negativa.";\n'
+               "        BigDecimal minutes=new BigDecimal(duration.replace(',','.'));\n"
+               '        if(minutes.signum()<0||minutes.compareTo(new BigDecimal("1440"))>0)\n'
+               '            return "Indica un tiempo entre 0 y 1440 minutos.";\n'
+               '        return renderDistance(unit.equals("mph")?n.multiply(FACTOR):n,minutes);\n'
+               '    }\n'
+               '    private static String renderDistance(BigDecimal kmh,BigDecimal minutes){\n'
+               '        BigDecimal scaled=kmh.multiply(minutes),sixty=new BigDecimal("60");')
+          new=s.encode("utf-8")
+          assert hashlib.sha256(new).hexdigest()=="21799b8c5f479e0c65e1d05e02323b194186158b9cabef4516b816cea45b9988"
+          p.write_bytes(new)
+          actual={}
+          for tree in m.values():
+              for path,digest in tree.items():
+                  seen=hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()
+                  if seen!=digest:actual[path]=seen
+          assert set(actual)=={str(p)},actual
+          print("LUNA_EXPLICIT_DISTANCE_ONE_PRODUCT_DELTA",json.dumps(actual,sort_keys=True),flush=True)
+          PY
+          tested="$RUNNER_TEMP/luna-explicit-distance-tested.json"
+          git show f5716e2ae9d9e1820a776d170a811c1467877305:.github/qa-manifests/luna-android-explicit-distance-source-QA.json > "$tested"
+          echo "668634e8a440f1c9eeba86e4ae86a9770acd3cfd89f7d48d0b06f31dc24eecdd  $tested" | sha256sum -c -
+          python3 - "$tested" <<'PY'
+          import hashlib,json,pathlib,subprocess,sys
+          m=json.load(open(sys.argv[1]))["after"]
+          assert len(m["product_tree"])==61 and len(m["qa_tree"])==118
+          names=subprocess.check_output(["git","ls-files","--cached","--others","--exclude-standard","-z","--","android-autonoma","android-cognitive-qa"]).decode().split("\0")
+          listed={name for name in names if name and pathlib.Path(name).is_file() and not any(part in {"build",".gradle",".cxx","__pycache__"} for part in pathlib.Path(name).parts)}
+          assert listed==set(m["product_tree"])|set(m["qa_tree"])
+          for tree in m.values():
+              for path,digest in tree.items():
+                  assert hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()==digest,path
+          path=pathlib.Path("android-autonoma/app/src/main/java/org/luna/autonoma/MainActivity.java")
+          assert hashlib.sha256(path.read_bytes()).hexdigest()=="ce91d3e87b75cf24ad1f21745f7493672ede649559b4ae8759b132f9b97aa0c1"
+          print("LUNA_EXPLICIT_DISTANCE_NATIVE_EXACT_179_TESTED_SOURCE_PASS",flush=True)
+          PY
+      - name: Reconstruct and verify latest exact 179 source files
+        shell: bash
+        run: |
+          set -euo pipefail
+          src=android-autonoma/app/src/main/java/org/luna/autonoma
+          python3 - "$src" "$RUNNER_TEMP/luna-explicit-distance-tested.json" "$RUNNER_TEMP/luna-memory-previous-tested.json" <<'PY'
+          import hashlib,json,pathlib,sys
+          root=pathlib.Path(sys.argv[1])
+          reference=json.load(open(sys.argv[2]))["after"]
+          mpath=root/"ExplicitMemory.java"; apath=root/"MainActivity.java"
+          old=mpath.read_bytes()
+          assert hashlib.sha256(old).hexdigest()=="6cda5940d91ad00a839d5b08279f0bd6552f97df12b0e75d0af99a429c76770e"
+          olda=apath.read_bytes()
+          assert hashlib.sha256(olda).hexdigest()=="ce91d3e87b75cf24ad1f21745f7493672ede649559b4ae8759b132f9b97aa0c1"
+          s=old.decode("utf-8")
+          a=olda.decode("utf-8")
+          def once(text,needle,replacement):
+              assert text.count(needle)==1,(needle,text.count(needle))
+              return text.replace(needle,replacement,1)
+          s=once(s,'    static Result answer(Intent i,List<String> evidence,String profileName){',
+            '''    // Historical accepted receipts and v2 archive validation must retain the
+              // former previous-value matching semantics. Only a new submission uses
+              // the exact case-preserving comparison (NFC and spaces as before).
+              static Result answer(Intent i,List<String> evidence,String profileName){
+                  return answer(i,evidence,profileName,false);
+              }
+              static Result answerForNewSubmission(Intent i,List<String> evidence,String profileName){
+                  return answer(i,evidence,profileName,true);
+              }
+              private static Result answer(Intent i,List<String> evidence,String profileName,boolean exactPrevious){'''.replace("\n              ","\n    ").replace("\n                  ","\n        "))
+          s=once(s,"if(current==null||!key(current).equals(key(i.previous())))return new Result(",
+            "if(current==null||!(exactPrevious?valueKey(current).equals(valueKey(i.previous())):key(current).equals(key(i.previous()))))return new Result(")
+          a=once(a,"ExplicitMemory.answer(memory,store.acceptedExplicitSubmissions(),known)",
+            "ExplicitMemory.answerForNewSubmission(memory,store.acceptedExplicitSubmissions(),known)")
+          mpath.write_bytes(s.encode("utf-8"))
+          apath.write_bytes(a.encode("utf-8"))
+          updated={name:dict(files) for name,files in reference.items()}
+          changed={}
+          for tree in updated.values():
+              for p,h in tree.items():
+                  v=hashlib.sha256(pathlib.Path(p).read_bytes()).hexdigest()
+                  if v!=h:
+                      tree[p]=v;changed[p]=v
+          assert set(changed)=={str(mpath),str(apath)},changed
+          pathlib.Path(sys.argv[3]).write_text(json.dumps({"after":updated,"changed_from_prior":changed},sort_keys=True,indent=2)+"\n")
+          print("LUNA_MEMORY_PREVIOUS_EXACT_TWO_PRODUCT_DELTA_PASS",json.dumps(changed,sort_keys=True),flush=True)
+          PY
+          map="$RUNNER_TEMP/latest-memory-map.json"
+          git show 29ff86343dfe913fd60976e49857f06f342e6b69:.github/qa-manifests/luna-android-memory-correction-previous-source-QA.json > "$map"
+          echo "ff6437425b6f70c243e14421731caa5e8499ea09a1a8e3698f739fc602675d65  $map" | sha256sum -c -
+          python3 - "$map" "$RUNNER_TEMP/luna-memory-previous-tested.json" <<'PY'
+          import hashlib,json,pathlib,sys
+          m=json.load(open(sys.argv[1]))["after"]
+          assert m==json.load(open(sys.argv[2]))["after"]
+          assert len(m["product_tree"])==61 and len(m["qa_tree"])==118
+          for tree in m.values():
+              for name,digest in tree.items():
+                  assert hashlib.sha256(pathlib.Path(name).read_bytes()).hexdigest()==digest,name
+          print("LUNA_MEMORY_WRITE_EXACT_179_BASELINE_PASS")
+          PY
+      - name: Reconstruct LocalStore transaction and verify exact latest 179-map
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - "$RUNNER_TEMP/latest-memory-map.json" "$RUNNER_TEMP/luna-transaction-tested.json" <<'PY'
+          import hashlib,json,pathlib,sys
+          m=json.load(open(sys.argv[1]))["after"]
+          p=pathlib.Path("android-autonoma/app/src/main/java/org/luna/autonoma/LocalStore.java")
+          old=p.read_bytes()
+          assert hashlib.sha256(old).hexdigest()=="d13efdbf84e98deb2739628c6356766cb9d7609e460ceb87a42bd80266c64147"
+          needle=b"ExplicitMemory.Result expected=ExplicitMemory.answer(intent,explicitSubmissions(db),null);"
+          assert old.count(needle)==1
+          replacement=b"ExplicitMemory.Result expected=ExplicitMemory.answerForNewSubmission(intent,explicitSubmissions(db),null);"
+          assert b"ExplicitMemory.answer(intent,prior,null)" in old
+          p.write_bytes(old.replace(needle,replacement))
+          changed={}
+          for tree in m.values():
+              for name,digest in tree.items():
+                  v=hashlib.sha256(pathlib.Path(name).read_bytes()).hexdigest()
+                  if v!=digest: tree[name]=v;changed[name]=v
+          assert set(changed)=={str(p)},changed
+          pathlib.Path(sys.argv[2]).write_text(json.dumps({"after":m,"changed_from_prior":changed},sort_keys=True,indent=2)+"\n")
+          print("LUNA_MEMORY_WRITE_ONE_PRODUCT_DELTA",json.dumps(changed,sort_keys=True),flush=True)
+          PY
+          map="$RUNNER_TEMP/profile-base-map.json"
+          git show ddb3f2e1be85379a216ebd7b5dec2f49626854f7:.github/qa-manifests/luna-android-memory-write-transaction-source-QA.json > "$map"
+          echo "6cacfc120bf479b636a6068e31e1bf3bb79d83d0ceac06a76b2703ba8ade4d00  $map" | sha256sum -c -
+          python3 - "$map" "$RUNNER_TEMP/luna-transaction-tested.json" <<'PY'
+          import hashlib,json,pathlib,sys
+          m=json.load(open(sys.argv[1]))["after"]
+          assert m==json.load(open(sys.argv[2]))["after"]
+          assert len(m["product_tree"])==61 and len(m["qa_tree"])==118
+          for tree in m.values():
+              for name,digest in tree.items():
+                  assert hashlib.sha256(pathlib.Path(name).read_bytes()).hexdigest()==digest,name
+          print("LUNA_PROFILE_EXACT_LATEST_179_BASELINE_PASS")
+          PY
+      - name: Reconstruct profile deltas (no old tests) then verify exact current 179-map
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - "$RUNNER_TEMP/profile-base-map.json" "$RUNNER_TEMP/luna-profile-tested.json" <<'PY'
+          import hashlib,json,pathlib,sys
+          m=json.load(open(sys.argv[1]))["after"]
+          root=pathlib.Path("android-autonoma/app/src/main/java/org/luna/autonoma")
+          p=root/"LunaContext.java";a=root/"MainActivity.java"
+          data=p.read_bytes()
+          assert hashlib.sha256(data).hexdigest()=="5a47dddb42c92a1b836b04ea07b0766b433e73a048eff0a6362148551040d00f"
+          old=data.decode("utf-8")
+          actual=a.read_bytes()
+          assert hashlib.sha256(actual).hexdigest()=="733cc248c772918ac38757e2c856852a33f0e3a382e2615dbdc409e410f612c1"
+          start=old.index("    static String profileReply(String user,String known,String introduced) {")
+          end=old.index("    /** Turns are",start)
+          method=old[start:end]
+          assert "A literal quoted name question is not a direct owner request." in method
+          assert "que (?:sabes|recuerdas) de mi nombre" in method
+          needle="|sabes (?:como me llamo(?: yo)?|mi nombre))$"
+          expanded="|sabes (?:como me llamo(?: yo)?|mi nombre|cual es mi nombre)|(?:recuerdas|te acuerdas de) (?:como me llamo(?: yo)?|mi nombre)|(?:dime|me puedes decir|puedes decirme) (?:como me llamo(?: yo)?|cual es mi nombre))$"
+          assert method.count(needle)==1
+          newmethod=method.replace(needle,expanded)
+          line=next(l for l in newmethod.splitlines() if 'if(question.matches(' in l)
+          ret=next(l for l in newmethod.splitlines() if 'return known==null?' in l)
+          assert line.strip().endswith('"))')
+          assert newmethod.count(line+"\n"+ret)==1
+          strict='            if(!Normalizer.normalize(user.strip(),Normalizer.Form.NFC).matches("(?iu)^(?:¿?(?:ok|vale|bien)[,.]? +)?¿?[a-záéíóúüñ]+(?: +[a-záéíóúüñ]+)*[?!.]?$"))return null;'
+          newmethod=newmethod.replace(line+"\n"+ret,line+"{\n"+strict+"\n"+ret+"\n        }")
+          wrapper='    // Never consult the accepted name from a draft marked as derived.\n    static String profileReplyFromDraft(String user,String known,String introduced,boolean containsAttachment) {\n        String reply=profileReply(user,known,introduced);\n        return containsAttachment&&reply!=null?"No consulté tu perfil: necesito una pregunta directa sin adjuntos ni citas.":reply;\n    }\n\n'
+          p.write_text(old[:start]+newmethod+wrapper+old[end:])
+          text=actual.decode("utf-8")
+          needle="LunaContext.profileReply(text,known,introduced)"
+          assert text.count(needle)==1
+          a.write_text(text.replace(needle,"LunaContext.profileReplyFromDraft(text,known,introduced,containsAttachment)"))
+          changed={}
+          for tree in m.values():
+              for name,digest in tree.items():
+                  v=hashlib.sha256(pathlib.Path(name).read_bytes()).hexdigest()
+                  if v!=digest: tree[name]=v;changed[name]=v
+          assert set(changed)=={str(p),str(a)},changed
+          pathlib.Path(sys.argv[2]).write_text(json.dumps({"after":m,"changed_from_prior":changed},sort_keys=True,indent=2)+"\n")
+          print("LUNA_PROFILE_TWO_PRODUCT_DELTA",json.dumps(changed,sort_keys=True),flush=True)
+          # Reconstruct the previously tested candidate EXACTLY, then change only
+          # its inaccurate disclosure wording and comment.
+          import subprocess
+          oldmap=subprocess.check_output(["git","show","d8f3bf9ccce8eb87de52fff24befbabec54c7968:.github/qa-manifests/luna-android-profile-name-recall-source-QA.json"])
+          assert hashlib.sha256(oldmap).hexdigest()=="70f798acd990cd4c045c2274f1f247a853541b377b63abaa6ce22d998f07df22"
+          last=json.loads(oldmap)["after"]
+          assert last==m
+          assert len(last["product_tree"])==61 and len(last["qa_tree"])==118
+          for tree in last.values():
+              for name,digest in tree.items():
+                  assert hashlib.sha256(pathlib.Path(name).read_bytes()).hexdigest()==digest,name
+          previous=p.read_bytes()
+          assert hashlib.sha256(previous).hexdigest()=="84040f2948a929d57e0ba52194180cdfa4987c5e10fbf6cbc7e3d777db55cc4e"
+          old_comment=b"// Never consult the accepted name from a draft marked as derived."
+          new_comment=b"// Suppress the computed profile reply when the draft is marked as derived."
+          old_phrase="No consulté tu perfil: necesito una pregunta directa sin adjuntos ni citas.".encode("utf-8")
+          new_phrase="Para responder sobre tu perfil, necesito una pregunta directa sin adjuntos ni citas.".encode("utf-8")
+          assert previous.count(old_comment)==1 and previous.count(old_phrase)==1
+          new=previous.replace(old_comment,new_comment).replace(old_phrase,new_phrase)
+          assert new.replace(new_comment,old_comment).replace(new_phrase,old_phrase)==previous
+          p.write_bytes(new)
+          actual={}
+          for tree in last.values():
+              for path,digest in tree.items():
+                  v=hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()
+                  if v!=digest: tree[path]=v;actual[path]=v
+          assert set(actual)=={str(p)},actual
+          pathlib.Path(sys.argv[2]).write_text(json.dumps({"after":last,"changed_from_prior":actual},sort_keys=True,indent=2)+"\n")
+          print("LUNA_PROFILE_WORDING_EXACT_179_PARENT_ONE_COMMENT_AND_LITERAL_DELTA",json.dumps(actual,sort_keys=True),flush=True)
+          PY
+          m="$RUNNER_TEMP/luna-math-current.json"
+          git show c7bd6e96cd2d9256d6323d0ebf272c3a6f45f31d:.github/qa-manifests/luna-android-profile-name-recall-wording-source-HELD-QA.json > "$m"
+          echo "69823f7862c966c0c9828fc54296d9a0aa32aae2d2cd37d9af4337c7906090b8  $m" | sha256sum -c -
+          python3 - "$m" "$RUNNER_TEMP/luna-profile-tested.json" <<'PY'
+          import hashlib,json,pathlib,sys
+          m=json.load(open(sys.argv[1]))["after"]
+          assert m==json.load(open(sys.argv[2]))["after"]
+          assert len(m["product_tree"])==61 and len(m["qa_tree"])==118
+          for tree in m.values():
+              for name,digest in tree.items():
+                  assert hashlib.sha256(pathlib.Path(name).read_bytes()).hexdigest()==digest,name
+          print("LUNA_MULTILINGUAL_MATH_EXACT_179_BASELINE_PASS",flush=True)
+          PY
+      - name: Reconstruct tested multilingual arithmetic source only and verify current exact map
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - "$RUNNER_TEMP/luna-math-current.json" "$RUNNER_TEMP/luna-math-after.json" <<'PY'
+          import hashlib,json,pathlib,sys
+          m=json.load(open(sys.argv[1]))["after"]
+          p=pathlib.Path("android-autonoma/app/src/main/java/org/luna/autonoma/LocalTools.java")
+          old=p.read_bytes()
+          assert hashlib.sha256(old).hexdigest()=="58f57f9340fe052e5fdb469733e54400bfeb812ae852485d03e88084a0dd7e40"
+          text=old.decode("utf-8")
+          # Explicit Italian/Albanian arithmetic prefix only; reuse conservative
+          # binary check and exact rational parser. Don't extract from free text.
+          marker='    private static final Pattern COLLOQUIAL_BINARY ='
+          add="\n".join([r'    private static final Pattern MULTILINGUAL_CALCULATION = Pattern.compile(',r'        "(?iu)^\\h*(?:quanto\\h+fa|sa\\h+(?:bën|ben|është|eshte))(?:\\h*:\\h*|\\h+)"',r'        + "([0-9+×÷−*/(),.\\- \\t]{1,96}?)\\h*[?!.]?\\h*$");',""])
+          assert text.count(marker)==1
+          newtext=text.replace(marker,add+marker)
+          a="\n".join(["                    if (!colloquial.matches()) return null;","                    expression=colloquial.group(1).trim();","                    if (!COLLOQUIAL_BINARY.matcher(expression).find()) return null;","                    numericOnly=colloquial.group(2)!=null;"])
+          b="\n".join(["                    if (colloquial.matches()) {","                        expression=colloquial.group(1).trim();","                        numericOnly=colloquial.group(2)!=null;","                    } else {","                        var multilingual=MULTILINGUAL_CALCULATION.matcher(raw);","                        if (!multilingual.matches()) return null;","                        expression=multilingual.group(1).trim();","                    }","                    if (!COLLOQUIAL_BINARY.matcher(expression).find()) return null;"])
+          assert newtext.count(a)==1,(a,newtext.count(a))
+          newtext=newtext.replace(a,b)
+          assert newtext.replace(b,a).replace(add+marker,marker)==text
+          p.write_bytes(newtext.encode("utf-8"))
+          changed={}
+          for tree in m.values():
+              for name,digest in tree.items():
+                  v=hashlib.sha256(pathlib.Path(name).read_bytes()).hexdigest()
+                  if v!=digest: tree[name]=v;changed[name]=v
+          assert set(changed)=={str(p)},changed
+          pathlib.Path(sys.argv[2]).write_text(json.dumps({"after":m,"changed_from_prior":changed},sort_keys=True,indent=2)+"\n")
+          print("LUNA_RECONSTRUCT_MULTILINGUAL_SOURCE_ONLY",json.dumps(changed,sort_keys=True),flush=True)
+          PY
+          exact="$RUNNER_TEMP/luna-fiction-parent.json"
+          git show e0956177883dd6b3980d2233b50ef43f813b8311:.github/qa-manifests/luna-android-multilingual-math-source-HELD-QA.json > "$exact"
+          echo "e39d62b907ea0802533e4711b04155f756339c003bde7d5f54abb5572a28f643  $exact" | sha256sum -c -
+          python3 - "$exact" "$RUNNER_TEMP/luna-math-after.json" <<'PY'
+          import hashlib,json,pathlib,subprocess,sys
+          m=json.load(open(sys.argv[1]))["after"]
+          assert m==json.load(open(sys.argv[2]))["after"] and len(m["product_tree"])==61 and len(m["qa_tree"])==118
+          names=subprocess.check_output(["git","ls-files","--cached","--others","--exclude-standard","-z","--","android-autonoma","android-cognitive-qa"]).decode().split("\0")
+          listed={name for name in names if name and pathlib.Path(name).is_file() and not any(part in {"build",".gradle",".cxx","__pycache__"} for part in pathlib.Path(name).parts)}
+          assert listed==set(m["product_tree"])|set(m["qa_tree"])
+          for tree in m.values():
+              for name,digest in tree.items():assert hashlib.sha256(pathlib.Path(name).read_bytes()).hexdigest()==digest,name
+          print("LUNA_FICTION_CONTEXT_EXACT_179_PARENT_PASS",flush=True)
+          PY
+      - name: Reproduce actual context loss on exact source, then verify narrow reversible delta
+        shell: bash
+        run: |
+          set -euo pipefail
+          f="$RUNNER_TEMP/grounded-fixture"; mkdir -m700 "$f" "$f/before" "$f/after"
+          src=android-autonoma/app/src/main/java/org/luna/autonoma
+          cat >"$f/CharacterContextQa.java" <<'JAVA'
+          package org.luna.autonoma;
+          import java.util.*;
+          final class CharacterContextQa {
+              static final String SEED="Escribe un relato de aventuras.";
+              static final String STORY="La exploradora Nerea encuentra un faro rojo.";
+              static final String ASK="Describe a Nerea.";
+              static void req(boolean value,String what){if(!value)throw new AssertionError(what);}
+              static List<String[]> one(String p,String a){return Collections.singletonList(new String[]{p,a});}
+              static String prompt(String request,List<String[]> recent){
+                  return LunaContext.prompt(request,LunaContext.relevantLocalHistory(request,recent));
+              }
+              public static void main(String[] args)throws Exception{
+                  boolean fixed="after".equals(args[0]);
+                  List<String[]> prior=one(SEED,STORY);
+                  String selected=prompt(ASK,prior);
+                  req(selected.endsWith(ASK),"current literal");
+                  req(selected.contains(STORY)==fixed&&selected.contains(SEED)==fixed,"visible assistant-only creative context "+fixed);
+                  final int[] count={0};
+                  var answer=LunaBrain.answer(ASK,prior,p->{
+                      count[0]++;
+                      req(p.endsWith(ASK),"router actual current");
+                      req(p.contains(STORY)==fixed&&p.contains(SEED)==fixed,"actual local callback context");
+                      return "Descripción sintética para comprobar el enrutamiento.";
+                  },null);
+                  req(count[0]==1&&answer.route==LunaBrain.Route.LOCAL,"one local callback");
+                  req(!prompt("Cambiemos de tema: describe a Nerea.",prior).contains(STORY),"explicit reset");
+                  req(!prompt("Describe a Marco.",prior).contains(STORY),"unrelated name");
+                  req(!prompt(ASK,one("Cuanto cuesta un libro?",STORY)).contains(STORY),"unrelated factual assistant not anchor");
+                  List<String[]> older=new ArrayList<>(prior);
+                  older.add(new String[]{"Que es un termometro?","Mide temperatura."});
+                  req(!prompt(ASK,older).contains(STORY),"no older assistant-only anchor");
+                  String clipped="Una escena sin referencia. ".repeat(11)+STORY;
+                  req(!prompt(ASK,one(SEED,clipped)).contains("Historial citado"),"unseen tail not anchor");
+                  req(prompt("Describe un relato.",prior).contains(STORY),"existing user-side anchor");
+                  req(!prompt("Que es una estrella?",prior).contains(STORY),"clearly unrelated request");
+                  req(prior.size()==1&&prior.get(0)[0].equals(SEED)&&prior.get(0)[1].equals(STORY),"history not mutated");
+                  req(!prompt("Describe el faro.",prior).contains(STORY),"scope limited to direct character phrasing");
+                  System.out.println("LUNA_FICTION_CONTEXT_HOST_"+args[0]+"_ACTUAL_ROUTER_AND_9_CONTROLS_PASS");
+              }
+          }
+          JAVA
+          javac -encoding UTF-8 -sourcepath android-autonoma/app/src/main/java -d "$f/before" "$src/LunaContext.java" "$f/CharacterContextQa.java"
+          java -cp "$f/before" org.luna.autonoma.CharacterContextQa before
+          cp -a android-autonoma "$f/baseline-project"
+          python3 - "$RUNNER_TEMP/luna-fiction-parent.json" "$RUNNER_TEMP/luna-fiction-after.json" <<'PY'
+          import hashlib,json,pathlib,sys
+          m=json.load(open(sys.argv[1]))["after"]
+          p=pathlib.Path("android-autonoma/app/src/main/java/org/luna/autonoma/LunaContext.java")
+          old=p.read_bytes()
+          assert hashlib.sha256(old).hexdigest()==m["product_tree"][str(p)]=="216a11c71caa3bf654512aebc45b2ace78d939fb2f63a14adf859c53d96e448f"
+          text=old.decode("utf-8")
+          marker='    private static final Pattern CONTEXT_REFERENCE=Pattern.compile('
+          addition="\n".join([
+              "    // Assistant statements are not factual anchors. A narrow exception is",
+              "    // a character introduced within the visible quote of an immediately",
+              "    // preceding explicitly creative task, for a direct character description.",
+              "    private static final Pattern CREATIVE_SEED=Pattern.compile(",
+              r'        "^(?:por favor )?(?:escribe|inventa|crea|cuenta) (?:un|una) (?:relato|cuento|historia|escena|narracion)\\b");',
+              r'    private static final Pattern CREATIVE_CHARACTER_DETAIL=Pattern.compile("^describe a\\b");',
+              ""])
+          assert text.count(marker)==1
+          newtext=text.replace(marker,addition+marker)
+          a="\n".join(["        for(String[] pair:latest)","            if(overlaps(anchors,contentAnchors(pair[0])))selected.add(pair);"])
+          b="\n".join(["        for(String[] pair:latest){",
+              "            boolean creativeDetail=pair==latest.get(0)",
+              "                &&CREATIVE_CHARACTER_DETAIL.matcher(asked).find()",
+              "                &&CREATIVE_SEED.matcher(key(clean(pair[0],MAX_USER,true))).find()",
+              "                &&overlaps(anchors,contentAnchors(clean(pair[1],125,false)));",
+              "            if(overlaps(anchors,contentAnchors(pair[0]))||creativeDetail)selected.add(pair);",
+              "        }"])
+          assert newtext.count(a)==1,(a,newtext.count(a))
+          newtext=newtext.replace(a,b)
+          assert newtext.replace(b,a).replace(addition+marker,marker)==text
+          p.write_bytes(newtext.encode("utf-8"))
+          changed={}
+          for tree in m.values():
+              for name,digest in tree.items():
+                  v=hashlib.sha256(pathlib.Path(name).read_bytes()).hexdigest()
+                  if v!=digest: tree[name]=v;changed[name]=v
+          assert set(changed)=={str(p)},changed
+          pathlib.Path(sys.argv[2]).write_text(json.dumps({"after":m,"changed_from_prior":changed},sort_keys=True,indent=2)+"\n")
+          print("LUNA_FICTION_CONTEXT_REVERSIBLE_SINGLE_PRODUCT_DELTA",json.dumps(changed,sort_keys=True),flush=True)
+          PY
+          javac -encoding UTF-8 -sourcepath android-autonoma/app/src/main/java -d "$f/after" "$src/LunaContext.java" "$f/CharacterContextQa.java" android-cognitive-qa/ContextRelevanceQa.java android-autonoma/tests/LunaContextTest.java
+          java -cp "$f/after" org.luna.autonoma.CharacterContextQa after
+          java -cp "$f/after" org.luna.autonoma.ContextRelevanceQa
+          java -cp "$f/after" org.luna.autonoma.LunaContextTest
+          cp -a android-autonoma "$f/candidate-project"
+      - name: Build transparent model-free probe APKs in disposable copies; no product fixture changes
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat >"$RUNNER_TEMP/luna-maven-repository.init.gradle" <<'GROOVY'
+          import org.gradle.api.artifacts.repositories.MavenArtifactRepository
+          gradle.settingsEvaluated { settings ->
+              [settings.pluginManagement.repositories, settings.dependencyResolutionManagement.repositories].each { repositories ->
+                  repositories.withType(MavenArtifactRepository).configureEach { repo ->
+                      if (repo.url.host in ['repo.maven.apache.org', 'repo1.maven.org']) {
+                          repo.setUrl('https://maven-central.storage-download.googleapis.com/maven2/')
+                      }
+                  }
+              }
+          }
+          GROOVY
+          f="$RUNNER_TEMP/grounded-fixture"
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          export QA_ONLY_PASS=$(openssl rand -hex 24)
+          keytool -genkeypair -keystore "$f/lab.p12" -storetype PKCS12 -storepass:env QA_ONLY_PASS \
+            -keyalg RSA -keysize 2048 -validity 2 -alias qa -dname 'CN=Luna fiction context QA only'
+          for mode in baseline candidate; do
+            project="$f/$mode-project"
+            src="$project/app/src/main/java/org/luna/autonoma"
+            python3 - "$src" "$project" <<'PY'
+          import pathlib,re,sys
+          root=pathlib.Path(sys.argv[1]);project=pathlib.Path(sys.argv[2])
+          p=root/"LocalEngine.java";s=p.read_text()
+          def once(a,b):
+              global s
+              assert s.count(a)==1,(a,s.count(a));s=s.replace(a,b,1)
+          once("return bundled.available();","return ContextRouteFixture.ENABLED||bundled.available();")
+          once("String generateBundled(String prompt, InferenceResourcePolicy.TurnBudget turn, Consumer<Stage> progress) throws IOException {","String generateBundled(String prompt, InferenceResourcePolicy.TurnBudget turn, Consumer<Stage> progress) throws IOException {\n        if(ContextRouteFixture.ENABLED)return ContextRouteFixture.respond(prompt);")
+          p.write_text(s)
+          (root/"ContextRouteFixture.java").write_text('''package org.luna.autonoma;
+          // Disposable model-free probe. No actual generation; capture input only.
+          final class ContextRouteFixture {
+              static final boolean ENABLED=true;
+              static volatile boolean probeOnly=false;
+              static volatile int calls=0;
+              static volatile String lastPrompt;
+              static String respond(String prompt)throws java.io.IOException {
+                  calls++;lastPrompt=prompt;
+                  if(probeOnly)throw new LunaBrain.IncompleteAnswer("QA: capturada solicitud, no se generó respuesta. Conservé tu borrador.");
+                  return "La exploradora Nerea encuentra un faro rojo.";
+              }
+          }
+          ''')
+          g=project/"app/build.gradle";s=g.read_text()
+          s,n=re.subn(r"(buildConfigField\s+['\x22]boolean['\x22]\s*,\s*['\x22]LUNA_COGNITIVE['\x22]\s*,\s*)lunaCognitive\.toString\(\)",r"\g<1>'true'",s)
+          assert n==1,n;g.write_text(s)
+          print("LUNA_FICTION_CONTEXT_PROBE_FIXTURE_ONLY_NO_MODEL")
+          PY
+            gradle -I "$RUNNER_TEMP/luna-maven-repository.init.gradle" --no-daemon --no-build-cache --max-workers=2 -p "$project" -PlunaCognitive=false :app:assembleRelease
+            "$bt/apksigner" sign --ks "$f/lab.p12" --ks-key-alias qa --ks-pass env:QA_ONLY_PASS \
+              --out "$f/$mode.apk" "$project/app/build/outputs/apk/release/app-release-unsigned.apk"
+            "$bt/apksigner" verify --min-sdk-version 35 --max-sdk-version 35 "$f/$mode.apk"
+            "$bt/aapt" dump badging "$f/$mode.apk" > "$f/$mode.badge"
+            grep -F "package: name='org.luna.autonoma'" "$f/$mode.badge"
+            if grep -Fq 'application-debuggable' "$f/$mode.badge"; then exit 1; fi
+            if unzip -Z1 "$f/$mode.apk" | grep -Eq '\.(gguf|litertlm)$'; then exit 1; fi
+          done
+          echo LUNA_FICTION_CONTEXT_QA_APKS_HAVE_NO_WEIGHTS
+          mkdir -p "$f/device-test/classes" "$f/device-test/dex"
+          cat >"$f/device-test/AndroidManifest.xml" <<'XML'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.luna.qa.device">
+            <uses-sdk android:minSdkVersion="35" android:targetSdkVersion="35"/>
+            <application android:label="Luna character context QA"/>
+            <instrumentation android:name=".DeviceTest" android:targetPackage="org.luna.autonoma" android:label="Fiction character context probe"/>
+          </manifest>
+          XML
+          cat >"$f/device-test/DeviceTest.java" <<'JAVA'
+          package org.luna.qa.device;
+          import android.app.*;
+          import android.content.*;
+          import android.os.*;
+          import android.widget.*;
+          import java.lang.reflect.*;
+          import java.util.*;
+          public final class DeviceTest extends Instrumentation {
+              Activity a;String mode;
+              static final String SEED="Escribe un relato de aventuras.", STORY="La exploradora Nerea encuentra un faro rojo.", ASK="Describe a Nerea.", CONTROL="calcula (1/3)*3";
+              static void req(boolean value,String what){if(!value)throw new AssertionError(what);}
+              static Object field(Object o,String n)throws Exception{
+                  Field f=o.getClass().getDeclaredField(n);f.setAccessible(true);return f.get(o);
+              }
+              Field probe(String n)throws Exception{
+                  Class<?> c=Class.forName("org.luna.autonoma.ContextRouteFixture",true,a.getClassLoader());
+                  Field f=c.getDeclaredField(n);f.setAccessible(true);return f;
+              }
+              interface Task{void run()throws Exception;}
+              void main(Task task)throws Exception{
+                  Throwable[] errors={null};runOnMainSync(()->{try{task.run();}catch(Throwable e){errors[0]=e;}});
+                  if(errors[0]!=null)throw new AssertionError(errors[0]);
+              }
+              String[] ui()throws Exception{
+                  String[] result={null,null,null,null};
+                  main(()->{
+                      result[0]=((EditText)field(a,"prompt")).getText().toString();
+                      result[1]=((TextView)field(a,"status")).getText().toString();
+                      result[2]=(String)field(a,"lastAnswer");
+                      result[3]=String.valueOf(field(a,"busy"));
+                  });return result;
+              }
+              String[] ready()throws Exception{
+                  for(int i=0;i<200;i++){String[] s=ui();if("false".equals(s[3]))return s;Thread.sleep(100);}
+                  throw new AssertionError("busy timeout");
+              }
+              String[] click(String q,boolean recovered,boolean replace)throws Exception{
+                  main(()->{
+                      EditText p=(EditText)field(a,"prompt");
+                      req(!((Boolean)field(a,"busy")),"not busy before click");
+                      req(Boolean.FALSE.equals(field(a,"draftHasAttachment")),"direct draft flag");
+                      if(recovered)req(q.equals(p.getText().toString()),"exact durable recovered draft");
+                      else {req(replace||p.getText().toString().isEmpty(),"empty editor before click");p.setText(q);}
+                      req(q.equals(p.getText().toString()),"exact draft");
+                      req(((Button)field(a,"send")).performClick(),"actual Send");
+                  });
+                  return ready();
+              }
+              void history(int count)throws Exception{
+                  String[] qs={SEED,CONTROL},as={STORY,"= 1"};
+                  for(int retry=0;retry<100;retry++){
+                      boolean[] loaded={false};
+                      main(()->{
+                          LinearLayout c=(LinearLayout)field(a,"conversation");
+                          if(c.getChildCount()!=count*2)return;
+                          for(int i=0;i<count;i++){
+                              req(qs[i].contentEquals(((TextView)c.getChildAt(i*2)).getText()),"exact prompt "+i);
+                              req(as[i].contentEquals(((TextView)c.getChildAt(i*2+1)).getText()),"exact response "+i);
+                          }
+                          req(as[count-1].equals(field(a,"lastAnswer")),"restored last answer");loaded[0]=true;
+                      });
+                      if(loaded[0])return;Thread.sleep(100);
+                  }
+                  throw new AssertionError("history not restored");
+              }
+              void capture(boolean fixed,boolean recovered)throws Exception{
+                  probe("probeOnly").setBoolean(null,true);
+                  int before=probe("calls").getInt(null);
+                  String[] s=click(ASK,recovered,false);
+                  req(ASK.equals(s[0])&&STORY.equals(s[2]),"probe no generated response, draft retained "+Arrays.toString(s));
+                  req(s[1].contains("QA: capturada solicitud"),"transparent probe status "+Arrays.toString(s));
+                  req(probe("calls").getInt(null)==before+1,"one actual callback, no retry");
+                  String prompt=(String)probe("lastPrompt").get(null);
+                  req(prompt.endsWith(ASK),"actual current exact");
+                  req(prompt.contains(STORY)==fixed&&prompt.contains(SEED)==fixed,"actual local callback quote "+fixed);
+                  history(1);
+              }
+              @Override public void onCreate(Bundle b){super.onCreate(b);mode=b.getString("mode");start();}
+              @Override public void onStart(){
+                  Bundle out=new Bundle();
+                  try{
+                      Intent i=getTargetContext().getPackageManager().getLaunchIntentForPackage("org.luna.autonoma");
+                      req(i!=null,"launch");i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);a=startActivitySync(i);waitForIdleSync();ready();
+                      req(Boolean.TRUE.equals(field(a,"bundledModel")),"fixture bundled probe route, NO weights");
+                      if("baseline".equals(mode)){
+                          String[] s=click(SEED,false,false);
+                          req(s[0].isEmpty()&&STORY.equals(s[2]),"fixture seed committed");
+                          req(probe("calls").getInt(null)==1,"one seed callback");
+                          history(1);capture(false,false);
+                          out.putString("result","LUNA_FICTION_NATIVE_BASELINE_CONTEXT_ABSENT_DRAFT_RETAINED");
+                      }else if("candidate".equals(mode)){
+                          history(1);capture(true,true);
+                          int before=probe("calls").getInt(null);
+                          String[] s=click(CONTROL,false,true);
+                          req(s[0].isEmpty()&&"= 1".equals(s[2])&&s[1].contains("Herramienta local"),"actual deterministic control");
+                          req(probe("calls").getInt(null)==before,"control did not use probe");
+                          history(2);
+                          out.putString("result","LUNA_FICTION_NATIVE_CANDIDATE_QUOTE_PRESERVED_DRAFT_RECOVERED");
+                      }else{
+                          history(2);req(ready()[0].isEmpty(),"no duplicated draft");
+                          out.putString("result","LUNA_FICTION_NATIVE_REOPEN_4_EXACT_BUBBLES");
+                      }
+                      main(a::finish);finish(Activity.RESULT_OK,out);
+                  }catch(Throwable e){out.putString("failure",android.util.Log.getStackTraceString(e));finish(Activity.RESULT_CANCELED,out);}
+              }
+          }
+          JAVA
+          androidjar="$ANDROID_HOME/platforms/android-35/android.jar"
+          javac -source 8 -target 8 -encoding UTF-8 -cp "$androidjar" -d "$f/device-test/classes" "$f/device-test/DeviceTest.java"
+          "$bt/d8" --min-api 35 --lib "$androidjar" --output "$f/device-test/dex" "$f/device-test/classes/org/luna/qa/device/"*.class
+          "$bt/aapt" package -f -M "$f/device-test/AndroidManifest.xml" -I "$androidjar" -F "$f/device-test/unsigned.apk"
+          (cd "$f/device-test/dex"; "$bt/aapt" add "$f/device-test/unsigned.apk" classes.dex)
+          "$bt/zipalign" -f 4 "$f/device-test/unsigned.apk" "$f/device-test/aligned.apk"
+          "$bt/apksigner" sign --ks "$f/lab.p12" --ks-key-alias qa --ks-pass env:QA_ONLY_PASS --out "$f/device-test/test.apk" "$f/device-test/aligned.apk"
+      - name: Boot a clean Android 15 emulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          IMAGE='system-images;android-35;google_apis;x86_64'
+          "$LUNA_SDK_BIN/sdkmanager" --sdk_root="$ANDROID_HOME" "$IMAGE" 'platform-tools' emulator
+          export ANDROID_USER_HOME="$RUNNER_TEMP/luna-android-user"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          printf 'no\n' | "$LUNA_SDK_BIN/avdmanager" create avd --name luna-qa --package "$IMAGE" --path "$ANDROID_AVD_HOME/luna-qa.avd" --force
+          test -f "$ANDROID_AVD_HOME/luna-qa.ini"
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx luna-qa
+          # Download tooling before isolation; no physical, veth, or bridge interface
+          # is added to the namespace where emulator and its adb server run.
+          sudo ip netns add luna-qa
+          sudo ip -n luna-qa link set lo up
+          sudo ip -n luna-qa -brief link show
+          test "$(sudo ip -n luna-qa -o link show | wc -l)" = 1
+          if sudo ip -n luna-qa route get 192.0.2.1; then exit 1; fi
+          if sudo ip -n luna-qa -6 route get 2001:db8::1; then exit 1; fi
+          echo 'luna_host_netns_no_egress=PASS'
+          mkdir -p "$RUNNER_TEMP/luna-netns-bin"
+          cat >"$RUNNER_TEMP/luna-netns-bin/adb" <<'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          exec sudo nsenter --net=/run/netns/luna-qa --setgid "$(id -g)" --setuid "$(id -u)" -- \
+            /usr/bin/env HOME="$HOME" "$ANDROID_HOME/platform-tools/adb" "$@"
+          SH
+          chmod +x "$RUNNER_TEMP/luna-netns-bin/adb"
+          echo "$RUNNER_TEMP/luna-netns-bin" >> "$GITHUB_PATH"
+          export PATH="$RUNNER_TEMP/luna-netns-bin:$PATH"
+          nohup sudo nsenter --net=/run/netns/luna-qa --setgid "$(id -g)" --setuid "$(id -u)" -- \
+            /usr/bin/env HOME="$HOME" ANDROID_USER_HOME="$ANDROID_USER_HOME" ANDROID_EMULATOR_HOME="$ANDROID_EMULATOR_HOME" ANDROID_AVD_HOME="$ANDROID_AVD_HOME" \
+            "$ANDROID_HOME/emulator/emulator" -avd luna-qa -partition-size 4096 -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -memory 4096 > "$RUNNER_TEMP/emulator.log" 2>&1 < /dev/null &
+          timeout 240 adb wait-for-device || { tail -80 "$RUNNER_TEMP/emulator.log"; exit 1; }
+          for i in $(seq 1 90); do
+            if [[ $(adb shell getprop sys.boot_completed | tr -d '\r') == 1 ]]; then
+              adb shell getprop ro.build.version.sdk
+              adb shell getprop ro.product.cpu.abilist
+              exit 0
+            fi
+            sleep 3
+          done
+          tail -80 "$RUNNER_TEMP/emulator.log"
+          exit 1
+      - name: Actual isolated ART and UI comparison, preserving exact history
+        shell: bash
+        run: |
+          set -euo pipefail
+          # adb must never consume the loop's remaining interface rows via its stdin.
+          shell() { timeout 12 adb shell -n "$@" </dev/null; }
+          test "$(shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+          test "$(shell getprop ro.build.version.sdk | tr -d '\r')" = 35
+          guest_links() { shell su 0 ip -o link show "$@" | tr -d '\r'; }
+          only_loopback_up() {
+            local links
+            links=$(guest_links up) || return 1
+            printf 'Up guest interfaces:\n%s\n' "$links"
+            [[ "$links" =~ ^[0-9]+:[[:space:]]lo:[[:space:]] && "$links" != *$'\n'* ]]
+          }
+          isolate_guest() {
+            local links iface line
+            shell cmd connectivity airplane-mode enable || return 1
+            shell svc wifi disable || return 1
+            shell svc data disable || return 1
+            links=$(guest_links up) || return 1
+            printf 'Guest interfaces before shutdown:\n%s\n' "$links"
+            [[ -n "$links" ]] || return 1
+            while IFS= read -r line; do
+              if [[ "$line" =~ ^[0-9]+:[[:space:]]([a-zA-Z0-9._-]+)(@[^[:space:]]+)?:[[:space:]] ]]; then
+                iface=${BASH_REMATCH[1]}
+              else
+                printf 'Unrecognized interface row: %s\n' "$line" >&2; return 1
+              fi
+              [[ "$iface" == lo ]] && continue
+              printf 'Bringing down %s\n' "$iface"
+              shell su 0 ip link set dev "$iface" down || return 1
+            done <<<"$links"
+            only_loopback_up
+          }
+          offline=0
+          for attempt in 1 2 3; do
+            printf 'Guest isolation attempt %s/3\n' "$attempt"
+            if isolate_guest && { sleep 2; only_loopback_up; }; then offline=1; break; fi
+            sleep 2
+          done
+          test "$offline" = 1
+          echo 'luna_guest_only_loopback_up=PASS'
+          f="$RUNNER_TEMP/grounded-fixture"
+          adb install "$f/baseline.apk"
+          adb install "$f/device-test/test.apk"
+          timeout 160 adb shell am instrument -w -e mode baseline org.luna.qa.device/.DeviceTest | tee "$f/device-test/baseline"
+          grep -F 'INSTRUMENTATION_CODE: -1' "$f/device-test/baseline"
+          grep -F 'LUNA_FICTION_NATIVE_BASELINE_CONTEXT_ABSENT_DRAFT_RETAINED' "$f/device-test/baseline"
+          PYTHONPATH="$GITHUB_WORKSPACE/android-cognitive-qa" timeout 60 python3 -u - "$f/history-before.json" <<'PY'
+          from core_rehearsal import read_history,offline
+          import json,sys,pathlib
+          rows=read_history()
+          assert len(rows)==1 and (rows[0][2],rows[0][3])==("Escribe un relato de aventuras.","La exploradora Nerea encuentra un faro rojo."),rows
+          pathlib.Path(sys.argv[1]).write_text(json.dumps(rows,ensure_ascii=False))
+          offline()
+          print("LUNA_FICTION_BASELINE_SQLITE_1_ROW_WITH_UNSAVED_DRAFT_PASS")
+          PY
+          adb shell am force-stop org.luna.autonoma
+          adb install -r "$f/candidate.apk"
+          timeout 160 adb shell am instrument -w -e mode candidate org.luna.qa.device/.DeviceTest | tee "$f/device-test/result"
+          grep -F 'INSTRUMENTATION_CODE: -1' "$f/device-test/result"
+          grep -F 'LUNA_FICTION_NATIVE_CANDIDATE_QUOTE_PRESERVED_DRAFT_RECOVERED' "$f/device-test/result"
+          PYTHONPATH="$GITHUB_WORKSPACE/android-cognitive-qa" timeout 60 python3 -u - "$f/history-before.json" "$f/history-after.json" <<'PY'
+          from core_rehearsal import read_history,offline
+          import json,sys,pathlib
+          rows=read_history()
+          assert len(rows)==2 and len({row[1] for row in rows})==2,rows
+          assert [list(row) for row in rows[:1]]==json.loads(pathlib.Path(sys.argv[1]).read_text()),rows
+          expected=[("calcula (1/3)*3","= 1")]
+          assert [(row[2],row[3]) for row in rows[1:]]==expected,rows
+          pathlib.Path(sys.argv[2]).write_text(json.dumps(rows,ensure_ascii=False))
+          offline()
+          print("LUNA_FICTION_CANDIDATE_SQLITE_2_ROWS_1_OLD_EXACT_ID_PRESERVED_PASS")
+          PY
+          adb shell am force-stop org.luna.autonoma
+          timeout 160 adb shell am instrument -w -e mode reopen org.luna.qa.device/.DeviceTest | tee "$f/device-test/reopen"
+          grep -F 'INSTRUMENTATION_CODE: -1' "$f/device-test/reopen"
+          grep -F 'LUNA_FICTION_NATIVE_REOPEN_4_EXACT_BUBBLES' "$f/device-test/reopen"
+          PYTHONPATH="$GITHUB_WORKSPACE/android-cognitive-qa" timeout 60 python3 -u - "$f/history-after.json" <<'PY'
+          from core_rehearsal import read_history,offline
+          import json,sys,pathlib
+          assert [list(row) for row in read_history()]==json.loads(pathlib.Path(sys.argv[1]).read_text())
+          offline()
+          print("LUNA_FICTION_EXACT_2_SQLITE_IDENTITIES_AFTER_REOPEN_PASS")
+          PY
+          only_loopback_up
+          python3 - "$RUNNER_TEMP/luna-fiction-after.json" <<'PY'
+          import hashlib,json,pathlib,sys
+          m=json.load(open(sys.argv[1]))["after"]
+          for tree in m.values():
+              for path,digest in tree.items():
+                  assert hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()==digest,path
+          print("LUNA_FICTION_NATIVE_SOURCE_STABLE_179_AFTER_BUILD_PASS")
+          PY
+      - name: Stop isolated emulator
+        if: always()
+        shell: bash
+        run: |
+          if sudo ip netns list | grep -q '^luna-qa\b'; then
+            "$RUNNER_TEMP/luna-netns-bin/adb" emu kill || true
+            "$RUNNER_TEMP/luna-netns-bin/adb" kill-server || true
+            sudo ip netns delete luna-qa
+          fi
