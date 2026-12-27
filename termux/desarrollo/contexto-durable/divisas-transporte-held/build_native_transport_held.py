@@ -146,6 +146,12 @@ data[n]=phase_patch(data[n],c["replacements"])
 assert digest(data[n])==c["candidate_sha256"]
 replace("__main__.py",c["base_sha256"],c["candidate_sha256"])
 print("MANUAL_SUPERVISOR_FORK_GUARD_COMPONENT_EXACT_PASS",flush=True)
+# Delivery-scope candidate: core only; no optional ARM worker or vision entry.
+for name,pin in [("embedded_vision_phase_qa.py","7e67cb30368e210e2af577c307be35493b47e1eccfc0ff56a8b3421fd9249742"),("objeto_worker_encoded_arm64_qa.b64","8f175c3d911d6a44f2c34bdf3f74fd35d258a3e0a1f92c166a49ab2a6ea30948")]:
+    assert digest(data[name])==pin
+    del data[name]
+assert len(data)==19
+print("MANUAL_CORE_ONLY_REMOVE_UNQUALIFIED_VISION_PASS",flush=True)
 # Recovery uses the same embedded bytes, but does not publish or overwrite
 # assets; old code ignores the verified separate cache.
 for n,v in data.items():
@@ -170,8 +176,7 @@ def t(old,new):
     global template
     assert template.count(old)==1,old
     template=template.replace(old,new,1)
-t('("--verificar-paquete","--check","--abrir")','("--verificar-paquete","--check","--abrir","--abrir-vision")')
-t("result=run_checked(l,package,maps,boot)","from embedded_vision_phase_qa import options\n        result=run_checked(l,package,maps,boot,ocr_assets=(data[\"ocr-eng.traineddata\"],data[\"ocr-LICENSE.txt\"]),**options(mode,data))")
+t("result=run_checked(l,package,maps,boot)","result=run_checked(l,package,maps,boot,ocr_assets=(data[\"ocr-eng.traineddata\"],data[\"ocr-LICENSE.txt\"]),vision_selected=False)")
 t("len(raw) <= 2*1024*1024","len(raw) <= 3*1024*1024")
 t("    raw = base64.b64decode(PAYLOAD, validate=True)",'    if type(PAYLOAD) is not str or not 1<=len(PAYLOAD)<=4194304:\n        raise RuntimeError("Base64 fuera de límite")\n    raw = base64.b64decode(PAYLOAD, validate=True)')
 t('if any(i.file_size>2*1024*1024 or i.is_dir() or i.flag_bits&1 for i in entries) or sum(i.file_size for i in entries)>3*1024*1024:', '''sizes={"ocr-eng.traineddata":4113088,"ocr-LICENSE.txt":11358}
@@ -183,8 +188,8 @@ t('if any(i.file_size>2*1024*1024 or i.is_dir() or i.flag_bits&1 for i in entrie
         if any((i.file_size!=sizes[i.filename] if i.filename in sizes else i.file_size>2*1024*1024) or i.is_dir() or i.flag_bits&1 for i in entries) or sum(i.file_size for i in entries if i.filename not in sizes)>3*1024*1024:''')
 script=template.replace("__PINS__",repr(dict(sorted(pins.items())))).replace("__PAYLOAD_SHA__",repr(digest(body))).replace("__PAYLOAD__",repr(base64.b64encode(body).decode("ascii"))).encode()
 # Independent root pin from previous exact envelope + new source deltas; fail before any candidate execution.
-assert len(body)==2299103 and digest(body)=="7e8edcda676a123e1ef1381246e9bec5985b2389cd46755a6029ab2700eb6968"
-assert len(script)==3072791 and digest(script)=="85339087e4be48b84fe42b91bbcc823cd3028a2d570fe8658326bfd23a7bae52"
+assert len(body)==2290585 and digest(body)=="5b6c7366e1e1c88e15a660de17ec38a6dac435bb59c6446458cda6d3606723dd"
+assert len(script)==3061161 and digest(script)=="ede5a6d54900e9285a1100cac99a1bd25492774f3b3708bab754756856deeb63"
 print("FINAL_MANUAL_INDEPENDENT_BYTE_PIN_PASS",len(script),digest(script),flush=True)
 assert len(script)<=4*1024*1024
 assert digest(script)!="76c23705f5b7fd9500f35116b7a754e0c02a4ef128dfc6a12134444954a39af1"
@@ -200,6 +205,9 @@ scope=runpy.run_path(str(target));assert scope["verified_payload"]()==data
 # Test the immutable archive and exact member sizes; no user data or network.
 q=subprocess.run([sys.executable,"-I",str(target),"--verificar-paquete"],capture_output=True,text=True,timeout=20)
 assert q.returncode==0 and q.stdout.strip()=="LUNA_QA_PAQUETE_INTEGRO_SIN_INSTALAR"
+q=subprocess.run([sys.executable,"-I",str(target),"--abrir-vision"],capture_output=True,text=True,timeout=20)
+assert q.returncode==2 and q.stdout.strip()=="QA: opción no reconocida. No se instaló nada." and not q.stderr
+print("CORE_ONLY_VISION_MODE_REJECTED_PASS",flush=True)
 q=subprocess.run([sys.executable,"-I",str(target),"--check"],capture_output=True,text=True,timeout=20)
 assert q.returncode==1 and "comprobación no superada" in q.stdout
 print("OCR_MANUAL_OFFLINE_BUNDLE_VERIFIED",len(script),digest(script),flush=True)
