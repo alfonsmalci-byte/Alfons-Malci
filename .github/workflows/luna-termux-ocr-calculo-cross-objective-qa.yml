@@ -1,0 +1,619 @@
+name: Luna Termux exact cross-delta objective handler QA
+on:
+  push:
+    branches: [luna-termux-ocr-manual-native-qa-20261227]
+    paths: ['.github/workflows/luna-termux-ocr-calculo-cross-objective-qa.yml']
+permissions:
+  contents: read
+jobs:
+  exact-source:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify unchanged public applicators and exact reusable stage
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=dbabb99d26753f3c912c79eac3377b39d4d5e4a9
+          if ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+            git fetch --no-tags --depth=1 origin "$base"
+          fi
+          test "$(git rev-parse "$base^{commit}")" = "$base"
+          git diff --exit-code "$base" HEAD -- termux/desarrollo/qa
+          test "$(git hash-object .github/actions/luna-termux-exact-stage/action.yml)" = 8659af17b660c1b257ab5af066518b9af35d16ae
+          echo STAGE_IMMUTABLE_PUBLIC_INPUTS_PASS
+      - name: Use one reusable exact-source reconstruction
+        uses: ./.github/actions/luna-termux-exact-stage
+      - name: Reconstruct the verified cumulative context source without rerunning host tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$LUNA_RUNIT_LAB"
+          recipe="$GITHUB_WORKSPACE/.github/workflows/luna-termux-cumulative-context-qa.yml"
+          manifest="$GITHUB_WORKSPACE/termux/desarrollo/manifiesto-8.0.44-contexto-QA.json"
+          test "$(git hash-object "$recipe")" = 8256d43de598cb73b5bfd2458b2fb82bc152292c
+          echo "bd665c4e8956a8fdf1a8d7c9cf10585b5f5a10de8f5e9cc38610d08cde3b6ef0  $manifest" | sha256sum -c -
+          # Reuse the pinned reconstruction recipe's fixture definitions only.
+          # Run the same applicators under a loopback-only namespace and use the
+          # verified baseline decisions from the exact published QA source map.
+          /usr/bin/python3 -I - "$lab" "$recipe" "$manifest" <<'PY'
+          import json,sys
+          from pathlib import Path
+          lab,recipe,manifest=map(Path,sys.argv[1:])
+          s=recipe.read_text()
+          anchor='      - name: Reconstruct exact prior context, then integrate acknowledged local continuation and dialogue checks\n        shell: bash\n        run: |\n'
+          end='          sudo unshare --net -- /bin/bash -c '
+          assert s.count(anchor)==1 and s.count(end)==1
+          part=s.split(anchor,1)[1].split(end,1)[0].rstrip("\n")
+          assert all(l.startswith("          ") or not l for l in part.splitlines())
+          (lab/"context-recipe-definitions.sh").write_text("\n".join(l[10:] for l in part.splitlines())+"\n")
+          m=json.loads(manifest.read_text())
+          assert m["context_deltas"]["dialogue"]=={"budget":True,"web":True}
+          (lab/"dialogue-baseline.json").write_text(json.dumps(m["context_deltas"]["dialogue"],sort_keys=True))
+          PY
+          bash -n "$lab/context-recipe-definitions.sh"
+          bash "$lab/context-recipe-definitions.sh"
+          sudo unshare --net -- /bin/bash -c '
+            set -e
+            /usr/sbin/ip link set lo up
+            test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
+            if /usr/sbin/ip route get 192.0.2.1; then exit 1; fi
+            if /usr/sbin/ip -6 route get 2001:db8::1; then exit 1; fi
+            echo STAGE_CONTEXT_RECONSTRUCTION_NO_EGRESS_PASS
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" TMPDIR="$2/tmp" PATH="/usr/bin:/bin" LANG=C.UTF-8 /bin/bash -c "
+              set -euo pipefail
+              /usr/bin/python3 -B -I \"$2/speed_case.py\" \"$2\" apply
+              /usr/bin/python3 -B -I \"$2/speed_context_case.py\" \"$2\" apply
+              /usr/bin/python3 -B -I \"$2/local_ack_case.py\" \"$2\" apply
+              /usr/bin/python3 -B -I \"$2/dialogue_case.py\" \"$2\" apply
+              /usr/bin/python3 -B -I \"$2/stage_manifest.py\" \"$2\" before
+            "
+          ' _ "$(id -un)" "$lab"
+          cmp "$lab/stage-manifest.json" "$manifest"
+          echo EXACT_CUMULATIVE_CONTEXT_SOURCE_MANIFEST_MATCH_PASS
+      - name: Reconstruct only the verified Unicode helper and exact current source
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$LUNA_RUNIT_LAB"
+          recipe="$GITHUB_WORKSPACE/.github/workflows/luna-termux-release-identity-boundary-qa.yml"
+          test "$(git hash-object "$recipe")" = 1941a5448a5c87b4edf8b922928dcb325b3dfabd
+          /usr/bin/python3 -I - "$lab" "$recipe" <<'PY'
+          import json,sys
+          from pathlib import Path
+          lab,recipe=map(Path,sys.argv[1:])
+          s=recipe.read_text();start='          cat >"$lab/repo_boundary.py" <<\'PY\'\n'
+          assert s.count(start)==1
+          body=s.split(start,1)[1].split("\n          PY\n",1)[0]
+          assert all(x.startswith("          ") or not x for x in body.splitlines())
+          (lab/"repo_boundary.py").write_text("\n".join(x[10:] for x in body.splitlines())+"\n")
+          # Actual 51983190890 reproduced all 12 partial tokens. The pinned
+          # prior applicator only requires that fact; do not rerun its fixtures.
+          (lab/"repo-boundary-observations.json").write_text(json.dumps([[["synthetic","confirmed"]]]))
+          PY
+          cat >"$lab/unicode_boundary.py" <<'PY'
+          import hashlib,json,socket,sys,tempfile
+          from pathlib import Path
+          from unittest.mock import Mock,PropertyMock,patch
+          lab=Path(sys.argv[1]);mode=sys.argv[2];root=lab/"quietQA"
+          mf=Path(sys.argv[3])
+          assert hashlib.sha256(mf.read_bytes()).hexdigest()=="e255a3c28b0bd48088ef7870e79c665aa63efa4f9e47521ed5329210a74860b0"
+          m=json.loads(mf.read_bytes());expected={**m["new"]["product"],**m["new"]["test_fixture"]}
+          def source_map():return {p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in root.glob("*.py")}
+          assert len(expected)==204
+          name="luna_github_releases.py"; assert expected[name]=="511254d96526098dacf30603e1da7e84cf5bee7f1516cc2b28523c27f22cb3f3"
+          if mode in ("baseline","apply"):
+              assert source_map()==expected
+              print("UNICODE_RAW_EXACT_204_INPUT_PASS",flush=True)
+          if mode=="apply":
+              observations=json.loads((lab/"unicode-observations.json").read_text())
+              assert any(observations),"No actual handler defect; no candidate semantic mutation"
+              f=root/name;s=f.read_text()
+              start=s.index('        forbidden=("#","%",')
+              end=s.index('            raise ReleaseError("Indica el repositorio público exacto de GitHub, sin parámetros ni fragmentos. No consulté Internet.")',start)
+              change='''        # Whole ASCII identity, with only explicit canonical prose delimiters.
+                  # Do not normalise identity or accept arbitrary Unicode boundary characters.
+                  space=" \\t\\r\\n\\u00a0\\u202f"
+                  left=space+",;!¿¡([{«‹‘“'"+chr(34)+chr(96)
+                  right=space+",;!?)]}»›’”'"+chr(34)+chr(96)
+                  closes=")]}»›’”'"+chr(34)+chr(96)
+                  if ((before and before not in left)
+                          or (after and after[0] not in right)
+                          or (after.startswith("?") and len(after)>1 and after[1] not in space+closes)):
+          '''
+              candidate=s[:start]+change+s[end:]
+              compile(candidate,str(f),"exec");f.write_text(candidate)
+              after=source_map()
+              assert set(after)==set(expected) and {k for k in expected if expected[k]!=after[k]}=={name}
+              assert after[name]=="648ae3c6ed1914c64b47784d75364874192757023b5d0111058e67d3bbe75070"
+              print("UNICODE_RAW_NARROW_SOURCE_DELTA",name,expected[name],after[name],flush=True)
+              (lab/"unicode-delta.json").write_text(json.dumps(after,sort_keys=True))
+              raise SystemExit(0)
+          raise AssertionError("Only verified apply is permitted in lifecycle gate")
+          PY
+          manifest="$GITHUB_WORKSPACE/termux/desarrollo/manifiesto-8.0.44-identidad-exacta-QA.json"
+          echo "e255a3c28b0bd48088ef7870e79c665aa63efa4f9e47521ed5329210a74860b0  $manifest" | sha256sum -c -
+          printf '%s\n' '[[["actual-baseline-51997623266"]]]' > "$lab/unicode-observations.json"
+          sudo unshare --net -- /bin/bash -c '
+            set -e
+            /usr/sbin/ip link set lo up
+            test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
+            if /usr/sbin/ip route get 192.0.2.1; then exit 1; fi
+            if /usr/sbin/ip -6 route get 2001:db8::1; then exit 1; fi
+            echo UNICODE_IDENTITY_LOOPBACK_ONLY_PASS
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" TMPDIR="$2/tmp" PATH="/usr/bin:/bin" LANG=C.UTF-8 /bin/bash -c "
+              set -euo pipefail
+              /usr/bin/python3 -B -I \"$2/repo_boundary.py\" \"$2\" apply
+              /usr/bin/python3 -B -I \"$2/unicode_boundary.py\" \"$2\" apply \"$3\"
+            "
+          ' _ "$(id -un)" "$lab" "$manifest"
+      - name: Assemble exact candidate2 and targeted fixtures without repeating host scenarios
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$LUNA_RUNIT_LAB"
+          cat >"$lab/history-older-reserve-stage.py" <<'PY'
+          import sys,pathlib,hashlib,json
+          lab=pathlib.Path(sys.argv[1]);root=lab/"quietQA";m=pathlib.Path(sys.argv[2])
+          assert hashlib.sha256(m.read_bytes()).hexdigest()=="06e8ba334ab2d5d3e3232918b32fb1534888916f507dd21d9fe7b02673133b5d"
+          obj=json.loads(m.read_bytes());expected={**obj["new"]["product"],**obj["new"]["test_fixture"]}
+          h=lambda p: hashlib.sha256(p.read_bytes()).hexdigest()
+          code=lambda:{p.name:h(p) for p in root.glob("*.py")}
+          path=root/"luna_recuperacion_datos.py"
+          phase=sys.argv[3]
+          old="68c519223988465b32bd74c32f816e98f0cdaa5c86c3b3ce96b03c723f4cd8c5";first="e3676e63e5f3ee6d78470c1e716a4153129bb3fb80252f3629f562a6c80c9a93";second="508017fbb93db617908eed4b433fdced512f4975520de953f371c8dc2703d50d"
+          assert expected[path.name]==old and len(expected)==204
+          if phase=="candidate2":expected[path.name]=first
+          assert code()==expected
+          assert expected["luna_historial_guard.py"]=="76b1cd40adca3161075ec61bdc0aee665d068135b07835c18026cd1f534a883d"
+          changes=json.loads((lab/"history-stage-changes.json").read_text())[phase]
+          s=path.read_text()
+          for a,b,n in changes:
+              assert s.count(a)==n
+              s=s.replace(a,b)
+          compile(s,str(path),"exec");path.write_text(s)
+          expected[path.name]=first if phase=="candidate1" else second
+          assert code()==expected
+          print("HISTORY_OLDER_RESERVE_EXACT_"+phase.upper()+"_PASS",h(path),flush=True)
+          PY
+          cat >"$lab/history-stage-changes.json" <<'JSON'
+          {"candidate1":[["def _daily(raiz,destino,write):","HISTORY=(\"memoria_telegram.json\",\"memoria_telegram_reserva.json\")\n\ndef _history_expected(root,dirs):\n    locations=(root,*dirs)\n    if any(os.path.lexists(d/HISTORY[1]) for d in locations):return HISTORY\n    return HISTORY[:1] if any(os.path.lexists(d/HISTORY[0]) for d in locations) else ()\n\ndef _history_snapshot(root,folder,names,receipts):\n    \"\"\"Confirm a synchronized generation, not merely two valid JSON files.\n    The guard intentionally permits pending/rolling recovery separately;\n    those are not falsely reported here as a synchronized daily copy.\"\"\"\n    import luna_historial_guard as guard\n    raw={}\n    for n in names:\n        limit=guard.LIMIT if n==HISTORY[0] else guard.RESERVE_LIMIT\n        data=guard.read(folder/n,limit=limit,private=True)\n        if data is None:raise ValueError(\"historial incompleto\")\n        if receipts:\n            r=_read_receipt(root,folder,n)\n            _confirm(root,folder/n,r)\n            if len(data)!=r[\"size\"] or hashlib.sha256(data).hexdigest()!=r[\"sha256\"]:\n                raise ValueError(\"huella de copia de historial cambiada\")\n        raw[n]=data\n    guard.parse(raw[HISTORY[0]])\n    if len(names)==2:\n        _,current,data,_=guard.validate_reserve(raw[HISTORY[1]])\n        # Same invariant as evidence_rows/inspect: current digest and the\n        # exact authenticated reserve payload must match the saved primary.\n        if current!=hashlib.sha256(raw[HISTORY[0]]).hexdigest() or data!=raw[HISTORY[0]]:\n            raise ValueError(\"generación de historial no sincronizada; copias conservadas\")\n    return raw\n\ndef _daily_history(root,dest,write):\n    import luna_historial_guard as guard\n    names=_history_expected(root,(dest,))\n    if not names:return 0,0\n    try:\n        if write:\n            with guard.lock(root/HISTORY[0]):\n                names=_history_expected(root,(dest,))\n                _history_snapshot(root,root,names,False)\n                for n in names:\n                    if not _conservar(root,ruta_segura(root,n),dest,n):\n                        raise ValueError(\"copia previa no confirmada\")\n                _history_snapshot(root,dest,names,True)\n        else:\n            _history_snapshot(root,dest,names,True)\n        return len(names),0\n    except (OSError,ValueError,guard.HistorialError):\n        return 0,len(names)\n\ndef _daily(raiz,destino,write):",1],["        for n in names:\n            try:\n                src=(ruta_segura(Path.home().resolve(),INCOME_REL) if n==INCOME else ruta_segura(root,n))","        done,pending=_daily_history(root,dest,write)\n        state['confirmadas']+=done;state['pendientes']+=pending\n        for n in names:\n            if n in HISTORY:continue\n            try:\n                src=(ruta_segura(Path.home().resolve(),INCOME_REL) if n==INCOME else ruta_segura(root,n))",1],["    with tempfile.TemporaryDirectory(prefix='luna-restauracion-qa-') as t:\n        for d in dirs:\n            for nombre in names:\n                if nombre in vistos:continue","    history_names=_history_expected(raiz,dirs)\n    with tempfile.TemporaryDirectory(prefix='luna-restauracion-qa-') as t:\n        if history_names:\n            import luna_historial_guard as guard\n            # One generation from the newest history-bearing slot. Never\n            # silently combine files from different days or hide a bad slot\n            # by replacing it with an older one. Legacy primary-only slots\n            # remain readable when no reserve is expected.\n            chosen=next((d for d in dirs if any(os.path.lexists(d/n) for n in history_names)),None)\n            if chosen is not None:\n                present={n for n in history_names if os.path.lexists(chosen/n)}\n                vistos.update(present)\n                try:\n                    has_receipts=len(history_names)==2 or any(os.path.lexists(_recibo(chosen,n)) for n in history_names)\n                    raw=_history_snapshot(raiz,chosen,history_names,has_receipts)\n                    isolated=Path(t)\n                    for n,data in raw.items():\n                        q=isolated/n;q.write_bytes(data);q.chmod(0o600)\n                    if _history_snapshot(raiz,isolated,history_names,False)!=raw:\n                        raise ValueError(\"copia aislada no comprobable\")\n                    buenos+=len(history_names)\n                except (OSError,ValueError,guard.HistorialError):\n                    errores+=len(present)\n        for d in dirs:\n            for nombre in names:\n                if nombre in HISTORY or nombre in vistos:continue",1],["    if include_income:esperados.add(INCOME)\n    return buenos,errores,len(esperados-vistos)","    esperados.update(history_names)\n    if include_income:esperados.add(INCOME)\n    return buenos,errores,len(esperados-vistos)",1]],"candidate2":[["def _history_expected(root,dirs):","def _history_slots(root):\n    base=ruta_segura(root,'.luna_backups/automejora')\n    return sorted((d for d in base.glob('memoria-*') if d.is_dir() and not d.is_symlink()),reverse=True)[:3]\n\ndef _history_expected(root,dirs):",1],["_history_expected(root,(dest,))","_history_expected(root,(dest,*_history_slots(root)))",2],["    raiz=Path(raiz).resolve();base=ruta_segura(raiz,'.luna_backups/automejora')\n    include_income=_income_expected(raiz)\n    names=JSONS+BASES+((INCOME,) if include_income else ())\n    dirs=sorted((d for d in base.glob('memoria-*') if d.is_dir() and not d.is_symlink()),reverse=True)[:3]","    raiz=Path(raiz).resolve();include_income=_income_expected(raiz)\n    names=JSONS+BASES+((INCOME,) if include_income else ())\n    dirs=_history_slots(raiz)",1]]}
+          JSON
+          manifest="$GITHUB_WORKSPACE/termux/desarrollo/manifiesto-8.0.44-ciclo-manual-QA.json"
+          echo "06e8ba334ab2d5d3e3232918b32fb1534888916f507dd21d9fe7b02673133b5d  $manifest" | sha256sum -c -
+          sudo unshare --net -- /bin/bash -c '
+            set -e
+            /usr/sbin/ip link set lo up
+            test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
+            if /usr/sbin/ip route get 192.0.2.1; then exit 1; fi
+            if /usr/sbin/ip -6 route get 2001:db8::1; then exit 1; fi
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" TMPDIR="$2/tmp" PATH="/usr/bin:/bin" LANG=C.UTF-8 /bin/bash -c "
+              set -e
+              /usr/bin/python3 -B -I \"$2/history-older-reserve-stage.py\" \"$2\" \"$3\" candidate1
+              /usr/bin/python3 -B -I \"$2/history-older-reserve-stage.py\" \"$2\" \"$3\" candidate2
+            "
+          ' _ "$(id -un)" "$lab" "$manifest"
+      - name: Materialize previously verified exact objective source
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$LUNA_RUNIT_LAB"
+          cat >"$lab/decimal-objective-qa.py" <<'PY'
+          import hashlib,json,sqlite3,sys,tempfile
+          from pathlib import Path
+          from unittest.mock import Mock,patch
+          from contextlib import closing
+          root=Path(sys.argv[1]);mf=Path(sys.argv[2]);mode=sys.argv[3]
+          assert hashlib.sha256(mf.read_bytes()).hexdigest()=="362a762b6454c2fb97335e1bfe452562962ca127eb96075325b6b7b330eedc45"
+          m=json.loads(mf.read_bytes());expected={**m["new"]["product"],**m["new"]["test_fixture"]}
+          def src():return {p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in root.glob("*.py")}
+          changes=("luna_verificador.py","luna_objetivos.py","luna_estado_local.py")
+          assert len(expected)==204
+          assert expected["luna_objetivos.py"]=="8fd6f6f6564a9526fb6c0b08634840f832790b32b467fb58ee38ca863255d836"
+          assert expected["luna_verificador.py"]=="9e958ecb70ff610b3628425727f7adadf583b251da2776e96f14491282fea9e6"
+          assert expected["luna_estado_local.py"]=="cd930a14c7c1513159eafe04d97130803fc2ecccd4ba57cfe78a5c66eabb09dd"
+          if mode in ("baseline","apply"):
+              assert src()==expected
+              print("DECIMAL_OBJECTIVE_EXACT_INPUT_204_PASS",mode,flush=True)
+          flag=root.parent/"decimal-objective-baseline.json"
+          delta=root.parent/"decimal-objective-delta.json"
+          def once(s,a,b):
+              assert s.count(a)==1,a[:150]
+              return s.replace(a,b)
+          if mode=="apply":
+              assert json.loads(flag.read_text())=={"baseline":"valid 1/3 blocked","rows":2}
+              p=root/changes[0];s=p.read_text()
+              s=once(s,"from fractions import Fraction\n","from fractions import Fraction\nfrom decimal import Decimal, InvalidOperation, localcontext, ROUND_HALF_EVEN\n")
+              a=s.index("        def valor(expresion):")
+              b=s.index("        a,b=valor(izq),valor(der)",a)
+              body=s[a:b];assert all(x.startswith("        ") for x in body.splitlines())
+              shared="\n".join(x[8:] for x in body.splitlines()).replace("def valor(expresion):","def _valor_racional(expresion):",1)+"\n\n"
+              s=s[:a]+s[b:];s=once(s,"a,b=valor(izq),valor(der)","a,b=_valor_racional(izq),_valor_racional(der)")
+              s=once(s,"def verificar_calculo(entrada):",shared+"def verificar_calculo(entrada):")
+              s+='''
+          def verificar_resultado_decimal(expresion, texto, permitir_aproximacion=False):
+              """Validate the saved local calculator value, not arbitrary proposed equalities.
+              
+              Exact fractions use the existing bounded AST verifier. Only a terminal
+              result may be accepted as an explicitly labelled approximation, when
+              it agrees numerically with the independently rounded exact rational.
+              Disagreement from intermediate rounding remains blocked; nothing
+              downstream is executed relying on approximate equality.
+              """
+              try:
+                  if not isinstance(expresion,str) or not 1<=len(expresion)<=160:
+                      raise ValueError()
+                  if not isinstance(texto,str) or len(texto)>132 or not re.fullmatch(r"[+-]?[0-9]+(?:\.[0-9]+)?",texto):
+                      raise ValueError()
+                  valor_decimal=Decimal(texto)
+                  if not valor_decimal.is_finite() or abs(valor_decimal.adjusted())>100:
+                      raise ValueError()
+                  exacto=_valor_racional(expresion)
+                  guardado=Fraction(valor_decimal)
+                  if exacto==guardado:
+                      return f"Correcto. Comprobación exacta: {exacto} = {guardado}."
+                  with localcontext() as contexto:
+                      contexto.prec=28
+                      contexto.rounding=ROUND_HALF_EVEN
+                      redondeado=Decimal(exacto.numerator)/Decimal(exacto.denominator)
+                  if valor_decimal!=redondeado:
+                      return "Incorrecto. El valor guardado no coincide con el valor racional exacto ni con su redondeo decimal de 28 cifras significativas; no se verificó."
+                  if not permitir_aproximacion:
+                      return "No pude verificar una igualdad exacta: el resultado es una aproximación decimal. Corrige el objetivo antes de ejecutar otros pasos."
+                  return (f"Correcto. Aproximación decimal verificada a 28 cifras significativas: {texto}. "
+                          f"Valor racional exacto: {exacto}. No son una igualdad exacta.")
+              except (ValueError,SyntaxError,ZeroDivisionError,OverflowError,RecursionError,InvalidOperation,ArithmeticError):
+                  return "No pude verificar el resultado decimal con los límites de cálculo racional."
+          '''
+              # Appended triple-quoted block retains source indentation after YAML stripping.
+              compile(s,str(p),"exec");p.write_text(s)
+              p=root/changes[1];s=p.read_text()
+              s=once(s,"from luna_verificador import verificar_calculo\n","from luna_verificador import verificar_calculo, verificar_resultado_decimal\n")
+              s=once(s,'            r=verificar_calculo(previo[1]+"="+previo[2].removeprefix("Resultado local: "))',
+                    '            r=verificar_resultado_decimal(previo[1],previo[2].removeprefix("Resultado local: "),len(previo)==4 and previo[3] is True)')
+              s=once(s,'                db.execute("UPDATE pasos SET estado=\'en_curso\',inicio=?,intentos=intentos+1 WHERE objetivo=? AND orden=?",(ahora,id_,orden))',
+                    '                if h=="verificar_resultado" and previo:\n                    terminal=not db.execute("SELECT 1 FROM pasos WHERE objetivo=? AND orden>? LIMIT 1",(id_,orden)).fetchone()\n                    previo=(*previo,terminal)\n                db.execute("UPDATE pasos SET estado=\'en_curso\',inicio=?,intentos=intentos+1 WHERE objetivo=? AND orden=?",(ahora,id_,orden))')
+              compile(s,str(p),"exec");p.write_text(s)
+              p=root/changes[2];s=p.read_text()
+              s=once(s,'    if h in _PLAN_TOOLS or h=="verificar_resultado":',
+                    '    if h=="verificar_resultado" and r.startswith("Correcto. Aproximación decimal verificada a 28 cifras significativas: ") and r.endswith("No son una igualdad exacta."):\n        return "completado"\n    if h in _PLAN_TOOLS or h=="verificar_resultado":')
+              compile(s,str(p),"exec");p.write_text(s)
+              after=src();assert set(after)==set(expected) and set(k for k in expected if expected[k]!=after[k])==set(changes)
+              print("DECIMAL_OBJECTIVE_ONLY_SOURCE_DELTAS",json.dumps({k:[expected[k],after[k]] for k in changes},sort_keys=True),flush=True)
+              delta.write_text(json.dumps(after,sort_keys=True))
+              raise SystemExit(0)
+          if mode=="candidate":assert src()==json.loads(delta.read_text())
+          sys.path.insert(0,str(root))
+          from test_telegram_luna import _aplicacion_falsa
+          from luna_verificador import verificar_calculo
+          import telegram_luna as tl
+          from luna_objetivos import Objetivos
+          from unittest import TestCase
+          tc=TestCase()
+          def run(expr,expected_step,expected_state,*,change=None,tail=False,baseline=False):
+              with tempfile.TemporaryDirectory(prefix="luna-decimal-") as tmp:
+                  r=Path(tmp);app=_aplicacion_falsa(Mock());app.memoria_chat=Mock()
+                  def send(t):
+                      with patch.object(tl,"ROOT",r),patch("luna_objetivos.mantenimiento_disponible",return_value=(True,"laboratorio")):
+                          app.manejar({"chat":{"id":1,"type":"private"},"from":{"id":1,"is_bot":False},"text":t})
+                      app.motor.responder.assert_not_called();assert not app.memoria_chat.mock_calls
+                      return app.telegram.enviados[-1][1]
+                  draft=("Prepara un objetivo: Ensayo | calcular "+expr+" | verificar_resultado | calcular 4*5") if tail else ("Prepara un objetivo para calcular "+expr)
+                  q=send(draft);assert "borrador" in q and "Nada ejecutado" in q,q
+                  assert "No hay pasos autorizados" in send("Avanza el objetivo 1")
+                  assert "activo" in send("Autoriza el objetivo 1")
+                  a=send("Avanza el objetivo 1")
+                  with closing(sqlite3.connect(r/"objetivos_luna.sqlite3")) as db:
+                      first=db.execute("SELECT estado,resultado FROM pasos WHERE orden=1").fetchone()
+                  if first[0]=="bloqueado":
+                      assert expected_state=="calculation_blocked",a
+                      assert "No hay pasos autorizados" in send("Avanza el objetivo 1")
+                      print("DECIMAL_OBJECTIVE_CALC_REJECT",expr[:120],first[0],flush=True);return
+                  assert first[0]=="completado",a
+                  if change is not None:
+                      with closing(sqlite3.connect(r/"objetivos_luna.sqlite3")) as db,db:
+                          db.execute("UPDATE pasos SET resultado=? WHERE orden=1",("Resultado local: "+change,))
+                  # Recreate the application: objective state must survive process reconstruction.
+                  app=_aplicacion_falsa(Mock());app.memoria_chat=Mock()
+                  b=send("Avanza el objetivo 1")
+                  state=send("¿Cómo va el objetivo 1?")
+                  with closing(sqlite3.connect(r/"objetivos_luna.sqlite3")) as db:
+                      rows=db.execute("SELECT orden,estado,resultado FROM pasos ORDER BY orden").fetchall()
+                      overall=db.execute("SELECT estado FROM objetivos").fetchone()[0]
+                  assert expected_step in b,(expr,b,state,rows)
+                  assert overall==expected_state,(expr,b,state,rows)
+                  assert rows[1][1]==("completado" if overall=="completado" else "bloqueado")
+                  if expected_state=="completado":
+                      assert "2/2 marcados completados" in state and "estado guardado completado" in state,state
+                  elif tail:
+                      assert rows[2][1:]==("pendiente",None) and "No hay pasos autorizados" in send("Avanza el objetivo 1")
+                  assert rows[0][2]==("Resultado local: "+change if change is not None else first[1])
+                  print("DECIMAL_OBJECTIVE_HANDLER",expr[:120],overall,rows[1][2],flush=True)
+                  if baseline:
+                      assert first[1]=="Resultado local: 0.3333333333333333333333333333"
+                      flag.write_text(json.dumps({"baseline":"valid 1/3 blocked","rows":2}))
+          if mode=="baseline":
+              run("1/3","No pude verificar","bloqueado",baseline=True)
+              assert src()==expected
+              raise SystemExit(0)
+          assert mode=="candidate"
+          run("1/3","Aproximación decimal verificada","completado")
+          run("-2/3","Aproximación decimal verificada","completado")
+          run("2/-3","Aproximación decimal verificada","completado")
+          run("25*18","Comprobación exacta","completado")
+          run("1/2","Comprobación exacta","completado")
+          run("1/(100000000000000*100000000000000)","Comprobación exacta","completado")
+          for val in ("0.34","0.33333","0.3333333333333333333333333334"):
+              run("1/3","Incorrecto.","bloqueado",change=val)
+          run("1/3*3","Incorrecto.","bloqueado")
+          run("1/3","No pude verificar una igualdad exacta","bloqueado",tail=True)
+          run("1/0","","calculation_blocked")
+          run("9"*55+"*"+"9"*55,"","calculation_blocked")
+          from luna_verificador import verificar_resultado_decimal
+          for expr,val in (("2**999999","0"),("1/0","0"),("1+"*80+"1","0"),("1/3","1"*133),("1/3","NaN"),("1/3","0.33333")):
+              out=verificar_resultado_decimal(expr,val,True)
+              assert not out.startswith("Correcto."),(expr,val,out)
+          for x,expected in (("1/3 = 2/6","Correcto."),("1/3 = 0.33333","Incorrecto."),("1/3 = 0.3333333333333333333333333333","No pude verificar"),("2**999999 = 0","No pude verificar"),("1/0 = 0","No pude verificar")):
+              assert verificar_calculo(x).startswith(expected),(x,verificar_calculo(x))
+          assert src()==json.loads(delta.read_text())
+          print("DECIMAL_OBJECTIVE_HANDLER_EXACT_APPROX_REJECT_PRESERVE_PASS_NO_RELEASE",flush=True)
+          PY
+          manifest="$GITHUB_WORKSPACE/termux/desarrollo/manifiesto-8.0.44-recuperacion-coherente-UID-QA.json"
+          echo "362a762b6454c2fb97335e1bfe452562962ca127eb96075325b6b7b330eedc45  $manifest" | sha256sum -c -
+          # Baseline reproduced in exact prior job 52025716632; only materialize the pinned delta here.
+          printf '%s\n' '{"baseline":"valid 1/3 blocked","rows":2}' > "$lab/decimal-objective-baseline.json"
+          sudo unshare --net -- /bin/bash -c '
+            set -e
+            /usr/sbin/ip link set lo up
+            test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
+            if /usr/sbin/ip route get 192.0.2.1; then exit 1; fi
+            if /usr/sbin/ip -6 route get 2001:db8::1; then exit 1; fi
+            echo DECIMAL_OBJECTIVE_LOOPBACK_ONLY_PASS
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" TMPDIR="$2/tmp" PATH="/usr/bin:/bin" LANG=C.UTF-8 /bin/bash -c "
+              set -euo pipefail
+              /usr/bin/python3 -B -I \"$2/decimal-objective-qa.py\" \"$2/quietQA\" \"$3\" apply
+            "
+          ' _ "$(id -un)" "$lab" "$manifest"
+      - name: Integrate both pinned corrections and verify public offline OCR assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$LUNA_RUNIT_LAB"
+          manifest="$GITHUB_WORKSPACE/termux/desarrollo/manifiesto-8.0.44-objetivo-decimal-QA.json"
+          echo "5754142b8b583532a988a3a5735822e07f7ab2cc957ce772bbb28e8ab39b06b8  $manifest" | sha256sum -c -
+          /usr/bin/python3 -I - "$lab/quietQA" "$manifest" <<'PY'
+          import hashlib,json,sys
+          from pathlib import Path
+          root,mf=map(Path,sys.argv[1:]);m=json.loads(mf.read_bytes())
+          expected={**m["new"]["product"],**m["new"]["test_fixture"]}
+          assert len(expected)==204 and {p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in root.glob("*.py")}==expected
+          print("EXACT_204_CURRENT_MAP_BEFORE_TWO_FIXES",flush=True)
+          PY
+          cat >"$lab/two-fixes.patch" <<'PATCH'
+          --- a/luna_herramientas_v10.py
+          +++ b/luna_herramientas_v10.py
+          @@ -11,7 +11,7 @@
+           import unicodedata
+           from luna_evidencia_chat import memory_display,memory_safe
+           from contextlib import closing
+          -from decimal import Decimal, InvalidOperation, localcontext
+          +from decimal import Decimal, InvalidOperation, localcontext, ROUND_HALF_EVEN
+           from pathlib import Path
+           
+           VERSION = '10.0.0'
+          @@ -58,6 +58,24 @@
+                   contexto.prec=28
+                   resultado=evaluar(raiz.body)
+               if not resultado.is_finite() or abs(resultado.adjusted())>100: raise ValueError('Resultado fuera del límite permitido.')
+          +    # For the already-bounded rational grammar, avoid rounding at each
+          +    # intermediate operation. Keep the existing calculator and its display
+          +    # for modulo, scientific notation, longer expressions and unchanged values.
+          +    if len(expresion)<=160:
+          +        from luna_verificador import _valor_racional
+          +        try:
+          +            exacto=_valor_racional(expresion)
+          +        except (ValueError,SyntaxError,ZeroDivisionError,OverflowError,RecursionError):
+          +            pass
+          +        else:
+          +            with localcontext() as contexto:
+          +                contexto.prec=28
+          +                contexto.rounding=ROUND_HALF_EVEN
+          +                final=Decimal(exacto.numerator)/Decimal(exacto.denominator)
+          +            if not final.is_finite() or abs(final.adjusted())>100:
+          +                raise ValueError('Resultado fuera del límite permitido.')
+          +            if final!=resultado:
+          +                resultado=final
+               return format(resultado,'f')
+           
+           def revisar_codigo(nombre,texto):
+          --- a/luna_ocr.py
+          +++ b/luna_ocr.py
+          @@ -1,5 +1,5 @@
+           """OCR local con límites; no envía documentos a terceros."""
+          -import os,shutil,subprocess,tempfile,time
+          +import hashlib,os,shutil,stat,subprocess,tempfile,time
+           from luna_recursos import exigir_ram
+           _CACHE_IDIOMAS={}
+           def _entorno_ocr():return dict(os.environ,OMP_THREAD_LIMIT="1",OMP_NUM_THREADS="1")
+          @@ -8,6 +8,30 @@
+           
+           IDIOMAS=('spa','sqi','ita','eng')
+           
+          +# Optional official tessdata_fast 4.1.0 asset, provisioned separately by the
+          +# verified updater. Never download or modify system models in an OCR request.
+          +_FAST_ENG_SIZE=4113088
+          +_FAST_ENG_SHA256='7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2'
+          +_FAST_ENG_PATH=Path(__file__).resolve().parent/'ocr-data'/'eng.traineddata'
+          +
+          +def _fast_eng_args(tempdir):
+          + # Use a private verified snapshot, not an unverified mutable model path.
+          + # Missing, damaged or unsupported data keeps the original OCR route.
+          + src=_FAST_ENG_PATH
+          + try:
+          +  if src.parent.is_symlink():return []
+          +  fd=os.open(src,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+          +  with os.fdopen(fd,'rb') as f:
+          +   info=os.fstat(f.fileno())
+          +   if not stat.S_ISREG(info.st_mode) or info.st_size!=_FAST_ENG_SIZE:return []
+          +   model=f.read(_FAST_ENG_SIZE+1)
+          +  if len(model)!=_FAST_ENG_SIZE or hashlib.sha256(model).hexdigest()!=_FAST_ENG_SHA256:return []
+          +  dst=Path(tempdir)/'tessdata-fast'
+          +  dst.mkdir(mode=0o700)
+          +  (dst/'eng.traineddata').write_bytes(model)
+          + except (OSError,AttributeError):return []
+          + return ['--tessdata-dir',str(dst),'--oem','1']
+          +
+           def ocr_imagen(data, *, modo='auto', idioma=None):
+            modos={'auto':('3','11'),'linea':('7',),'bloque':('6',)}
+            if modo not in modos:raise ValueError('Modo OCR inválido.')
+          @@ -28,12 +52,13 @@
+            if not chosen:raise ValueError('No hay idiomas OCR compatibles instalados.')
+            with tempfile.TemporaryDirectory(prefix='luna-ocr-') as t:
+             p=Path(t)/'imagen';p.write_bytes(data)
+          +  extra=_fast_eng_args(t) if chosen=='eng' else []
+             limite=time.monotonic()+40
+             for psm in modos[modo]:
+              exigir_ram(512,'OCR')
+              restante=limite-time.monotonic()
+              if restante<=0:break
+          -   r=subprocess.run([binary,str(p),'stdout','-l',chosen,'--psm',psm],capture_output=True,text=True,timeout=restante,env=_entorno_ocr())
+          +   r=subprocess.run([binary,str(p),'stdout','-l',chosen,'--psm',psm]+extra,capture_output=True,text=True,timeout=restante,env=_entorno_ocr())
+              if r.returncode:raise ValueError('Tesseract no pudo leer la imagen; formato o imagen no válidos.')
+              text=r.stdout.strip()
+              if text:
+          --- a/test_automejora_luna.py
+          +++ b/test_automejora_luna.py
+          @@ -202,8 +202,21 @@
+                       _crear_raiz(raiz)
+                       memoria = raiz / "memoria_telegram.json"
+                       memoria.write_text('{"1": []}', encoding="utf-8")
+          +            # Exercise the tightened coherent-history guard honestly: the
+          +            # old fixture inherited umask 022 and asked for a private copy
+          +            # before the real maintenance permission-repair step.
+          +            memoria.chmod(0o644)
+                       sistema = self._sistema(raiz)
+          -            sistema.snapshot_memoria()
+          +            self.assertEqual(sistema.snapshot_memoria()["pendientes"], 1)
+          +            self.assertFalse(list(sistema.backups.glob("memoria-*/memoria_telegram.json")))
+          +            with patch("automejora_luna.shutil.which", return_value=None), patch(
+          +                "automejora_luna.importlib.util.find_spec", return_value=object()
+          +            ):
+          +                reparaciones = sistema.reparar(sistema.inspeccionar())
+          +            self.assertTrue(any(x.codigo == "permisos_privados" and x.ok for x in reparaciones))
+          +            self.assertEqual(stat.S_IMODE(memoria.stat().st_mode), 0o600)
+          +            self.assertEqual(memoria.read_text(encoding="utf-8"), '{"1": []}')
+          +            self.assertEqual(sistema.snapshot_memoria()["confirmadas"], 1)
+                       memoria.write_text("{roto", encoding="utf-8")
+                       with patch("automejora_luna.shutil.which", return_value=None), patch(
+                           "automejora_luna.importlib.util.find_spec", return_value=object()
+          PATCH
+          (cd "$lab/quietQA"; patch --batch --forward --fuzz=0 -p1 < "$lab/two-fixes.patch")
+          echo "bc4c0c0bc376cec81fc3b2bb017ba329d941e07560dbeff6cd4a4b92ca152767  $lab/quietQA/luna_herramientas_v10.py" | sha256sum -c -
+          echo "365bc0cb95e046d3b50c32457907dd42f449fef2baab820fff76526684971fcd  $lab/quietQA/luna_ocr.py" | sha256sum -c -
+          # Signed Ubuntu native OCR engine, separate from the failed Android
+          # lifecycle. Static public traineddata pinned exactly; no model APIs.
+          sudo apt-get -qq update
+          sudo apt-get -qq install --no-install-recommends tesseract-ocr tesseract-ocr-eng tesseract-ocr-spa
+          mkdir -m 700 "$lab/legacy-ocr" "$lab/quietQA/ocr-data"
+          curl -q --proto '=https' --proto-redir '=https' -fLsS --retry 2 --max-time 100 'https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/4.1.0/eng.traineddata' > "$lab/quietQA/ocr-data/eng.traineddata"
+          curl -q --proto '=https' --proto-redir '=https' -fLsS --retry 2 --max-time 100 'https://raw.githubusercontent.com/tesseract-ocr/tessdata/4.0.0/eng.traineddata' > "$lab/legacy-ocr/eng.traineddata"
+          echo "7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2  $lab/quietQA/ocr-data/eng.traineddata" | sha256sum -c -
+          echo "daa0c97d651c19fba3b25e81317cd697e9908c8208090c94c3905381c23fc047  $lab/legacy-ocr/eng.traineddata" | sha256sum -c -
+          spa="$(dpkg-query -L tesseract-ocr-spa | grep '/spa.traineddata$')"
+          test -f "$spa"
+          cp "$spa" "$lab/legacy-ocr/spa.traineddata"
+          chmod 600 "$lab/quietQA/ocr-data/eng.traineddata" "$lab/legacy-ocr/"*.traineddata
+      - name: Verify combined exact current handler and objective authorization without repeating lifecycle
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$LUNA_RUNIT_LAB"
+          cat >"$lab/cross-objective.py" <<'PY'
+          import hashlib,json,sqlite3,sys,tempfile
+          from pathlib import Path
+          from contextlib import closing
+          from unittest.mock import Mock,patch
+          root,mf=map(Path,sys.argv[1:])
+          assert hashlib.sha256(mf.read_bytes()).hexdigest()=="95d35fa306e6939b5be4ecb667a43c96ded6df211296726c3668ac7be149bede"
+          m=json.loads(mf.read_bytes());expected={**m["new"]["product"],**m["new"]["test_fixture"]}
+          def actual():return {p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in root.glob("*.py")}
+          assert len(expected)==204 and actual()==expected
+          print("OCR_CROSS_OBJECTIVE_EXACT_204_INPUT_PASS",flush=True)
+          sys.path.insert(0,str(root))
+          import telegram_luna as t
+          from test_telegram_luna import _aplicacion_falsa
+          for expr,step,state,tail in (("1/3*3","Comprobación exacta","completado",False),("1/3","Aproximación decimal verificada","completado",False),("1/3","No pude verificar una igualdad exacta","bloqueado",True)):
+              with tempfile.TemporaryDirectory(prefix="luna-ocr-objective-") as tmp:
+                  r=Path(tmp);app=_aplicacion_falsa(Mock());app.memoria_chat=Mock()
+                  def send(text):
+                      with patch.object(t,"ROOT",r),patch("luna_objetivos.mantenimiento_disponible",return_value=(True,"laboratorio")):
+                          app.manejar({"chat":{"id":1,"type":"private"},"from":{"id":1,"is_bot":False},"text":text})
+                      app.motor.responder.assert_not_called();assert not app.memoria_chat.mock_calls
+                      return app.telegram.enviados[-1][1]
+                  init="Prepara un objetivo: Ensayo | calcular "+expr+" | verificar_resultado | calcular 4*5" if tail else "Prepara un objetivo para calcular "+expr
+                  assert "borrador" in send(init)
+                  assert "No hay pasos autorizados" in send("Avanza el objetivo 1")
+                  assert "activo" in send("Autoriza el objetivo 1")
+                  send("Avanza el objetivo 1")
+                  with closing(sqlite3.connect(r/"objetivos_luna.sqlite3")) as db:
+                      first=db.execute("SELECT estado,resultado FROM pasos WHERE orden=1").fetchone()
+                  app=_aplicacion_falsa(Mock());app.memoria_chat=Mock()
+                  assert step in send("Avanza el objetivo 1")
+                  with closing(sqlite3.connect(r/"objetivos_luna.sqlite3")) as db:
+                      rows=db.execute("SELECT orden,estado,resultado FROM pasos ORDER BY orden").fetchall()
+                      assert db.execute("SELECT estado FROM objetivos").fetchone()[0]==state,rows
+                  assert rows[0][1:]==first and rows[0][1]=="completado"
+                  if expr=="1/3*3":assert rows[0][2]=="Resultado local: 1",rows
+                  else:assert rows[0][2]=="Resultado local: 0.3333333333333333333333333333"
+                  if tail:assert rows[2][1:]==("pendiente",None) and "No hay pasos autorizados" in send("Avanza el objetivo 1")
+                  print("OCR_CROSS_OBJECTIVE_HANDLER",expr,state,rows[1][2],flush=True)
+          import os,subprocess
+          import luna_ocr as o
+          import luna_auditoria_capacidades as a
+          os.environ["TESSDATA_PREFIX"]=str(root.parent/"legacy-ocr")
+          assert hashlib.sha256(a.imagen_ocr_prueba()).hexdigest()=="a4403c41d1f94f4767a50bea834da2ca15e522b83f744986c4eac4e23735b1a4"
+          langs=subprocess.run(["tesseract","--list-langs"],capture_output=True,text=True,check=True,timeout=10)
+          assert "eng" in langs.stdout.splitlines() and "spa" in langs.stdout.splitlines()
+          with patch.object(o.subprocess,"run",wraps=o.subprocess.run) as called:
+              eng=o.ocr_imagen(a.imagen_ocr_prueba(),modo="linea",idioma="eng")
+              spa=o.ocr_imagen(a.imagen_ocr_prueba(),modo="linea",idioma="spa")
+              cmds=[x.args[0] for x in called.call_args_list if "--psm" in x.args[0]]
+              e=[x for x in cmds if x[x.index("-l")+1]=="eng"]
+              q=[x for x in cmds if x[x.index("-l")+1]=="spa"]
+              assert len(e)==1 and "--tessdata-dir" in e[0] and "--oem" in e[0]
+              assert len(q)==1 and "--tessdata-dir" not in q[0] and "--oem" not in q[0]
+              assert "LUNA" in repr(eng),repr(eng)
+          print("OCR_CROSS_HOST_ACTUAL_LANGUAGE_SELECTIVE_PASS",flush=True)
+          blank=b"P5\n32 32\n255\n"+bytes([255])*1024
+          try:
+              out=o.ocr_imagen(blank,modo="linea",idioma="eng")
+          except ValueError:pass
+          else:
+              # No hallucinated text on a blank image. Route may return a
+              # metadata-only tuple/dict; inspect the actual documented field.
+              if isinstance(out,str):assert not out.strip(),repr(out)
+              elif isinstance(out,tuple):assert not out[0].strip(),repr(out)
+              elif isinstance(out,dict):assert not (out.get("texto") or out.get("text") or "").strip(),repr(out)
+              else:raise AssertionError(repr(out))
+          for bad in (b"",b"not an image"):
+              try:o.ocr_imagen(bad,modo="linea",idioma="eng")
+              except (ValueError,RuntimeError):pass
+              else:raise AssertionError("invalid input accepted")
+          print("OCR_CROSS_HOST_EMPTY_BLANK_CORRUPT_REJECT_PASS",flush=True)
+          assert actual()==expected
+          print("OCR_CROSS_OBJECTIVE_FINAL_SUCCESS_NO_RELEASE",flush=True)
+          PY
+          manifest="$GITHUB_WORKSPACE/termux/desarrollo/manifiesto-8.0.44-ocr-calculo-QA.json"
+          sudo unshare --net -- /bin/bash -c '
+            set -e
+            /usr/sbin/ip link set lo up
+            test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
+            if /usr/sbin/ip route get 192.0.2.1; then exit 1; fi
+            if /usr/sbin/ip -6 route get 2001:db8::1; then exit 1; fi
+            echo OCR_CROSS_OBJECTIVE_LOOPBACK_ONLY_PASS
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" TMPDIR="$2/tmp" PATH="/usr/bin:/bin" LANG=C.UTF-8 /usr/bin/python3 -I -B "$2/cross-objective.py" "$2/quietQA" "$3"
+          ' _ "$(id -un)" "$lab" "$manifest"
