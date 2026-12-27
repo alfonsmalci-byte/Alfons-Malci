@@ -97,8 +97,8 @@ entry="manual_integrated_941_qa.py"
 replace(entry,"TARGET=\"8.0.44\"","TARGET=\"8.0.44\"\nfrom provision_ocr_qa import provision_ocr,check as verify_ocr,validate_assets")
 # The generated 1127 function has a later entry_guard parameter; preserve it.
 s=data[entry].decode()
-start=s.index("def integrated(");end=s.index(":",start)
-signature=s[start:end+1]
+start=s.index("def integrated(");end=s.index("\n",start)
+signature=s[start:end]
 assert signature.endswith("):") and "entry_guard=" in signature
 replace(entry,signature,signature[:-2]+",ocr_assets=None):")
 replace(entry,"    if type(vision_selected) is not bool:","    validate_assets(ocr_assets)\n    if type(vision_selected) is not bool:")
