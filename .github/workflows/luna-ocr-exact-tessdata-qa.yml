@@ -1,4 +1,4 @@
-name: Luna OCR - compare exact Termux English data (QA only)
+name: Luna OCR - verify official fast alternative (QA only)
 on:
   push:
     branches: [luna-termux-ocr-tessdata-qa-20261227]
@@ -18,9 +18,12 @@ jobs:
           sudo apt-get -qq install --no-install-recommends tesseract-ocr tesseract-ocr-eng python3-pil fonts-dejavu-core
           lab="$(mktemp -d)"
           trap 'rm -rf "$lab"' EXIT
-          mkdir -m 700 "$lab/termux-model"
+          mkdir -m 700 "$lab/termux-model" "$lab/fast-model"
           curl -q --proto '=https' --proto-redir '=https' -fLsS --retry 2 --max-time 100 'https://raw.githubusercontent.com/tesseract-ocr/tessdata/4.0.0/eng.traineddata' > "$lab/termux-model/eng.traineddata"
           echo "daa0c97d651c19fba3b25e81317cd697e9908c8208090c94c3905381c23fc047  $lab/termux-model/eng.traineddata" | sha256sum -c -
+          curl -q --proto '=https' --proto-redir '=https' -fLsS --retry 2 --max-time 100 'https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/4.1.0/eng.traineddata' > "$lab/fast-model/eng.traineddata"
+          sha256sum "$lab/fast-model/eng.traineddata"
+          echo "7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2  $lab/fast-model/eng.traineddata" | sha256sum -c -
           tesseract --version
           test -f /usr/share/tesseract-ocr/5/tessdata/eng.traineddata
           sha256sum /usr/share/tesseract-ocr/5/tessdata/eng.traineddata
@@ -52,9 +55,9 @@ jobs:
           configurations={"default":[], "lstm":["--oem","1"], "legacy":["--oem","0"], "combined":["--oem","2"],"dpi300":["--dpi","300"]}
           env={"PATH":"/usr/bin:/bin","LANG":"C.UTF-8","OMP_THREAD_LIMIT":"1","OMP_NUM_THREADS":"1"}
           results={}
-          for data_label,data_dir in (("distro",Path("/usr/share/tesseract-ocr/5/tessdata")),("termux_pinned",lab/"termux-model")):
+          for data_label,data_dir in (("distro",Path("/usr/share/tesseract-ocr/5/tessdata")),("termux_pinned",lab/"termux-model"),("official_fast",lab/"fast-model")):
               for variant,opts in configurations.items():
-                  if data_label=="distro" and variant in ("legacy","combined"):continue
+                  if variant!="default" and not (data_label=="official_fast" and variant=="lstm"):continue
                   rows=[]
                   for label,path,expected,modes in cases:
                       for psm in modes:
@@ -71,10 +74,13 @@ jobs:
           for (model,variant),rows in results.items():
               count=sum(x["exact"] for x in rows)
               print("OCR_SUMMARY",model,variant,f"{count}/{len(rows)}",flush=True)
-          for variant in ("lstm","legacy","combined","dpi300"):
-              rows=results[("termux_pinned",variant)]
+          for variant in ("default","lstm"):
+              rows=results[("official_fast",variant)]
               original_fixed=all(x["exact"] for x in rows if x["case"]=="original")
               no_regression=all(not old["exact"] or new["exact"] for old,new in zip(base,rows))
               print("OCR_CANDIDATE_EVIDENCE",variant,"base_original_failure="+str(not all(x["exact"] for x in a)),"original_fixed="+str(original_fixed),"no_fixture_regression="+str(no_regression),flush=True)
-          print("OCR_MATRIX_COMPLETE_HOST_NOT_ANDROID_NO_RELEASE",flush=True)
+          fixed=results[("official_fast","lstm")]
+          assert all(x["exact"] for x in fixed), "Official fast model did not pass all fixtures"
+          assert all(x["actual"]=="LLINH" for x in a), "Baseline differs from phone"
+          print("OCR_OFFICIAL_FAST_FIXTURE_AND_HOLDOUTS_PASS_HOST_NOT_ANDROID_NO_RELEASE",flush=True)
           PY
