@@ -1,0 +1,303 @@
+name: Luna Termux bounded EXIF ABI differential HELD
+on:
+  push:
+    branches: [luna-termux-exif-differential-held-20261227]
+    paths: ['.github/workflows/luna-termux-exif-boundary-differential-held.yml']
+permissions:
+  contents: read
+jobs:
+  boundary:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Locate Android SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          sdk_bin=
+          for candidate in "$sdk_root/cmdline-tools/latest/bin" "$sdk_root"/cmdline-tools/*/bin; do
+            if [[ -x "$candidate/sdkmanager" && -x "$candidate/avdmanager" ]]; then sdk_bin="$candidate"; break; fi
+          done
+          test -n "$sdk_bin"
+          printf 'ANDROID_HOME=%s\nANDROID_SDK_ROOT=%s\nLUNA_SDK_BIN=%s\n' "$sdk_root" "$sdk_root" "$sdk_bin" >> "$GITHUB_ENV"
+          printf '%s\n' "$sdk_bin" "$sdk_root/platform-tools" "$sdk_root/emulator" >> "$GITHUB_PATH"
+      - name: Verify public APK, frozen signed package closure and diagnostic source
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$LUNA_SDK_BIN/sdkmanager" --sdk_root="$ANDROID_HOME" 'build-tools;35.0.0'
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          src=termux/desarrollo/qa
+          echo "48b4ff4665e663e914a306be698f7cee0555f2f28ca97548518fd9ae6535447e  $src/termux_age_runtime_pins_qa.json" | sha256sum -c -
+          echo "903700c38194d2b9d8b3b7781f06214878631dd385d7b0de0a3292ecd6df1b94  $src/fetch_termux_python_runtime_qa.py" | sha256sum -c -
+          lab="$RUNNER_TEMP/luna-termux-official"
+          /usr/bin/python3 -I "$src/fetch_termux_python_runtime_qa.py" "$lab" "$src/termux_age_runtime_pins_qa.json"
+          /usr/bin/python3 -I termux/desarrollo/ocr-calculo-integracion/fetch_signed_ocr_runtime_qa.py "$lab" "$src/fetch_termux_python_runtime_qa.py"
+          /usr/bin/python3 -I - "$lab" <<'PY'
+          import hashlib,json,sys
+          from pathlib import Path
+          lab=Path(sys.argv[1]);rows=json.loads((lab/"ocr-runtime-pins.json").read_bytes());t=rows["tesseract"]
+          assert len(rows)==62 and t["Version"]=="5.5.6" and t["SHA256"]=="24317dd024b667ee5d2e3b61a44552b4bd274fc0273da05cbe1ed822b2c81302"
+          expected={
+            "InRelease":"03280313d36e921e9fb28c5ea128d63f19e6a1326b4f8c33705414e54c5e70d6",
+            "x86_64.gz":"bc6b8f553992da3ef4e13f8b29aae2442ca9f4ab1e0e97f30ef9204d602e1f3c",
+            "ocr-runtime-pins.json":"b2490165b5e734f73a8fe084dcec013b0b38042b2c07e71f19b0fd6c29a727cc"
+          }
+          for n,h in expected.items():
+              assert hashlib.sha256((lab/n).read_bytes()).hexdigest()==h,n
+          print("EXIF_DIFF_EXACT_FROZEN_SIGNED_CLOSURE_PASS",len(rows),t["SHA256"])
+          PY
+          "$bt/apksigner" verify --print-certs "$lab/termux.apk"
+          "$bt/aapt" dump badging "$lab/termux.apk" | grep -F "package: name='com.termux'"
+          mkdir -m 700 "$lab/serve" "$lab/native-entry"
+          qa=termux/desarrollo/exif-held
+          test "$(git hash-object "$qa/luna_ocr_exif_held.py")" = 0d63b61289e6d0c22a3f39795a0e765c6bb684a7
+          test "$(git hash-object "$qa/native_exif_boundary_differential.py")" = 7fb0aa00f63f209c0a3d9ff0cdb80ce83eef6ce1
+          cp "$qa/luna_ocr_exif_held.py" "$lab/native-entry/"
+          cp "$qa/native_exif_boundary_differential.py" "$lab/native-entry/current.py"
+          sudo apt-get -qq update
+          sudo apt-get -qq install --no-install-recommends python3-pil fonts-dejavu-core
+          /usr/bin/python3 -I - "$lab/native-entry" <<'PY'
+          import hashlib,sys
+          from pathlib import Path
+          from PIL import Image,ImageDraw,ImageFont
+          p=Path(sys.argv[1])/"2.jpg"
+          im=Image.new("RGB",(640,210),"white")
+          d=ImageDraw.Draw(im);font=ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",32)
+          for i,line in enumerate(("LUNA 87","The total is 87 euros.","Keep this receipt safe.")):
+              d.text((24,16+63*i),line,fill="black",font=font)
+          tags=Image.Exif();tags[274]=2
+          im.transpose(Image.Transpose.FLIP_LEFT_RIGHT).save(p,format="JPEG",exif=tags,quality=95)
+          assert hashlib.sha256(p.read_bytes()).hexdigest()=="cb1e080e357a0e25a3592def8901f5bfbe973585043e5d150eeec5b9fb4f18ce"
+          print("EXIF_DIFF_SYNTHETIC_INPUT_PINNED",p.stat().st_size)
+          PY
+          /usr/bin/python3 -I - "$lab/native-entry/current.py" <<'PY'
+          import sys
+          from pathlib import Path
+          p=Path(sys.argv[1]);compile(p.read_text(),str(p),"exec")
+          PY
+          mkdir -m 700 "$lab/payload"
+          for deb in "$lab"/debs/*.deb; do dpkg-deb -x "$deb" "$lab/payload"; done
+          mv "$lab/payload/data/data/com.termux/files/usr" "$lab/runtime"
+          test -f "$lab/runtime/bin/python3.14"
+          test -f "$lab/runtime/bin/tesseract"
+          readelf -h "$lab/runtime/bin/python3.14" | grep -E 'Machine:.*X86-64'
+          readelf -h "$lab/runtime/bin/tesseract" | grep -E 'Machine:.*X86-64'
+          tar -czf "$lab/serve/luna-qa.tar.gz" -C "$lab" runtime native-entry
+          bundle_sha="$(sha256sum "$lab/serve/luna-qa.tar.gz" | cut -d' ' -f1)"
+          printf 'EXPECTED=%s\n' "$bundle_sha" > "$lab/serve/qa-run.sh"
+          cat >>"$lab/serve/qa-run.sh" <<'SH'
+          set -eu
+          logqa() { /system/bin/log -t LunaTermuxQA "QA: $1"; }
+          trap 'logqa TERMUX_PYTHON_GUARD_QA_FAIL' EXIT
+          test "$(id -u)" -ge 10000
+          test "$PREFIX" = /data/data/com.termux/files/usr
+          cd "$HOME"
+          mkdir -m 700 luna-qa
+          cd luna-qa
+          curl -q -fsS --max-time 60 http://127.0.0.1:8765/luna-qa.tar.gz -o bundle.tar.gz
+          printf '%s  %s\n' "$EXPECTED" bundle.tar.gz | sha256sum -c -
+          tar -xzf bundle.tar.gz
+          logqa TERMUX_LAB_SIGNED_PAYLOAD_STAGED
+          export LUNA_QA_APP_PREFIX="$PREFIX"
+          mv runtime usr
+          export PREFIX="$PWD/usr"
+          test -x "$PREFIX/bin/python3.14"
+          test -x "$PREFIX/bin/tesseract"
+          if [[ ! -e "$PREFIX/bin/sh" ]]; then ln -s "$LUNA_QA_APP_PREFIX/bin/sh" "$PREFIX/bin/sh"; fi
+          export LD_LIBRARY_PATH="$PREFIX/lib:$LUNA_QA_APP_PREFIX/lib"
+          export PATH="$PREFIX/bin:$LUNA_QA_APP_PREFIX/bin:$PATH"
+          if ! "$PREFIX/bin/python" -I -c 'import sys,ctypes,fcntl,resource; assert sys.version_info[:3]==(3,14,11); print(sys.prefix)' > runtime.log 2>&1; then
+              cat runtime.log | while IFS= read -r line; do logqa "$line"; done
+              exit 1
+          fi
+          logqa TERMUX_LAB_SIGNED_PAYLOAD_PYTHON_PASS
+          rc=0
+          "$PREFIX/bin/python" -I -B "$PWD/native-entry/current.py" "$PWD/native-entry" > qa.log 2>&1 || rc=$?
+          logqa "EXIF_NATIVE_TEST_EXIT=$rc"
+          while IFS= read -r line; do logqa "$line"; done < qa.log
+          test "$rc" = 0
+          logqa TERMUX_NATIVE_RUNIT_CAPABILITY_RESULT
+          trap - EXIT
+          SH
+      - name: Boot a clean Android 15 emulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          IMAGE='system-images;android-35;google_apis;x86_64'
+          "$LUNA_SDK_BIN/sdkmanager" --sdk_root="$ANDROID_HOME" "$IMAGE" 'platform-tools' emulator
+          export ANDROID_USER_HOME="$RUNNER_TEMP/luna-android-user"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          printf 'no\n' | "$LUNA_SDK_BIN/avdmanager" create avd --name luna-qa --package "$IMAGE" --path "$ANDROID_AVD_HOME/luna-qa.avd" --force
+          test -f "$ANDROID_AVD_HOME/luna-qa.ini"
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx luna-qa
+          # Download tooling before isolation; no physical, veth, or bridge interface
+          # is added to the namespace where emulator and its adb server run.
+          sudo ip netns add luna-qa
+          sudo ip -n luna-qa link set lo up
+          sudo ip -n luna-qa -brief link show
+          test "$(sudo ip -n luna-qa -o link show | wc -l)" = 1
+          if sudo ip -n luna-qa route get 192.0.2.1; then exit 1; fi
+          if sudo ip -n luna-qa -6 route get 2001:db8::1; then exit 1; fi
+          echo 'luna_host_netns_no_egress=PASS'
+          mkdir -p "$RUNNER_TEMP/luna-netns-bin"
+          cat >"$RUNNER_TEMP/luna-netns-bin/adb" <<'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          exec sudo nsenter --net=/run/netns/luna-qa --setgid "$(id -g)" --setuid "$(id -u)" -- \
+            /usr/bin/env HOME="$HOME" "$ANDROID_HOME/platform-tools/adb" "$@"
+          SH
+          chmod +x "$RUNNER_TEMP/luna-netns-bin/adb"
+          echo "$RUNNER_TEMP/luna-netns-bin" >> "$GITHUB_PATH"
+          export PATH="$RUNNER_TEMP/luna-netns-bin:$PATH"
+          nohup sudo nsenter --net=/run/netns/luna-qa --setgid "$(id -g)" --setuid "$(id -u)" -- \
+            /usr/bin/env HOME="$HOME" ANDROID_USER_HOME="$ANDROID_USER_HOME" ANDROID_EMULATOR_HOME="$ANDROID_EMULATOR_HOME" ANDROID_AVD_HOME="$ANDROID_AVD_HOME" \
+            "$ANDROID_HOME/emulator/emulator" -avd luna-qa -partition-size 4096 -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -memory 4096 > "$RUNNER_TEMP/emulator.log" 2>&1 < /dev/null &
+          timeout 240 adb wait-for-device || { tail -80 "$RUNNER_TEMP/emulator.log"; exit 1; }
+          for i in $(seq 1 90); do
+            if [[ $(adb shell getprop sys.boot_completed | tr -d '\r') == 1 ]]; then
+              adb shell getprop ro.build.version.sdk
+              adb shell getprop ro.product.cpu.abilist
+              exit 0
+            fi
+            sleep 3
+          done
+          tail -80 "$RUNNER_TEMP/emulator.log"
+          exit 1
+      - name: Execute in actual disposable Termux terminal app domain
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$RUNNER_TEMP/luna-termux-official"
+          test "$(adb shell -n getprop ro.kernel.qemu | tr -d '\r')" = 1
+          test "$(adb shell -n getprop ro.build.version.sdk | tr -d '\r')" = 35
+          test "$(adb shell -n getprop ro.product.cpu.abi | tr -d '\r')" = x86_64
+          test "$(sudo ip -n luna-qa -o link show | wc -l)" = 1
+          adb shell -n cmd connectivity airplane-mode enable
+          adb shell -n svc wifi disable
+          adb shell -n svc data disable
+          nohup sudo nsenter --net=/run/netns/luna-qa --setgid "$(id -g)" --setuid "$(id -u)" -- \
+            /usr/bin/python3 -m http.server 8765 --bind 127.0.0.1 --directory "$lab/serve" > "$lab/server.log" 2>&1 < /dev/null &
+          # Confirm the loopback server and exact script before opening the app.
+          script_sha="$(sha256sum "$lab/serve/qa-run.sh" | cut -d' ' -f1)"
+          for i in $(seq 1 20); do
+            if sudo nsenter --net=/run/netns/luna-qa curl -q -fsS --max-time 2 http://127.0.0.1:8765/qa-run.sh -o "$lab/loopback-script"; then break; fi
+            sleep 1
+          done
+          printf '%s  %s\n' "$script_sha" "$lab/loopback-script" | sha256sum -c -
+          echo TERMUX_HOST_LOOPBACK_SCRIPT_VERIFIED
+          adb reverse tcp:8765 tcp:8765
+          adb reverse --list | grep -E 'tcp:8765[[:space:]]+tcp:8765'
+          adb install "$lab/termux.apk"
+          # Only the disposable lab app; never configure RUN_COMMAND,
+          # external apps, storage permissions or root on a user's device.
+          adb shell -n pm grant com.termux android.permission.POST_NOTIFICATIONS || true
+          adb shell -n input keyevent KEYCODE_WAKEUP
+          adb shell -n wm dismiss-keyguard
+          adb logcat -c
+          adb shell -n am start -n com.termux/.app.TermuxActivity
+          sleep 20
+          terminal_command() {
+            local encoded="$1"
+            adb shell -n dumpsys window | grep -E 'mCurrentFocus=.*com.termux/.*TermuxActivity'
+            adb shell -n input tap 160 200
+            sleep 1
+            adb shell -n "input text '$encoded'"
+            sleep 1
+            adb shell -n input keyevent 66
+          }
+          marker() {
+            local name="$1" tries="$2"
+            for ((i=0;i<tries;i++)); do
+              if adb logcat -d -s 'LunaTermuxQA:I' '*:S' | grep -F "$name" >/dev/null; then return 0; fi
+              sleep 1
+            done
+            return 1
+          }
+          diagnose() {
+            adb logcat -d -s 'LunaTermuxQA:I' '*:S' || true
+            tail -10 "$lab/server.log" || true
+            adb shell -n uiautomator dump /sdcard/qa-window.xml || true
+            adb shell -n cat /sdcard/qa-window.xml | head -c 6000 || true
+            # This is a fresh synthetic test app only; no owner data is present.
+            if command -v tesseract >/dev/null; then
+              adb exec-out screencap -p > "$lab/lab-terminal.png" && tesseract "$lab/lab-terminal.png" stdout --psm 6 2>/dev/null | head -c 1500 || true
+            fi
+          }
+          # Previous attempt had no HTTP request or log marker. Prove terminal
+          # keyboard/Enter execution independently; do not retry an actual script.
+          ready=0
+          for attempt in 1 2 3; do
+            terminal_command '/system/bin/log%s-t%sLunaTermuxQA%sTERMUX_KEYBOARD_PASS'
+            if marker TERMUX_KEYBOARD_PASS 12; then ready=1; break; fi
+          done
+          if [[ "$ready" != 1 ]]; then echo TERMUX_KEYBOARD_NOT_CONFIRMED; diagnose; exit 1; fi
+          terminal_command 'curl%s-q%s-fsS%s--max-time%s60%shttp://127.0.0.1:8765/qa-run.sh%s-o%sqa-run.sh%s&&%s/system/bin/log%s-t%sLunaTermuxQA%sTERMUX_GUEST_FETCH_PASS'
+          if ! marker TERMUX_GUEST_FETCH_PASS 75; then echo TERMUX_GUEST_FETCH_NOT_CONFIRMED; diagnose; exit 1; fi
+          encoded="echo%s\"$script_sha%s%sqa-run.sh\"%s|%ssha256sum%s-c%s-%s&&%s/system/bin/log%s-t%sLunaTermuxQA%sTERMUX_SCRIPT_SHA_PASS%s&&%sbash%sqa-run.sh"
+          terminal_command "$encoded"
+          if ! marker TERMUX_SCRIPT_SHA_PASS 20; then echo TERMUX_SCRIPT_SHA_NOT_CONFIRMED; diagnose; exit 1; fi
+          for i in $(seq 1 180); do
+            log="$(adb logcat -d -s 'LunaTermuxQA:I' '*:S')"
+            if grep -Fq TERMUX_NATIVE_RUNIT_CAPABILITY_RESULT <<<"$log"; then
+              printf '%s\n' "$log"
+              grep -Fq TERMUX_LAB_SIGNED_PAYLOAD_PYTHON_PASS <<<"$log"
+              grep -Fq EXIF_NATIVE_TEST_EXIT=0 <<<"$log"
+              grep -Fq EXIF_DIFF_BASE <<<"$log"
+              grep -Fq EXIF_DIFF_BOUNDARY <<<"$log"
+              grep -Fq EXIF_DIFF_NO_PRODUCT_DELTA_NO_MANUAL_NO_RELEASE <<<"$log"
+              # Crash entries are parsed locally; only category/count for the
+              # exact child PIDs are emitted. Never dump raw crash logs.
+              printf '%s\n' "$log" > "$lab/qa-log.txt"
+              sleep 2
+              adb logcat -b crash -d -v threadtime > "$lab/crash-private.txt"
+              /usr/bin/python3 -I - "$lab/qa-log.txt" "$lab/crash-private.txt" <<'PY'
+          import re,sys,json
+          from pathlib import Path
+          qa,raw=[Path(x).read_text(errors="replace") for x in sys.argv[1:]]
+          pid_cases=re.findall(r"EXIF_DIFF_PID (ABI|DECODE) (\d+)",qa)
+          assert len(pid_cases)==len(set(pid_cases)) and 1<=len(pid_cases)<=2
+          lines=[]
+          for ln in raw.splitlines():
+              m=re.match(r"^\d\d-\d\d \d\d:\d\d:\d\d\.\d+ +(\d+) +\d+ +[A-Z] +([^:]+): (.*)$",ln)
+              if m:lines.append((m.group(1),m.group(2).strip(),m.group(3).lower()))
+          for case,pid in pid_cases:
+              emitters={src for src,tag,msg in lines if tag=="DEBUG" and re.search(r"\bpid: "+pid+r",",msg)}
+              matched=[msg for src,tag,msg in lines if src==pid or (src in emitters and tag=="DEBUG")]
+              joined="\n".join(matched)
+              categories=[]
+              for label,pat in {
+                "SCUDO":r"scudo",
+                "ADDRESS_MAP":r"internal map failure|failed to map|mmap|cannot allocate memory|out of memory",
+                "LINKER":r"cannot link executable|dlopen failed|cannot locate symbol|library not found|undefined symbol",
+                "SIGABRT":r"sigabrt|signal 6",
+                "CPU_LIMIT":r"sigxcpu|cpu time limit",
+                "PYTHON_RUNTIME":r"fatal python error|failed to initialize python|modulenotfounderror|importerror"
+              }.items():
+                  if re.search(pat,joined):categories.append(label)
+              print("EXIF_DIFF_EXACT_PID_CRASH",json.dumps({"case":case,"pid":int(pid),"matched_records":len(matched),"dump_emitters":len(emitters),"categories":categories},sort_keys=True))
+          PY
+              rm -f "$lab/crash-private.txt"
+              echo EXIF_DIFFERENTIAL_CAPTURED_NOT_RUNTIME_PASS
+              exit 0
+            fi
+            if grep -Fq TERMUX_PYTHON_GUARD_QA_FAIL <<<"$log"; then printf '%s\n' "$log"; exit 1; fi
+            sleep 1
+          done
+          diagnose
+          exit 1
+      - name: Stop disposable emulator
+        if: always()
+        shell: bash
+        run: |
+          adb emu kill || true
+          sudo ip netns del luna-qa || true
