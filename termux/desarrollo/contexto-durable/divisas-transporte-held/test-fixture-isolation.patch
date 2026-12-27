@@ -1,0 +1,13 @@
+--- a/test_luna_divisas_entrada_qa.py
++++ b/test_luna_divisas_entrada_qa.py
+@@ -14,7 +14,9 @@
+     def invoke(self,question,data=DATA,*,failure=False,mode="nube"):
+         motor=Mock(modo_motor=mode)
+         app=_aplicacion_falsa(motor)
+-        with patch.object(d,"_CACHE",None),patch.object(d.time,"time",return_value=NOW), \
++        # Each synthetic app invocation is independent, not another turn of one process.
++        # Reset and restore both cotizacion state variables with all other fixture mocks.
++        with patch.object(d,"_CACHE",None),patch.object(d,"_PROXIMO_INTENTO",None),patch.object(d.time,"time",return_value=NOW), \
+              patch.object(d,"descargar",side_effect=OSError("synthetic outage") if failure else None,return_value=data) as fetch, \
+              patch.object(tl,"buscar_contexto",side_effect=AssertionError("irrelevant search")) as search:
+             app.manejar({"chat":{"id":1,"type":"private"},"text":question})
