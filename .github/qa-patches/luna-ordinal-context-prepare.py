@@ -89,7 +89,7 @@ store_add='''    String[] acknowledgedOrdinalPrior(String uid,String expectedPro
             if(!c.moveToFirst()||!uid.equals(c.getString(0)))return null;
             String prompt=c.getString(1),reply=c.getString(2),hash=c.getString(3),origin=c.getString(4);
             if(!expectedPrompt.equals(prompt)||!digest(prompt).equals(hash)||!"direct_submission".equals(origin)
-                    ||!validText(reply)||!LiteralEvidence.eligible(reply.replace("\\\\r\\\\n","\\\\n").replace('\\\\n',' ')))return null;
+                    ||!validText(reply)||!LiteralEvidence.eligible(reply.replace("\\r\\n","\\n").replace('\\n',' ')))return null;
             return new String[]{prompt,reply};
         }catch(android.database.sqlite.SQLiteException issue){return null;}
     }
@@ -117,7 +117,7 @@ brain_add='''        boolean ordinal=LunaContext.ordinalContextIntent(user);
         if(ordinal){
             if(verifiedOrdinalPrior!=null&&verifiedOrdinalPrior.length==2
                     &&LiteralEvidence.eligible(verifiedOrdinalPrior[0])&&verifiedOrdinalPrior[1]!=null
-                    &&LiteralEvidence.eligible(verifiedOrdinalPrior[1].replace("\\\\r\\\\n","\\\\n").replace('\\\\n',' ')))
+                    &&LiteralEvidence.eligible(verifiedOrdinalPrior[1].replace("\\r\\n","\\n").replace('\\n',' ')))
                 ordinalHistory=LunaContext.ordinalExcerpt(user,verifiedOrdinalPrior);
             if(ordinalHistory==null)
                 return new Result("No pude identificar ese elemento en una lista anterior directa y comprobable. Indícame el punto u opción concretos; no voy a elegirlos por ti.",Route.TOOL);
