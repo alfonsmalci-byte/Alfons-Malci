@@ -1480,8 +1480,17 @@ jobs:
               bin.unlink();moved.rename(bin)
           # A replacement after metadata validation may not be opened: O_NOFOLLOW.
           real_open=os.open;replaced=[]
+          # Archive contains both bin/espeak-ng (regular) and include/espeak-ng
+          # (directory). Intercept only regular-file open relative to the exact
+          # bin directory after the completed metadata pass, not a homonymous dir.
+          bin_dir=(voice/"bin").stat()
+          def exact_bin_file_open(path,flags,kwargs):
+              fd=kwargs.get("dir_fd")
+              if path!="espeak-ng" or fd is None or flags&os.O_DIRECTORY:return False
+              parent=os.fstat(fd)
+              return (parent.st_dev,parent.st_ino)==(bin_dir.st_dev,bin_dir.st_ino)
           def swap_open(path,flags,*args,**kwargs):
-              if path=="espeak-ng" and kwargs.get("dir_fd") is not None and not replaced:
+              if exact_bin_file_open(path,flags,kwargs) and not replaced:
                   assert flags & os.O_NOFOLLOW
                   bin.rename(moved);bin.symlink_to(moved);replaced.append(True)
               return real_open(path,flags,*args,**kwargs)
@@ -1495,8 +1504,14 @@ jobs:
           # A regular-file inode swap before open/fstat must fail too. Bytes and mode match.
           replaced=[]
           def swap_inode(path,flags,*args,**kwargs):
-              if path=="espeak-ng" and kwargs.get("dir_fd") is not None and not replaced:
-                  bin.rename(moved);bin.write_bytes(raw);bin.chmod(original_mode);replaced.append(True)
+              if exact_bin_file_open(path,flags,kwargs) and not replaced:
+                  assert flags & os.O_NOFOLLOW
+                  prior=bin.lstat()
+                  bin.rename(moved);bin.write_bytes(raw);bin.chmod(original_mode)
+                  current=bin.lstat()
+                  assert (current.st_dev,current.st_ino)!=(prior.st_dev,prior.st_ino)
+                  assert (moved.lstat().st_dev,moved.lstat().st_ino)==(prior.st_dev,prior.st_ino)
+                  replaced.append(True)
               return real_open(path,flags,*args,**kwargs)
           try:
               with patch.object(priv.os,"open",side_effect=swap_inode):
