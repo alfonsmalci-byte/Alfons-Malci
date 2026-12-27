@@ -126,9 +126,39 @@ def parse_plan(out, installed, records, wanted):
     require(len(actions)<=85,"PLAN_DEMASIADO_GRANDE")
     total=sum(records[n,v][0] for n,v in actions.items())
     require(total<=128*1024*1024,"PLAN_DEMASIADO_GRANDE")
-    return {"estado":"PLAN_NUEVO_SIN_CAMBIOS_BASE" if actions else "PAQUETES_YA_REGISTRADOS_SIN_ACREDITAR_VOZ","nuevos":len(actions),"bytes_paquetes":total,"instalado":False,"autorizacion":False}
+    return {"estado":"PLAN_NUEVO_SIN_CAMBIOS_BASE" if actions else "PAQUETES_YA_REGISTRADOS_SIN_ACREDITAR_VOZ","nuevos":len(actions),"bytes_paquetes":total,"instalado":False,"autorizacion":False,"alcance":"SNAPSHOT_MAIN_AISLADO_NO_GARANTIA_DISPOSITIVO"}
 
-def verify_plan(root, arch, keyfile, *, scratch_parent, apt, gpgv, helper, key_sha=KEY_SHA, key_fpr=KEY_FPR):
+def local_policy_snapshot(root, arch):
+    """Plain single-source main only. Custom pins, repositories, options,
+    foreign ABI or holds require separate review, never execute config."""
+    etc=root/"etc/apt"; snapshot={}
+    source=root/"etc/apt/sources.list"
+    def remember(p):
+        if not os.path.lexists(p): return b""
+        b=read_regular(root,p,500000); snapshot[p]=b; return b
+    def active(raw):
+        return [ln.strip() for ln in raw.decode("utf-8").splitlines() if ln.strip() and not ln.lstrip().startswith("#")]
+    lines=active(remember(source))
+    for directory,patterns in ((etc/"sources.list.d",(".list",".sources")),(etc/"preferences.d",None),(etc/"apt.conf.d",None)):
+        if not os.path.lexists(directory): continue
+        require(directory.resolve()==directory and directory.is_dir(),"CONFIG_APT_NO_SEGURA")
+        entries=sorted(directory.iterdir())
+        require(len(entries)<=128,"CONFIG_APT_AMBIGUA")
+        for p in entries:
+            if patterns is not None and not p.name.endswith(patterns): continue
+            b=remember(p)
+            if directory.name=="sources.list.d":
+                require(not p.name.endswith(".sources") or not active(b),"FUENTES_PERSONALIZADAS")
+                lines.extend(active(b))
+            else:
+                require(not active(b),"PREFERENCIAS_O_CONFIG_PERSONALIZADA")
+    require(not active(remember(etc/"preferences")) and not active(remember(etc/"apt.conf")),"PREFERENCIAS_O_CONFIG_PERSONALIZADA")
+    require(len(lines)==1 and re.fullmatch(r"deb\s+(?:\[arch="+arch+r"\]\s+)?https://packages\.termux\.dev/apt/termux-main/?\s+stable\s+main",lines[0]),"FUENTES_PERSONALIZADAS")
+    dpkg_arch=remember(root/"var/lib/dpkg/arch")
+    require(not dpkg_arch or dpkg_arch.decode().split()==[arch],"ABI_FORANEA")
+    return snapshot
+
+def verify_plan(root, arch, keyfile, *, scratch_parent, apt, gpgv, helper, key_sha=KEY_SHA, key_fpr=KEY_FPR, enforce_policy=False):
     """Local only. Test harness injects its synthetic origin/signing key.
     Production caller fixes prefix/paths and pins; no install action is exposed."""
     root=Path(root); require(root.resolve()==root,"RUTA_NO_SEGURA")
@@ -152,6 +182,12 @@ def verify_plan(root, arch, keyfile, *, scratch_parent, apt, gpgv, helper, key_s
         snaps={p:read_regular(root,p,200000 if p==rel else LIMIT) for p in (rel,index,status)}
         key=read_regular(root,Path(keyfile),100000);require(sha(key)==key_sha,"CLAVE_NO_FIJADA")
         initial_installed=installed_status(snaps[status],arch)
+        policies=local_policy_snapshot(root,arch) if enforce_policy else {}
+        ext=root/"var/lib/apt/extended_states"
+        extended=read_regular(root,ext) if os.path.lexists(ext) else None
+        if extended is not None:
+            for row in paragraphs(extended):
+                require(row.get("Package") and re.fullmatch(NAME,row["Package"]) and row.get("Architecture") in (arch,"all") and row.get("Auto-Installed") in ("0","1"),"ESTADO_AUTO_APT_AMBIGUO")
         with tempfile.TemporaryDirectory(prefix="luna-voice-apt-",dir=scratch_parent) as tmp:
             t=Path(tmp); localkey=t/"pinned.gpg";localkey.write_bytes(key)
             release=t/"InRelease";release.write_bytes(snaps[rel])
@@ -166,9 +202,10 @@ def verify_plan(root, arch, keyfile, *, scratch_parent, apt, gpgv, helper, key_s
                 require(code==0,"INDICE_NO_DESCOMPRIMIBLE")
             require(len(raw)==size and sha(raw)==digest,"HASH_INDICE_NO_COINCIDE")
             records=index_records(raw,arch)
-            for d in ("lists","cache","etc","etc/parts","etc/sources","etc/trusted","cache/archives","lists/partial","state"): (t/d).mkdir(parents=True,exist_ok=True)
+            for d in ("lists","cache","etc","etc/parts","etc/sources","etc/trusted","etc/preferences.d","methods","cache/archives","lists/partial","state"): (t/d).mkdir(parents=True,exist_ok=True)
             (t/"lists"/rel.name).write_bytes(snaps[rel]);(t/"lists"/indexbase.name).write_bytes(raw)
             (t/"state/status").write_bytes(snaps[status])
+            if extended is not None:(t/"state/extended_states").write_bytes(extended)
             (t/"etc/sources.list").write_text(f"deb [arch={arch} signed-by={localkey}] {BASE} stable main\n")
             config=t/"apt.conf"
             config.write_text(f'''Dir "{t}";
@@ -184,6 +221,8 @@ Dir::Etc::sourcelist "{t}/etc/sources.list";
 Dir::Etc::sourceparts "{t}/etc/sources";
 Dir::Etc::trusted "{localkey}";
 Dir::Etc::trustedparts "{t}/etc/trusted";
+Dir::Bin::Methods "{t}/methods";
+Dir::Bin::dpkg "{t}/methods/no-dpkg";
 APT::Architecture "{arch}";
 APT::Architectures {{ "{arch}"; }};
 APT::Get::AllowUnauthenticated "false";
@@ -195,13 +234,19 @@ APT::Install-Suggests "false";
 Debug::NoLocking "true";
 ''')
             wanted=("espeak","opus-tools")
-            code,out,err=run([apt,"--simulate","--no-download","--no-install-recommends","install",*wanted],t,{"APT_CONFIG":str(config)})
+            # --no-download checks archive availability even during -s; this is
+            # an intentionally empty archive snapshot. Simulate only with all
+            # acquisition methods and dpkg executable disabled in scratch.
+            # No real install, retry, update, or missing-archive fallback.
+            code,out,err=run([apt,"--simulate","--no-install-recommends","install",*wanted],t,{"APT_CONFIG":str(config),"PATH":str(Path(apt).parent)})
             require(code==0 and not err.strip(),"SOLVER_NO_SEGURO")
             result=parse_plan(out,initial_installed,records,wanted)
             require((t/"state/status").read_bytes()==snaps[status],"SOLVER_MODIFICO_ESTADO")
         for p,b in snaps.items():
             require(read_regular(root,p,200000 if p==rel else LIMIT)==b,"ESTADO_CAMBIO_DURANTE_PLAN")
         require(read_regular(root,Path(keyfile),100000)==key,"CLAVE_CAMBIO")
+        require((read_regular(root,ext) if os.path.lexists(ext) else None)==extended,"ESTADO_AUTO_CAMBIO")
+        if enforce_policy: require(local_policy_snapshot(root,arch)==policies,"CONFIG_APT_CAMBIO")
         return result
 
 def preflight(keyfile):
@@ -220,7 +265,7 @@ def preflight(keyfile):
             c,arch,_=run([bin/"dpkg","--print-architecture"],t,env)
             arch=arch.decode().strip()
             require(c==0 and arch in ("aarch64","x86_64"),"ABI_NO_ADMITIDA")
-        return verify_plan(root,arch,keyfile,scratch_parent=root/"tmp",apt=bin/"apt-get",gpgv=bin/"gpgv",helper=helper)
+        return verify_plan(root,arch,keyfile,scratch_parent=root/"tmp",apt=bin/"apt-get",gpgv=bin/"gpgv",helper=helper,enforce_policy=True)
     except Held as e:
         return {"estado":"BLOQUEADO","motivo":str(e),"instalado":False,"autorizacion":False}
     except (OSError,ValueError,UnicodeError,subprocess.SubprocessError):
