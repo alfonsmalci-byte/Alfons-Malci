@@ -149,6 +149,8 @@ compile(script,"<current-qa-ocr-entry>","exec")
 target=lab/"current-manual-QA.py"
 fd=os.open(target,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
 with os.fdopen(fd,"wb") as f:f.write(script);f.flush();os.fsync(f.fileno())
+(lab/"current-manual-QA.sha256").write_text(digest(script)+"\n")
+assert digest(target.read_bytes())==(lab/"current-manual-QA.sha256").read_text().strip()
 scope=runpy.run_path(str(target));assert scope["verified_payload"]()==data
 # Test the immutable archive and exact member sizes; no user data or network.
 q=subprocess.run([sys.executable,"-I",str(target),"--verificar-paquete"],capture_output=True,text=True,timeout=20)
@@ -206,7 +208,7 @@ for sample in (pnm(0),pnm(255),color):
 pixels=bytearray(b"\\xff"*(128*96))
 for y in range(63,66):
     pixels[y*128+20:y*128+111]=b"\\x00"*91
-symbol=b"P5\\n128 96\\n255\\n"+pixels
+symbol=b"P5\\n128 96\\n255\\n"+bytes(pixels)
 assert not o._imagen_uniforme(symbol)
 with patch.object(o.subprocess,"run",wraps=o.subprocess.run) as called:
     try:o.ocr_imagen(symbol,modo="linea",idioma="eng")
