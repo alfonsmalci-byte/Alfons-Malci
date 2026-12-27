@@ -5,12 +5,14 @@ prior=json.loads("[{\"capital\":\"Q19689\",\"capital_labels\":{\"es\":\"Tirana\"
 fixed={r["country"]:r for r in prior}
 ids=list(fixed)+"Q31 Q224 Q215 Q214 Q213 Q35 Q28 Q27".split()
 geo_url="https://download.geonames.org/export/dump/countryInfo.txt"
-geo_raw=subprocess.check_output(["curl","-q","--proto","=https","--proto-redir","=https","-fLsS","--connect-timeout","10","--max-time","25","--max-filesize","262144",geo_url]);assert len(geo_raw)<=262144
+geo_raw=subprocess.check_output(["curl","-q","--proto","=https","--proto-redir","=https","-fLsS","--connect-timeout","10","--max-time","25","--max-filesize","262144",geo_url]);assert len(geo_raw)<=262144 and hashlib.sha256(geo_raw).hexdigest()=="79f8f59ea01cbb40438bf1856dd6c2ff201f03f8fc72d0530b2646aaf603ef04"
+header=next(l for l in geo_raw.decode("utf-8").splitlines() if l.startswith("#ISO"))
+assert header.lstrip("#").split("\t")[:6]==["ISO","ISO3","ISO-Numeric","fips","Country","Capital"],header
 geo={}
 for line in geo_raw.decode("utf-8").splitlines():
     if line.startswith("#") or not line:continue
-    fields=line.split("\t");assert len(fields)>=5
-    assert fields[0] not in geo;geo[fields[0]]=fields[4]
+    fields=line.split("\t");assert len(fields)>=6
+    assert fields[0] not in geo;geo[fields[0]]=fields[5]
 geo_sha=hashlib.sha256(geo_raw).hexdigest();print("LUNA_CAPITAL_GEONAMES_CC_BY_4 "+geo_sha+" "+str(len(geo_raw)),flush=True)
 assert len(geo)>=240
 base="https://www.wikidata.org/wiki/Special:EntityData/"
