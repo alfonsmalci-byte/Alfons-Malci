@@ -1,7 +1,7 @@
-name: Luna Termux native final transport lifecycle HELD QA
+name: Luna Termux final transport rollback diagnostic HELD QA
 on:
   push:
-    branches: [luna-termux-final-transport-lifecycle-held-20261227]
+    branches: [luna-termux-final-transport-rollback-diag-held-20261227]
     paths: ['.github/workflows/luna-termux-native-durable-context-qa.yml']
 permissions:
   contents: read
@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [success, rollback]
+        mode: [rollback]
     env:
       LIFECYCLE_MODE: ${{ matrix.mode }}
     steps:
@@ -970,6 +970,32 @@ jobs:
             if /usr/sbin/ip -6 route get 2001:db8::1; then exit 1; fi
             exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" TMPDIR="$2/tmp" PATH="/usr/bin:/bin" LANG=C.UTF-8 /usr/bin/python3 -I -u "$3/extend_native_context.py" "$2"
           ' _ "$(id -un)" "$lab" "$work"
+      - name: Instrument only the unresolved interrupted-state assertion
+        shell: bash
+        run: |
+          set -euo pipefail
+          /usr/bin/python3 -I - "$LUNA_RUNIT_LAB/native_rollback_entry_1205_qa.py" <<'PY'
+          import hashlib,sys,ast
+          from pathlib import Path
+          p=Path(sys.argv[1]);before=p.read_bytes()
+          assert hashlib.sha256(before).hexdigest()=="2f3674fddb373827475c286d9d4aa9345b77ff92bc4b74692e808ba3f17dcf3c"
+          s=before.decode()
+          old='        assert code_map(root)==maps["new"] and b.inspect()[0]=="guarded"'
+          assert s.count(old)==1
+          new='''        actual_map=code_map(root)
+                  expected_map=maps["new"]
+                  boot_status=b.inspect()[0]
+                  missing=sorted(set(expected_map)-set(actual_map))
+                  extra=sorted(set(actual_map)-set(expected_map))
+                  changed=sorted(k for k in set(actual_map)&set(expected_map) if actual_map[k]!=expected_map[k])
+                  print("NATIVE_ROLLBACK_INTERRUPTED_STATE_DIAGNOSTIC",__import__("json").dumps({"missing":missing,"extra":extra,"changed":changed,"boot_status":boot_status,"expected_count":len(expected_map),"actual_count":len(actual_map)},sort_keys=True),flush=True)
+                  assert actual_map==expected_map and boot_status=="guarded"'''
+          s=s.replace(old,new,1)
+          assert s.replace(new,old,1).encode()==before
+          compile(s,str(p),"exec")
+          p.write_text(s)
+          print("ROLLBACK_DIAGNOSTIC_FIXTURE_ONLY_ONE_ASSERT_SPLIT",hashlib.sha256(before).hexdigest(),hashlib.sha256(s.encode()).hexdigest(),flush=True)
+          PY
       - name: Verify public APK, signed package index and exact Luna source
         shell: bash
         run: |
