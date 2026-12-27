@@ -750,10 +750,13 @@ jobs:
                   denom=turn(f,app,motor,search,0,"Cuantos euros son 5000 lek viejos")
                   ambiguous=turn(f,app,motor,search,0,"Cuantos euros son 1 500 ALL")
                   assert "ALL de hoy" in denom and "sin separador de miles" in ambiguous and not f.calls
-                  good=[turn(f,app,motor,search,t) for t in (0,1,899,900,3599,3600)]
+                  good=[];request_counts=[]
+                  for t in (0,1,899,900,3599,3600):
+                      good.append(turn(f,app,motor,search,t));request_counts.append(len(f.calls))
                   assert all(x.startswith(GOOD) and "89,52 ALL" in x and "Fuente: ExchangeRate-API — https://www.exchangerate-api.com" in x for x in good)
-                  assert len(f.calls)==(2 if phase=="candidate" else 3),f.calls
-              f.verify();row("normal_and_ambiguous",f,[denom,ambiguous]+good,{"ambiguous_attempts":0})
+                  # Baseline updates the wall-clock cache timestamp on each cached reply (sliding idle window).
+                  assert request_counts==([1,1,1,1,1,2] if phase=="candidate" else [1,1,1,1,2,2]),request_counts
+              f.verify();row("normal_and_ambiguous",f,[denom,ambiguous]+good,{"ambiguous_attempts":0,"request_counts":request_counts})
               for mode in ("http","https","same"):
                   f=start(mode);app,motor=app_instance()
                   with f.context(),patch.object(d.time,"monotonic",f.mono):
