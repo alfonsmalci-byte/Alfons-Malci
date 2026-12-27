@@ -1,7 +1,7 @@
-name: Luna Termux socket lek combined cumulative host HELD
+name: Luna Termux divisas transport direct handler HELD
 on:
   push:
-    branches: [luna-termux-socket-lek-combined-held-20261227]
+    branches: [luna-termux-divisas-transport-handler-held-20261227]
     paths: ['.github/workflows/luna-termux-socket-deadline-cumulative-held.yml']
 permissions:
   contents: read
@@ -680,43 +680,133 @@ jobs:
           PY
           (cd "$lab/quietQA"; patch --batch --forward --fuzz=0 -p1 < "$lab/lek.patch")
           echo "f87c256a55548a3e0d87eb50634985cf68fc54aa574a2310f31b857186b53037  $lab/quietQA/luna_divisas.py" | sha256sum -c -
-      - name: Verify exact socket+lek combined HELD map and execute cumulative tests once in isolated host
+      - name: Pinned divisas transport gate with direct synthetic owner entry contrast
         shell: bash
         run: |
           set -euo pipefail
           lab="$LUNA_RUNIT_LAB"
-          manifest="$lab/combined-map.json"
-          test "$(git hash-object "$manifest")" = 7a8e0eee8e016eb3b3601ba00f44367a01313636
-          sudo apt-get -qq update
-          sudo apt-get -qq install --no-install-recommends tesseract-ocr tesseract-ocr-eng runit python3-pil python3-requests python3-bs4
-          cat >"$lab/cumulative-durable.py" <<'PY'
-          import collections, hashlib, json, os, sys, unittest
+          git fetch --no-tags --depth=1 origin 70489022a5292e18a625c7c3033f4986bba89180
+          test "$(git rev-parse '70489022a5292e18a625c7c3033f4986bba89180^{commit}')" = 70489022a5292e18a625c7c3033f4986bba89180
+          git show 70489022a5292e18a625c7c3033f4986bba89180:termux/desarrollo/contexto-durable/divisas-transporte-held/transporte.patch > "$lab/transport.patch"
+          echo "d6cdbe89f735ae1230bc20dc00433ba262b09007ee0b0de2d9ebf45e0c4a6ffc  $lab/transport.patch" | sha256sum -c -
+          git fetch --no-tags --depth=1 origin 4a01c72c08675ff6e49105bb3f778ce762a3cfdc
+          test "$(git rev-parse '4a01c72c08675ff6e49105bb3f778ce762a3cfdc^{commit}')" = 4a01c72c08675ff6e49105bb3f778ce762a3cfdc
+          git show 4a01c72c08675ff6e49105bb3f778ce762a3cfdc:termux/desarrollo/contexto-durable/divisas-transporte-held/transport_gate.py > "$lab/transport_gate.py"
+          echo "d306e63388d69d9efbc9d7ba63392b6a6bb4f30b8ed3529375c9944c68d4b4cb  $lab/transport_gate.py" | sha256sum -c -
+          cp "$lab/quietQA/luna_divisas.py" "$lab/baseline.py"
+          echo "f87c256a55548a3e0d87eb50634985cf68fc54aa574a2310f31b857186b53037  $lab/baseline.py" | sha256sum -c -
+          cat >"$lab/transport-actual-handler.py" <<'PY'
+          import hashlib,json,os,runpy,socket,sys,unittest,importlib
           from pathlib import Path
-          lab,mf=map(Path,sys.argv[1:]); root=lab/"quietQA"; old=lab/"exact43"
-          def sha(raw): return hashlib.sha256(raw).hexdigest()
-          def mapping(root): return {p.name:sha(p.read_bytes()) for p in root.glob("*.py")}
-          m=json.loads(mf.read_bytes())
+          from unittest.mock import Mock,patch
+          lab=Path(sys.argv[1]);phase=sys.argv[2];root=lab/"quietQA"
+          sys.path[:0]=[str(root),str(lab)];os.chdir(root)
+          m=json.loads((lab/"combined-map.json").read_bytes())
           expected={**m["new"]["product"],**m["new"]["test_fixture"]}
-          before={**m["old"]["product"],**m["old"]["test_fixture"]}
-          assert len(expected)==204 and len(before)==112 and mapping(root)==expected and mapping(old)==before
-          print("COMBINED_CUMULATIVE_204_PRE_EXACT",flush=True)
-          print("SYSTEM_TOOLCHAIN",sys.version.split()[0],flush=True)
-          os.chdir(root)
-          sys.path.insert(0,str(root))
-          loader=unittest.TestLoader()
-          suite=loader.discover(str(root),pattern="test_*.py",top_level_dir=str(root))
-          discovered=suite.countTestCases()
-          assert discovered==1224,(discovered,loader.errors)
-          print("COMBINED_CUMULATIVE_DISCOVERED",discovered,flush=True)
-          result=unittest.TextTestRunner(verbosity=2,stream=sys.stdout).run(suite)
-          skipped=collections.Counter(reason for _,reason in result.skipped)
-          pprint=lambda obj:print(json.dumps(obj,ensure_ascii=False,sort_keys=True),flush=True)
-          assert mapping(root)==expected and mapping(old)==before
-          print("COMBINED_CUMULATIVE_204_POST_EXACT",flush=True)
-          pprint({"marker":"COMBINED_CUMULATIVE_RESULT","discovered":discovered,"ran":result.testsRun,"passed":result.testsRun-len(result.skipped)-len(result.failures)-len(result.errors)-len(result.expectedFailures)-len(result.unexpectedSuccesses),"skipped":len(result.skipped),"failures":len(result.failures),"errors":len(result.errors),"expected_failures":len(result.expectedFailures),"unexpected_successes":len(result.unexpectedSuccesses),"skip_reasons":dict(skipped),"skipped_ids":[test.id() for test,_ in result.skipped],"failure_ids":[test.id() for test,_ in result.failures],"error_ids":[test.id() for test,_ in result.errors],"loader_errors":len(loader.errors)})
-          assert discovered==result.testsRun
-          assert result.wasSuccessful() and not loader.errors
-          print("COMBINED_CUMULATIVE_HOST_PASS_NO_NATIVE_MATRIX_NO_MANUAL_NO_RELEASE",flush=True)
+          old={**m["old"]["product"],**m["old"]["test_fixture"]}
+          assert len(expected)==204 and len(old)==112 and expected["luna_divisas.py"]=="f87c256a55548a3e0d87eb50634985cf68fc54aa574a2310f31b857186b53037"
+          if phase=="candidate":expected["luna_divisas.py"]="e3d3730a187bb3861274b8554e78f4a8469c73ac71096344207761309065e125"
+          def mapping(r):return {p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in r.glob("*.py")}
+          assert mapping(root)==expected and mapping(lab/"exact43")==old
+          print("TRANSPORT_"+phase.upper()+"_EXACT_204_OLD112_PRE_PASS",flush=True)
+          import luna_divisas as d
+          import telegram_luna as tl
+          from test_telegram_luna import _aplicacion_falsa
+          # Fixture definitions are the immutable root gate; do not inadvertently run it
+          # when exercising the handler. Its full original gate executes once below.
+          gate=(lab/"transport_gate.py").read_text()
+          anchor="results=[]\n"
+          assert gate.count(anchor)==1
+          ns={"__name__":"transport_fixture_definitions"}
+          exec(compile(gate.split(anchor,1)[0],"transport_fixture_definitions","exec"),ns)
+          Fixture=ns["Fixture"];NOW=ns["NOW"];GOOD=ns["GOOD"];ERR=ns["ERR"]
+          question=ns["QUESTION"]
+          observed=[]
+          def turn(f,app,motor,search,t,q=question):
+              f.clock=t
+              n=len(app.telegram.enviados)
+              with patch.object(d.time,"time",return_value=NOW+t):
+                  app.manejar({"chat":{"id":1,"type":"private"},"text":q})
+              assert len(app.telegram.enviados)==n+1,(n,app.telegram.enviados)
+              reply=app.telegram.enviados[-1][1]
+              assert isinstance(reply,str) and motor.responder.call_count==motor.responder_imagen.call_count==search.call_count==0
+              return reply
+          def app_instance():
+              motor=Mock(modo_motor="nube")
+              motor.responder.side_effect=AssertionError("synthetic blocked model")
+              motor.responder_imagen.side_effect=AssertionError("synthetic blocked model image")
+              return _aplicacion_falsa(motor),motor
+          def start(mode,code=302):
+              importlib.reload(d)
+              return Fixture(mode,code)
+          def row(name,f,out,extra=None):
+              r={"case":name,"requests":len(f.calls),"closed":len(f.closed),"destinations":[x[0] for x in f.calls],"outputs":out,"model":0,"search":0}
+              if extra:r.update(extra)
+              observed.append(r);print("TRANSPORT_HANDLER_"+phase.upper()+"_CASE",json.dumps(r,ensure_ascii=False),flush=True)
+          def no_socket(*a,**k):raise AssertionError("real socket forbidden")
+          with patch.object(socket,"socket",side_effect=no_socket),patch.object(tl,"buscar_contexto",side_effect=AssertionError("synthetic blocked search")) as search:
+              f=start("ok");app,motor=app_instance()
+              with f.context(),patch.object(d.time,"monotonic",f.mono):
+                  denom=turn(f,app,motor,search,0,"Cuantos euros son 5000 lek viejos")
+                  ambiguous=turn(f,app,motor,search,0,"Cuantos euros son 1 500 ALL")
+                  assert "ALL de hoy" in denom and "sin separador de miles" in ambiguous and not f.calls
+                  good=[turn(f,app,motor,search,t) for t in (0,1,899,900,3599,3600)]
+                  assert all(x.startswith(GOOD) and "89,52 ALL" in x and "Fuente: ExchangeRate-API — https://www.exchangerate-api.com" in x for x in good)
+                  assert len(f.calls)==(2 if phase=="candidate" else 3),f.calls
+              f.verify();row("normal_and_ambiguous",f,[denom,ambiguous]+good,{"ambiguous_attempts":0})
+              for mode in ("http","https","same"):
+                  f=start(mode);app,motor=app_instance()
+                  with f.context(),patch.object(d.time,"monotonic",f.mono):
+                      out=[turn(f,app,motor,search,t) for t in (0,1)]
+                      if phase=="candidate":
+                          assert all(x.startswith(ERR) for x in out) and len(f.calls)==1
+                          f.verify()
+                      else:
+                          assert all(x.startswith(GOOD) for x in out) and len(f.calls)==2
+                  row("redirect_"+mode,f,out)
+              f=start("429");app,motor=app_instance()
+              with f.context(),patch.object(d.time,"monotonic",f.mono):
+                  out=[turn(f,app,motor,search,t) for t in (0,1,899,900,901,1799,1800)]
+                  assert all(x.startswith(ERR) for x in out) and len(f.calls)==(1 if phase=="candidate" else 7)
+                  f.mode="ok"
+                  out.append(turn(f,app,motor,search,3600))
+                  assert out[-1].startswith(GOOD) and len(f.calls)==(2 if phase=="candidate" else 8)
+              if phase=="candidate":f.verify()
+              row("429_then_hour_recovery",f,out)
+          assert mapping(root)==expected and mapping(lab/"exact43")==old
+          print("TRANSPORT_"+phase.upper()+"_EXACT_204_OLD112_POST_PASS",flush=True)
+          (lab/("transport-"+phase+"-rows.json")).write_text(json.dumps(observed,ensure_ascii=False,sort_keys=True))
+          if phase=="candidate":
+              # The pinned regression fixture must pass as-is in its own fresh
+              # interpreter, and the original 24-case root gate must pass exactly.
+              assert len(observed)==5
+              print("TRANSPORT_ACTUAL_HANDLER_CONTRAST_PASS_5",flush=True)
+          PY
+          cat >"$lab/transport-direct-regressions.py" <<'PY'
+          import hashlib,json,os,sys,unittest,runpy
+          from pathlib import Path
+          lab=Path(sys.argv[1]);root=lab/"quietQA";sys.path[:0]=[str(root),str(lab)];os.chdir(root)
+          m=json.loads((lab/"combined-map.json").read_bytes());expected={**m["new"]["product"],**m["new"]["test_fixture"]};old={**m["old"]["product"],**m["old"]["test_fixture"]};expected["luna_divisas.py"]="e3d3730a187bb3861274b8554e78f4a8469c73ac71096344207761309065e125"
+          mapping=lambda r:{p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in r.glob("*.py")}
+          assert mapping(root)==expected and mapping(lab/"exact43")==old
+          runpy.run_path(str(lab/"transport_gate.py"),run_name="__main__")
+          assert mapping(root)==expected and mapping(lab/"exact43")==old
+          print("TRANSPORT_ROOT_GATE_EXACT_SOURCE_POST_PASS",flush=True)
+          PY
+          cat >"$lab/transport-old-regressions.py" <<'PY'
+          import hashlib,json,os,socket,sys,unittest
+          from pathlib import Path
+          from unittest.mock import patch
+          lab=Path(sys.argv[1]);root=lab/"quietQA";sys.path.insert(0,str(root));os.chdir(root)
+          m=json.loads((lab/"combined-map.json").read_bytes());expected={**m["new"]["product"],**m["new"]["test_fixture"]};old={**m["old"]["product"],**m["old"]["test_fixture"]};expected["luna_divisas.py"]="e3d3730a187bb3861274b8554e78f4a8469c73ac71096344207761309065e125"
+          mapping=lambda r:{p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in r.glob("*.py")}
+          assert mapping(root)==expected and mapping(lab/"exact43")==old
+          suite=unittest.TestLoader().loadTestsFromName("test_luna_divisas_entrada_qa")
+          with patch.object(socket,"socket",side_effect=AssertionError("real socket forbidden")):
+              result=unittest.TextTestRunner(verbosity=2,stream=sys.stdout).run(suite)
+          assert mapping(root)==expected and mapping(lab/"exact43")==old
+          assert result.testsRun==5 and result.wasSuccessful() and not result.skipped
+          print("TRANSPORT_EXISTING_EXACT_REGRESSIONS_5_PASS",flush=True)
           PY
           sudo unshare --net -- /bin/bash -c '
             set -e
@@ -724,6 +814,15 @@ jobs:
             test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
             if /usr/sbin/ip route get 192.0.2.1; then exit 1; fi
             if /usr/sbin/ip -6 route get 2001:db8::1; then exit 1; fi
-            echo COMBINED_204_CUMULATIVE_LOOPBACK_ONLY
-            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" TMPDIR="$2/tmp" PATH="/usr/bin:/bin:/usr/sbin:/sbin" LANG=C.UTF-8 /usr/bin/python3 -B -I -u "$2/cumulative-durable.py" "$2" "$3"
-          ' _ "$(id -un)" "$lab" "$manifest"
+            echo TRANSPORT_ACTUAL_HANDLER_LOOPBACK_ONLY
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" TMPDIR="$2/tmp" PATH="/usr/bin:/bin:/usr/sbin:/sbin" LANG=C.UTF-8 /bin/bash -c "
+              set -euo pipefail
+              /usr/bin/python3 -I -B -u \"$2/transport-actual-handler.py\" \"$2\" baseline
+              (cd \"$2/quietQA\"; patch --batch --forward --fuzz=0 -p1 < \"$2/transport.patch\")
+              echo \"e3d3730a187bb3861274b8554e78f4a8469c73ac71096344207761309065e125  $2/quietQA/luna_divisas.py\" | sha256sum -c -
+              /usr/bin/python3 -I -B -u \"$2/transport-actual-handler.py\" \"$2\" candidate
+              /usr/bin/python3 -I -B -u \"$2/transport-direct-regressions.py\" \"$2\"
+              /usr/bin/python3 -I -B -u \"$2/transport-old-regressions.py\" \"$2\"
+            "
+          ' _ "$(id -un)" "$lab"
+          echo TRANSPORT_HANDLER_SCOPE_NO_FULL_MATRIX_NO_MANUAL_NO_RELEASE
