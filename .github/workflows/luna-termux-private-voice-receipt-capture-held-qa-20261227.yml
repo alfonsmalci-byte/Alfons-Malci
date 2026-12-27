@@ -11,15 +11,19 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 52aed5e0154a0572ee39cb307146c2db1a5ff561
+          persist-credentials: false
       - name: Capture current authenticated exact package and file identities, no execution
         shell: bash
         run: |
           set -euo pipefail
           src="$RUNNER_TEMP/receipt-public-pinned-inputs"
           mkdir -m 700 "$src"
-          base="https://raw.githubusercontent.com/alfonsmalci-byte/Alfons-Malci/52aed5e0154a0572ee39cb307146c2db1a5ff561/termux/desarrollo/qa"
+          test "$(git rev-parse HEAD)" = 52aed5e0154a0572ee39cb307146c2db1a5ff561
           for name in termux_age_runtime_pins_qa.json fetch_termux_python_runtime_qa.py; do
-            curl -q --proto '=https' --proto-redir '=https' -fLsS --max-time 60 "$base/$name" > "$src/$name"
+            cp "$GITHUB_WORKSPACE/termux/desarrollo/qa/$name" "$src/$name"
           done
           echo "48b4ff4665e663e914a306be698f7cee0555f2f28ca97548518fd9ae6535447e  $src/termux_age_runtime_pins_qa.json" | sha256sum -c -
           echo "903700c38194d2b9d8b3b7781f06214878631dd385d7b0de0a3292ecd6df1b94  $src/fetch_termux_python_runtime_qa.py" | sha256sum -c -
