@@ -32,6 +32,11 @@ jobs:
           lines=gpg(['--with-colons','--list-keys']).decode().splitlines(); fpr=next(x.split(':')[9] for x in lines if x.startswith('fpr:'))
           keybytes=gpg(['--export',fpr]); assert keybytes and len(fpr)==40
           arch=subprocess.check_output(['dpkg','--print-architecture'],text=True).strip();assert arch=='amd64'
+          method=P('/usr/lib/apt/methods/file')
+          assert subprocess.check_output(['dpkg-query','-S',str(method)],text=True).strip()=='apt: '+str(method)
+          q=subprocess.run(['dpkg','--verify','apt'],capture_output=True,check=True);assert not q.stdout and not q.stderr
+          methodsha=m.sha(method.read_bytes());assert method.read_bytes().startswith(b'\x7fELF')
+          print('LUNA_VOICE_READONLY_OFFICIAL_FILE_METHOD_LOCAL_PACKAGE_INTEGRITY_PASS',methodsha,flush=True)
           def pkg(n,v='1',fields=''):
               return f'Package: {n}\nVersion: {v}\nArchitecture: {arch}\nPriority: optional\nSection: sound\nMaintainer: QA <qa@example.invalid>\nDescription: synthetic QA\nFilename: pool/main/{n}_{v}_{arch}.deb\nSize: 12345\nSHA256: '+hashlib.sha256(n.encode()).hexdigest()+'\n'+fields+'\n'
           def status(n,v='1',state='install ok installed'):
@@ -59,12 +64,14 @@ jobs:
               if str(args[0])=='/usr/bin/apt-get':
                   assert args[1:]==['--simulate','--no-install-recommends','install','espeak','opus-tools'],args
                   cfg=P(kw.get('extra',a[1] if len(a)>1 else {})['APT_CONFIG']).read_text()
-                  assert 'Dir::Bin::Methods' in cfg and '/methods/no-dpkg' in cfg and list((a[0]/'methods').iterdir())==[]
+                  assert 'Dir::Bin::Methods' in cfg and '/methods/no-dpkg' in cfg and list((a[0]/'methods').iterdir())==[a[0]/'methods/file']
+                  assert m.sha((a[0]/'methods/file').read_bytes())==methodsha
+                  src=(a[0]/'etc/sources.list').read_text();assert 'https:' not in src and 'file:'+str(a[0]/'repo') in src
                   print('SYNTHETIC_SOLVER_DIAGNOSTIC',result,flush=True)
               return result
           m.run=trace_run
           def call(root,key):
-              return m.verify_plan(root,arch,key,scratch_parent=base,apt='/usr/bin/apt-get',gpgv='/usr/bin/gpgv',helper='/usr/lib/apt/apt-helper',key_sha=m.sha(keybytes),key_fpr=fpr,enforce_policy=True)
+              return m.verify_plan(root,arch,key,scratch_parent=base,apt='/usr/bin/apt-get',gpgv='/usr/bin/gpgv',helper='/usr/lib/apt/apt-helper',file_method=method,file_method_sha=methodsha,key_sha=m.sha(keybytes),key_fpr=fpr,enforce_policy=True)
           def check(tag,fixture,expect=None):
               root,key,_=fixture;before=byteset(root)
               try:
