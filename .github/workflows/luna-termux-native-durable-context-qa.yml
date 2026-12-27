@@ -1,7 +1,7 @@
-name: Luna Termux native full-phase lifecycle guard HELD QA
+name: Luna Termux native supervisor cardinality diagnosis HELD QA
 on:
   push:
-    branches: [luna-termux-full-phase-lifecycle-held-20261227]
+    branches: [luna-termux-full-phase-supervisor-diag-held-20261227]
     paths: ['.github/workflows/luna-termux-native-durable-context-qa.yml']
 permissions:
   contents: read
@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [success, rollback]
+        mode: [rollback]
     env:
       LIFECYCLE_MODE: ${{ matrix.mode }}
     steps:
@@ -970,6 +970,21 @@ jobs:
             if /usr/sbin/ip -6 route get 2001:db8::1; then exit 1; fi
             exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" TMPDIR="$2/tmp" PATH="/usr/bin:/bin" LANG=C.UTF-8 /usr/bin/python3 -I -u "$3/extend_native_context.py" "$2"
           ' _ "$(id -un)" "$lab" "$work"
+      - name: Prepare read-only supervisor cardinality diagnostic on exact rollback fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$LUNA_RUNIT_LAB"
+          prep="$GITHUB_WORKSPACE/termux/desarrollo/contexto-durable/divisas-transporte-held/full-map-closure/prepare_supervisor_diagnostic.py"
+          echo "27bde2c23ab5a9a450847575de72c700185a45263c02320bc581f78c34f24a37  $prep" | sha256sum -c -
+          sudo unshare --net -- /bin/bash -c '
+            set -e
+            /usr/sbin/ip link set lo up
+            test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
+            if /usr/sbin/ip route get 192.0.2.1; then exit 1; fi
+            if /usr/sbin/ip -6 route get 2001:db8::1; then exit 1; fi
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" TMPDIR="$2/tmp" PATH="/usr/bin:/bin" LANG=C.UTF-8 /usr/bin/python3 -I "$3" "$2/native_rollback_entry_1205_qa.py"
+          ' _ "$(id -un)" "$lab" "$prep"
       - name: Verify public APK, signed package index and exact Luna source
         shell: bash
         run: |
@@ -1209,13 +1224,14 @@ jobs:
                 grep -Fq NATIVE_LOADER_FIXTURE_RESTORED <<<"$log"
                 grep -Fq NATIVE_ROLLBACK_1205_CHILD_CHECKPOINT <<<"$log"
                 grep -Fq NATIVE_ROLLBACK_1205_INTERRUPTED_NEW_CODE_HELD_PASS <<<"$log"
+                grep -Fq NATIVE_ROLLBACK_SUPERVISOR_CARDINALITY_DIAG <<<"$log"
                 grep -Fq NATIVE_ROLLBACK_1205_ORIGINAL_RESTORED_SEAL_MODEL_PASS <<<"$log"
                 grep -Fq NATIVE_ROLLBACK_OCR_CACHE_PRESERVED_PASS <<<"$log"
                 grep -Fq NATIVE_ROLLBACK_1205_OLD_HANDLER_CURSOR_PASS <<<"$log"
                 grep -Fq NATIVE_ROLLBACK_1205_OLD_SQLITE_ENTRY_PASS <<<"$log"
                 echo "Current 204-source snapshot interrupted lifecycle and .43 recovery under disposable Termux UID; synthetic transport, not Redmi."
               fi
-              echo "CURRENT_FULL_PHASE_204_ACTUAL_${LIFECYCLE_MODE}_PASS_QA_ONLY_NO_RELEASE"
+              echo "CURRENT_FULL_PHASE_SUPERVISOR_DIAG_${LIFECYCLE_MODE}_PASS_QA_ONLY_NO_RELEASE"
               exit 0
             fi
             if grep -Fq TERMUX_PYTHON_GUARD_QA_FAIL <<<"$log"; then printf '%s\n' "$log"; exit 1; fi
