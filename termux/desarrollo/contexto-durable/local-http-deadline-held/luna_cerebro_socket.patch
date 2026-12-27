@@ -1,0 +1,79 @@
+--- a/luna_cerebro_socket.py
++++ b/luna_cerebro_socket.py
+@@ -5,7 +5,7 @@
+ or compromised inference binary is outside this boundary.
+ """
+ from pathlib import Path
+-import ctypes,http.client,json,os,secrets,signal,socket,stat,struct,tempfile
++import ctypes,http.client,json,math,os,secrets,signal,socket,stat,struct,tempfile,time
+ 
+ class LocalSocketError(ValueError):pass
+ MAX_BYTES=1024*1024
+@@ -40,10 +40,34 @@
+         # Caller must have reaped its exclusively-owned child first.
+         self.tmp.cleanup()
+ 
++class _DeadlineSocket(socket.socket):
++    """One monotonic deadline for connect, write and every buffered raw read.
++
++    SocketIO.readinto calls recv_into on this socket; refreshing the remaining
++    time here prevents a trickling peer from restarting an inactivity timer.
++    No extra thread and no timing-dependent process termination.
++    """
++    def __init__(self,deadline):
++        super().__init__(socket.AF_UNIX,socket.SOCK_STREAM)
++        self.deadline=deadline
++    def remaining(self):
++        left=self.deadline-time.monotonic()
++        if left<=0:raise TimeoutError("Tiempo total de conexión local agotado.")
++        return left
++    def recv_into(self,buffer,nbytes=0,flags=0):
++        self.settimeout(self.remaining())
++        return super().recv_into(buffer,nbytes,flags)
++    def sendall(self,data,flags=0):
++        self.settimeout(self.remaining())
++        return super().sendall(data,flags)
++
+ class LocalHTTP(http.client.HTTPConnection):
+     def __init__(self,path,pid,timeout):
+         if type(pid) is not int or pid<=0:raise LocalSocketError("Proceso local no comprobable.")
++        if type(timeout) not in (int,float) or not 0<timeout<=3600 or not math.isfinite(timeout):
++            raise LocalSocketError("Tiempo de conexión local no comprobable.")
+         super().__init__("localhost",timeout=timeout)
++        self.deadline=time.monotonic()+timeout
+         self.path=Path(path)
+         if not self.path.is_absolute() or self.path.suffix!=".sock":raise LocalSocketError("Ruta de socket local no comprobable.")
+         self.pid=pid
+@@ -57,9 +81,9 @@
+             if not stat.S_ISSOCK(entry.st_mode) or entry.st_uid!=os.getuid() or entry.st_nlink!=1:
+                 raise LocalSocketError("Socket local no comprobable.")
+         except OSError as exc:raise LocalSocketError("Socket local no disponible.") from exc
+-        s=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
++        s=_DeadlineSocket(self.deadline)
+         try:
+-            s.settimeout(self.timeout)
++            s.settimeout(s.remaining())
+             s.connect(os.fspath(self.path))
+             raw=s.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,struct.calcsize("3i"))
+             actual_pid,uid,_=struct.unpack("3i",raw)
+@@ -69,6 +93,7 @@
+             current=self.path.lstat()
+             if (now.st_dev,now.st_ino)!=(parent.st_dev,parent.st_ino) or (current.st_dev,current.st_ino)!=(entry.st_dev,entry.st_ino):
+                 raise LocalSocketError("La ruta local cambió.")
++            s.remaining()
+             self.sock=s
+         except (OSError,ValueError,struct.error):
+             s.close();raise
+@@ -131,7 +156,11 @@
+         conn.request("GET" if body is None else "POST",route,
+                      body=None if body is None else json.dumps(body,ensure_ascii=False,allow_nan=False).encode(),
+                      headers={"Authorization":"Bearer "+key,"Content-Type":"application/json","Connection":"close"})
+-        return read_json_response(conn.getresponse())
++        with conn.getresponse() as response:
++            obj=read_json_response(response)
++        if time.monotonic()>=conn.deadline:
++            raise LocalSocketError("Tiempo total de conexión local agotado.")
++        return obj
+     except (OSError,http.client.HTTPException,ValueError,UnicodeError,RecursionError) as exc:
+         if isinstance(exc,LocalSocketError):raise
+         raise LocalSocketError("No confirmé respuesta del proceso local.") from None
