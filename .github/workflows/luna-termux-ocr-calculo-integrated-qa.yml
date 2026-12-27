@@ -485,6 +485,31 @@ jobs:
               if r.returncode:raise ValueError('Tesseract no pudo leer la imagen; formato o imagen no válidos.')
               text=r.stdout.strip()
               if text:
+          --- a/test_automejora_luna.py
+          +++ b/test_automejora_luna.py
+          @@ -202,8 +202,21 @@
+                       _crear_raiz(raiz)
+                       memoria = raiz / "memoria_telegram.json"
+                       memoria.write_text('{"1": []}', encoding="utf-8")
+          +            # Exercise the tightened coherent-history guard honestly: the
+          +            # old fixture inherited umask 022 and asked for a private copy
+          +            # before the real maintenance permission-repair step.
+          +            memoria.chmod(0o644)
+                       sistema = self._sistema(raiz)
+          -            sistema.snapshot_memoria()
+          +            self.assertEqual(sistema.snapshot_memoria()["pendientes"], 1)
+          +            self.assertFalse(list(sistema.backups.glob("memoria-*/memoria_telegram.json")))
+          +            with patch("automejora_luna.shutil.which", return_value=None), patch(
+          +                "automejora_luna.importlib.util.find_spec", return_value=object()
+          +            ):
+          +                reparaciones = sistema.reparar(sistema.inspeccionar())
+          +            self.assertTrue(any(x.codigo == "permisos_privados" and x.ok for x in reparaciones))
+          +            self.assertEqual(stat.S_IMODE(memoria.stat().st_mode), 0o600)
+          +            self.assertEqual(memoria.read_text(encoding="utf-8"), '{"1": []}')
+          +            self.assertEqual(sistema.snapshot_memoria()["confirmadas"], 1)
+                       memoria.write_text("{roto", encoding="utf-8")
+                       with patch("automejora_luna.shutil.which", return_value=None), patch(
+                           "automejora_luna.importlib.util.find_spec", return_value=object()
           PATCH
           (cd "$lab/quietQA"; patch --batch --forward --fuzz=0 -p1 < "$lab/two-fixes.patch")
           echo "bc4c0c0bc376cec81fc3b2bb017ba329d941e07560dbeff6cd4a4b92ca152767  $lab/quietQA/luna_herramientas_v10.py" | sha256sum -c -
