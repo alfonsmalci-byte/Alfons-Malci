@@ -1,0 +1,108 @@
+name: Luna Termux optional ARM64 object worker 16K static HELD QA
+on:
+  push:
+    branches: [luna-termux-object-arm64-16k-static-held-20261227]
+    paths: ['.github/workflows/luna-object-arm64-16k-static-HELD.yml']
+permissions:
+  contents: read
+jobs:
+  object-arm64-static:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Locate Android SDK and pinned NDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          sdk_bin=
+          for candidate in "$sdk_root/cmdline-tools/latest/bin" "$sdk_root"/cmdline-tools/*/bin; do
+            if [[ -x "$candidate/sdkmanager" && -x "$candidate/avdmanager" ]]; then sdk_bin="$candidate"; break; fi
+          done
+          test -n "$sdk_bin"
+          printf 'ANDROID_HOME=%s\nANDROID_SDK_ROOT=%s\nLUNA_SDK_BIN=%s\n' "$sdk_root" "$sdk_root" "$sdk_bin" >> "$GITHUB_ENV"
+          printf '%s\n' "$sdk_bin" "$sdk_root/platform-tools" "$sdk_root/emulator" >> "$GITHUB_PATH"
+          ndkver=27.2.12479018
+          if [[ ! -x "$sdk_root/ndk/$ndkver/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android35-clang" ]]; then
+            "$sdk_bin/sdkmanager" --sdk_root="$sdk_root" "ndk;$ndkver"
+          fi
+          grep -E '^Pkg.Revision[[:space:]]*=[[:space:]]*27.2.12479018$' "$sdk_root/ndk/$ndkver/source.properties"
+          echo "LUNA_NDK=$sdk_root/ndk/$ndkver/toolchains/llvm/prebuilt/linux-x86_64/bin" >> "$GITHUB_ENV"
+      - name: Compile only exact old ARM64 worker and 16K linker variant (no weights)
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$RUNNER_TEMP/luna-object-16k-static"
+          mkdir -m 700 "$lab" "$lab/arm64"
+          curl -q --proto '=https' --proto-redir '=https' -fLsS --max-time 180 --max-filesize 59335382 'https://repo.maven.apache.org/maven2/com/microsoft/onnxruntime/onnxruntime-android/1.32.0/onnxruntime-android-1.32.0.aar' -o "$lab/ort.aar"
+          test "$(wc -c <"$lab/ort.aar")" -eq 59335382
+          printf '%s  %s\n' 8e8dbb412ed4939675a157702f0c1e3621b436a645af7f7244536ac20bfad628 "$lab/ort.aar" | sha256sum -c
+          unzip -q "$lab/ort.aar" 'headers/*' 'jni/arm64-v8a/libonnxruntime.so' -d "$lab/aar"
+          printf '%s  %s\n' cdb41e8b7d0e3cb5e000c705e9904979c3b11de6e4614d2e4398e04ae8dcb1bb "$lab/aar/jni/arm64-v8a/libonnxruntime.so" | sha256sum -c
+          cp "$lab/aar/jni/arm64-v8a/libonnxruntime.so" "$lab/arm64/"
+          src=termux/desarrollo/qa/objeto_worker_android_encoded_qa.c
+          printf '%s  %s\n' e610ee95dd28b08c10dafe7da2d42c765f71d7f2f9fe70df1f479d23b2ff7a90 "$src" | sha256sum -c
+          "$LUNA_NDK/aarch64-linux-android35-clang" --version
+          # Original compiler invocation and source, only output pathname differs.
+          sudo unshare --net -- /bin/bash -c '
+            set -euo pipefail
+            /usr/sbin/ip link set lo up
+            test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
+            if /usr/sbin/ip route get 192.0.2.1; then exit 1; fi
+            if /usr/sbin/ip -6 route get 2001:db8::1; then exit 1; fi
+            cd "$4"
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2" PATH="/usr/bin:/bin" LANG=C.UTF-8 /bin/bash -c '"'"'
+              set -euo pipefail
+              ndk="$1"; lab="$2"; src=termux/desarrollo/qa/objeto_worker_android_encoded_qa.c
+              args=(-std=c17 -O2 -Wall -Wextra -Werror -I "$lab/aar/headers" "$src" -L "$lab/arm64" -lonnxruntime -ljnigraphics -lm)
+              "$ndk/aarch64-linux-android35-clang" "${args[@]}" -o "$lab/arm64/objeto_worker"
+              test "$(wc -c <"$lab/arm64/objeto_worker")" -eq 13280
+              printf "%s  %s\n" e37c1e0e08dba0a1b0507ce0c49e87fd4f77368b595b64b9d515d0e2e2336e29 "$lab/arm64/objeto_worker" | sha256sum -c
+              echo OBJECT_ARM64_BASELINE_EXACT_REBUILT
+              "$ndk/aarch64-linux-android35-clang" "${args[@]}" -Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384 -o "$lab/arm64/objeto_worker_16k"
+            '"'"' _ "$3" "$2"
+          ' _ "$(id -un)" "$lab" "$LUNA_NDK" "$GITHUB_WORKSPACE"
+          /usr/bin/python3 -I - "$lab/arm64" "$LUNA_NDK" <<'PY'
+          import hashlib,json,struct,subprocess,sys
+          from pathlib import Path
+          p=Path(sys.argv[1]);ndk=Path(sys.argv[2]);page=16384
+          def elf(f):
+              data=f.read_bytes();assert data[:6]==b"\x7fELF\x02\x01"
+              _,typ,arch,ver,entry,off,_,_,_,ent,num,*_=struct.unpack_from("<16sHHIQQQIHHHHHH",data)
+              assert arch==183 and typ==3 and ver==1 and ent>=56 and 0<num<128 and off+ent*num<=len(data)
+              loads=[];rels=[]
+              for i in range(num):
+                  t,fl,o,v,pa,fs,ms,al=struct.unpack_from("<IIQQQQQQ",data,off+i*ent)
+                  if t==1:loads.append((fl,o,v,fs,ms,al))
+                  if t==0x6474e552:rels.append((v,ms))
+              assert loads and len(rels)<=1
+              bad=[x for x in loads if x[-1]<page or (x[2]-x[1])%page]
+              rel="absent"
+              if rels:
+                  start,size=rels[0];end=start+size
+                  c=[x for x in loads if x[0]&2 and x[2]<=start<x[2]+x[4]]
+                  assert len(c)==1
+                  le=c[0][2]+c[0][4]
+                  rel="aligned_end" if end%page==0 else "ends_writable_load" if le==end else "unaligned_end_with_writable_tail" if end<le else "unclassified_beyond_load"
+              return {"bytes":len(data),"sha256":hashlib.sha256(data).hexdigest(),"load_aligns":[x[-1] for x in loads],"bad_load_count":len(bad),"relro":rel,"static_16k_pass":not bad and rel in ("aligned_end","ends_writable_load","absent")}
+          def needed(f):
+              s=subprocess.check_output([str(ndk/"llvm-readelf"),"-d",str(f)],text=True)
+              import re
+              return sorted(re.findall(r"\(NEEDED\).*?\[(.*?)\]",s)),re.findall(r"\((?:RPATH|RUNPATH)\)",s)
+          def imports(f):
+              s=subprocess.check_output([str(ndk/"llvm-nm"),"-D","--undefined-only",str(f)],text=True)
+              return sorted(l.split()[-1] for l in s.splitlines() if l.strip())
+          base=p/"objeto_worker";candidate=p/"objeto_worker_16k";ort=p/"libonnxruntime.so"
+          a,b,c=(elf(x) for x in (base,candidate,ort))
+          assert a["sha256"]=="e37c1e0e08dba0a1b0507ce0c49e87fd4f77368b595b64b9d515d0e2e2336e29" and not a["static_16k_pass"]
+          assert b["static_16k_pass"] and b["sha256"]!=a["sha256"]
+          assert c["sha256"]=="cdb41e8b7d0e3cb5e000c705e9904979c3b11de6e4614d2e4398e04ae8dcb1bb"
+          assert needed(base)==needed(candidate) and needed(candidate)[1]==[] and imports(base)==imports(candidate)
+          print("OBJECT_ARM64_16K_STATIC_RESULT",json.dumps({"baseline":a,"candidate":b,"ort":c,"needed":needed(candidate)[0],"undefined_imports_identical_count":len(imports(candidate)),"scope":"static linker variant only; no model, emulator, runtime or release"},sort_keys=True),flush=True)
+          PY
+          "$LUNA_NDK/llvm-readelf" -Wl "$lab/arm64/objeto_worker_16k" | grep -E 'LOAD|GNU_RELRO'
+          echo 'OBJECT_ARM64_16K_STATIC_QA_ONLY_NO_ARTIFACT_NO_EXECUTION'
