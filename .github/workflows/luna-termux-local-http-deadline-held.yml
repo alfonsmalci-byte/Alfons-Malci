@@ -24,8 +24,12 @@ jobs:
           sudo unshare --net bash -euc '
             ip link set lo up
             test "$(readlink /proc/self/ns/net)" != "$1"
-            test "$(ls /sys/class/net)" = lo
-            test "$(wc -l </proc/net/route)" = 1
+            ip -o link show
+            test "$(ip -o link show | wc -l)" = 1
+            ip -o link show | grep -Eq "^1: lo:"
+            test -z "$(ip -4 route show default)"
+            test -z "$(ip -6 route show default)"
+            echo "ISOLATED_NETNS $(readlink /proc/self/ns/net)"
             id "$2"
             runuser -u "$2" -- env -i PATH=/usr/bin:/bin timeout 8 python3 -I "$3/probe.py"
           ' -- "$parent" "$(id -un)" "$d"
