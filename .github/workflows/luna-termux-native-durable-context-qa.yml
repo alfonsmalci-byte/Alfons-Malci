@@ -1,7 +1,7 @@
-name: Luna Termux native durable acknowledged context lifecycle QA
+name: Luna Termux native final transport lifecycle HELD QA
 on:
   push:
-    branches: [luna-termux-contexto-durable-qa-20261227]
+    branches: [luna-termux-final-transport-lifecycle-held-20261227]
     paths: ['.github/workflows/luna-termux-native-durable-context-qa.yml']
 permissions:
   contents: read
@@ -618,6 +618,32 @@ jobs:
             if /usr/sbin/ip -6 route get 2001:db8::1; then exit 1; fi
             exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" TMPDIR="$2/tmp" PATH="/usr/bin:/bin" LANG=C.UTF-8 /usr/bin/python3 -I -B "$3/apply_context.py" "$2/quietQA" "$4" "$3/receipt_context_delta.py"
           ' _ "$(id -un)" "$lab" "$qa" "$mf"
+      - name: Apply exact final socket and currency sources and one QA isolation delta
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$LUNA_RUNIT_LAB"
+          qa="$GITHUB_WORKSPACE/termux/desarrollo/contexto-durable/divisas-transporte-held"
+          base="$GITHUB_WORKSPACE/termux/desarrollo/manifiesto-8.0.44-contexto-durable-HELD-QA.json"
+          final="$GITHUB_WORKSPACE/termux/desarrollo/manifiesto-8.0.44-divisas-transporte-HELD-QA.json"
+          fetch() {
+            local commit="$1" path="$2" dest="$3" sha="$4"
+            curl -q --proto '=https' -fsS --max-time 60 --retry 2 --retry-delay 1 "https://raw.githubusercontent.com/alfonsmalci-byte/Alfons-Malci/$commit/$path" -o "$dest"
+            printf '%s  %s\n' "$sha" "$dest" | sha256sum -c -
+          }
+          fetch ec45bfcc430a7f4de8454054b22c2cb44b2a522e termux/desarrollo/contexto-durable/local-http-deadline-held/luna_cerebro_socket.patch "$lab/held-socket.patch" a9660bf93c1b79c491354d4ce558ec0a5d6cef78b7e2e404b67543c04aeae30b
+          fetch bec9e3f6ab59bc4639e06b2f762f1f28f19e6f1c termux/desarrollo/contexto-durable/lek-source-boundary-held/luna_divisas.patch "$lab/held-lek.patch" 27c1406a1a34228e295b3a17e14f211833b5435d9f7a560ae6cde1e377b7f6ea
+          fetch 70489022a5292e18a625c7c3033f4986bba89180 termux/desarrollo/contexto-durable/divisas-transporte-held/transporte.patch "$lab/held-transport.patch" d6cdbe89f735ae1230bc20dc00433ba262b09007ee0b0de2d9ebf45e0c4a6ffc
+          fetch 79da73570c64bb3a7a1dd0915707b45814beaceb termux/desarrollo/contexto-durable/divisas-transporte-held/test-fixture-isolation.patch "$lab/held-fixture.patch" 184f08b1b210c390f9e1cc5a161ca0380bdd47116faa28042c62749636b35b40
+          echo "ee9b427805c6d69591ba30627fda4a9d030294f3e5127137cd6ab7c35246677d  $qa/apply_native_transport_held.py" | sha256sum -c -
+          sudo unshare --net -- /bin/bash -c '
+            set -e
+            /usr/sbin/ip link set lo up
+            test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
+            if /usr/sbin/ip route get 192.0.2.1; then exit 1; fi
+            if /usr/sbin/ip -6 route get 2001:db8::1; then exit 1; fi
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" TMPDIR="$2/tmp" PATH="/usr/bin:/bin" LANG=C.UTF-8 /usr/bin/python3 -I -B "$3/apply_native_transport_held.py" "$2" "$4" "$5"
+          ' _ "$(id -un)" "$lab" "$qa" "$base" "$final"
       - name: Locate Android SDK
         shell: bash
         run: |
@@ -917,17 +943,17 @@ jobs:
             echo "$h  $p" | sha256sum -c -
             cp "$p" "$lab/manual-kit/"
           done
-          manifest="$GITHUB_WORKSPACE/termux/desarrollo/manifiesto-8.0.44-contexto-durable-HELD-QA.json"
+          manifest="$GITHUB_WORKSPACE/termux/desarrollo/manifiesto-8.0.44-divisas-transporte-HELD-QA.json"
           work="$GITHUB_WORKSPACE/termux/desarrollo/ocr-calculo-integracion"
           qa="$GITHUB_WORKSPACE/termux/desarrollo/contexto-durable"
-          echo "cbb1a77af5b85a9bdffdfe027e218703b9985cd52d5daadb452c61014ed01a0c  $qa/build_native_context.py" | sha256sum -c -
+          echo "2b5853f54391371968f827e3d41c58ef4b6900435c682b58471cbf230b011190  $qa/divisas-transporte-held/build_native_transport_held.py" | sha256sum -c -
           sudo unshare --net -- /bin/bash -c '
             set -e
             /usr/sbin/ip link set lo up
             test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
             if /usr/sbin/ip route get 192.0.2.1; then exit 1; fi
             if /usr/sbin/ip -6 route get 2001:db8::1; then exit 1; fi
-            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" TMPDIR="$2/tmp" PATH="/usr/bin:/bin" LANG=C.UTF-8 /usr/bin/python3 -I -u "$5/build_native_context.py" "$2" "$3" "$4"
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" TMPDIR="$2/tmp" PATH="/usr/bin:/bin" LANG=C.UTF-8 /usr/bin/python3 -I -u "$5/divisas-transporte-held/build_native_transport_held.py" "$2" "$3" "$4"
           ' _ "$(id -un)" "$lab" "$manifest" "$work" "$qa"
       - name: Extend native fixture with acknowledged budget and speed recovery
         shell: bash
