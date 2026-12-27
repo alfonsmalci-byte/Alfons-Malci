@@ -1,7 +1,7 @@
-name: Luna Termux socket deadline cumulative host HELD
+name: Luna Termux socket lek combined cumulative host HELD
 on:
   push:
-    branches: [luna-termux-socket-deadline-cumulative-held-20261227]
+    branches: [luna-termux-socket-lek-combined-held-20261227]
     paths: ['.github/workflows/luna-termux-socket-deadline-cumulative-held.yml']
 permissions:
   contents: read
@@ -647,13 +647,46 @@ jobs:
           PY
           (cd "$lab/quietQA"; patch --batch --forward --fuzz=0 -p1 < "$lab/socket.patch")
           echo "e192bf1a77485dd9977dc4383a822268c50bed748994f73102ce15c14a9c445b  $lab/quietQA/luna_cerebro_socket.py" | sha256sum -c -
-      - name: Verify exact socket deadline HELD map and execute cumulative tests once in isolated host
+      - name: Apply exact combined lek source patch, verifying both maps before cumulative test
         shell: bash
         run: |
           set -euo pipefail
           lab="$LUNA_RUNIT_LAB"
-          manifest="$lab/socket-map.json"
-          test "$(git hash-object "$manifest")" = 99ad6a01215dcfe259e8d32198e28dd7bbe2b4d9
+          git fetch --no-tags --depth=1 origin bec9e3f6ab59bc4639e06b2f762f1f28f19e6f1c
+          test "$(git rev-parse 'bec9e3f6ab59bc4639e06b2f762f1f28f19e6f1c^{commit}')" = bec9e3f6ab59bc4639e06b2f762f1f28f19e6f1c
+          git show bec9e3f6ab59bc4639e06b2f762f1f28f19e6f1c:termux/desarrollo/contexto-durable/lek-source-boundary-held/luna_divisas.patch > "$lab/lek.patch"
+          echo "27c1406a1a34228e295b3a17e14f211833b5435d9f7a560ae6cde1e377b7f6ea  $lab/lek.patch" | sha256sum -c -
+          git fetch --no-tags --depth=1 origin 12d47704858a9abc25c36ae65eec0cc4b13a1105
+          test "$(git rev-parse '12d47704858a9abc25c36ae65eec0cc4b13a1105^{commit}')" = 12d47704858a9abc25c36ae65eec0cc4b13a1105
+          git show 12d47704858a9abc25c36ae65eec0cc4b13a1105:termux/desarrollo/manifiesto-8.0.44-lek-source-boundary-HELD-QA.json > "$lab/combined-map.json"
+          echo "5de3d08c3dcb4f09a1c007a5bdc559962d76874aca3c11b97c127cceaf12ff25  $lab/combined-map.json" | sha256sum -c -
+          test "$(git hash-object "$lab/combined-map.json")" = 7a8e0eee8e016eb3b3601ba00f44367a01313636
+          /usr/bin/python3 -I - "$lab" <<'PY'
+          import hashlib,json,sys
+          from pathlib import Path
+          lab=Path(sys.argv[1])
+          m0=json.loads((lab/"socket-map.json").read_bytes());m1=json.loads((lab/"combined-map.json").read_bytes())
+          get=lambda m:{**m["new"]["product"],**m["new"]["test_fixture"]}
+          x,y=map(get,(m0,m1))
+          assert len(x)==len(y)==204 and set(x)==set(y)
+          assert m0["old"]==m1["old"] and m0["public_assets"]==m1["public_assets"]
+          assert {k for k in x if x[k]!=y[k]}=={"luna_divisas.py"}
+          assert x["luna_divisas.py"]=="edf40230cb4681e19889a2f8d330ce670707a6bd4057c047ed35a9d8e5512a0d" and y["luna_divisas.py"]=="f87c256a55548a3e0d87eb50634985cf68fc54aa574a2310f31b857186b53037"
+          mapping=lambda root:{p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in root.glob("*.py")}
+          assert mapping(lab/"quietQA")==x
+          old={**m0["old"]["product"],**m0["old"]["test_fixture"]}
+          assert len(old)==112 and mapping(lab/"exact43")==old
+          print("COMBINED_OLD112_NEW204_EXACT_BEFORE_LEK_PATCH_ONE_DELTA")
+          PY
+          (cd "$lab/quietQA"; patch --batch --forward --fuzz=0 -p1 < "$lab/lek.patch")
+          echo "f87c256a55548a3e0d87eb50634985cf68fc54aa574a2310f31b857186b53037  $lab/quietQA/luna_divisas.py" | sha256sum -c -
+      - name: Verify exact socket+lek combined HELD map and execute cumulative tests once in isolated host
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$LUNA_RUNIT_LAB"
+          manifest="$lab/combined-map.json"
+          test "$(git hash-object "$manifest")" = 7a8e0eee8e016eb3b3601ba00f44367a01313636
           sudo apt-get -qq update
           sudo apt-get -qq install --no-install-recommends tesseract-ocr tesseract-ocr-eng runit python3-pil python3-requests python3-bs4
           cat >"$lab/cumulative-durable.py" <<'PY'
@@ -666,7 +699,7 @@ jobs:
           expected={**m["new"]["product"],**m["new"]["test_fixture"]}
           before={**m["old"]["product"],**m["old"]["test_fixture"]}
           assert len(expected)==204 and len(before)==112 and mapping(root)==expected and mapping(old)==before
-          print("SOCKET_CUMULATIVE_204_PRE_EXACT",flush=True)
+          print("COMBINED_CUMULATIVE_204_PRE_EXACT",flush=True)
           print("SYSTEM_TOOLCHAIN",sys.version.split()[0],flush=True)
           os.chdir(root)
           sys.path.insert(0,str(root))
@@ -674,16 +707,16 @@ jobs:
           suite=loader.discover(str(root),pattern="test_*.py",top_level_dir=str(root))
           discovered=suite.countTestCases()
           assert discovered==1224,(discovered,loader.errors)
-          print("SOCKET_CUMULATIVE_DISCOVERED",discovered,flush=True)
+          print("COMBINED_CUMULATIVE_DISCOVERED",discovered,flush=True)
           result=unittest.TextTestRunner(verbosity=2,stream=sys.stdout).run(suite)
           skipped=collections.Counter(reason for _,reason in result.skipped)
           pprint=lambda obj:print(json.dumps(obj,ensure_ascii=False,sort_keys=True),flush=True)
           assert mapping(root)==expected and mapping(old)==before
-          print("SOCKET_CUMULATIVE_204_POST_EXACT",flush=True)
-          pprint({"marker":"SOCKET_CUMULATIVE_RESULT","discovered":discovered,"ran":result.testsRun,"passed":result.testsRun-len(result.skipped)-len(result.failures)-len(result.errors)-len(result.expectedFailures)-len(result.unexpectedSuccesses),"skipped":len(result.skipped),"failures":len(result.failures),"errors":len(result.errors),"expected_failures":len(result.expectedFailures),"unexpected_successes":len(result.unexpectedSuccesses),"skip_reasons":dict(skipped),"skipped_ids":[test.id() for test,_ in result.skipped],"failure_ids":[test.id() for test,_ in result.failures],"error_ids":[test.id() for test,_ in result.errors],"loader_errors":len(loader.errors)})
+          print("COMBINED_CUMULATIVE_204_POST_EXACT",flush=True)
+          pprint({"marker":"COMBINED_CUMULATIVE_RESULT","discovered":discovered,"ran":result.testsRun,"passed":result.testsRun-len(result.skipped)-len(result.failures)-len(result.errors)-len(result.expectedFailures)-len(result.unexpectedSuccesses),"skipped":len(result.skipped),"failures":len(result.failures),"errors":len(result.errors),"expected_failures":len(result.expectedFailures),"unexpected_successes":len(result.unexpectedSuccesses),"skip_reasons":dict(skipped),"skipped_ids":[test.id() for test,_ in result.skipped],"failure_ids":[test.id() for test,_ in result.failures],"error_ids":[test.id() for test,_ in result.errors],"loader_errors":len(loader.errors)})
           assert discovered==result.testsRun
           assert result.wasSuccessful() and not loader.errors
-          print("SOCKET_CUMULATIVE_HOST_PASS_NO_NATIVE_MATRIX_NO_MANUAL_NO_RELEASE",flush=True)
+          print("COMBINED_CUMULATIVE_HOST_PASS_NO_NATIVE_MATRIX_NO_MANUAL_NO_RELEASE",flush=True)
           PY
           sudo unshare --net -- /bin/bash -c '
             set -e
@@ -691,6 +724,6 @@ jobs:
             test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
             if /usr/sbin/ip route get 192.0.2.1; then exit 1; fi
             if /usr/sbin/ip -6 route get 2001:db8::1; then exit 1; fi
-            echo SOCKET_204_CUMULATIVE_LOOPBACK_ONLY
+            echo COMBINED_204_CUMULATIVE_LOOPBACK_ONLY
             exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" TMPDIR="$2/tmp" PATH="/usr/bin:/bin:/usr/sbin:/sbin" LANG=C.UTF-8 /usr/bin/python3 -B -I -u "$2/cumulative-durable.py" "$2" "$3"
           ' _ "$(id -un)" "$lab" "$manifest"
