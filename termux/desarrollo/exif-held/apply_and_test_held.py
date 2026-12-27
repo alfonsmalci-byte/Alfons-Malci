@@ -22,6 +22,8 @@ for node in ast.walk(tree):
     name=c.func.id if isinstance(c.func,ast.Name) else c.func.attr if isinstance(c.func,ast.Attribute) else ""
     if name=="ocr_imagen" or "ocr" in name.lower():hits.append((c.lineno,name))
   if hits: print("EXIF_OCR_ROUTE_STATIC",node.name,sorted(set(hits)),flush=True)
+source_lines=(root/"telegram_luna.py").read_text().splitlines()
+for i in range(3189,3211):print("EXIF_ROUTE_SOURCE",i+1,source_lines[i])
 assert h(root/"ocr-data"/"eng.traineddata")=="7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2"
 sys.path.insert(0,str(root))
 import luna_ocr as o
@@ -45,9 +47,10 @@ fixtures=[jpg(baseim if i==1 else baseim.transpose(trans[i]),i) for i in range(1
 original=[hashlib.sha256(x).hexdigest() for x in fixtures]
 def result(data):
  try:
-  out=o.ocr_imagen(data,modo="auto",idioma="eng");rows=out.splitlines()
-  if rows and rows[0].lower().startswith("ocr local"):rows=rows[1:]
-  return norm(" ".join(rows))
+  out=o.ocr_imagen(data,modo="auto",idioma="eng")
+  header="[Texto OCR; puede contener errores de reconocimiento]"
+  assert out.startswith(header),repr(out)
+  return norm(out.removeprefix(header))
  except (ValueError,RuntimeError,subprocess.SubprocessError):return None
 with patch.dict(sys.modules,{"PIL":None}):
  before=[result(x) for x in fixtures]
