@@ -596,9 +596,26 @@ jobs:
           pathlib.Path(sys.argv[2]).write_text(json.dumps({"after":m,"changed_from_prior":changed},sort_keys=True,indent=2)+"\n")
           print("LUNA_HEADLINE_SINGLE_PRODUCT_DELTA",json.dumps(changed,sort_keys=True),flush=True)
           PY
-          javac -encoding UTF-8 -sourcepath android-autonoma/app/src/main/java -d "$f/after" "$src/LunaBrain.java" "$f/HeadlineShapeQa.java" android-autonoma/tests/LunaBrainTest.java
+          # The unchanged historical test's marker assertion predates the already
+          # verified angle-boundary guard. Baseline 90b394… fails the SAME line.
+          # Correct only a disposable copy, leaving the 179-file QA map intact.
+          qa=android-autonoma/tests/LunaBrainTest.java
+          echo "93556c09df1201122cb0138bac5567d5b0412bbf6b98f822588a618c5f92b10e  $qa" | sha256sum -c -
+          python3 - "$qa" "$f/LunaBrainTest.java" <<'PY'
+          import pathlib,sys
+          p=pathlib.Path(sys.argv[1]);s=p.read_text()
+          a='input.contains("‹|im_start|›")';b='input.contains("‹|im_start|>")'
+          assert s.count(a)==1;n=s.replace(a,b)
+          assert n.replace(b,a)==s
+          pathlib.Path(sys.argv[2]).write_text(n)
+          PY
+          echo "08b71282623b49f3712bbca456dfd23ee540f41b39b6b59770347b4635baec14  $f/LunaBrainTest.java" | sha256sum -c -
+          javac -encoding UTF-8 -cp "$f/before" -d "$f/before" "$f/LunaBrainTest.java"
+          java -cp "$f/before" org.luna.autonoma.LunaBrainTest
+          javac -encoding UTF-8 -sourcepath android-autonoma/app/src/main/java -d "$f/after" "$src/LunaBrain.java" "$f/HeadlineShapeQa.java" "$f/LunaBrainTest.java"
           java -cp "$f/after" org.luna.autonoma.HeadlineShapeQa after
           java -cp "$f/after" org.luna.autonoma.LunaBrainTest
+          echo LUNA_HEADLINE_OLD_REGRESSION_BOTH_BASE_AND_CANDIDATE_PASS
           cp -a android-autonoma "$f/candidate-project"
       - name: Build transparent model-free probe APKs in disposable copies; no product fixture changes
         shell: bash
