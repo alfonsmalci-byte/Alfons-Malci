@@ -1,0 +1,251 @@
+name: Luna Termux - signed ARM64 private voice snapshot HELD QA
+on:
+  push:
+    branches: [luna-termux-private-voice-arm64-snapshot-held-qa-20261227]
+    paths: ['.github/workflows/luna-termux-private-voice-arm64-snapshot-held-qa-20261227.yml']
+permissions:
+  contents: read
+jobs:
+  public-data-only:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 52aed5e0154a0572ee39cb307146c2db1a5ff561
+          persist-credentials: false
+      - name: Capture the 32 exact previously signed ARM64 package identities, full metadata and static ELF graph
+        shell: bash
+        run: |
+          set -euo pipefail
+          src="$RUNNER_TEMP/receipt-public-pinned-inputs"
+          mkdir -m 700 "$src"
+          test "$(git rev-parse HEAD)" = 52aed5e0154a0572ee39cb307146c2db1a5ff561
+          for name in termux_age_runtime_pins_qa.json fetch_termux_python_runtime_qa.py; do
+            cp "$GITHUB_WORKSPACE/termux/desarrollo/qa/$name" "$src/$name"
+          done
+          echo "48b4ff4665e663e914a306be698f7cee0555f2f28ca97548518fd9ae6535447e  $src/termux_age_runtime_pins_qa.json" | sha256sum -c -
+          echo "903700c38194d2b9d8b3b7781f06214878631dd385d7b0de0a3292ecd6df1b94  $src/fetch_termux_python_runtime_qa.py" | sha256sum -c -
+          cat >"$src/receipt_capture.py" <<'PY'
+          import sys,importlib.util,gzip,json,re,subprocess,urllib.parse,concurrent.futures,hashlib,datetime,email.utils
+          from pathlib import Path
+          root,pinfile,prior=map(Path,sys.argv[1:])
+          spec=importlib.util.spec_from_file_location("signed",prior)
+          mod=importlib.util.module_from_spec(spec);spec.loader.exec_module(mod)
+          root.mkdir(mode=0o700)
+          import os
+          assert not os.path.lexists("/data/data/com.termux/files/usr")
+          key=root/"key.gpg";mod.download(mod.KEY_URL,key,100000,mod.KEY_SHA)
+          release=root/"InRelease";mod.download(mod.BASE+"dists/stable/InRelease",release,200000)
+          verified=root/"Release"
+          sig=subprocess.run(["gpgv","--keyring",str(key),"--status-fd","1","--output",str(verified),str(release)],capture_output=True,text=True,check=True)
+          assert any(line.startswith("[GNUPG:] VALIDSIG "+mod.FPR+" ") and line.split()[-1]==mod.FPR for line in sig.stdout.splitlines()),"signer mismatch"
+          rr=verified.read_text();assert "Suite: stable\n" in rr
+          ds=[x[6:] for x in rr.splitlines() if x.startswith("Date: ")];assert len(ds)==1
+          date=email.utils.parsedate_to_datetime(ds[0]);now=datetime.datetime.now(datetime.timezone.utc)
+          assert datetime.timedelta(minutes=-5)<=now-date<=datetime.timedelta(days=7)
+          hashes=rr.split("\nSHA256:\n",1)[1].split("\nSHA512:",1)[0]
+          rows=[x.split() for x in hashes.splitlines() if x.strip()]
+          assert len({x[2] for x in rows})==len(rows)
+          bypath={p:(h,int(n)) for h,n,p in rows};p="main/binary-aarch64/Packages.gz";sha,size=bypath[p]
+          data=mod.download(mod.BASE+"dists/stable/"+p,root/"aarch64.gz",3_000_000,sha,size)
+          import io
+          with gzip.GzipFile(fileobj=io.BytesIO(data)) as gz:
+              unpacked=gz.read(12*1024*1024+1)
+          assert len(unpacked)<=12*1024*1024
+          ix=mod.parse(unpacked.decode())
+          fields=("Package","Version","Architecture","Filename","Size","SHA256")
+          # All 32 package rows from prior signed static ARM64 provenance 51871283736/job160368836063.
+          prior_rows={"abseil-cpp":["20260817.0","aarch64","1214712","b698963bb7096494ad928ce89cd869a53e6adf0b05f5f407b40fda9c85c6e2b0"],"dbus":["1.16.6","aarch64","428268","7fdc2d7891b80504808e762e010aff221555f7e7b66ad89b3a19e56add490e1b"],"espeak":["1.52.0-1","aarch64","8843796","e8a73c52e95489d3da9bb46117f3e2078000f24da8e4723dc1d6a77ef6642a89"],"libandroid-execinfo":["0.1-3","aarch64","14964","725dd2c6da7fc96e860fcc928e18aa9fb0e85e0bdcaf4f8ce0f0654ca6860fc2"],"libandroid-glob":["0.6-3","aarch64","7032","2276ae8adedf0db76c2f4ffc94cc4cceb2f4f5d78e021b54e2e046d1233e7826"],"libandroid-stub":["30-4","aarch64","27368","fc4be1b4b3ec9ccc190268c3fcdb2b56703231372f3e7d00984a55f835d4ee9f"],"libandroid-support":["29-1","aarch64","10880","f2f145d6135ad4843ac9670153be3e3944dc1e6f1736d46d2306c28f2b86f517"],"libc++":["30","aarch64","341604","53d0b84a7ba7459024257cb94d5b136fe13ef858567f65a8064b35950799f2ca"],"libexpat":["2.11.0","aarch64","106144","ac744cb7cd047997da4410ca11d356ca9c952aa474b14a0032414d5677e0fbf1"],"libflac":["1.5.0-1","aarch64","202828","d1d6fcac6fd6d15c36f34464cb01d5e2140e321d8448dfc396cd7eb1536b1f6c"],"libiconv":["1.19.1","aarch64","562252","a1c6323eff4f660e16ae6f5832356444b3269c19a4f61146355a49e7c4be5ed1"],"libltdl":["2.6.2","aarch64","17996","7b4643fe9d0ab42c0c3c8a1018640816bdb43d422f2268a5e4ea80675624f539"],"libmp3lame":["4.1","aarch64","101844","a7d6c13c198f719d519e06e324436bea2f9d8dd4b3433e5acba1d8dfe744255d"],"libmpg123":["1.33.7","aarch64","175116","883b104faae53820b2e758363300ccf99e28f627a263d766af61ae07b73b07b3"],"libogg":["1.3.6-1","aarch64","188636","4f1700a532f251ad3600f44f88cd764f1f6b0542d3343391117944b47a92802d"],"libopus":["1.6.1","aarch64","191480","005a9335ce0ec0f510bbe6e0229c901d6f920cc375fcda56461e96cef70f8ff0"],"libopusenc":["0.3","aarch64","24352","9e945639891a38149aef4f7cdd07a14d7bbfbb784250000ff0bd1f317bbb1d44"],"libsndfile":["1.2.2-3","aarch64","223576","1e1fb77b14ec26f3ff6ded069e9ec816ab7535ae5d074122c6727b0f59d8aff3"],"libsoxr":["0.1.3-8","aarch64","282436","a1c5f66aae3b9900e9a492b43901b2b98586870c7905feb9f3c835cc9af464be"],"libvorbis":["1.3.7-4","aarch64","261740","6bfd70c4b570b85594bd06116b75a6f8109ec58cbc123e938b630a6eefdedf4e"],"libwebrtc-audio-processing":["2.1","aarch64","325772","42d9e12e057dbbbbd513cab67a902ebff0f991c4b1cfe58a42374ab18c278be0"],"libx11":["1.8.14","aarch64","1910512","c5206ee9cc26a63985d110b57bc24f23c7c97505e6100c4d6a8547a1aeed5532"],"libxau":["1.0.12-2","aarch64","9120","2d86bed61ce89dd8fdb55e565aede10155f2ce3adaccb61d5f1375aec3314083"],"libxcb":["1.17.0-1","aarch64","913948","191c3642b6a8c754bc75b69b94a81858ecb5f18766dc085aff55559b8087ad34"],"libxdmcp":["1.1.5-2","aarch64","24460","caea0cf5c0028af0840774094b8900ef7afffd8f9bbd7b1abfbe66851f0d6077"],"opus-tools":["0.2-4","aarch64","54060","4b48148f8454559085345cfcee7edd6a438f95bcfb11860c5c46bb0ed479d88e"],"opusfile":["0.12-4","aarch64","42588","6792d9e3c12bc51f92af9d83229c3cec13c1889cb8836b03c49db60d44bfb3bf"],"pcaudiolib":["1.3-1","aarch64","4332","bc094b98ec986891c718bdb81bf7d72d7d26d4df979b8dc40b7881ad4578f433"],"pulseaudio":["17.0-5","aarch64","848676","4e110e32007fee5aaf67cfa2f35ae67c11ed53f45da857d0def426e2ca66f8c8"],"speexdsp":["1.2.1-1","aarch64","37332","21cd5d122a8d24dffb9b2926dff7059f8f42cde7c5a91f27ea5c9b4f40356be0"],"xorg-util-macros":["1.20.2","all","21948","11765ad1a6f181e36f807464f7b4360593d847dce245202a393eb2ca156520d0"],"xorgproto":["2026.1","all","249848","2463651143a386eba0d7baebac87ca5d2db5239d36cf38f9b2086f3c1bfdcbce"]}
+          for n,identity in sorted(prior_rows.items()):
+              row=ix.get(n)
+              actual=[row.get(x) for x in ("Version","Architecture","Size","SHA256")] if row else None
+              if actual!=identity:
+                  print("VOICE_ARM64_PACKAGE_DRIFT",n,identity,actual,flush=True)
+                  raise ValueError("signed ARM package identity changed: stop; no silent repin")
+          print("VOICE_ARM64_ALL_PRIOR_32_IDENTITIES_MATCH",flush=True)
+          rx=re.compile(r"([a-z0-9+.-]+)(?:\s*\((>=|<=|=|>>|<<)\s*([^()\s]+)\))?")
+          def choose(expr):
+              for arm in expr.split("|"):
+                  m=rx.fullmatch(arm.strip());assert m,arm
+                  n,op,v=m.groups();p=ix.get(n)
+                  if p is None:continue
+                  if op and subprocess.run(["dpkg","--compare-versions",p["Version"],op,v]).returncode:continue
+                  return n
+              raise ValueError("unresolved signed dependency")
+          chosen=set()
+          def visit(n):
+              if n in chosen:return
+              p=ix[n];assert p["Architecture"] in ("aarch64","all");chosen.add(n);assert len(chosen)<110
+              for k in ("Depends","Pre-Depends"):
+                  for item in p.get(k,"").split(","):
+                      if item.strip():visit(choose(item.strip()))
+          for n in ("espeak","opus-tools"):visit(n)
+          voice_size=sum(int(ix[n]["Size"]) for n in chosen)
+          assert len(chosen)==32 and voice_size==17669620,"closure shape changed from prior; stop data capture"
+          assert chosen==set(prior_rows),"closure names changed; stop"
+          print("VOICE_ARM64_PRIVATE_SIGNED_CLOSURE",len(chosen),voice_size,flush=True)
+          debs=root/"debs";debs.mkdir(mode=0o700)
+          all_names=chosen
+          def get(n):
+              p=ix[n];f=p["Filename"];size=int(p["Size"]);sha=p["SHA256"]
+              assert size<35_000_000 and re.fullmatch(r"[a-f0-9]{64}",sha)
+              assert re.fullmatch(r"pool/main/[a-z0-9+.-]+/[a-z0-9+.-]+/[A-Za-z0-9._:+~-]+\.deb",f)
+              target=debs/(n+".deb");mod.download(mod.BASE+urllib.parse.quote(f,safe="/:+~"),target,size,sha,size)
+              actual=subprocess.check_output(["dpkg-deb","-f",str(target),"Package","Version","Architecture"],text=True)
+              for k in ("Package","Version","Architecture"):assert k+": "+p[k] in actual
+          with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:list(pool.map(get,sorted(all_names)))
+          print("VOICE_ARM64_CAPTURE_SIGNER_INDEX_ALL_BYTES_PASS",len(all_names),flush=True)
+          package_rows={n:{f:ix[n][f] for f in fields} for n in sorted(chosen)}
+          for name,group in (("voice",chosen),):
+              stage=root/(name+"-extract");stage.mkdir(mode=0o700)
+              # Data-only extraction. Verify tar metadata and aggregate bounds before
+              # extracting; no package binary or maintainer script is ever executed.
+              import tarfile,posixpath
+              total=0;members=0
+              for n in sorted(group):
+                  package=debs/(n+".deb");popen=subprocess.Popen(["dpkg-deb","--fsys-tarfile",str(package)],stdout=subprocess.PIPE)
+                  try:
+                      with tarfile.open(fileobj=popen.stdout,mode="r|") as tf:
+                          for t in tf:
+                              members+=1;assert members<20000
+                              p=posixpath.normpath(t.name)
+                              assert not p.startswith("/") and not p.startswith("../") and p!=".."
+                              assert p in (".","data","data/data","data/data/com.termux","data/data/com.termux/files","data/data/com.termux/files/usr") or p.startswith("data/data/com.termux/files/usr/"),p
+                              if t.isfile():
+                                  assert 0<=t.size<=64*1024*1024
+                                  total+=t.size;assert total<=128*1024*1024
+                              elif t.issym():
+                                  target=posixpath.normpath(posixpath.join(posixpath.dirname(p),t.linkname))
+                                  assert not t.linkname.startswith("/") and (target=="data/data/com.termux/files/usr" or target.startswith("data/data/com.termux/files/usr/")),(p,target)
+                              elif t.islnk():
+                                  target=posixpath.normpath(t.linkname)
+                                  assert target.startswith("data/data/com.termux/files/usr/"),(p,target)
+                              else:assert t.isdir(),(p,t.type)
+                      assert popen.wait(timeout=10)==0
+                  finally:
+                      if popen.poll() is None:popen.kill();popen.wait(timeout=5)
+                  subprocess.run(["dpkg-deb","-x",str(package),str(stage)],check=True)
+              print("VOICE_ARM64_CAPTURE_ARCHIVE_BOUNDS",members,total,flush=True)
+              p=stage/"data/data/com.termux/files/usr";assert p.is_dir()
+              p.rename(root/name)
+          # Full signed closure receipt: package identity + exact extracted tree.
+          import os,stat
+          path=root/"voice";path.chmod(0o700)
+          entries={}
+          for directory,dirs,files in os.walk(path,followlinks=False):
+              for name in sorted(dirs+files):
+                  f=Path(directory)/name;s=f.lstat();rel=f.relative_to(path).as_posix()
+                  mode=stat.S_IMODE(s.st_mode)
+                  if stat.S_ISLNK(s.st_mode):
+                      target=os.readlink(f)
+                      assert not os.path.isabs(target) and f.resolve().is_relative_to(path),("outside signed closure link",rel,target)
+                      item=["link",mode,target]
+                  elif stat.S_ISREG(s.st_mode):item=["file",mode,s.st_size,hashlib.file_digest(f.open("rb"),"sha256").hexdigest()]
+                  elif stat.S_ISDIR(s.st_mode):item=["dir",mode]
+                  else:raise AssertionError(("special extracted object",rel))
+                  entries[rel]=item
+          receipt={"schema":"luna-private-voice-arm64-v1","index_sha256":sha,"release_sha256":hashlib.sha256(release.read_bytes()).hexdigest(),"packages":package_rows,"entries":entries}
+          raw=json.dumps(receipt,sort_keys=True,separators=(",",":")).encode()
+          print("VOICE_ARM64_PUBLIC_SNAPSHOT_DISTINCT_INDEX",receipt["index_sha256"],receipt["release_sha256"],flush=True)
+          assert len(raw)<=2_000_000 and 0<len(entries)<=20000 and len(package_rows)==32
+          sizes=[item[2] for item in entries.values() if item[0]=="file"]
+          assert max(sizes)<=64*1024*1024 and sum(sizes)<=128*1024*1024
+          (root/"voice-receipt.json").write_bytes(raw)
+          print("VOICE_COMPLETE_RECEIPT",len(package_rows),len(entries),hashlib.sha256(raw).hexdigest(),flush=True)
+          print("VOICE_RECEIPT_EXTENTS",len(raw),len(sizes),max(sizes),sum(sizes),flush=True)
+          print("VOICE_RECEIPT_PUBLIC_PROVENANCE",mod.BASE,mod.KEY_URL,mod.KEY_SHA,mod.FPR,receipt["index_sha256"],receipt["release_sha256"],flush=True)
+          # The receipt is pure public signed package/hash/path metadata, not binaries or private data.
+          # Emit it losslessly so the review can persist exact bytes without granting CI write permissions.
+          import base64,zlib
+          def emit(label,content,max_encoded):
+              encoded=base64.b64encode(content).decode("ascii");assert len(encoded)<=max_encoded
+              print("VOICE_PUBLIC_CAPTURE_BEGIN",label,len(encoded),hashlib.sha256(encoded.encode()).hexdigest(),hashlib.sha256(content).hexdigest(),flush=True)
+              for offset in range(0,len(encoded),4096):
+                  print("VOICE_PUBLIC_CAPTURE_CHUNK",label,offset,encoded[offset:offset+4096],flush=True)
+              print("VOICE_PUBLIC_CAPTURE_END",label,flush=True)
+          emit("receipt-zlib",zlib.compress(raw,9),1_000_000)
+          emit("InRelease",release.read_bytes(),300_000)
+          emit("Packages-gz",data,4_000_000)
+          emit("signer-key",key.read_bytes(),150_000)
+          print("VOICE_ARM64_RECEIPT_DATA_ONLY_CAPTURE_PASS",flush=True)
+          # ELF64/AArch64 metadata and recursive DT_NEEDED audit; never run package ELF.
+          # Search private lib first; a canonical RUNPATH is documented, not trusted as fallback.
+          canonical=Path("/data/data/com.termux/files/usr")
+          assert not os.path.lexists(canonical),"canonical prefix exists; skip to preserve"
+          graph={}
+          todo=[path/"bin"/n for n in ("espeak-ng","opusenc","opusdec")]
+          system_expected={"libc.so","libm.so","libdl.so","liblog.so","libz.so","libandroid.so","libOpenSLES.so","libaaudio.so","libnativewindow.so","libmediandk.so"}
+          while todo:
+              candidate=todo.pop().resolve(strict=True)
+              assert candidate.is_relative_to(path) and candidate.is_file()
+              rel=candidate.relative_to(path).as_posix()
+              if rel in graph:continue
+              assert len(graph)<128 and entries[rel][0]=="file"
+              with candidate.open("rb") as f:header=f.read(64)
+              assert len(header)==64 and header[0:6]==b"\x7fELF\x02\x01" and int.from_bytes(header[18:20],"little")==183,rel
+              elf=subprocess.check_output(["readelf","-W","-h","-l","-d",str(candidate)],text=True,timeout=10)
+              needed=re.findall(r"\(NEEDED\).*?\[(.*?)\]",elf)
+              runpaths=re.findall(r"\((?:RPATH|RUNPATH)\).*?\[(.*?)\]",elf)
+              interp=re.findall(r"Requesting program interpreter:\s*(.*?)\]",elf)
+              if rel.startswith("bin/"):
+                  assert interp==["/system/bin/linker64"],(rel,interp)
+                  assert entries[rel][1]&0o100
+              else:assert not interp,(rel,interp)
+              private={}
+              system=[]
+              for n in needed:
+                  assert re.fullmatch(r"[a-zA-Z0-9._+-]+",n),(rel,n)
+                  lib=path/"lib"/n
+                  if os.path.lexists(lib):
+                      target=lib.resolve(strict=True)
+                      assert target.is_relative_to(path) and target.is_file()
+                      private[n]=target.relative_to(path).as_posix()
+                      todo.append(target)
+                  else:
+                      assert n in system_expected,("unresolved non-NDK candidate",rel,n)
+                      system.append(n)
+              for value in runpaths:
+                  # Validate entries only; DT_RUNPATH semantics/actual linker must still be tested in Android.
+                  for item in value.split(":"):
+                      assert item in (str(canonical/"lib"),"$ORIGIN","$"+"{ORIGIN}","$ORIGIN/../lib","$"+"{ORIGIN}/../lib"),(rel,item)
+              graph[rel]={"interpret":interp,"runpaths":runpaths,"known_ndk_candidates_not_verified_runtime":system,"private_needed":private,"sha256":entries[rel][3]}
+          assert not os.path.lexists(canonical)
+          assert (path/"share/espeak-ng-data").is_dir()
+          print("VOICE_ARM64_STATIC_ELF_GRAPH",json.dumps(graph,sort_keys=True,separators=(",",":")),flush=True)
+          print("VOICE_ARM64_STATIC_ELF_GRAPH_PASS",len(graph),"canonical-prefix-never-created","no-elf-executed",flush=True)
+          PY
+          /usr/bin/python3 -I "$src/receipt_capture.py" "$RUNNER_TEMP/voice-receipt-public" "$src/termux_age_runtime_pins_qa.json" "$src/fetch_termux_python_runtime_qa.py"
+          
+  arm64-preflight:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    steps:
+      - name: Check native ARM64 runner and Android virtualization without installing anything
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "VOICE_ARM64_RUNNER_ARCH $(uname -m)"
+          test "$(uname -m)" = aarch64
+          if [[ -c /dev/kvm ]]; then
+            stat -c 'VOICE_ARM64_KVM_NODE %a %U %G' /dev/kvm
+            python3 -c 'import os,fcntl; d=os.open("/dev/kvm",os.O_RDWR); print("VOICE_ARM64_KVM_API_VERSION",fcntl.ioctl(d,0xAE00)); os.close(d)' || echo 'VOICE_ARM64_KVM_OPEN_UNUSABLE'
+          else
+            echo "VOICE_ARM64_NO_KVM_NODE"
+          fi
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "VOICE_ARM64_SDK_PATH $sdk"
+          if [[ -x "$sdk/emulator/emulator" ]]; then
+            file "$sdk/emulator/emulator"
+            timeout 15 "$sdk/emulator/emulator" -accel-check || echo 'VOICE_ARM64_EMULATOR_ACCEL_UNUSABLE'
+          else
+            echo 'VOICE_ARM64_NO_EMULATOR_BINARY'
+          fi
+          if command -v qemu-system-aarch64 >/dev/null; then
+            timeout 10 qemu-system-aarch64 --version | head -n 1
+          else
+            echo 'VOICE_ARM64_NO_QEMU_SYSTEM'
+          fi
+          echo 'VOICE_ARM64_PREFLIGHT_ONLY_NOT_ANDROID_NOT_PHONE'
