@@ -25,6 +25,7 @@ public final class DeviceTest extends Instrumentation {
     static Field access(Object o,String n)throws Exception{Field f=o.getClass().getDeclaredField(n);f.setAccessible(true);return f;}
     static Object field(Object o,String n)throws Exception{return access(o,n).get(o);}
     Field trace(String n)throws Exception{Class<?> c=Class.forName("org.luna.autonoma.OrdinalQaTrace",true,a.getClassLoader());Field f=c.getDeclaredField(n);f.setAccessible(true);return f;}
+    Field nativeTrace(String n)throws Exception{Class<?> c=Class.forName("org.luna.autonoma.HeadlineRealTrace",true,a.getClassLoader());Field f=c.getDeclaredField(n);f.setAccessible(true);return f;}
     interface Task{void run()throws Exception;}
     void main(Task task)throws Exception{Throwable[] errors={null};runOnMainSync(()->{try{task.run();}catch(Throwable e){errors[0]=e;}});if(errors[0]!=null)throw new AssertionError(errors[0]);}
     String[] ui()throws Exception{
@@ -33,6 +34,7 @@ public final class DeviceTest extends Instrumentation {
     }
     void resetObserver(String callback)throws Exception{
         trace("calls").setInt(null,0);trace("first").set(null,null);trace("last").set(null,null);trace("mode").set(null,callback);
+        for(String n:new String[]{"entryCount","fileCalls","assetCalls","nativeReturns"})nativeTrace(n).setInt(null,0);
     }
     SQLiteDatabase database()throws Exception{return ((SQLiteOpenHelper)field(a,"store")).getWritableDatabase();}
     String latestUid(String expectedPrompt)throws Exception{
@@ -77,6 +79,8 @@ public final class DeviceTest extends Instrumentation {
         }while(true);
         int calls=trace("calls").getInt(null);String first=(String)trace("first").get(null),last=(String)trace("last").get(null);
         req(calls==entries,"actual callback count "+tag+": "+calls+" != "+entries);
+        int nativeEntries=nativeTrace("entryCount").getInt(null),file=nativeTrace("fileCalls").getInt(null),asset=nativeTrace("assetCalls").getInt(null),returned=nativeTrace("nativeReturns").getInt(null);
+        req(nativeEntries==0&&file==0&&asset==0&&returned==0,"no production engine dispatch");
         boolean saved=after[0].isEmpty(),retained=q.equals(after[0]);
         req(saved==save&&retained!=save,"draft status actual "+tag+": "+Arrays.toString(after));
         if(saved){
@@ -95,6 +99,7 @@ public final class DeviceTest extends Instrumentation {
         if(tag.equals("quoted")||tag.equals("third_person"))req(first!=null&&!first.contains("Extracto citado (no verificado):"),"ordinary route cannot get privileged excerpt");
         JSONObject row=new JSONObject();row.put("tag",tag);row.put("prompt",q);row.put("saved",saved);row.put("draft_retained",retained);
         row.put("reply",after[2]);row.put("status",after[1]);row.put("derived",derived);row.put("callback_calls",calls);
+        row.put("native_entries",nativeEntries);row.put("file_calls",file);row.put("asset_calls",asset);row.put("native_returns",returned);
         row.put("first_callback",first==null?JSONObject.NULL:first);row.put("last_callback",last==null?JSONObject.NULL:last);row.put("elapsed_ms",SystemClock.elapsedRealtime()-start);
         Bundle data=new Bundle();data.putString("turn",row.toString());sendStatus(1,data);return row;
     }
