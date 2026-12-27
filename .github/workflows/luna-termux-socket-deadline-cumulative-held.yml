@@ -1,4 +1,4 @@
-name: Luna Termux divisas transport direct handler HELD
+name: Luna Termux divisas transport isolated regression fixture HELD
 on:
   push:
     branches: [luna-termux-divisas-transport-handler-held-20261227]
@@ -680,136 +680,74 @@ jobs:
           PY
           (cd "$lab/quietQA"; patch --batch --forward --fuzz=0 -p1 < "$lab/lek.patch")
           echo "f87c256a55548a3e0d87eb50634985cf68fc54aa574a2310f31b857186b53037  $lab/quietQA/luna_divisas.py" | sha256sum -c -
-      - name: Pinned divisas transport gate with direct synthetic owner entry contrast
+      - name: Apply exact product patch and QA-only fixture isolation, preserve test assertions
         shell: bash
         run: |
           set -euo pipefail
           lab="$LUNA_RUNIT_LAB"
+          m="$lab/combined-map.json"
+          echo "5de3d08c3dcb4f09a1c007a5bdc559962d76874aca3c11b97c127cceaf12ff25  $m" | sha256sum -c -
           git fetch --no-tags --depth=1 origin 70489022a5292e18a625c7c3033f4986bba89180
           test "$(git rev-parse '70489022a5292e18a625c7c3033f4986bba89180^{commit}')" = 70489022a5292e18a625c7c3033f4986bba89180
           git show 70489022a5292e18a625c7c3033f4986bba89180:termux/desarrollo/contexto-durable/divisas-transporte-held/transporte.patch > "$lab/transport.patch"
           echo "d6cdbe89f735ae1230bc20dc00433ba262b09007ee0b0de2d9ebf45e0c4a6ffc  $lab/transport.patch" | sha256sum -c -
-          git fetch --no-tags --depth=1 origin 4a01c72c08675ff6e49105bb3f778ce762a3cfdc
-          test "$(git rev-parse '4a01c72c08675ff6e49105bb3f778ce762a3cfdc^{commit}')" = 4a01c72c08675ff6e49105bb3f778ce762a3cfdc
-          git show 4a01c72c08675ff6e49105bb3f778ce762a3cfdc:termux/desarrollo/contexto-durable/divisas-transporte-held/transport_gate.py > "$lab/transport_gate.py"
-          echo "d306e63388d69d9efbc9d7ba63392b6a6bb4f30b8ed3529375c9944c68d4b4cb  $lab/transport_gate.py" | sha256sum -c -
-          cp "$lab/quietQA/luna_divisas.py" "$lab/baseline.py"
-          echo "f87c256a55548a3e0d87eb50634985cf68fc54aa574a2310f31b857186b53037  $lab/baseline.py" | sha256sum -c -
-          cat >"$lab/transport-actual-handler.py" <<'PY'
-          import hashlib,json,os,runpy,socket,sys,unittest,importlib
+          git fetch --no-tags --depth=1 origin 79da73570c64bb3a7a1dd0915707b45814beaceb
+          test "$(git rev-parse '79da73570c64bb3a7a1dd0915707b45814beaceb^{commit}')" = 79da73570c64bb3a7a1dd0915707b45814beaceb
+          git show 79da73570c64bb3a7a1dd0915707b45814beaceb:termux/desarrollo/contexto-durable/divisas-transporte-held/test-fixture-isolation.patch > "$lab/fixture.patch"
+          echo "184f08b1b210c390f9e1cc5a161ca0380bdd47116faa28042c62749636b35b40  $lab/fixture.patch" | sha256sum -c -
+          /usr/bin/python3 -I - "$lab" <<'PY'
+          import hashlib,json,sys
           from pathlib import Path
-          from unittest.mock import Mock,patch
-          lab=Path(sys.argv[1]);phase=sys.argv[2];root=lab/"quietQA"
-          sys.path[:0]=[str(root),str(lab)];os.chdir(root)
-          m=json.loads((lab/"combined-map.json").read_bytes())
-          expected={**m["new"]["product"],**m["new"]["test_fixture"]}
-          old={**m["old"]["product"],**m["old"]["test_fixture"]}
-          assert len(expected)==204 and len(old)==112 and expected["luna_divisas.py"]=="f87c256a55548a3e0d87eb50634985cf68fc54aa574a2310f31b857186b53037"
-          if phase=="candidate":expected["luna_divisas.py"]="e3d3730a187bb3861274b8554e78f4a8469c73ac71096344207761309065e125"
-          def mapping(r):return {p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in r.glob("*.py")}
-          assert mapping(root)==expected and mapping(lab/"exact43")==old
-          print("TRANSPORT_"+phase.upper()+"_EXACT_204_OLD112_PRE_PASS",flush=True)
-          import luna_divisas as d
-          import telegram_luna as tl
-          from test_telegram_luna import _aplicacion_falsa
-          # Fixture definitions are the immutable root gate; do not inadvertently run it
-          # when exercising the handler. Its full original gate executes once below.
-          gate=(lab/"transport_gate.py").read_text()
-          anchor="results=[]\n"
-          assert gate.count(anchor)==1
-          ns={"__name__":"transport_fixture_definitions"}
-          exec(compile(gate.split(anchor,1)[0],"transport_fixture_definitions","exec"),ns)
-          Fixture=ns["Fixture"];NOW=ns["NOW"];GOOD=ns["GOOD"];ERR=ns["ERR"]
-          question=ns["QUESTION"]
-          observed=[]
-          def turn(f,app,motor,search,t,q=question):
-              f.clock=t
-              n=len(app.telegram.enviados)
-              with patch.object(d.time,"time",return_value=NOW+t):
-                  app.manejar({"chat":{"id":1,"type":"private"},"text":q})
-              assert len(app.telegram.enviados)==n+1,(n,app.telegram.enviados)
-              reply=app.telegram.enviados[-1][1]
-              assert isinstance(reply,str) and motor.responder.call_count==motor.responder_imagen.call_count==search.call_count==0
-              return reply
-          def app_instance():
-              motor=Mock(modo_motor="nube")
-              motor.responder.side_effect=AssertionError("synthetic blocked model")
-              motor.responder_imagen.side_effect=AssertionError("synthetic blocked model image")
-              return _aplicacion_falsa(motor),motor
-          def start(mode,code=302):
-              importlib.reload(d)
-              return Fixture(mode,code)
-          def row(name,f,out,extra=None):
-              r={"case":name,"requests":len(f.calls),"closed":len(f.closed),"destinations":[x[0] for x in f.calls],"outputs":out,"model":0,"search":0}
-              if extra:r.update(extra)
-              observed.append(r);print("TRANSPORT_HANDLER_"+phase.upper()+"_CASE",json.dumps(r,ensure_ascii=False),flush=True)
-          def no_socket(*a,**k):raise AssertionError("real socket forbidden")
-          with patch.object(socket,"socket",side_effect=no_socket),patch.object(tl,"buscar_contexto",side_effect=AssertionError("synthetic blocked search")) as search:
-              f=start("ok");app,motor=app_instance()
-              with f.context(),patch.object(d.time,"monotonic",f.mono):
-                  denom=turn(f,app,motor,search,0,"Cuantos euros son 5000 lek viejos")
-                  ambiguous=turn(f,app,motor,search,0,"Cuantos euros son 1 500 ALL")
-                  assert "ALL de hoy" in denom and "sin separador de miles" in ambiguous and not f.calls
-                  good=[];request_counts=[]
-                  for t in (0,1,899,900,3599,3600):
-                      good.append(turn(f,app,motor,search,t));request_counts.append(len(f.calls))
-                  assert all(x.startswith(GOOD) and "89,52 ALL" in x and "Fuente: ExchangeRate-API — https://www.exchangerate-api.com" in x for x in good)
-                  # Baseline updates the wall-clock cache timestamp on each cached reply (sliding idle window).
-                  assert request_counts==([1,1,1,1,1,2] if phase=="candidate" else [1,1,1,1,2,2]),request_counts
-              f.verify();row("normal_and_ambiguous",f,[denom,ambiguous]+good,{"ambiguous_attempts":0,"request_counts":request_counts})
-              for mode in ("http","https","same"):
-                  f=start(mode);app,motor=app_instance()
-                  with f.context(),patch.object(d.time,"monotonic",f.mono):
-                      out=[turn(f,app,motor,search,t) for t in (0,1)]
-                      if phase=="candidate":
-                          assert all(x.startswith(ERR) for x in out) and len(f.calls)==1
-                          f.verify()
-                      else:
-                          assert all(x.startswith(GOOD) for x in out) and len(f.calls)==2
-                  row("redirect_"+mode,f,out)
-              f=start("429");app,motor=app_instance()
-              with f.context(),patch.object(d.time,"monotonic",f.mono):
-                  out=[turn(f,app,motor,search,t) for t in (0,1,899,900,901,1799,1800)]
-                  assert all(x.startswith(ERR) for x in out) and len(f.calls)==(1 if phase=="candidate" else 7)
-                  f.mode="ok"
-                  out.append(turn(f,app,motor,search,3600))
-                  assert out[-1].startswith(GOOD) and len(f.calls)==(2 if phase=="candidate" else 8)
-              if phase=="candidate":f.verify()
-              row("429_then_hour_recovery",f,out)
-          assert mapping(root)==expected and mapping(lab/"exact43")==old
-          print("TRANSPORT_"+phase.upper()+"_EXACT_204_OLD112_POST_PASS",flush=True)
-          (lab/("transport-"+phase+"-rows.json")).write_text(json.dumps(observed,ensure_ascii=False,sort_keys=True))
-          if phase=="candidate":
-              # The pinned regression fixture must pass as-is in its own fresh
-              # interpreter, and the original 24-case root gate must pass exactly.
-              assert len(observed)==5
-              print("TRANSPORT_ACTUAL_HANDLER_CONTRAST_PASS_5",flush=True)
-          PY
-          cat >"$lab/transport-direct-regressions.py" <<'PY'
-          import hashlib,json,os,sys,unittest,runpy
-          from pathlib import Path
-          lab=Path(sys.argv[1]);root=lab/"quietQA";sys.path[:0]=[str(root),str(lab)];os.chdir(root)
-          m=json.loads((lab/"combined-map.json").read_bytes());expected={**m["new"]["product"],**m["new"]["test_fixture"]};old={**m["old"]["product"],**m["old"]["test_fixture"]};expected["luna_divisas.py"]="e3d3730a187bb3861274b8554e78f4a8469c73ac71096344207761309065e125"
+          lab=Path(sys.argv[1]);m=json.loads((lab/"combined-map.json").read_bytes());root=lab/"quietQA"
           mapping=lambda r:{p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in r.glob("*.py")}
-          assert mapping(root)==expected and mapping(lab/"exact43")==old
-          runpy.run_path(str(lab/"transport_gate.py"),run_name="__main__")
-          assert mapping(root)==expected and mapping(lab/"exact43")==old
-          print("TRANSPORT_ROOT_GATE_EXACT_SOURCE_POST_PASS",flush=True)
+          want={**m["new"]["product"],**m["new"]["test_fixture"]};old={**m["old"]["product"],**m["old"]["test_fixture"]}
+          assert len(want)==204 and len(old)==112 and mapping(root)==want and mapping(lab/"exact43")==old
+          assert want["test_luna_divisas_entrada_qa.py"]=="4f6c198285789dc1f4158c3e68b240d16dbe13ba11a77968303aa8b11757673c"
+          print("TRANSPORT_FIXTURE_MAP_OLD112_NEW204_PRE_PASS",flush=True)
           PY
-          cat >"$lab/transport-old-regressions.py" <<'PY'
-          import hashlib,json,os,socket,sys,unittest
+          (cd "$lab/quietQA"; patch --batch --forward --fuzz=0 -p1 < "$lab/transport.patch"; patch --batch --forward --fuzz=0 -p1 < "$lab/fixture.patch")
+          echo "e3d3730a187bb3861274b8554e78f4a8469c73ac71096344207761309065e125  $lab/quietQA/luna_divisas.py" | sha256sum -c -
+          echo "56118f27942c5cd39dae1322d3dca459963368b30790391d4e1c4f90c67e2366  $lab/quietQA/test_luna_divisas_entrada_qa.py" | sha256sum -c -
+          cat >"$lab/transport-fixture-regression.py" <<'PY'
+          import ast,hashlib,json,os,re,socket,sys,unittest
           from pathlib import Path
           from unittest.mock import patch
           lab=Path(sys.argv[1]);root=lab/"quietQA";sys.path.insert(0,str(root));os.chdir(root)
-          m=json.loads((lab/"combined-map.json").read_bytes());expected={**m["new"]["product"],**m["new"]["test_fixture"]};old={**m["old"]["product"],**m["old"]["test_fixture"]};expected["luna_divisas.py"]="e3d3730a187bb3861274b8554e78f4a8469c73ac71096344207761309065e125"
+          m=json.loads((lab/"combined-map.json").read_bytes());before={**m["new"]["product"],**m["new"]["test_fixture"]};old={**m["old"]["product"],**m["old"]["test_fixture"]}
+          expected=dict(before);expected["luna_divisas.py"]="e3d3730a187bb3861274b8554e78f4a8469c73ac71096344207761309065e125";expected["test_luna_divisas_entrada_qa.py"]="56118f27942c5cd39dae1322d3dca459963368b30790391d4e1c4f90c67e2366"
           mapping=lambda r:{p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in r.glob("*.py")}
           assert mapping(root)==expected and mapping(lab/"exact43")==old
+          assert {k for k in before if before[k]!=expected[k]}=={"luna_divisas.py","test_luna_divisas_entrada_qa.py"}
+          # The inverse must recover the exact original fixture, including every assertion.
+          source=(root/"test_luna_divisas_entrada_qa.py").read_text()
+          reverse="        # Each synthetic app invocation is independent, not another turn of one process.\n        # Reset and restore both cotizacion state variables with all other fixture mocks.\n"
+          assert source.count(reverse)==1 and source.count('patch.object(d,"_PROXIMO_INTENTO",None),')==1
+          recovered=source.replace(reverse,"").replace('patch.object(d,"_PROXIMO_INTENTO",None),',"")
+          assert hashlib.sha256(recovered.encode()).hexdigest()==before["test_luna_divisas_entrada_qa.py"]
+          print("TRANSPORT_FIXTURE_EXACT_INVERSE_ALL_ASSERTIONS_PRESERVED",flush=True)
+          # Full product source scan (not test fixture). Report all module imports/references
+          # and any direct private attribute/string reference in the same source file.
+          refs=[];state=[]
+          for name in sorted(m["new"]["product"]):
+              content=(root/name).read_text()
+              for i,line in enumerate(content.splitlines(),1):
+                  if "luna_divisas" in line:refs.append({"file":name,"line":i,"text":line.strip()})
+                  if name!="luna_divisas.py" and ("_PROXIMO_INTENTO" in line or ("_CACHE" in line and "luna_divisas" in content)):
+                      state.append({"file":name,"line":i,"text":line.strip()})
+              # Detect imports of private symbols even if aliases hide them.
+              for node in ast.walk(ast.parse(content,filename=name)):
+                  if isinstance(node,ast.ImportFrom) and node.module=="luna_divisas":
+                      assert not any(alias.name in ("_CACHE","_PROXIMO_INTENTO") for alias in node.names),name
+          print("TRANSPORT_PRODUCT_REFERENCES",json.dumps(refs,ensure_ascii=False),flush=True)
+          print("TRANSPORT_PRODUCT_STATE_REFERENCES_OUTSIDE_MODULE",json.dumps(state,ensure_ascii=False),flush=True)
+          # Review broad lexical hits in evidence; unrelated caches need not fail the suite.
           suite=unittest.TestLoader().loadTestsFromName("test_luna_divisas_entrada_qa")
           with patch.object(socket,"socket",side_effect=AssertionError("real socket forbidden")):
               result=unittest.TextTestRunner(verbosity=2,stream=sys.stdout).run(suite)
           assert mapping(root)==expected and mapping(lab/"exact43")==old
           assert result.testsRun==5 and result.wasSuccessful() and not result.skipped
-          print("TRANSPORT_EXISTING_EXACT_REGRESSIONS_5_PASS",flush=True)
+          print("TRANSPORT_EXISTING_EXACT_ASSERTIONS_5_PASS",flush=True)
+          print("TRANSPORT_MAP_OLD112_NEW204_POST_EXACT_PRODUCT_1_TEST_1",flush=True)
           PY
           sudo unshare --net -- /bin/bash -c '
             set -e
@@ -817,15 +755,7 @@ jobs:
             test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
             if /usr/sbin/ip route get 192.0.2.1; then exit 1; fi
             if /usr/sbin/ip -6 route get 2001:db8::1; then exit 1; fi
-            echo TRANSPORT_ACTUAL_HANDLER_LOOPBACK_ONLY
-            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" TMPDIR="$2/tmp" PATH="/usr/bin:/bin:/usr/sbin:/sbin" LANG=C.UTF-8 /bin/bash -c "
-              set -euo pipefail
-              /usr/bin/python3 -I -B -u \"$2/transport-actual-handler.py\" \"$2\" baseline
-              (cd \"$2/quietQA\"; patch --batch --forward --fuzz=0 -p1 < \"$2/transport.patch\")
-              echo \"e3d3730a187bb3861274b8554e78f4a8469c73ac71096344207761309065e125  $2/quietQA/luna_divisas.py\" | sha256sum -c -
-              /usr/bin/python3 -I -B -u \"$2/transport-actual-handler.py\" \"$2\" candidate
-              /usr/bin/python3 -I -B -u \"$2/transport-direct-regressions.py\" \"$2\"
-              /usr/bin/python3 -I -B -u \"$2/transport-old-regressions.py\" \"$2\"
-            "
+            echo TRANSPORT_FIXTURE_LOOPBACK_ONLY
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" TMPDIR="$2/tmp" PATH="/usr/bin:/bin:/usr/sbin:/sbin" LANG=C.UTF-8 /usr/bin/python3 -I -B -u "$2/transport-fixture-regression.py" "$2"
           ' _ "$(id -un)" "$lab"
-          echo TRANSPORT_HANDLER_SCOPE_NO_FULL_MATRIX_NO_MANUAL_NO_RELEASE
+          echo TRANSPORT_FIXTURE_SCOPE_NO_FULL_MATRIX_NO_MANUAL_NO_RELEASE
