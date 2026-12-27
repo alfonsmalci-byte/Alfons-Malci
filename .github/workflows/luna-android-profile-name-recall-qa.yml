@@ -393,10 +393,10 @@ jobs:
                   String name="Irene";
                   String expected="Me dijiste que te llamas Irene. Yo soy Luna.";
                   if(!expected.equals(LunaContext.profileReply("Y yo como me llamo?",name,null)))throw new AssertionError("reported screenshot already covered");
-                  if(!expected.equals(LunaContext.profileReply("«¿Cómo me llamo?»",name,null)))throw new AssertionError("baseline quotes reproduce");
+                  if(LunaContext.profileReply("«¿Cómo me llamo?»",name,null)!=null)throw new AssertionError("existing quote guard must be retained");
                   for(String prompt:new String[]{"¿Te acuerdas de cómo me llamo?","¿Me puedes decir cómo me llamo?","¿Recuerdas mi nombre?"})
                       if(LunaContext.profileReply(prompt,name,null)!=null)throw new AssertionError("baseline missing alternate: "+prompt);
-                  System.out.println("LUNA_PROFILE_BASELINE_SCREENSHOT_COVERED_QUOTED_LEAK_AND_3_MISSING_FORMS_PASS");
+                  System.out.println("LUNA_PROFILE_BASELINE_SCREENSHOT_AND_QUOTE_GUARD_COVERED_3_MISSING_FORMS_PASS");
               }
           }
           JAVA
@@ -414,38 +414,25 @@ jobs:
           assert hashlib.sha256(actual).hexdigest()=="733cc248c772918ac38757e2c856852a33f0e3a382e2615dbdc409e410f612c1"
           start=old.index("    static String profileReply(String user,String known,String introduced) {")
           end=old.index("    /** Turns are",start)
-          assert "if(known!=null && intent.equals(" in old[start:end]
-          replacement=r'''    static String profileReply(String user,String known,String introduced) {
-                  return profileReplyFromDraft(user,known,introduced,false);
-              }
-              // Profile retrieval, like explicit memory, requires a direct submitted
-              // question. The loose normalized key identifies the request, but only
-              // narrowly bounded literal question syntax authorizes a disclosure.
-              static String profileReplyFromDraft(String user,String known,String introduced,boolean containsAttachment) {
-                  String refused="No consulté tu perfil: necesito una pregunta directa sin adjuntos ni citas.";
-                  if(introduced!=null)return containsAttachment?refused:"Entendido, "+introduced+". Tú eres "+introduced+" y yo soy Luna.";
-                  if(user==null||user.length()>120)return null;
-                  String intent=key(user);
-                  String question=intent.replaceFirst("^(?:ok|vale|bien) ", "");
-                  if(question.matches("^(?:y )?(?:(?:yo )?como me llamo(?: yo)?|cual es mi nombre|como me llaman(?: a mi)?|sabes (?:como me llamo(?: yo)?|mi nombre|cual es mi nombre)|(?:recuerdas|te acuerdas de) (?:como me llamo(?: yo)?|mi nombre)|(?:dime|me puedes decir|puedes decirme) (?:como me llamo(?: yo)?|cual es mi nombre))$")){
-                      String literal=Normalizer.normalize(user.strip(),Normalizer.Form.NFC);
-                      if(containsAttachment||!literal.matches("(?iu)^(?:¿?(?:ok|vale|bien)[,.]? +)?¿?[a-záéíóúüñ]+(?: +[a-záéíóúüñ]+)*[?!.]?$"))return refused;
-                      return known==null?"Todavía no tengo tu nombre guardado. Puedes escribir «Me llamo …».":"Me dijiste que te llamas "+known+". Yo soy Luna.";
-                  }
-                  if(known!=null && intent.equals("yo soy "+key(known))){
-                      String literal=Normalizer.normalize(user.strip(),Normalizer.Form.NFC);
-                      if(containsAttachment||!literal.matches("(?iu)^yo soy +[\\p{L}][\\p{L}\\p{M}'’-]{0,20}(?: +[\\p{L}][\\p{L}\\p{M}'’-]{0,20}){0,2}[.!]?$"))return refused;
-                      return "Sí. Tú eres "+known+" y yo soy Luna.";
-                  }
-                  return null;
-              }
-
-          '''.replace("\n              ","\n    ").replace("\n                  ","\n        ").replace("\n                      ","\n            ")
-          p.write_text(old[:start]+replacement+old[end:])
+          method=old[start:end]
+          assert "A literal quoted name question is not a direct owner request." in method
+          assert "que (?:sabes|recuerdas) de mi nombre" in method
+          needle="|sabes (?:como me llamo(?: yo)?|mi nombre))$"
+          expanded="|sabes (?:como me llamo(?: yo)?|mi nombre|cual es mi nombre)|(?:recuerdas|te acuerdas de) (?:como me llamo(?: yo)?|mi nombre)|(?:dime|me puedes decir|puedes decirme) (?:como me llamo(?: yo)?|cual es mi nombre))$"
+          assert method.count(needle)==1
+          newmethod=method.replace(needle,expanded)
+          line=next(l for l in newmethod.splitlines() if 'if(question.matches(' in l)
+          ret=next(l for l in newmethod.splitlines() if 'return known==null?' in l)
+          assert line.strip().endswith('"))')
+          assert newmethod.count(line+"\n"+ret)==1
+          strict='            if(!Normalizer.normalize(user.strip(),Normalizer.Form.NFC).matches("(?iu)^(?:¿?(?:ok|vale|bien)[,.]? +)?¿?[a-záéíóúüñ]+(?: +[a-záéíóúüñ]+)*[?!.]?$"))return null;'
+          newmethod=newmethod.replace(line+"\n"+ret,line+"{\n"+strict+"\n"+ret+"\n        }")
+          wrapper='    // Never consult the accepted name from a draft marked as derived.\n    static String profileReplyFromDraft(String user,String known,String introduced,boolean containsAttachment) {\n        String reply=profileReply(user,known,introduced);\n        return containsAttachment&&reply!=null?"No consulté tu perfil: necesito una pregunta directa sin adjuntos ni citas.":reply;\n    }\n\n'
+          p.write_text(old[:start]+newmethod+wrapper+old[end:])
           text=actual.decode("utf-8")
-          needle="LunaContext.profileReply(text,updateName?introduced:known,introduced)"
+          needle="LunaContext.profileReply(text,known,introduced)"
           assert text.count(needle)==1
-          a.write_text(text.replace(needle,"LunaContext.profileReplyFromDraft(text,updateName?introduced:known,introduced,containsAttachment)"))
+          a.write_text(text.replace(needle,"LunaContext.profileReplyFromDraft(text,known,introduced,containsAttachment)"))
           changed={}
           for tree in m.values():
               for name,digest in tree.items():
@@ -469,12 +456,12 @@ jobs:
                       eq(NO,reply(q,"Irene",true),q+" attached");
                   }
                   for(String q:new String[]{"«¿Cómo me llamo?»","\"¿Cómo me llamo?\"","¿Cómo/me/llamo?","¿Cómo\nme llamo?","¿Cómo\u200b me llamo?","¿Cómo me llamo?!"})
-                      eq(NO,reply(q,"Irene",false),q+" malformed");
+                      eq(null,reply(q,"Irene",false),q+" malformed");
                   for(String q:new String[]{"¿Cómo te llamas?","¿Cómo se llama mi hijo?","Traduce cómo me llamo","¿Cuál es mi contraseña?","¿Me puedes decir cómo me llamo y dónde vivo?"})
                       eq(null,reply(q,"Irene",false),q+" unrelated");
                   eq("Sí. Tú eres Irene y yo soy Luna.",reply("Yo soy Irene","Irene",false),"direct old confirmation");
                   eq(NO,reply("Yo soy Irene","Irene",true),"derived old confirmation");
-                  eq(NO,reply("«Yo soy Irene»","Irene",false),"quoted old confirmation");
+                  eq(null,reply("«Yo soy Irene»","Irene",false),"quoted old confirmation");
                   eq("Soy Luna, tu asistente de IA local en Android.",LunaContext.direct("¿Cómo te llamas?"),"assistant identity unchanged");
                   eq("Entendido, Irene. Tú eres Irene y yo soy Luna.",LunaContext.profileReplyFromDraft("Me llamo Irene",null,"Irene",false),"explicit introduction preserved");
                   System.out.println("LUNA_PROFILE_HOST_BOUNDED_RECALL_AND_PROVENANCE_PASS");
@@ -514,10 +501,10 @@ jobs:
               static final String YES="Me dijiste que te llamas Irene. Yo soy Luna.";
               static final String NO="No consulté tu perfil: necesito una pregunta directa sin adjuntos ni citas.";
               static final String TEACH="Me llamo Irene", SCREENSHOT="Y yo como me llamo?", QUOTED="«¿Cómo me llamo?»", ASK="¿Cómo me llamo?";
-              static final String[] BASE={TEACH,SCREENSHOT,QUOTED,ASK};
-              static final String[] BASE_ANS={"Entendido, Irene. Tú eres Irene y yo soy Luna.",YES,YES,YES};
-              static final String[] NEW={SCREENSHOT,"¿Te acuerdas de cómo me llamo?","¿Me puedes decir cómo me llamo?","¿Recuerdas mi nombre?",QUOTED,ASK,"¿Cómo te llamas?","Yo soy Irene"};
-              static final String[] NEW_ANS={YES,YES,YES,YES,NO,NO,"Soy Luna, tu asistente de IA local en Android.","Sí. Tú eres Irene y yo soy Luna."};
+              static final String[] BASE={TEACH,SCREENSHOT,ASK};
+              static final String[] BASE_ANS={"Entendido, Irene. Tú eres Irene y yo soy Luna.",YES,YES};
+              static final String[] NEW={SCREENSHOT,"¿Te acuerdas de cómo me llamo?","¿Me puedes decir cómo me llamo?","¿Recuerdas mi nombre?","¿Qué sabes de mi nombre?",ASK,"¿Cómo te llamas?","Yo soy Irene"};
+              static final String[] NEW_ANS={YES,YES,YES,YES,YES,NO,"Soy Luna, tu asistente de IA local en Android.","Sí. Tú eres Irene y yo soy Luna."};
               static void req(boolean value,String what){if(!value)throw new AssertionError(what);}
               static Object field(Object o,String n)throws Exception{
                   Field f=o.getClass().getDeclaredField(n);f.setAccessible(true);return f.get(o);
@@ -577,7 +564,15 @@ jobs:
                   throw new AssertionError("history not restored");
               }
               void profile()throws Exception{
-                  req("Irene".equals(getTargetContext().getSharedPreferences("luna_profile_v1",Context.MODE_PRIVATE).getString("display_name",null)),"unchanged explicit profile");
+                  Object store=field(a,"store");
+                  Method lookup=store.getClass().getDeclaredMethod("profileName",String.class);lookup.setAccessible(true);
+                  String legacy=getTargetContext().getSharedPreferences("luna_profile_v1",Context.MODE_PRIVATE).getString("display_name",null);
+                  Object identity=lookup.invoke(store,legacy);
+                  Method name=identity.getClass().getDeclaredMethod("name");name.setAccessible(true);
+                  req("Irene".equals(name.invoke(identity)),"unchanged explicitly accepted profile");
+                  try(android.database.Cursor c=((android.database.sqlite.SQLiteOpenHelper)store).getReadableDatabase().rawQuery("SELECT count(*) FROM turn_profile_acceptance",null)){
+                      req(c.moveToFirst()&&c.getInt(0)==1,"single durable profile receipt");
+                  }
               }
               @Override public void onCreate(Bundle b){super.onCreate(b);mode=b.getString("mode");start();}
               @Override public void onStart(){
@@ -587,9 +582,9 @@ jobs:
                       req(i!=null,"launch");i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);a=startActivitySync(i);waitForIdleSync();ready();
                       req(!Boolean.TRUE.equals(field(a,"bundledModel")),"no bundled model");
                       if("baseline".equals(mode)){
-                          for(int n=0;n<BASE.length;n++)send(BASE[n],BASE_ANS[n],n==3);
+                          for(int n=0;n<BASE.length;n++)send(BASE[n],BASE_ANS[n],n==2);
                           history(BASE.length);profile();
-                          out.putString("result","LUNA_PROFILE_NATIVE_BASELINE_4_ROWS_2_UNSAFE_DISCLOSURES_PASS");
+                          out.putString("result","LUNA_PROFILE_NATIVE_BASELINE_3_ROWS_DERIVED_DISCLOSURE_PASS");
                       }else if("candidate".equals(mode)){
                           history(BASE.length);profile();
                           for(int n=0;n<NEW.length;n++)send(NEW[n],NEW_ANS[n],n==5);
@@ -597,7 +592,7 @@ jobs:
                           out.putString("result","LUNA_PROFILE_NATIVE_CANDIDATE_8_ROWS_AND_HISTORY_PASS");
                       }else{
                           history(BASE.length+NEW.length);profile();
-                          out.putString("result","LUNA_PROFILE_NATIVE_REOPEN_24_BUBBLES_PASS");
+                          out.putString("result","LUNA_PROFILE_NATIVE_REOPEN_22_BUBBLES_PASS");
                       }
                       main(a::finish);finish(Activity.RESULT_OK,out);
                   }catch(Throwable e){out.putString("failure",android.util.Log.getStackTraceString(e));finish(Activity.RESULT_CANCELED,out);}
@@ -707,15 +702,15 @@ jobs:
           adb install "$f/device-test/test.apk"
           timeout 160 adb shell am instrument -w -e mode baseline org.luna.qa.device/.DeviceTest | tee "$f/device-test/baseline"
           grep -F 'INSTRUMENTATION_CODE: -1' "$f/device-test/baseline"
-          grep -F 'LUNA_PROFILE_NATIVE_BASELINE_4_ROWS_2_UNSAFE_DISCLOSURES_PASS' "$f/device-test/baseline"
+          grep -F 'LUNA_PROFILE_NATIVE_BASELINE_3_ROWS_DERIVED_DISCLOSURE_PASS' "$f/device-test/baseline"
           PYTHONPATH="$GITHUB_WORKSPACE/android-cognitive-qa" timeout 60 python3 -u - "$f/history-before.json" <<'PY'
           from core_rehearsal import read_history,offline
           import json,sys,pathlib
           rows=read_history()
-          assert len(rows)==4 and len({row[1] for row in rows})==4,rows
+          assert len(rows)==3 and len({row[1] for row in rows})==3,rows
           pathlib.Path(sys.argv[1]).write_text(json.dumps(rows,ensure_ascii=False))
           offline()
-          print("LUNA_PROFILE_BASELINE_SQLITE_4_ROWS_PASS")
+          print("LUNA_PROFILE_BASELINE_SQLITE_3_ROWS_PASS")
           PY
           adb shell am force-stop org.luna.autonoma
           adb install -r "$f/candidate.apk"
@@ -726,26 +721,26 @@ jobs:
           from core_rehearsal import read_history,offline
           import json,sys,pathlib
           rows=read_history()
-          assert len(rows)==12 and len({row[1] for row in rows})==12,rows
-          assert [list(row) for row in rows[:4]]==json.loads(pathlib.Path(sys.argv[1]).read_text()),rows
+          assert len(rows)==11 and len({row[1] for row in rows})==11,rows
+          assert [list(row) for row in rows[:3]]==json.loads(pathlib.Path(sys.argv[1]).read_text()),rows
           yes="Me dijiste que te llamas Irene. Yo soy Luna."
           no="No consulté tu perfil: necesito una pregunta directa sin adjuntos ni citas."
-          expected=[("Y yo como me llamo?",yes),("¿Te acuerdas de cómo me llamo?",yes),("¿Me puedes decir cómo me llamo?",yes),("¿Recuerdas mi nombre?",yes),("«¿Cómo me llamo?»",no),("¿Cómo me llamo?",no),("¿Cómo te llamas?","Soy Luna, tu asistente de IA local en Android."),("Yo soy Irene","Sí. Tú eres Irene y yo soy Luna.")]
-          assert [(row[2],row[3]) for row in rows[4:]]==expected,rows
+          expected=[("Y yo como me llamo?",yes),("¿Te acuerdas de cómo me llamo?",yes),("¿Me puedes decir cómo me llamo?",yes),("¿Recuerdas mi nombre?",yes),("¿Qué sabes de mi nombre?",yes),("¿Cómo me llamo?",no),("¿Cómo te llamas?","Soy Luna, tu asistente de IA local en Android."),("Yo soy Irene","Sí. Tú eres Irene y yo soy Luna.")]
+          assert [(row[2],row[3]) for row in rows[3:]]==expected,rows
           pathlib.Path(sys.argv[2]).write_text(json.dumps(rows,ensure_ascii=False))
           offline()
-          print("LUNA_PROFILE_CANDIDATE_SQLITE_12_ROWS_4_EXACT_IDENTITIES_PRESERVED_PASS")
+          print("LUNA_PROFILE_CANDIDATE_SQLITE_11_ROWS_3_EXACT_IDENTITIES_PRESERVED_PASS")
           PY
           adb shell am force-stop org.luna.autonoma
           timeout 160 adb shell am instrument -w -e mode reopen org.luna.qa.device/.DeviceTest | tee "$f/device-test/reopen"
           grep -F 'INSTRUMENTATION_CODE: -1' "$f/device-test/reopen"
-          grep -F 'LUNA_PROFILE_NATIVE_REOPEN_24_BUBBLES_PASS' "$f/device-test/reopen"
+          grep -F 'LUNA_PROFILE_NATIVE_REOPEN_22_BUBBLES_PASS' "$f/device-test/reopen"
           PYTHONPATH="$GITHUB_WORKSPACE/android-cognitive-qa" timeout 60 python3 -u - "$f/history-after.json" <<'PY'
           from core_rehearsal import read_history,offline
           import json,sys,pathlib
           assert [list(row) for row in read_history()]==json.loads(pathlib.Path(sys.argv[1]).read_text())
           offline()
-          print("LUNA_PROFILE_EXACT_12_SQLITE_IDENTITIES_AFTER_REOPEN_PASS")
+          print("LUNA_PROFILE_EXACT_11_SQLITE_IDENTITIES_AFTER_REOPEN_PASS")
           PY
           only_loopback_up
           python3 - "$RUNNER_TEMP/luna-profile-tested.json" <<'PY'
