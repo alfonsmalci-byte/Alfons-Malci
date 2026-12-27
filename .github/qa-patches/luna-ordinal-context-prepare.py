@@ -27,6 +27,7 @@ add=r'''    // Explicit, bounded reference to one item of the immediately previo
         +"(?:el +(primer|segundo|tercer|cuarto|quinto) +(?:punto|paso|apartado)|"
         +"la +(primera|segunda|tercera|cuarta|quinta) +(?:opci[oó]n|propuesta)) *[?!.]? *\\z");
     private static final Pattern ORDINAL_ROW=Pattern.compile("^([1-5])[.)] +(.+)$");
+    private static final Pattern ORDINAL_INLINE=Pattern.compile("(?<![\\p{L}\\p{N}])[1-5][.)] +");
     private static final Pattern ORDINAL_REDACTION=Pattern.compile(
         "(?iu)\\[(?:redacted|omitid[oa]|ocult[oa]|eliminad[oa])\\]|<redacted>|"
         +"\\(respuesta anterior omitida\\)|\\b(?:dato sensible omitido|texto omitido)\\b");
@@ -60,12 +61,12 @@ add=r'''    // Explicit, bounded reference to one item of the immediately previo
             String line=raw.strip();if(line.isEmpty())continue;
             Matcher row=ORDINAL_ROW.matcher(line);
             if(!row.matches()){
-                if(next!=1||intro||count(line)>100||!clean(line,100,false).equals(line))return null;
+                if(next!=1||intro||!line.endsWith(":")||ORDINAL_INLINE.matcher(line).find()||count(line)>100||!clean(line,100,false).equals(line))return null;
                 // The only non-item is one bounded intro; never quote it.
                 intro=true;continue;
             }
             int label=Integer.parseInt(row.group(1));
-            if(label!=next||row.group(2).isBlank())return null;
+            if(label!=next||row.group(2).isBlank()||ORDINAL_INLINE.matcher(row.group(2)).find())return null;
             next++;
             if(label==wanted)target=line;
         }
@@ -99,7 +100,7 @@ store_add='''    String[] acknowledgedOrdinalPrior(String uid,String expectedPro
 apply("LocalStore.java",[(marker,store_add+marker)])
 apply("MainActivity.java",[
 ("            String previousLocalInput=null;\n            try {",
- "            String previousLocalInput=null;\n            String[] verifiedOrdinalPrior=null;\n            try {\n                if(LunaContext.ordinalContextIntent(text)&&!containsAttachment&&LiteralEvidence.eligible(text)){\n                    SubmittedDraft.Entry previous=submittedDraft.read();\n                    if(previous!=null&&!previous.attachment)\n                        verifiedOrdinalPrior=store.acknowledgedOrdinalPrior(previous.id.toString(),previous.text.strip());\n                }"),
+ "            String previousLocalInput=null;\n            String[] verifiedOrdinalPrior=null;\n            try {\n                if(LunaContext.ordinalContextIntent(rawText)&&!containsAttachment&&LiteralEvidence.eligible(rawText)){\n                    SubmittedDraft.Entry previous=submittedDraft.read();\n                    if(previous!=null&&!previous.attachment)\n                        verifiedOrdinalPrior=store.acknowledgedOrdinalPrior(previous.id.toString(),previous.text.strip());\n                }"),
 ("LunaBrain.answer(text,recent,local,external);","LunaBrain.answer(text,recent,local,external,verifiedOrdinalPrior);"),
 ("answer.text,!draft.attachment && budgetEvidence","answer.text,!draft.attachment && !LunaContext.ordinalContextIntent(text) && budgetEvidence")
 ])
