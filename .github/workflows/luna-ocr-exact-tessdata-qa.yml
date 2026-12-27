@@ -1,0 +1,80 @@
+name: Luna OCR - compare exact Termux English data (QA only)
+on:
+  push:
+    branches: [luna-termux-ocr-tessdata-qa-20261227]
+    paths: ['.github/workflows/luna-ocr-exact-tessdata-qa.yml']
+permissions: {}
+jobs:
+  compare:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Acquire public pinned data and run real OCR matrix
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get -qq update
+          sudo apt-get -qq install --no-install-recommends tesseract-ocr tesseract-ocr-eng python3-pil fonts-dejavu-core
+          lab="$(mktemp -d)"
+          trap 'rm -rf "$lab"' EXIT
+          mkdir -m 700 "$lab/termux-model"
+          curl -q --proto '=https' --proto-redir '=https' -fLsS --retry 2 --max-time 100 'https://raw.githubusercontent.com/tesseract-ocr/tessdata/4.0.0/eng.traineddata' > "$lab/termux-model/eng.traineddata"
+          echo "daa0c97d651c19fba3b25e81317cd697e9908c8208090c94c3905381c23fc047  $lab/termux-model/eng.traineddata" | sha256sum -c -
+          tesseract --version
+          test -f /usr/share/tesseract-ocr/5/tessdata/eng.traineddata
+          sha256sum /usr/share/tesseract-ocr/5/tessdata/eng.traineddata
+          /usr/bin/python3 -I - "$lab" <<'PY'
+          import hashlib, json, os, subprocess, sys
+          from pathlib import Path
+          from PIL import Image, ImageDraw, ImageFont
+          lab=Path(sys.argv[1])
+          glifos={"L":("10000","10000","10000","10000","10000","10000","11111"),
+                  "U":("10001","10001","10001","10001","10001","10001","01110"),
+                  "N":("10001","11001","11001","10101","10011","10011","10001"),
+                  "A":("01110","10001","10001","11111","10001","10001","10001")}
+          filas=["000"+"0".join(glifos[c][i] for c in "LUNA")+"000" for i in range(7)]
+          escala=10;ancho=len(filas[0])*escala;blanco=b"\xff"*ancho
+          pixels=blanco*30+b"".join(b"".join((b"\x00" if c=="1" else b"\xff")*escala for c in f)*escala for f in filas)+blanco*30
+          fixture=f"P5\n{ancho} {130}\n255\n".encode()+pixels
+          assert hashlib.sha256(fixture).hexdigest()=="a4403c41d1f94f4767a50bea834da2ca15e522b83f744986c4eac4e23735b1a4"
+          (lab/"original.pgm").write_bytes(fixture)
+          print("OCR_EXACT_43_FIXTURE_SHA_PASS",flush=True)
+          cases=[("original",lab/"original.pgm","LUNA",("3","7"))]
+          font_paths=("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf","/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf")
+          for i,(label,value) in enumerate((("name","MARTA 2048"),("item","CODE 5837"),("receipt","TOTAL 72.50"),("multiline","REFERENCE A104\nTOTAL 25.00"))):
+              image=Image.new("L",(650,160 if "\n" in value else 110),255)
+              draw=ImageDraw.Draw(image);font=ImageFont.truetype(font_paths[i%2],36)
+              draw.multiline_text((25,20),value,font=font,fill=0,spacing=8)
+              p=lab/(label+".png");image.save(p)
+              cases.append((label,p,value,("3","6") if "\n" in value else ("3","7")))
+          p=lab/"blank.png";Image.new("L",(300,110),255).save(p);cases.append(("blank",p,"",("3","7")))
+          configurations={"default":[], "lstm":["--oem","1"], "legacy":["--oem","0"], "combined":["--oem","2"],"dpi300":["--dpi","300"]}
+          env={"PATH":"/usr/bin:/bin","LANG":"C.UTF-8","OMP_THREAD_LIMIT":"1","OMP_NUM_THREADS":"1"}
+          results={}
+          for data_label,data_dir in (("distro",Path("/usr/share/tesseract-ocr/5/tessdata")),("termux_pinned",lab/"termux-model")):
+              for variant,opts in configurations.items():
+                  if data_label=="distro" and variant in ("legacy","combined"):continue
+                  rows=[]
+                  for label,path,expected,modes in cases:
+                      for psm in modes:
+                          command=["/usr/bin/tesseract",str(path),"stdout","--tessdata-dir",str(data_dir),"-l","eng","--psm",psm]+opts
+                          r=subprocess.run(command,capture_output=True,text=True,timeout=12,env=env)
+                          actual=r.stdout.strip()
+                          row={"case":label,"psm":psm,"exit":r.returncode,"actual":actual,"expected":expected,"exact":r.returncode==0 and actual==expected}
+                          rows.append(row)
+                          print("OCR_REAL",data_label,variant,json.dumps(row,ensure_ascii=True),flush=True)
+                  results[(data_label,variant)]=rows
+          base=results[("termux_pinned","default")]
+          a=[x for x in base if x["case"]=="original"]
+          print("OCR_PINNED_DEFAULT_ORIGINAL",json.dumps(a),flush=True)
+          for (model,variant),rows in results.items():
+              count=sum(x["exact"] for x in rows)
+              print("OCR_SUMMARY",model,variant,f"{count}/{len(rows)}",flush=True)
+          for variant in ("lstm","legacy","combined","dpi300"):
+              rows=results[("termux_pinned",variant)]
+              original_fixed=all(x["exact"] for x in rows if x["case"]=="original")
+              no_regression=all(not old["exact"] or new["exact"] for old,new in zip(base,rows))
+              print("OCR_CANDIDATE_EVIDENCE",variant,"base_original_failure="+str(not all(x["exact"] for x in a)),"original_fixed="+str(original_fixed),"no_fixture_regression="+str(no_regression),flush=True)
+          print("OCR_MATRIX_COMPLETE_HOST_NOT_ANDROID_NO_RELEASE",flush=True)
+          PY
