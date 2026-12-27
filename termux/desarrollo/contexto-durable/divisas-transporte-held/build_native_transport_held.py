@@ -55,6 +55,7 @@ replace("manual_entry_preflight_qa.py",'len(obj["new"]) != 185','len(obj["new"])
 replace("manual_integrated_941_qa.py","c4ee674b3a0021d6dc1889cc244f185199d36c7f2b86ae925840345f3566e5fe",dsha)
 pins={n:digest(v) for n,v in data.items()}
 data["__main__.py"]=a["BOOTSTRAP"].replace("__PINS__",repr(dict(sorted(pins.items())))).encode()
+phase_pre={n:data[n] for n in ("manual_lifecycle_qa.py","manual_integrated_941_qa.py")}
 for n,h,out in [
     ("manual_entry_runner_vision_qa.py","77d6b524533416cd22be723848ace829b19943ebd1814825d79f0f2758163529","manual_entry_runner_qa.py"),
     ("embedded_vision_phase_qa.py","7e67cb30368e210e2af577c307be35493b47e1eccfc0ff56a8b3421fd9249742","embedded_vision_phase_qa.py"),
@@ -113,6 +114,28 @@ replace(entry,"            motor.aplicar(root,package,TARGET,verificar=True)"," 
 # Preflight is strictly read-only. This is the confirmed install callback, before lifecycle.apply.
 replace(entry,"            accept_provision(result,vision_selected,lambda:verify_exact_assets(root))","            accept_provision(result,vision_selected,lambda:verify_exact_assets(root))\n            ocr_result=provision_ocr(root,*ocr_assets)\n            if ocr_result not in (\"prepared_verified\",\"already_verified\") or not verify_ocr(root/\"ocr-data\"):raise RuntimeError(\"activos OCR no verificados\")")
 replace(entry,'        if boot_initial[0]=="legacy":','        detail+=" OCR local incluido en el instalador; sin descarga durante instalación."\n        if boot_initial[0]=="legacy":')
+# Exact candidate proven by the offline original-motor conflict contrast.
+phase_spec=json.loads("{\"schema\":1,\"manual_sha256\":\"8db8bfbee00285f06abc1d5a262c019323543b8295a68eb9e440e5b8c62953eb\",\"components\":[{\"name\":\"manual_lifecycle_qa.py\",\"base_sha256\":\"347beff76a92d51391e1f14ff4d170d695b0c16dc89216c04872351cd09b35ce\",\"candidate_sha256\":\"e2e4180e2b8c898127964b5852c2beaa3ebea2c4c0d2b12164f9abc0cb65ba95\",\"replacements\":[[\"def __init__(self,motor,root,package,supervisor,checkpoint=lambda stage:None):\",\"def __init__(self,motor,root,package,supervisor,checkpoint=lambda stage:None,*,phase_verifier=None):\"],[\"        self.j=None\\n    def _phase(self):\",\"        self.j=None\\n        if phase_verifier is not None and not callable(phase_verifier):raise RuntimeError(\\\"verificador completo inválido\\\")\\n        self.phase_verifier=phase_verifier\\n    def _require_phase_verifier(self):\\n        if not callable(self.phase_verifier):raise RuntimeError(\\\"verificador completo requerido\\\")\\n    def _verify_complete(self,phase):\\n        self._require_phase_verifier()\\n        if phase not in {\\\"old\\\",\\\"new\\\"} or self.phase_verifier(phase) is not True:raise RuntimeError(\\\"código o sello completo no coincide; recuperación conservada\\\")\\n    def _phase(self):\"],[\"        if self._phase()!=\\\"old\\\":raise RuntimeError(\\\"base no coincide\\\")\",\"        if self._phase()!=\\\"old\\\":raise RuntimeError(\\\"base no coincide\\\")\\n        self._verify_complete(\\\"old\\\")\"],[\"        for n in (WATCHER,*MAINS):\\n\",\"        self._require_phase_verifier()\\n        for n in (WATCHER,*MAINS):\\n\"],[\"        if phase not in {\\\"old\\\",\\\"new\\\"}:raise RuntimeError(\\\"código parcial: no iniciar\\\")\",\"        if phase not in {\\\"old\\\",\\\"new\\\"}:raise RuntimeError(\\\"código parcial: no iniciar\\\")\\n        self._verify_complete(phase)\"],[\"            self._call(\\\"up\\\",n)\",\"            self._verify_complete(phase)\\n            self._call(\\\"up\\\",n)\"],[\"            self.checkpoint(\\\"ready:\\\"+n)\\n    @contextlib.contextmanager\",\"            self.checkpoint(\\\"ready:\\\"+n)\\n        # Original motor removes its journal only after this hook returns.\\n        self._verify_complete(phase)\\n    @contextlib.contextmanager\"],[\"        if os.path.lexists(self.original) or phase not in {\\\"old\\\",\\\"new\\\"}:raise RuntimeError(\\\"transacción sin cerrar\\\")\",\"        if os.path.lexists(self.original) or phase not in {\\\"old\\\",\\\"new\\\"}:raise RuntimeError(\\\"transacción sin cerrar\\\")\\n        self._verify_complete(phase)\"],[\"                self._marker(n).unlink();sync_dir(self._marker(n).parent)\",\"                self._verify_complete(phase)\\n                got=self._check(n)\\n                if not got[\\\"marker\\\"] or got[\\\"state\\\"]!=\\\"running\\\" or self.j[\\\"ready\\\"].get(n)!=self._ready_record(got,phase):raise RuntimeError(\\\"pausa o recarga cambió \\\"+n)\\n                self._marker(n).unlink();sync_dir(self._marker(n).parent)\"],[\"        if read_private(self.path)!=json.dumps(self.j,sort_keys=True,separators=(\\\",\\\",\\\":\\\")).encode():raise RuntimeError(\\\"registro cambió\\\")\",\"        self._verify_complete(phase)\\n        if os.path.lexists(self.original):raise RuntimeError(\\\"diario original reapareció\\\")\\n        if read_private(self.path)!=json.dumps(self.j,sort_keys=True,separators=(\\\",\\\",\\\":\\\")).encode():raise RuntimeError(\\\"registro cambió\\\")\"],[\"    def recover(self):\\n        self.load()\",\"    def recover(self):\\n        self._require_phase_verifier()\\n        self.load()\"],[\"    def begin(self):\\n\",\"    def begin(self):\\n        self._require_phase_verifier()\\n\"],[\"    def start(self):\\n\",\"    def start(self):\\n        self._require_phase_verifier()\\n\"],[\"    def finish(self):\\n\",\"    def finish(self):\\n        self._require_phase_verifier()\\n\"]]},{\"name\":\"manual_integrated_941_qa.py\",\"base_sha256\":\"3d6dc707adbe6e576fc4731954a70453d21a5570aa337aa9c2b4efd9587ad78a\",\"candidate_sha256\":\"bcb95914f12bfe2bb21e608749e05ad0cf9a0cd5ac6fbc9a58eb04a41c710c40\",\"replacements\":[[\"        lifecycle=Lifecycle(motor,root,package,supervisor,checkpoint)\",\"        def verify_complete_phase(phase):\\n            # Descriptor phase alone is insufficient to release services or journals.\\n            # Only use complete raw maps at stable old/new boundaries, never mid-restore.\\n            if phase not in (\\\"old\\\",\\\"new\\\"):return False\\n            expected,version=(old,\\\"8.0.43\\\") if phase==\\\"old\\\" else (new,TARGET)\\n            if code_map(root)!=expected or not verify_seal(root,expected,version) or not verify_optional_previous(root):return False\\n            if boot.inspect()[0] not in (\\\"guarded\\\",\\\"absent\\\"):return False\\n            if phase==\\\"new\\\" and not verify_ocr(root/\\\"ocr-data\\\"):return False\\n            if phase==\\\"new\\\" and vision_selected and not verify_exact_assets(root):return False\\n            return True\\n        lifecycle=Lifecycle(motor,root,package,supervisor,checkpoint,phase_verifier=verify_complete_phase)\"]]}]}")
+assert phase_spec["schema"]==1 and phase_spec["manual_sha256"]=="8db8bfbee00285f06abc1d5a262c019323543b8295a68eb9e440e5b8c62953eb"
+assert {x["name"] for x in phase_spec["components"]}==set(phase_pre) and len(phase_spec["components"])==2
+def phase_patch(raw,edits):
+    original=raw.decode();s=original
+    for old,repl in edits:
+        assert s.count(old)==1,(old[:90],s.count(old))
+        s=s.replace(old,repl,1)
+    restored=s
+    for old,repl in reversed(edits):
+        assert restored.count(repl)==1,repl[:90]
+        restored=restored.replace(repl,old,1)
+    assert restored==original
+    return s.encode()
+for c in phase_spec["components"]:
+    n=c["name"];assert digest(data[n])==c["base_sha256"] and digest(phase_pre[n])==pins[n]
+    data[n]=phase_patch(data[n],c["replacements"])
+    assert digest(data[n])==c["candidate_sha256"]
+    base_inner=digest(phase_pre[n]);new_inner=digest(phase_patch(phase_pre[n],c["replacements"]))
+    replace("__main__.py",base_inner,new_inner)
+print("MANUAL_FULL_PHASE_COMPONENTS_EXACT_PASS",flush=True)
 # Recovery uses the same embedded bytes, but does not publish or overwrite
 # assets; old code ignores the verified separate cache.
 for n,v in data.items():
@@ -150,7 +173,8 @@ t('if any(i.file_size>2*1024*1024 or i.is_dir() or i.flag_bits&1 for i in entrie
         if any((i.file_size!=sizes[i.filename] if i.filename in sizes else i.file_size>2*1024*1024) or i.is_dir() or i.flag_bits&1 for i in entries) or sum(i.file_size for i in entries if i.filename not in sizes)>3*1024*1024:''')
 script=template.replace("__PINS__",repr(dict(sorted(pins.items())))).replace("__PAYLOAD_SHA__",repr(digest(body))).replace("__PAYLOAD__",repr(base64.b64encode(body).decode("ascii"))).encode()
 # Independent root pin from previous exact envelope + new source deltas; fail before any candidate execution.
-assert len(script)==3071339 and digest(script)=="8db8bfbee00285f06abc1d5a262c019323543b8295a68eb9e440e5b8c62953eb"
+assert len(body)==2298420 and digest(body)=="1f053d40a3e463d7fa80927d51be8b5892af1c183e4924cb76bd3283fefa4d65"
+assert len(script)==3071879 and digest(script)=="b5c5ca410f1cdc58d6226bfe923563e5b722e7816ca6ebfa8947027ad5cae1e1"
 print("FINAL_MANUAL_INDEPENDENT_BYTE_PIN_PASS",len(script),digest(script),flush=True)
 assert len(script)<=4*1024*1024
 assert digest(script)!="76c23705f5b7fd9500f35116b7a754e0c02a4ef128dfc6a12134444954a39af1"
