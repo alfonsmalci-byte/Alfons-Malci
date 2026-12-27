@@ -432,6 +432,7 @@ jobs:
               }
               void verify(Object s,List<String> expected,String value)throws Exception{
                   req(expected.equals(accepted(s)),"exact accepted prompts "+accepted(s));
+                  req(count(s,"turns")==expected.size(),"exact persisted turn count");
                   req(count(s,"turn_memory_acceptance")==expected.size(),"exact receipts");
                   req(count(s,"turn_source")==expected.size(),"exact direct-source receipts");
                   req(reply(answer(s,QUERY,false)).contains("«"+value+"»"),"actual recalled value "+value);
@@ -459,6 +460,14 @@ jobs:
                   try{verify(reopened,Arrays.asList(vulnerable?STALE:VALID,UPDATE2,UPDATE1,TEACH),"200 Mb");}
                   finally{((AutoCloseable)reopened).close();}
               }
+              void verifyRecovered(Object s)throws Exception{
+                  List<String> expected=Arrays.asList(STALE,UPDATE2,UPDATE1,TEACH);
+                  req(expected.equals(accepted(s)),"exact recovered accepted prompts");
+                  req(count(s,"turns")==expected.size(),"exact recovered turn count");
+                  req(count(s,"turn_memory_recovery")==expected.size(),"exact recovery receipts");
+                  req(count(s,"sqlite_master WHERE name='turn_memory_acceptance'")==0,"no falsely elevated local receipts");
+                  req(reply(answer(s,QUERY,false)).contains("«200 Mb»"),"actual recovered value");
+              }
               void archive()throws Exception{
                   Object src=open("qa-memory-write-baseline"),dst=null,prepared=null;
                   String dstName="qa-memory-write-recovered";
@@ -472,9 +481,9 @@ jobs:
                       byte[] archive=bytes.toByteArray();req(archive[7]==2,"archive version 2");
                       dst=open(dstName);
                       invoke(dst,"restoreEncrypted",new Class<?>[]{java.io.InputStream.class,char[].class},new java.io.ByteArrayInputStream(archive),password);
-                      verify(dst,Arrays.asList(STALE,UPDATE2,UPDATE1,TEACH),"200 Mb");
+                      verifyRecovered(dst);
                       refused(dst,WRONG2,prepared(dst,WRONG2,true));
-                      verify(dst,Arrays.asList(STALE,UPDATE2,UPDATE1,TEACH),"200 Mb");
+                      verifyRecovered(dst);
                       Arrays.fill(archive,(byte)0);
                       android.util.Log.i("LunaMemoryWriteQA","LUNA_MEMORY_WRITE_LEGACY_DATABASE_AND_ARCHIVE_PASS");
                   }finally{
@@ -502,6 +511,7 @@ jobs:
                           out.putString("result","LUNA_MEMORY_WRITE_BASELINE_STALE_ACCEPTED_PASS");
                       }else{
                           transaction("qa-memory-write-candidate",false);
+                          android.util.Log.i("LunaMemoryWriteQA","LUNA_MEMORY_WRITE_CANDIDATE_STALE_REFUSED_FRESH_ACCEPTED_BEFORE_ARCHIVE_PASS");
                           archive();
                           out.putString("result","LUNA_MEMORY_WRITE_CANDIDATE_STALE_REFUSED_FRESH_ACCEPTED_PASS");
                       }
