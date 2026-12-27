@@ -1,0 +1,401 @@
+name: Luna Termux - private voice runtime loader boundary QA
+on:
+  push:
+    branches: [luna-termux-private-voice-runtime-qa-20261227]
+    paths: ['.github/workflows/luna-termux-private-voice-runtime-qa-20261227.yml']
+permissions:
+  contents: read
+jobs:
+  evidence-local:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Locate Android SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          sdk_bin=
+          for candidate in "$sdk_root/cmdline-tools/latest/bin" "$sdk_root"/cmdline-tools/*/bin; do
+            if [[ -x "$candidate/sdkmanager" && -x "$candidate/avdmanager" ]]; then sdk_bin="$candidate"; break; fi
+          done
+          test -n "$sdk_bin"
+          printf 'ANDROID_HOME=%s\nANDROID_SDK_ROOT=%s\nLUNA_SDK_BIN=%s\n' "$sdk_root" "$sdk_root" "$sdk_bin" >> "$GITHUB_ENV"
+          printf '%s\n' "$sdk_bin" "$sdk_root/platform-tools" "$sdk_root/emulator" >> "$GITHUB_PATH"
+      - name: Verify public APK, signed package index and isolated voice-only closure
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$LUNA_SDK_BIN/sdkmanager" --sdk_root="$ANDROID_HOME" 'build-tools;35.0.0'
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          src="$RUNNER_TEMP/age-pinned-inputs"
+          mkdir -m 700 "$src"
+          base="https://raw.githubusercontent.com/alfonsmalci-byte/Alfons-Malci/52aed5e0154a0572ee39cb307146c2db1a5ff561/termux/desarrollo/qa"
+          for name in termux_age_runtime_pins_qa.json fetch_termux_python_runtime_qa.py; do
+            curl -q --proto '=https' --proto-redir '=https' -fLsS --max-time 60 "$base/$name" > "$src/$name"
+          done
+          echo "48b4ff4665e663e914a306be698f7cee0555f2f28ca97548518fd9ae6535447e  $src/termux_age_runtime_pins_qa.json" | sha256sum -c -
+          echo "903700c38194d2b9d8b3b7781f06214878631dd385d7b0de0a3292ecd6df1b94  $src/fetch_termux_python_runtime_qa.py" | sha256sum -c -
+
+          lab="$RUNNER_TEMP/luna-termux-official"
+          cat >"$src/private_voice_fetch.py" <<'PY'
+          import sys,importlib.util,gzip,json,re,subprocess,urllib.parse,concurrent.futures,hashlib,datetime,email.utils
+          from pathlib import Path
+          root,pinfile,prior=map(Path,sys.argv[1:])
+          spec=importlib.util.spec_from_file_location("signed",prior)
+          mod=importlib.util.module_from_spec(spec);spec.loader.exec_module(mod)
+          root.mkdir(mode=0o700)
+          key=root/"key.gpg";mod.download(mod.KEY_URL,key,100000,mod.KEY_SHA)
+          release=root/"InRelease";mod.download(mod.BASE+"dists/stable/InRelease",release,200000)
+          verified=root/"Release"
+          sig=subprocess.run(["gpgv","--keyring",str(key),"--status-fd","1","--output",str(verified),str(release)],capture_output=True,text=True,check=True)
+          assert any(line.startswith("[GNUPG:] VALIDSIG "+mod.FPR+" ") and line.split()[-1]==mod.FPR for line in sig.stdout.splitlines()),"signer mismatch"
+          rr=verified.read_text();assert "Suite: stable\n" in rr
+          ds=[x[6:] for x in rr.splitlines() if x.startswith("Date: ")];assert len(ds)==1
+          date=email.utils.parsedate_to_datetime(ds[0]);now=datetime.datetime.now(datetime.timezone.utc)
+          assert datetime.timedelta(minutes=-5)<=now-date<=datetime.timedelta(days=7)
+          hashes=rr.split("\nSHA256:\n",1)[1].split("\nSHA512:",1)[0]
+          rows=[x.split() for x in hashes.splitlines() if x.strip()]
+          assert len({x[2] for x in rows})==len(rows)
+          bypath={p:(h,int(n)) for h,n,p in rows};p="main/binary-x86_64/Packages.gz";sha,size=bypath[p]
+          data=mod.download(mod.BASE+"dists/stable/"+p,root/"x86_64.gz",3_000_000,sha,size)
+          ix=mod.parse(gzip.decompress(data).decode())
+          pins=json.loads(pinfile.read_text())["x86_64"]
+          fields=("Package","Version","Architecture","Filename","Size","SHA256")
+          for p in pins.values():assert {f:ix[p["Package"]][f] for f in fields}==p
+          expected={"espeak":("1.52.0-1","f865437176220c16217e52d033e362837cb38da1aa0cf10b111fd7f1a6c1d68d"),"opus-tools":("0.2-4","fb126caaf5173851462ea8670ae4b0e7b591195bad30e595ef50c583740cb4be"),"libopus":("1.6.1","724f0215e78a21a02f8dd01dd6c78d6cea71457c8080be99f984f5d8c8f5e4d9")}
+          for n,(v,h) in expected.items():assert (ix[n]["Version"],ix[n]["SHA256"])==(v,h)
+          rx=re.compile(r"([a-z0-9+.-]+)(?:\s*\((>=|<=|=|>>|<<)\s*([^()\s]+)\))?")
+          def choose(expr):
+              for arm in expr.split("|"):
+                  m=rx.fullmatch(arm.strip());assert m,arm
+                  n,op,v=m.groups();p=ix.get(n)
+                  if p is None:continue
+                  if op and subprocess.run(["dpkg","--compare-versions",p["Version"],op,v]).returncode:continue
+                  return n
+              raise ValueError("unresolved signed dependency")
+          chosen=set()
+          def visit(n):
+              if n in chosen:return
+              p=ix[n];assert p["Architecture"] in ("x86_64","all");chosen.add(n);assert len(chosen)<110
+              for k in ("Depends","Pre-Depends"):
+                  for item in p.get(k,"").split(","):
+                      if item.strip():visit(choose(item.strip()))
+          for n in ("espeak","opus-tools"):visit(n)
+          voice_size=sum(int(ix[n]["Size"]) for n in chosen)
+          assert len(chosen)<=85 and voice_size<=32*1024*1024
+          print("VOICE_PRIVATE_SIGNED_CLOSURE",len(chosen),voice_size,flush=True)
+          debs=root/"debs";debs.mkdir(mode=0o700)
+          all_names=set(pins)|chosen
+          def get(n):
+              p=ix[n];f=p["Filename"];size=int(p["Size"]);sha=p["SHA256"]
+              assert size<35_000_000 and re.fullmatch(r"[a-f0-9]{64}",sha)
+              assert re.fullmatch(r"pool/main/[a-z0-9+.-]+/[a-z0-9+.-]+/[A-Za-z0-9._:+~-]+\.deb",f)
+              target=debs/(n+".deb");mod.download(mod.BASE+urllib.parse.quote(f,safe="/:+~"),target,size,sha,size)
+              actual=subprocess.check_output(["dpkg-deb","-f",str(target),"Package","Version","Architecture"],text=True)
+              for k in ("Package","Version","Architecture"):assert k+": "+p[k] in actual
+          with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:list(pool.map(get,sorted(all_names)))
+          mod.download(mod.APK_URL,root/"termux.apk",35189933,mod.APK_SHA,35189933)
+          print("VOICE_PRIVATE_OFFICIAL_SIGNER_INDEX_ALL_BYTES_PASS",len(all_names),flush=True)
+          for name,group in (("runtime",set(pins)),("voice",chosen)):
+              stage=root/(name+"-extract");stage.mkdir(mode=0o700)
+              for n in sorted(group):subprocess.run(["dpkg-deb","-x",str(debs/(n+".deb")),str(stage)],check=True)
+              p=stage/"data/data/com.termux/files/usr";assert p.is_dir()
+              p.rename(root/name)
+          PY
+          /usr/bin/python3 -I "$src/private_voice_fetch.py" "$lab" "$src/termux_age_runtime_pins_qa.json" "$src/fetch_termux_python_runtime_qa.py"
+          "$bt/apksigner" verify --print-certs "$lab/termux.apk" | tee "$lab/apk.verify"
+          grep -F 'b6da01480eefd5fbf2cd3771b8d1021ec791304bdd6c4bf41d3faabad48ee5e1' "$lab/apk.verify"
+          "$bt/aapt" dump badging "$lab/termux.apk" | grep -F "package: name='com.termux'"
+          test -x "$lab/runtime/bin/python3.14"
+          test -d "$lab/voice/share/espeak-ng-data"
+          test "$(du -sb "$lab/voice" | cut -f1)" -le $((128*1024*1024))
+          echo "VOICE_PRIVATE_EXTRACTED_BYTES $(du -sb "$lab/voice" | cut -f1)"
+          for b in espeak-ng opusenc opusdec; do
+            test -f "$lab/voice/bin/$b" && test -x "$lab/voice/bin/$b"
+            test "$(realpath "$lab/voice/bin/$b")" = "$lab/voice/bin/$b"
+            readelf -h "$lab/voice/bin/$b" | grep -E 'Machine:.*X86-64'
+            readelf -d "$lab/voice/bin/$b" | grep -E 'NEEDED|RPATH|RUNPATH'
+          done
+          # Never execute extracted package maintainer scripts. Full package data,
+          # including license texts, remains in the disposable payload.
+          echo "VOICE_PRIVATE_NOTICE_FILE_COUNT $(find "$lab/voice" -type f \( -iname '*license*' -o -iname '*copying*' -o -iname 'copyright' \) | wc -l)"
+          mkdir -m 700 "$lab/serve"
+          cat >"$lab/private_fixture.py" <<'PY'
+          import os,sys,stat,hashlib,subprocess,time,threading,array,wave,resource,tempfile
+          from pathlib import Path
+          workspace=Path(sys.argv[1]).resolve();original=Path(sys.argv[2]).resolve()
+          voice=(workspace/"voice").resolve(); runtime=(workspace/"runtime").resolve()
+          assert os.getuid()>=10000 and original==Path("/data/data/com.termux/files/usr").resolve()
+          assert voice.parent==workspace and runtime.parent==workspace and voice!=original
+          assert (voice/"share/espeak-ng-data").is_dir()
+          def snapshot(root):
+              result={}
+              for d,dirs,files in os.walk(root,followlinks=False):
+                  for name in sorted(dirs+files):
+                      p=Path(d)/name; s=p.lstat(); rel=str(p.relative_to(root))
+                      if stat.S_ISLNK(s.st_mode): value=("link",os.readlink(p))
+                      elif stat.S_ISDIR(s.st_mode): value=("dir",)
+                      elif stat.S_ISREG(s.st_mode):
+                          h=hashlib.sha256()
+                          with p.open("rb") as f:
+                              while b:=f.read(262144):h.update(b)
+                          value=("file",s.st_size,h.hexdigest())
+                      else:raise AssertionError(("unexpected original object",rel))
+                      result[rel]=(stat.S_IMODE(s.st_mode),s.st_uid,s.st_ino,value)
+              return result
+          original_before=snapshot(original)
+          print("VOICE_PRIVATE_PREFIX_BEFORE",len(original_before),flush=True)
+          # Per-child environment only. No shell, no fallback path, no original
+          # Prefix in LD_LIBRARY_PATH or PATH; map proof is an independent gate.
+          with tempfile.TemporaryDirectory(prefix="voice-scratch-",dir=workspace) as temp:
+              temp=Path(temp); home=temp/"home";home.mkdir(mode=0o700)
+              env={"HOME":str(home),"TMPDIR":str(temp),"PATH":str(voice/"bin"),"PREFIX":str(voice),"LD_LIBRARY_PATH":str(voice/"lib"),"ESPEAK_DATA_PATH":str(voice/"share"),"LANG":"C","LC_ALL":"C","ANDROID_ROOT":"/system","ANDROID_DATA":"/data"}
+              assert all(str(original) not in v and str(runtime) not in v for v in env.values())
+              def mapped(pid):
+                  status=Path(f"/proc/{pid}/status").read_text()
+                  uid=[x.split()[1:] for x in status.splitlines() if x.startswith("Uid:")][0]
+                  assert all(int(x)==os.getuid() for x in uid)
+                  lines=Path(f"/proc/{pid}/maps").read_text().splitlines(); paths=set()
+                  for line in lines:
+                      fields=line.split(maxsplit=5)
+                      if len(fields)!=6 or not fields[5].startswith("/"):continue
+                      p=fields[5].removesuffix(" (deleted)")
+                      pp=Path(p)
+                      # The original package directory must not contribute even data mappings.
+                      assert not p.startswith(str(original)+"/") and not pp.resolve().is_relative_to(original),("ambient prefix mapping",pp.name)
+                      if "x" not in fields[1]:continue
+                      resolved=pp.resolve()
+                      assert resolved.is_relative_to(voice) or any(p.startswith(x) for x in ("/apex/","/system/","/system_ext/","/vendor/","/product/","/odm/")),("untrusted executable mapping",p)
+                      paths.add(str(resolved))
+                  return paths
+              def invoke(name,args,payload,expected):
+                  exe=voice/"bin"/name
+                  assert exe.resolve()==exe and exe.is_file() and os.access(exe,os.X_OK)
+                  p=subprocess.Popen([str(exe),*map(str,args)],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,env=env,cwd=temp,start_new_session=True)
+                  paths=set()
+                  try:
+                      deadline=time.monotonic()+3
+                      # All commands intentionally block for stdin: inspect loader
+                      # maps before any text or WAV/Opus bytes are released.
+                      while time.monotonic()<deadline and p.poll() is None:
+                          paths |= mapped(p.pid)
+                          if any(expected in Path(x).name and Path(x).is_relative_to(voice) for x in paths):break
+                          time.sleep(.025)
+                      assert any(expected in Path(x).name and Path(x).is_relative_to(voice) for x in paths),("private library absent",name,paths)
+                      # Continue sampling while execution runs, without assuming
+                      # an atomic complete record of mappings in very short runs.
+                      result=[];errors=[]
+                      def communicate():
+                          try:result.append(p.communicate(payload,timeout=15))
+                          except BaseException as e:errors.append(e)
+                      t=threading.Thread(target=communicate);t.start()
+                      while t.is_alive() and p.poll() is None:
+                          try: paths |= mapped(p.pid)
+                          except FileNotFoundError:pass
+                          time.sleep(.015)
+                      t.join(timeout=17)
+                      assert not t.is_alive() and not errors and p.returncode==0,(name,p.returncode,errors)
+                      out,err=result[0];assert len(out)<=65536 and len(err)<=65536
+                      print("VOICE_PRIVATE_ACTUAL_LOADER_MAP_PASS",name,len(paths),sorted(Path(x).name for x in paths if Path(x).is_relative_to(voice)),flush=True)
+                  finally:
+                      if p.poll() is None:p.kill();p.wait(timeout=5)
+              wav=temp/"voice.wav";ogg=temp/"voice.ogg";decoded=temp/"decoded.wav"
+              invoke("espeak-ng",["--stdin","-v","es","--path="+str(voice/"share"),"-w",wav],"Hola. Prueba local de voz.".encode("utf-8"),"libespeak")
+              assert 44<wav.stat().st_size<=1_048_576
+              with wave.open(str(wav),"rb") as f:assert f.getnchannels()==1 and f.getsampwidth()==2
+              invoke("opusenc",["--quiet","--bitrate","32","-",ogg],wav.read_bytes(),"libopusenc")
+              data=ogg.read_bytes()
+              assert 0<len(data)<=131072 and data.startswith(b"OggS")
+              i=data.find(b"OpusHead",0,128);assert i>=0 and data[i+9]==1
+              invoke("opusdec",["--quiet","-",decoded],data,"libopusfile")
+              assert 44<decoded.stat().st_size<=1_048_576
+              with wave.open(str(decoded),"rb") as f:
+                  assert f.getnchannels()==1 and f.getsampwidth()==2
+                  rate=f.getframerate();samples=array.array("h");samples.frombytes(f.readframes(f.getnframes()))
+              assert rate>0 and .2<len(samples)/rate<15 and max(abs(x) for x in samples)>50
+              print("VOICE_PRIVATE_REAL_ES_OGG_DECODED",len(data),rate,len(samples),sum(x!=0 for x in samples),max(abs(x) for x in samples),flush=True)
+          assert snapshot(original)==original_before,"original prefix contents/path/mode/inode changed"
+          print("VOICE_PRIVATE_PREFIX_UNCHANGED_PASS",len(original_before),flush=True)
+          print("VOICE_PRIVATE_RSS_KIB",resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss,flush=True)
+          assert max(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)<=128*1024
+          print("VOICE_PRIVATE_SYNTHETIC_OFFLINE_RUNTIME_PASS",flush=True)
+          PY
+          tar -czf "$lab/serve/luna-qa.tar.gz" -C "$lab" runtime voice private_fixture.py
+          bundle_sha="$(sha256sum "$lab/serve/luna-qa.tar.gz" | cut -d' ' -f1)"
+          printf 'EXPECTED=%s\n' "$bundle_sha" > "$lab/serve/qa-run.sh"
+          cat >>"$lab/serve/qa-run.sh" <<'SH'
+          set -eu
+          logqa() { /system/bin/log -t LunaTermuxQA "QA: $1"; }
+          trap 'logqa TERMUX_PYTHON_GUARD_QA_FAIL' EXIT
+          test "$(id -u)" -ge 10000
+          test "$(id -u)" = "$(stat -c %u "$HOME")"
+          logqa "VOICE_PRIVATE_REAL_UID=$(id -u)"
+          test "$PREFIX" = /data/data/com.termux/files/usr
+          original="$PREFIX"
+          cd "$HOME"; mkdir -m700 voice-private-qa; cd voice-private-qa
+          curl -q -fsS --max-time 180 http://127.0.0.1:8765/luna-qa.tar.gz -o bundle.tar.gz
+          printf '%s  %s\n' "$EXPECTED" bundle.tar.gz | sha256sum -c -
+          tar -xzf bundle.tar.gz; test -x runtime/bin/python3.14
+          logqa VOICE_PRIVATE_SIGNED_DISPOSABLE_STAGED
+          rc=0
+          # Python is test harness only; its environment is not inherited by voice children.
+          PREFIX="$PWD/runtime" LD_LIBRARY_PATH="$PWD/runtime/lib:$original/lib" PATH="$PWD/runtime/bin:$original/bin:$PATH" "$PWD/runtime/bin/python3.14" -I -B "$PWD/private_fixture.py" "$PWD" "$original" > qa.log 2>&1 || rc=$?
+          logqa "VOICE_PRIVATE_TEST_EXIT=$rc"
+          while IFS= read -r line; do logqa "$line"; done < qa.log
+          test "$rc" = 0
+          logqa TERMUX_VOICE_PRIVATE_COMPLETE_PASS
+          trap - EXIT
+          SH
+      - name: Boot a clean Android 15 emulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          IMAGE='system-images;android-35;google_apis;x86_64'
+          "$LUNA_SDK_BIN/sdkmanager" --sdk_root="$ANDROID_HOME" "$IMAGE" 'platform-tools' emulator
+          export ANDROID_USER_HOME="$RUNNER_TEMP/luna-android-user"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          printf 'no\n' | "$LUNA_SDK_BIN/avdmanager" create avd --name luna-qa --package "$IMAGE" --path "$ANDROID_AVD_HOME/luna-qa.avd" --force
+          test -f "$ANDROID_AVD_HOME/luna-qa.ini"
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx luna-qa
+          # Download tooling before isolation; no physical, veth, or bridge interface
+          # is added to the namespace where emulator and its adb server run.
+          sudo ip netns add luna-qa
+          sudo ip -n luna-qa link set lo up
+          sudo ip -n luna-qa -brief link show
+          test "$(sudo ip -n luna-qa -o link show | wc -l)" = 1
+          if sudo ip -n luna-qa route get 192.0.2.1; then exit 1; fi
+          if sudo ip -n luna-qa -6 route get 2001:db8::1; then exit 1; fi
+          echo 'luna_host_netns_no_egress=PASS'
+          mkdir -p "$RUNNER_TEMP/luna-netns-bin"
+          cat >"$RUNNER_TEMP/luna-netns-bin/adb" <<'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          exec sudo nsenter --net=/run/netns/luna-qa --setgid "$(id -g)" --setuid "$(id -u)" -- \
+            /usr/bin/env HOME="$HOME" "$ANDROID_HOME/platform-tools/adb" "$@"
+          SH
+          chmod +x "$RUNNER_TEMP/luna-netns-bin/adb"
+          echo "$RUNNER_TEMP/luna-netns-bin" >> "$GITHUB_PATH"
+          export PATH="$RUNNER_TEMP/luna-netns-bin:$PATH"
+          nohup sudo nsenter --net=/run/netns/luna-qa --setgid "$(id -g)" --setuid "$(id -u)" -- \
+            /usr/bin/env HOME="$HOME" ANDROID_USER_HOME="$ANDROID_USER_HOME" ANDROID_EMULATOR_HOME="$ANDROID_EMULATOR_HOME" ANDROID_AVD_HOME="$ANDROID_AVD_HOME" \
+            "$ANDROID_HOME/emulator/emulator" -avd luna-qa -partition-size 4096 -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -memory 4096 > "$RUNNER_TEMP/emulator.log" 2>&1 < /dev/null &
+          timeout 240 adb wait-for-device || { tail -80 "$RUNNER_TEMP/emulator.log"; exit 1; }
+          for i in $(seq 1 90); do
+            if [[ $(adb shell getprop sys.boot_completed | tr -d '\r') == 1 ]]; then
+              adb shell getprop ro.build.version.sdk
+              adb shell getprop ro.product.cpu.abilist
+              exit 0
+            fi
+            sleep 3
+          done
+          tail -80 "$RUNNER_TEMP/emulator.log"
+          exit 1
+      - name: Execute in actual disposable Termux terminal app domain
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$RUNNER_TEMP/luna-termux-official"
+          test "$(adb shell -n getprop ro.kernel.qemu | tr -d '\r')" = 1
+          test "$(adb shell -n getprop ro.build.version.sdk | tr -d '\r')" = 35
+          test "$(adb shell -n getprop ro.product.cpu.abi | tr -d '\r')" = x86_64
+          test "$(sudo ip -n luna-qa -o link show | wc -l)" = 1
+          adb shell -n cmd connectivity airplane-mode enable
+          adb shell -n svc wifi disable
+          adb shell -n svc data disable
+          nohup sudo nsenter --net=/run/netns/luna-qa --setgid "$(id -g)" --setuid "$(id -u)" -- \
+            /usr/bin/python3 -m http.server 8765 --bind 127.0.0.1 --directory "$lab/serve" > "$lab/server.log" 2>&1 < /dev/null &
+          # Confirm the loopback server and exact script before opening the app.
+          script_sha="$(sha256sum "$lab/serve/qa-run.sh" | cut -d' ' -f1)"
+          for i in $(seq 1 20); do
+            if sudo nsenter --net=/run/netns/luna-qa curl -q -fsS --max-time 2 http://127.0.0.1:8765/qa-run.sh -o "$lab/loopback-script"; then break; fi
+            sleep 1
+          done
+          printf '%s  %s\n' "$script_sha" "$lab/loopback-script" | sha256sum -c -
+          echo TERMUX_HOST_LOOPBACK_SCRIPT_VERIFIED
+          adb reverse tcp:8765 tcp:8765
+          adb reverse --list | grep -E 'tcp:8765[[:space:]]+tcp:8765'
+          adb install "$lab/termux.apk"
+          # Only the disposable lab app; never configure RUN_COMMAND,
+          # external apps, storage permissions or root on a user's device.
+          adb shell -n pm grant com.termux android.permission.POST_NOTIFICATIONS || true
+          adb shell -n input keyevent KEYCODE_WAKEUP
+          adb shell -n wm dismiss-keyguard
+          adb logcat -c
+          adb shell -n am start -n com.termux/.app.TermuxActivity
+          sleep 20
+          terminal_command() {
+            local encoded="$1"
+            adb shell -n dumpsys window | grep -E 'mCurrentFocus=.*com.termux/.*TermuxActivity'
+            adb shell -n input tap 160 200
+            sleep 1
+            adb shell -n "input text '$encoded'"
+            sleep 1
+            adb shell -n input keyevent 66
+          }
+          marker() {
+            local name="$1" tries="$2"
+            for ((i=0;i<tries;i++)); do
+              if adb logcat -d -s 'LunaTermuxQA:I' '*:S' | grep -F "$name" >/dev/null; then return 0; fi
+              sleep 1
+            done
+            return 1
+          }
+          diagnose() {
+            adb logcat -d -s 'LunaTermuxQA:I' '*:S' || true
+            tail -10 "$lab/server.log" || true
+            adb shell -n uiautomator dump /sdcard/qa-window.xml || true
+            adb shell -n cat /sdcard/qa-window.xml | head -c 6000 || true
+            # This is a fresh synthetic test app only; no owner data is present.
+            if command -v tesseract >/dev/null; then
+              adb exec-out screencap -p > "$lab/lab-terminal.png" && tesseract "$lab/lab-terminal.png" stdout --psm 6 2>/dev/null | head -c 1500 || true
+            fi
+          }
+          # Previous attempt had no HTTP request or log marker. Prove terminal
+          # keyboard/Enter execution independently; do not retry an actual script.
+          ready=0
+          for attempt in 1 2 3; do
+            terminal_command '/system/bin/log%s-t%sLunaTermuxQA%sTERMUX_KEYBOARD_PASS'
+            if marker TERMUX_KEYBOARD_PASS 12; then ready=1; break; fi
+          done
+          if [[ "$ready" != 1 ]]; then echo TERMUX_KEYBOARD_NOT_CONFIRMED; diagnose; exit 1; fi
+          terminal_command 'curl%s-q%s-fsS%s--max-time%s60%shttp://127.0.0.1:8765/qa-run.sh%s-o%sqa-run.sh%s&&%s/system/bin/log%s-t%sLunaTermuxQA%sTERMUX_GUEST_FETCH_PASS'
+          if ! marker TERMUX_GUEST_FETCH_PASS 75; then echo TERMUX_GUEST_FETCH_NOT_CONFIRMED; diagnose; exit 1; fi
+          encoded="echo%s\"$script_sha%s%sqa-run.sh\"%s|%ssha256sum%s-c%s-%s&&%s/system/bin/log%s-t%sLunaTermuxQA%sTERMUX_SCRIPT_SHA_PASS%s&&%sbash%sqa-run.sh"
+          terminal_command "$encoded"
+          if ! marker TERMUX_SCRIPT_SHA_PASS 20; then echo TERMUX_SCRIPT_SHA_NOT_CONFIRMED; diagnose; exit 1; fi
+          for i in $(seq 1 200); do
+            log="$(adb logcat -d -s 'LunaTermuxQA:I' '*:S')"
+            if grep -Fq TERMUX_VOICE_PRIVATE_COMPLETE_PASS <<<"$log"; then
+              printf '%s\n' "$log"
+              grep -Eq 'VOICE_PRIVATE_REAL_UID=[1-9][0-9]{4,}' <<<"$log"
+              grep -Fq 'VOICE_PRIVATE_SIGNED_DISPOSABLE_STAGED' <<<"$log"
+              grep -Fq 'VOICE_PRIVATE_TEST_EXIT=0' <<<"$log"
+              grep -Fq 'VOICE_PRIVATE_ACTUAL_LOADER_MAP_PASS espeak-ng' <<<"$log"
+              grep -Fq 'VOICE_PRIVATE_ACTUAL_LOADER_MAP_PASS opusenc' <<<"$log"
+              grep -Fq 'VOICE_PRIVATE_ACTUAL_LOADER_MAP_PASS opusdec' <<<"$log"
+              grep -Fq 'VOICE_PRIVATE_REAL_ES_OGG_DECODED' <<<"$log"
+              grep -Fq 'VOICE_PRIVATE_PREFIX_UNCHANGED_PASS' <<<"$log"
+              grep -Fq 'VOICE_PRIVATE_SYNTHETIC_OFFLINE_RUNTIME_PASS' <<<"$log"
+              echo "Private extracted voice package closure, actual Android SDK35 x86_64 Termux UID, no package install, no physical proof."
+              exit 0
+            fi
+            if grep -Fq TERMUX_PYTHON_GUARD_QA_FAIL <<<"$log"; then printf '%s\n' "$log"; exit 1; fi
+            sleep 1
+          done
+          diagnose
+          exit 1
+      - name: Stop disposable emulator
+        if: always()
+        shell: bash
+        run: |
+          adb emu kill || true
+          sudo ip netns del luna-qa || true
