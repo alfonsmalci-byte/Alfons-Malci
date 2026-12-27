@@ -31,6 +31,7 @@ add=r'''    // Explicit, bounded reference to one item of the immediately previo
     private static final Pattern ORDINAL_REDACTION=Pattern.compile(
         "(?iu)\\[(?:redacted|omitid[oa]|ocult[oa]|eliminad[oa])\\]|<redacted>|"
         +"\\(respuesta anterior omitida\\)|\\b(?:dato sensible omitido|texto omitido)\\b");
+    private static final Pattern ORDINAL_CONTROL=Pattern.compile("(?iu)<\\||</?(?:tool_call|tool_response|tools)>");
     static boolean ordinalContextIntent(String user){
         return user!=null&&user.length()<=100&&ORDINAL_REQUEST.matcher(user).matches();
     }
@@ -53,6 +54,7 @@ add=r'''    // Explicit, bounded reference to one item of the immediately previo
         String request=verifiedPrior[0],reply=verifiedPrior[1];
         if(request.isBlank()||reply.isBlank()||count(request)>400||reply.length()>1600
                 ||ORDINAL_REDACTION.matcher(request).find()||ORDINAL_REDACTION.matcher(reply).find()
+                ||ORDINAL_CONTROL.matcher(request).find()||ORDINAL_CONTROL.matcher(reply).find()
                 ||!clean(request,400,false).equals(request))return null;
         String[] lines=reply.split("\\r?\\n",-1);
         if(lines.length>12)return null;
