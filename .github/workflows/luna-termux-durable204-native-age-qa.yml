@@ -1,7 +1,7 @@
-name: Luna Termux durable204 exact native age omissions QA
+name: Luna Termux combined socket lek 204 exact native age omissions HELD
 on:
   push:
-    branches: [luna-termux-durable204-native-age-qa-20261227]
+    branches: [luna-termux-combined204-native-age-held-20261227]
     paths: ['.github/workflows/luna-termux-durable204-native-age-qa.yml']
 permissions:
   contents: read
@@ -612,6 +612,74 @@ jobs:
             if /usr/sbin/ip -6 route get 2001:db8::1; then exit 1; fi
             exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" TMPDIR="$2/tmp" PATH="/usr/bin:/bin" LANG=C.UTF-8 /usr/bin/python3 -I -B "$3/apply_context.py" "$2/quietQA" "$4" "$3/receipt_context_delta.py"
           ' _ "$(id -un)" "$lab" "$qa" "$mf"
+      - name: Verify immutable socket patch and single exact delta of the new HELD map
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$LUNA_RUNIT_LAB"
+          m0="$GITHUB_WORKSPACE/termux/desarrollo/manifiesto-8.0.44-contexto-durable-native-QA.json"
+          test "$(git hash-object "$m0")" = 5028e21af2dfecf8b318196f819f1853793ae9d2
+          git fetch --no-tags --depth=1 origin ec45bfcc430a7f4de8454054b22c2cb44b2a522e
+          test "$(git rev-parse 'ec45bfcc430a7f4de8454054b22c2cb44b2a522e^{commit}')" = ec45bfcc430a7f4de8454054b22c2cb44b2a522e
+          git show ec45bfcc430a7f4de8454054b22c2cb44b2a522e:termux/desarrollo/contexto-durable/local-http-deadline-held/luna_cerebro_socket.patch > "$lab/socket.patch"
+          echo "a9660bf93c1b79c491354d4ce558ec0a5d6cef78b7e2e404b67543c04aeae30b  $lab/socket.patch" | sha256sum -c -
+          git fetch --no-tags --depth=1 origin 1ee7a57e72400a349bc22805339437a1c955505f
+          test "$(git rev-parse '1ee7a57e72400a349bc22805339437a1c955505f^{commit}')" = 1ee7a57e72400a349bc22805339437a1c955505f
+          git show 1ee7a57e72400a349bc22805339437a1c955505f:termux/desarrollo/manifiesto-8.0.44-socket-deadline-HELD-QA.json > "$lab/socket-map.json"
+          echo "b0a80f445e429067c10f871b86f07e046e56024320ca183afe4d22dea7f54a0a  $lab/socket-map.json" | sha256sum -c -
+          test "$(git hash-object "$lab/socket-map.json")" = 99ad6a01215dcfe259e8d32198e28dd7bbe2b4d9
+          /usr/bin/python3 -I - "$lab" "$m0" <<'PY'
+          import hashlib,json,sys
+          from pathlib import Path
+          lab,mf=map(Path,sys.argv[1:])
+          m0=json.loads(mf.read_bytes());m1=json.loads((lab/"socket-map.json").read_bytes())
+          get=lambda m:{**m["new"]["product"],**m["new"]["test_fixture"]}
+          x,y=map(get,(m0,m1))
+          assert len(x)==len(y)==204 and set(x)==set(y)
+          assert m0["old"]==m1["old"] and m0["public_assets"]==m1["public_assets"]
+          assert {k for k in x if x[k]!=y[k]}=={"luna_cerebro_socket.py"}
+          assert x["luna_cerebro_socket.py"]=="d62a5999b48075e76431f02cfd28a368a4c43543d8eb0a682a3cf29880fa804d" and y["luna_cerebro_socket.py"]=="e192bf1a77485dd9977dc4383a822268c50bed748994f73102ce15c14a9c445b"
+          mapping=lambda root:{p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in root.glob("*.py")}
+          assert mapping(lab/"quietQA")==x
+          old={**m0["old"]["product"],**m0["old"]["test_fixture"]}
+          assert len(old)==112 and mapping(lab/"exact43")==old
+          print("SOCKET_CUMULATIVE_OLD112_NEW204_EXACT_BEFORE_PATCH_ONE_DELTA")
+          PY
+          (cd "$lab/quietQA"; patch --batch --forward --fuzz=0 -p1 < "$lab/socket.patch")
+          echo "e192bf1a77485dd9977dc4383a822268c50bed748994f73102ce15c14a9c445b  $lab/quietQA/luna_cerebro_socket.py" | sha256sum -c -
+      - name: Apply exact combined lek source patch, verifying both maps before cumulative test
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$LUNA_RUNIT_LAB"
+          git fetch --no-tags --depth=1 origin bec9e3f6ab59bc4639e06b2f762f1f28f19e6f1c
+          test "$(git rev-parse 'bec9e3f6ab59bc4639e06b2f762f1f28f19e6f1c^{commit}')" = bec9e3f6ab59bc4639e06b2f762f1f28f19e6f1c
+          git show bec9e3f6ab59bc4639e06b2f762f1f28f19e6f1c:termux/desarrollo/contexto-durable/lek-source-boundary-held/luna_divisas.patch > "$lab/lek.patch"
+          echo "27c1406a1a34228e295b3a17e14f211833b5435d9f7a560ae6cde1e377b7f6ea  $lab/lek.patch" | sha256sum -c -
+          git fetch --no-tags --depth=1 origin 12d47704858a9abc25c36ae65eec0cc4b13a1105
+          test "$(git rev-parse '12d47704858a9abc25c36ae65eec0cc4b13a1105^{commit}')" = 12d47704858a9abc25c36ae65eec0cc4b13a1105
+          git show 12d47704858a9abc25c36ae65eec0cc4b13a1105:termux/desarrollo/manifiesto-8.0.44-lek-source-boundary-HELD-QA.json > "$lab/combined-map.json"
+          echo "5de3d08c3dcb4f09a1c007a5bdc559962d76874aca3c11b97c127cceaf12ff25  $lab/combined-map.json" | sha256sum -c -
+          test "$(git hash-object "$lab/combined-map.json")" = 7a8e0eee8e016eb3b3601ba00f44367a01313636
+          /usr/bin/python3 -I - "$lab" <<'PY'
+          import hashlib,json,sys
+          from pathlib import Path
+          lab=Path(sys.argv[1])
+          m0=json.loads((lab/"socket-map.json").read_bytes());m1=json.loads((lab/"combined-map.json").read_bytes())
+          get=lambda m:{**m["new"]["product"],**m["new"]["test_fixture"]}
+          x,y=map(get,(m0,m1))
+          assert len(x)==len(y)==204 and set(x)==set(y)
+          assert m0["old"]==m1["old"] and m0["public_assets"]==m1["public_assets"]
+          assert {k for k in x if x[k]!=y[k]}=={"luna_divisas.py"}
+          assert x["luna_divisas.py"]=="edf40230cb4681e19889a2f8d330ce670707a6bd4057c047ed35a9d8e5512a0d" and y["luna_divisas.py"]=="f87c256a55548a3e0d87eb50634985cf68fc54aa574a2310f31b857186b53037"
+          mapping=lambda root:{p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in root.glob("*.py")}
+          assert mapping(lab/"quietQA")==x
+          old={**m0["old"]["product"],**m0["old"]["test_fixture"]}
+          assert len(old)==112 and mapping(lab/"exact43")==old
+          print("COMBINED_OLD112_NEW204_EXACT_BEFORE_LEK_PATCH_ONE_DELTA")
+          PY
+          (cd "$lab/quietQA"; patch --batch --forward --fuzz=0 -p1 < "$lab/lek.patch")
+          echo "f87c256a55548a3e0d87eb50634985cf68fc54aa574a2310f31b857186b53037  $lab/quietQA/luna_divisas.py" | sha256sum -c -
       - name: Locate Android SDK
         shell: bash
         run: |
@@ -647,14 +715,14 @@ jobs:
           "$bt/aapt" dump badging "$lab/termux.apk" | grep -F "package: name='com.termux'"
           mkdir -m 700 "$lab/serve"
           # Compare complete saved exact source QA manifest before staging; transport only pinned Python files.
-          manifest="$GITHUB_WORKSPACE/termux/desarrollo/manifiesto-8.0.44-contexto-durable-native-QA.json"
-          test "$(git hash-object "$manifest")" = 5028e21af2dfecf8b318196f819f1853793ae9d2
+          manifest="$LUNA_RUNIT_LAB/combined-map.json"
+          test "$(git hash-object "$manifest")" = 7a8e0eee8e016eb3b3601ba00f44367a01313636
           /usr/bin/python3 -I - "$LUNA_RUNIT_LAB" "$lab" "$manifest" <<'PY'
           import hashlib,json,re,shutil,sys
           from pathlib import Path
           source,lab,manifest=map(Path,sys.argv[1:])
           m=json.loads(manifest.read_text())
-          assert m["schema"]=="luna-ocr-uniform-source-candidate-held-v1"
+          assert m["schema"]=="luna-lek-source-boundary-held-v1"
           for entry,src,dst,count in (("old","exact43","exact43",112),("new","quietQA","qa-src",204)):
               expected={**m[entry]["product"],**m[entry]["test_fixture"]}
               files=list((source/src).glob("*.py"))
@@ -664,7 +732,7 @@ jobs:
               assert actual==expected
               (lab/dst).mkdir(mode=0o700)
               for f in files:shutil.copyfile(f,lab/dst/f.name)
-          print("DURABLE_NATIVE_EXACT_204_PLUS_112_PY_MAP_PASS",flush=True)
+          print("COMBINED_NATIVE_EXACT_204_PLUS_112_PY_MAP_PASS",flush=True)
           PY
           cat >"$lab/expected-tests.json" <<'JSON'
           ["test_luna_ingreso_local_qa.NativeMenu.test_prepare_cancel_and_existing_copy_never_changes","test_luna_ingreso_local_qa.NativeMenu.test_recovery_preflights_existing_invalid_artifacts_before_any_write","test_luna_ingreso_local_qa.NativeMenu.test_separate_copy_and_activation_cancel_then_restore_both","test_luna_ingreso_local_qa.NativeMenu.test_wrong_identity_or_insecure_file_refuses_activation","test_luna_ingreso_privado_qa.Activated.test_actual_durable_delivery_no_replay_after_uncertain_send","test_luna_ingreso_privado_qa.Activated.test_alternate_valid_capsule_refuses_restore_and_no_overwrite","test_luna_ingreso_privado_qa.Activated.test_capacity_refuses_without_discarding_old_records","test_luna_ingreso_privado_qa.Activated.test_cipher_byte_bound_preserves_existing_records","test_luna_ingreso_privado_qa.Activated.test_corrupt_envelope_query_and_delivery_preserve_everything","test_luna_ingreso_privado_qa.Activated.test_corrupt_envelope_refuses_missing_key_or_capsule_recovery","test_luna_ingreso_privado_qa.Activated.test_deep_local_key_query_and_save_preserve_bytes","test_luna_ingreso_privado_qa.Activated.test_duplicate_conflict_secret_forward_and_invalid_owner","test_luna_ingreso_privado_qa.Activated.test_failed_query_forwarded_never_reproduces","test_luna_ingreso_privado_qa.Activated.test_failed_real_handler_and_read_after_reopen_no_model_history","test_luna_ingreso_privado_qa.Activated.test_failure_after_prior_success_does_not_pollute_next_prompt","test_luna_ingreso_privado_qa.Activated.test_missing_capsule_and_missing_key_fail_closed","test_luna_ingreso_privado_qa.Activated.test_old_writer_retains_activation_and_ciphertext","test_luna_ingreso_privado_qa.Activated.test_prepared_but_disabled_requires_copied_capsule","test_luna_ingreso_privado_qa.Activated.test_real_process_death_after_encrypted_save_before_failure_send","test_luna_ingreso_privado_qa.Activated.test_send_failure_still_durable_and_not_primary","test_luna_ingreso_privado_qa.Activated.test_wrong_recovery_identity_and_invalid_public_recipient"]
@@ -900,7 +968,7 @@ jobs:
               printf '%s\n' "$log" | /usr/bin/python3 -c 'import json,re,sys; from pathlib import Path; expected=set(json.loads(Path(sys.argv[1]).read_text())); lines=sys.stdin.read().splitlines(); actual=[m.group(1) for l in lines if (m:=re.search(r"QA: NATIVE_AGE_CASE PASS ([A-Za-z0-9_.]+)$",l))]; assert len(actual)==21 and set(actual)==expected; assert not any(re.search(r"QA: NATIVE_AGE_CASE (?:FAILURE|ERROR|SKIP|EXPECTED_FAILURE|UNEXPECTED_SUCCESS) ",l) for l in lines); print("NATIVE_AGE_HOST_21_EXACT_DISTINCT_PASS")' "$lab/expected-tests.json"
               grep -Fq "TERMUX_AGE_INTEGRATED_TEST_EXIT=0" <<<"$log"
               grep -Fq AGE_QA_CHILD_PEAK_RSS_KIB <<<"$log"
-              echo "Official Termux v0.118.3 app UID; authenticated staged native age 1.4 PQ and Python 3.14.11 x86_64 on Android 15 only; 21 exact durable204 host-omitted cases, no package installation, no user data or Redmi proof."
+              echo "Official Termux v0.118.3 app UID; authenticated staged native age 1.4 PQ and Python 3.14.11 x86_64 on Android 15 only; 21 exact combined204 host-omitted cases, no package installation, no user data or Redmi proof."
               exit 0
             fi
             if grep -Fq TERMUX_PYTHON_GUARD_QA_FAIL <<<"$log"; then printf '%s\n' "$log"; exit 1; fi
