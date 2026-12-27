@@ -647,23 +647,25 @@ jobs:
           PY
           (cd "$lab/quietQA"; patch --batch --forward --fuzz=0 -p1 < "$lab/socket.patch")
           echo "e192bf1a77485dd9977dc4383a822268c50bed748994f73102ce15c14a9c445b  $lab/quietQA/luna_cerebro_socket.py" | sha256sum -c -
-      - name: Actual Telegram handler baseline capture only, no rate service
+      - name: Baseline extra exact punctuation controls and candidate actual handler without providers
         shell: bash
         run: |
           set -euo pipefail
           lab="$LUNA_RUNIT_LAB"
-          cat >"$lab/lek-actual-baseline.py" <<'PY'
-          import hashlib,json,os,sys
+          cat >"$lab/lek-actual-targeted.py" <<'PY'
+          import hashlib,json,os,sys,unittest
           from pathlib import Path
           from datetime import datetime,timezone
           from decimal import Decimal
           from unittest.mock import Mock,patch
-          lab,mf=map(Path,sys.argv[1:]);root=lab/"quietQA"
+          lab,mf=map(Path,sys.argv[1:3]);phase=sys.argv[3];root=lab/"quietQA"
           m=json.loads(mf.read_bytes());expected={**m["new"]["product"],**m["new"]["test_fixture"]}
           mapping=lambda:{p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in root.glob("*.py")}
-          assert len(expected)==204 and mapping()==expected
-          assert expected["luna_divisas.py"]=="edf40230cb4681e19889a2f8d330ce670707a6bd4057c047ed35a9d8e5512a0d"
-          print("LEK_BASELINE_EXACT_204_PASS",flush=True)
+          before=mapping()
+          assert len(expected)==204 and expected["luna_divisas.py"]=="edf40230cb4681e19889a2f8d330ce670707a6bd4057c047ed35a9d8e5512a0d"
+          if phase=="baseline":assert before==expected
+          else:
+              assert set(before)==set(expected) and {k for k in before if before[k]!=expected[k]}=={"luna_divisas.py"}
           sys.path.insert(0,str(root));os.chdir(root)
           import luna_divisas as d
           import telegram_luna as tl
@@ -671,20 +673,42 @@ jobs:
           NOW=int(datetime(2026,12,24,15,0,tzinfo=timezone.utc).timestamp())
           STAMP=int(datetime(2026,12,24,12,0,tzinfo=timezone.utc).timestamp())
           DATA={"result":"success","base_code":"EUR","time_last_update_unix":STAMP,"rates":{"EUR":1,"ALL":Decimal("89.52")}}
-          cases=[
-           ("old_es","¿Cuántos euros son 5000 lek viejos?"),
-           ("old_mixed","¿Cuántos euros son 5000 lekë të vjetra?"),
-           ("old_al","Sa euro janë 5000 lekë të vjetra?"),
-           ("new_es","¿Cuántos euros son 5000 lek nuevos?"),
-           ("space","¿Cuántos euros son 1 500 ALL?"),
-           ("narrow_nbsp","¿Cuántos euros son 1\u202f500 ALL?"),
-           ("nbsp","¿Cuántos euros son 1\u00a0500 ALL?"),
-           ("point","¿Cuántos euros son 1.500 ALL?"),
-           ("control_1500","¿Cuántos euros son 1500 ALL?"),
-           ("control_plain","Me puedes decir cómo está el cambio dela valuta desde lek a euro"),
-           ("control_legacy","cuántos euros son 5000 lek"),
+          previous=[
+           ("old_es","¿Cuántos euros son 5000 lek viejos?","denom"),
+           ("old_mixed","¿Cuántos euros son 5000 lekë të vjetra?","denom"),
+           ("old_al","Sa euro janë 5000 lekë të vjetra?","denom"),
+           ("new_es","¿Cuántos euros son 5000 lek nuevos?","denom"),
+           ("space","¿Cuántos euros son 1 500 ALL?","ambig"),
+           ("narrow_nbsp","¿Cuántos euros son 1\u202f500 ALL?","ambig"),
+           ("nbsp","¿Cuántos euros son 1\u00a0500 ALL?","ambig"),
+           ("point","¿Cuántos euros son 1.500 ALL?","ambig"),
+           ("control_1500","¿Cuántos euros son 1500 ALL?","1500 ALL"),
+           ("control_plain","Me puedes decir cómo está el cambio dela valuta desde lek a euro","1 ALL"),
+           ("control_legacy","cuántos euros son 5000 lek","5000 ALL"),
           ]
-          for key,q in cases:
+          extra=[
+           ("comma","¿Cuántos euros son 1,500 ALL?","ambig"),
+           ("ascii_apostrophe","¿Cuántos euros son 1'500 ALL?","ambig"),
+           ("curly_apostrophe","¿Cuántos euros son 1’500 ALL?","ambig"),
+           ("detached_minus","¿Cuántos euros son - 500 ALL?","ambig"),
+           ("unicode_minus","¿Cuántos euros son −500 ALL?","ambig"),
+           ("decimal_comma","¿Cuántos euros son 1,5 ALL?","1,5 ALL"),
+           ("decimal_point","¿Cuántos euros son 2.35 ALL?","2,35 ALL"),
+           ("reverse","convertir 10 euros a lek","10 EUR"),
+          ]
+          candidate_extra=[
+           ("old_preposed","¿Cuántos euros son 5000 viejos lek?","denom"),
+           ("old_case","¿Cuántos euros son 5000 LEKË TË VJETRA?","denom"),
+           ("new_al","Sa euro janë 5000 lekë të reja?","denom"),
+           ("old_al_singular","Sa euro janë 5000 lek të vjetër?","denom"),
+           ("new_mixed","¿Cuántos euros son 5000 lekë të rinj?","denom"),
+           ("grouped_decimal","¿Cuántos euros son 1 500,50 ALL?","ambig"),
+           ("explicit_current","¿Cuántos euros son 5000 ALL actuales?","5000 ALL"),
+           ("ordinary_search","precio de 5000 lek en euro","notcurrency"),
+          ]
+          entries=extra if phase=="baseline" else previous+extra+candidate_extra[:-1]
+          rows=[]
+          for key,q,want in entries:
               motor=Mock(modo_motor="nube")
               motor.responder.side_effect=AssertionError("synthetic blocked model")
               motor.responder_imagen.side_effect=AssertionError("synthetic blocked model image")
@@ -695,9 +719,55 @@ jobs:
                   except Exception as e: error=type(e).__name__
                   reply=app.telegram.enviados[-1][1] if app.telegram.enviados else None
                   rec={"case":key,"fetch":fetch.call_count,"search":search.call_count,"model":motor.responder.call_count+motor.responder_imagen.call_count,"reply":reply,"error":error}
-                  print("LEK_BASELINE_CASE",json.dumps(rec,ensure_ascii=False),flush=True)
+                  print("LEK_"+phase.upper()+"_CASE",json.dumps(rec,ensure_ascii=False),flush=True);rows.append(rec)
+                  assert rec["search"]==rec["model"]==0 and error is None,key
+                  if phase=="candidate":
+                      assert isinstance(reply,str)
+                      if want=="denom":assert fetch.call_count==0 and "ALL de hoy" in reply and "≈" not in reply,key
+                      elif want=="ambig":assert fetch.call_count==0 and "sin separador de miles" in reply and "≈" not in reply,key
+                      else:assert fetch.call_count==1 and reply.startswith(want+" ≈ ") and "89,52 ALL" in reply and "24/12/2026 12:00 UTC" in reply,key
+          (lab/("lek-"+phase+"-rows.json")).write_text(json.dumps(rows,ensure_ascii=False,sort_keys=True))
+          if phase=="baseline":
+              lookup={r["case"]:r for r in rows}
+              assert lookup["comma"]["fetch"]==0
+              assert all(lookup[k]["fetch"]==1 and lookup[k]["reply"].startswith("500 ALL ≈") for k in ("ascii_apostrophe","curly_apostrophe","detached_minus","unicode_minus"))
+              assert lookup["decimal_comma"]["reply"].startswith("1,5 ALL ≈")
+              assert lookup["decimal_point"]["reply"].startswith("2,35 ALL ≈")
+              print("LEK_EXTRA_BASELINE_DEFECTS_4_CONFIRMED",flush=True)
+          else:
+              suite=unittest.TestLoader().loadTestsFromName("test_luna_divisas_entrada_qa")
+              result=unittest.TextTestRunner(verbosity=2,stream=sys.stdout).run(suite)
+              assert result.wasSuccessful() and not result.skipped and result.testsRun==5
+              print("LEK_CANDIDATE_ACTUAL_HANDLER_PASS",len(rows),"old_exact_regressions",result.testsRun,flush=True)
+          assert mapping()==before
+          print("LEK_"+phase.upper()+"_POST_MAP_EXACT_PASS",flush=True)
+          PY
+          cat >"$lab/lek-narrow-patch.py" <<'PY'
+          import difflib,hashlib,json,sys
+          from pathlib import Path
+          lab=Path(sys.argv[1]);root=lab/"quietQA";p=root/"luna_divisas.py"
+          m=json.loads((lab/"socket-map.json").read_bytes());expected={**m["new"]["product"],**m["new"]["test_fixture"]}
+          mapping=lambda:{q.name:hashlib.sha256(q.read_bytes()).hexdigest() for q in root.glob("*.py")}
           assert mapping()==expected
-          print("LEK_BASELINE_EXACT_204_POST_PASS",flush=True)
+          rows={r["case"]:r for r in json.loads((lab/"lek-baseline-rows.json").read_text())}
+          assert all(rows[k]["fetch"]==1 and rows[k]["reply"].startswith("500 ALL ≈") for k in ("ascii_apostrophe","curly_apostrophe","detached_minus","unicode_minus"))
+          original=p.read_text();s=original
+          def replace(a,b):
+              global s
+              assert s.count(a)==1,a
+              s=s.replace(a,b)
+          replace("    if not INTENCION.search(t):\n        return None\n    monedas = list(MONEDA.finditer(t))\n    if len({m.lastgroup for m in monedas}) < 2:\n        return None","    monedas = list(MONEDA.finditer(t))\n    if len({m.lastgroup for m in monedas}) < 2:\n        return None\n    # Explicit colloquial denominations are not official current ALL.\n    # Handle only a conversion intent or the exact Albanian \"sa euro/lek\" shape.\n    all_alias = r\"(?:lek(?:e|es|s)?|all)\"\n    qualifier = r\"(?:viej[oa]s?|nuev[oa]s?|antigu[oa]s?|te\\s+(?:vjetr[ae]|vjeter|rinj|reja|re))\"\n    lek_ambiguo = any(m.lastgroup==\"ALL\" for m in monedas) and re.search(\n        r\"(?<!\\w)(?:\"+all_alias+r\"\\s+\"+qualifier+r\"|\"+qualifier+r\"\\s+\"+all_alias+r\")(?!\\w)\", t)\n    if not INTENCION.search(t) and not (lek_ambiguo and re.search(r\"\\bsa\\s+(?:euro|leke?)\\b\",t)):\n        return None\n    if lek_ambiguo:\n        return (\"denominacion_lek\",)")
+          replace("        m = cantidades[0]\n        moneda = MONEDA.match(t, m.end())","        m = cantidades[0]\n        # Never treat a suffix of a grouped number or a detached sign as the amount.\n        # NFKD already converts no-break spaces into ordinary spaces.\n        if re.search(r\"\\d(?:\\s+|\\s*['’]\\s*)$|[-−]\\s*$\", t[:m.start()]):\n            return (\"ambigua\",)\n        moneda = MONEDA.match(t, m.end())")
+          replace("    if len(consulta)==1:\n        return \"Solo puedo consultar una cotización de referencia reciente.","    if consulta == (\"denominacion_lek\",):\n        return \"¿Te refieres a lek albaneses actuales (ALL)? Indica la cantidad en ALL de hoy, sin «viejos» ni «nuevos». No asumiré una conversión entre denominaciones.\"\n    if len(consulta)==1:\n        return \"Solo puedo consultar una cotización de referencia reciente.")
+          compile(s,str(p),"exec")
+          p.write_text(s)
+          now=mapping()
+          assert set(now)==set(expected) and {k for k in now if now[k]!=expected[k]}=={"luna_divisas.py"}
+          print("LEK_CANDIDATE_SOURCE_SHA",now["luna_divisas.py"],flush=True)
+          diff="".join(difflib.unified_diff(original.splitlines(keepends=True),s.splitlines(keepends=True),fromfile="a/luna_divisas.py",tofile="b/luna_divisas.py"))
+          (lab/"lek-delta.patch").write_text(diff)
+          print("LEK_CANDIDATE_PATCH_SHA",hashlib.sha256(diff.encode()).hexdigest(),flush=True)
+          print("LEK_CANDIDATE_PATCH_BEGIN",flush=True);print(diff,end="",flush=True);print("LEK_CANDIDATE_PATCH_END",flush=True)
           PY
           sudo unshare --net -- /bin/bash -c '
             set -e
@@ -706,9 +776,11 @@ jobs:
             if /usr/sbin/ip route get 192.0.2.1; then exit 1; fi
             if /usr/sbin/ip -6 route get 2001:db8::1; then exit 1; fi
             echo LEK_ACTUAL_HANDLER_LOOPBACK_ONLY
-            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" TMPDIR="$2/tmp" PATH="/usr/bin:/bin:/usr/sbin:/sbin" LANG=C.UTF-8 /usr/bin/python3 -B -I -u "$2/lek-actual-baseline.py" "$2" "$2/socket-map.json"
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" TMPDIR="$2/tmp" PATH="/usr/bin:/bin:/usr/sbin:/sbin" LANG=C.UTF-8 /bin/bash -c "
+              set -euo pipefail
+              /usr/bin/python3 -B -I -u \"$2/lek-actual-targeted.py\" \"$2\" \"$2/socket-map.json\" baseline
+              /usr/bin/python3 -B -I -u \"$2/lek-narrow-patch.py\" \"$2\"
+              /usr/bin/python3 -B -I -u \"$2/lek-actual-targeted.py\" \"$2\" \"$2/socket-map.json\" candidate
+            "
           ' _ "$(id -un)" "$lab"
-          echo EXACT_PUBLIC_LUNA_DIVISAS_SOURCE_BEGIN
-          cat "$lab/quietQA/luna_divisas.py"
-          echo EXACT_PUBLIC_LUNA_DIVISAS_SOURCE_END
-          echo LEK_BASELINE_CAPTURE_ONLY_NO_PRODUCT_DELTA
+          echo LEK_HELD_TARGETED_NO_FULL_MATRIX_NO_MANUAL_NO_RELEASE
