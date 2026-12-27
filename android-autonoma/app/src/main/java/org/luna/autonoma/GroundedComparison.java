@@ -38,23 +38,12 @@ final class GroundedComparison {
     record Result(List<String> best, List<Exclusion> excluded, List<Tradeoff> tradeoffs) {}
 
     private GroundedComparison() {}
-    // This controlled grammar supports ASCII and the Spanish accented alphabet.
-    // Unicode case folding can otherwise match a token that lower-case dispatch
-    // interprets differently (e.g. "coſte" becomes MIN_TIME or "sın" permits
-    // an interruption). Reject such tokens locally, never alter ordinary chat.
-    private static boolean unsupportedLetters(String input) {
-        return input.codePoints().anyMatch(c -> Character.isLetter(c)
-            && !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
-                || "ÁÉÍÓÚÜÑáéíóúüñ".indexOf(c) >= 0));
-    }
-
     private static final Pattern COMMAND = Pattern.compile("(?iu)^/comparar(?:\\s|$)");
     private static final Pattern HEADER = Pattern.compile(
         "(?iu)^/comparar\\s+(valor|coste|tiempo)\\s*:\\s*([0-9]{1,9})\\s+c[eé]ntimos\\s*,\\s*"
         + "([0-9]{1,7})\\s+min\\s*,\\s*(sin interrupci[oó]n|permite interrupci[oó]n)$");
-    // The option ID grammar is ASCII even when Spanish words use Unicode case folding.
     private static final Pattern LINE = Pattern.compile(
-        "(?iu)^((?-iu:[A-Za-z][A-Za-z0-9_-]{0,15}))\\s*:\\s*([0-9]{1,9}|\\?)\\s+c[eé]ntimos\\s*,\\s*"
+        "(?iu)^([a-z][a-z0-9_-]{0,15})\\s*:\\s*([0-9]{1,9}|\\?)\\s+c[eé]ntimos\\s*,\\s*"
         + "([0-9]{1,7}|\\?)\\s+min\\s*,\\s*(no interrumpe|interrumpe|\\?)\\s*,\\s*valor\\s+([0-9]{1,9}|\\?)$");
     private static final String HELP =
         "No pude comparar esas opciones. Usa céntimos y minutos, con «?» si no sabes un dato. Ejemplo: "
@@ -71,7 +60,7 @@ final class GroundedComparison {
         + "(sin interrupciones|con interrupciones permitidas)\\.\\s*elige\\s+"
         + "(la de mayor valor|la m[aá]s barata|la m[aá]s r[aá]pida)\\s*:\\s*");
     private static final Pattern WORDING_OPTION = Pattern.compile(
-        "(?iu)^((?-iu:[A-Za-z][A-Za-z0-9_-]{0,15}))\\s*:?\\s+"
+        "(?iu)^([a-z][a-z0-9_-]{0,15})\\s*:?\\s+"
         + "(?:cuesta\\s+" + EUROS + "|coste desconocido),\\s*"
         + "(?:tarda\\s+([0-9]{1,7})\\s+minutos?|duraci[oó]n desconocida),\\s*"
         + "(no interrumpe|interrumpe|interrupci[oó]n desconocida)\\s+y\\s+"
@@ -89,7 +78,7 @@ final class GroundedComparison {
     /** Controlled Spanish input; never extract a partial set of facts from arbitrary prose. */
     private static String wordingRoute(String input) {
         if (!WORDING_START.matcher(input).find()) return null;
-        if (input.length() > 900 || unsupportedLetters(input)) return WORDING_HELP;
+        if (input.length() > 900) return WORDING_HELP;
         var header = WORDING_HEADER.matcher(input);
         if (!header.find()) return WORDING_HELP;
         String[] parts = input.substring(header.end()).split("\\s*;\\s*", -1);
@@ -119,7 +108,7 @@ final class GroundedComparison {
         String cashFlow = CashFlow.route(input);
         if (cashFlow != null) return cashFlow;
         if (!COMMAND.matcher(input).find()) return wordingRoute(input);
-        if (input.length() > 900 || unsupportedLetters(input)) return HELP;
+        if (input.length() > 900) return HELP;
         String[] parts = input.strip().split("\\s*;\\s*", -1);
         if (parts.length < 3 || parts.length > 6) return HELP;
         var header = HEADER.matcher(parts[0]);
@@ -288,7 +277,7 @@ final class GroundedComparison {
         private static final Pattern BASE = Pattern.compile(
             "(?iu)^base\\s*:\\s*(" + FLOW + "|0)\\s+c[eé]ntimos$");
         private static final Pattern OPTION = Pattern.compile(
-            "(?iu)^((?-iu:[A-Za-z][A-Za-z0-9_-]{0,15}))\\s*:\\s*(" + FLOW + "|0)\\s+c[eé]ntimos\\s*,\\s*"
+            "(?iu)^([a-z][a-z0-9_-]{0,15})\\s*:\\s*(" + FLOW + "|0)\\s+c[eé]ntimos\\s*,\\s*"
             + "comisi[oó]n\\s+([0-9]{1,9}|\\?)\\s+c[eé]ntimos\\s*,\\s*([0-9]{1,5})\\s+d[ií]as?$");
         private static final String HELP = "No pude calcular el saldo. Escribe importes en céntimos "
             + "con + para cobros y - para pagos. Usa «?» para una comisión desconocida. Ejemplo: "
@@ -309,7 +298,7 @@ final class GroundedComparison {
 
         static String route(String input) {
             if (!COMMAND.matcher(input).find()) return null;
-            if (input.length() > 900 || unsupportedLetters(input)) return HELP;
+            if (input.length() > 900) return HELP;
             String[] parts = input.split("\\s*;\\s*", -1);
             if (parts.length < 4 || parts.length > 7) return HELP;
             var header = HEADER.matcher(parts[0]);
