@@ -33,6 +33,7 @@ package=("BASES = "+repr({sha((old/"sabiduria_luna.py").read_text()):changes})+"
 raw=(json.dumps({"old":before,"new":after},sort_keys=True,indent=2)+"\n").encode()
 dsha=digest(package);msha=digest(raw)
 assert len(changes)==148 and changes["luna_ocr.py"]["final"]==after["luna_ocr.py"]
+assert msha=="b04356e7de21db98562de31c3295ca3800f16c1b32e3052e27a756c75d05c4c3" and dsha=="e37a8f655d48a02c00a63fdb727109ef1255ffb44be69ee6f94dd8df6f627d36"
 print("OCR_MANUAL_EXACT_MAP_AND_DELTA_PASS",len(before),len(after),msha,dsha,flush=True)
 b=runpy.run_path(str(kit/"build_manual_single_1127_qa.py"))
 a=runpy.run_path(str(kit/"build_manual_bundle_qa.py"))
@@ -145,6 +146,7 @@ t('if any(i.file_size>2*1024*1024 or i.is_dir() or i.flag_bits&1 for i in entrie
         if any((i.file_size!=sizes[i.filename] if i.filename in sizes else i.file_size>2*1024*1024) or i.is_dir() or i.flag_bits&1 for i in entries) or sum(i.file_size for i in entries if i.filename not in sizes)>3*1024*1024:''')
 script=template.replace("__PINS__",repr(dict(sorted(pins.items())))).replace("__PAYLOAD_SHA__",repr(digest(body))).replace("__PAYLOAD__",repr(base64.b64encode(body).decode("ascii"))).encode()
 assert len(script)<=4*1024*1024
+assert digest(script)=="76c23705f5b7fd9500f35116b7a754e0c02a4ef128dfc6a12134444954a39af1"
 compile(script,"<current-qa-ocr-entry>","exec")
 target=lab/"current-manual-QA.py"
 fd=os.open(target,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
@@ -181,7 +183,7 @@ for n,h in [("native_single_canonical_1205_qa.py","06c5c1ffb9333964932eb3f26f9b3
             from provision_ocr_qa import check as verify_ocr
             assert verify_ocr(root/"ocr-data")
             # Real native OCR and rational calculator from the installed .44.
-            probe = """import sys,hashlib
+            probe = r"""import sys,hashlib
 from pathlib import Path
 sys.path.insert(0,sys.argv[1])
 import luna_auditoria_capacidades as a
@@ -227,6 +229,13 @@ print("NATIVE_OCR_UNIFORM_AND_SYMBOL_PASS")
         once('result=run_checked(l,package,map_bytes,boot,ask=lambda _:"RECUPERAR",screen=screen)','result=run_checked(l,package,map_bytes,boot,ask=lambda _:"RECUPERAR",screen=screen,ocr_assets=(payload["ocr-eng.traineddata"],payload["ocr-LICENSE.txt"]))')
         once('        assert code_map(root)==maps["new"] and b.inspect()[0]=="guarded"','        from provision_ocr_qa import check as verify_ocr\n        assert verify_ocr(root/"ocr-data")\n        assert code_map(root)==maps["new"] and b.inspect()[0]=="guarded"')
         once('        print("NATIVE_ROLLBACK_1205_ORIGINAL_RESTORED_SEAL_MODEL_PASS",flush=True)','        assert verify_ocr(root/"ocr-data")\n        print("NATIVE_ROLLBACK_OCR_CACHE_PRESERVED_PASS",flush=True)\n        print("NATIVE_ROLLBACK_1205_ORIGINAL_RESTORED_SEAL_MODEL_PASS",flush=True)')
-    compile(s,n,"exec");(lab/n).write_text(s)
+    compile(s,n,"exec")
+    if n.startswith("native_single"):
+        import ast
+        probes=[x.value.value for x in ast.walk(ast.parse(s)) if isinstance(x,ast.Assign) and any(isinstance(y,ast.Name) and y.id=="probe" for y in x.targets) and isinstance(x.value,ast.Constant)]
+        assert len(probes)==1 and isinstance(probes[0],str) and chr(0) not in probes[0]
+        compile(probes[0],"<native-probe>", "exec")
+        print("OCR_UNIFORM_NATIVE_PROBE_ARGV_STATIC_PASS",flush=True)
+    (lab/n).write_text(s)
     print("OCR_NATIVE_FIXTURE_PIN",n,digest(s.encode()),flush=True)
 assert code(old)==before and code(new)==after
