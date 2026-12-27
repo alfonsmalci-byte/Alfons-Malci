@@ -1,7 +1,7 @@
-name: Luna Termux socket lek combined cumulative host HELD
+name: Luna Termux transport and fixture cumulative host HELD
 on:
   push:
-    branches: [luna-termux-socket-lek-combined-held-20261227]
+    branches: [luna-termux-divisas-transport-cumulative-held-20261227]
     paths: ['.github/workflows/luna-termux-socket-deadline-cumulative-held.yml']
 permissions:
   contents: read
@@ -680,13 +680,52 @@ jobs:
           PY
           (cd "$lab/quietQA"; patch --batch --forward --fuzz=0 -p1 < "$lab/lek.patch")
           echo "f87c256a55548a3e0d87eb50634985cf68fc54aa574a2310f31b857186b53037  $lab/quietQA/luna_divisas.py" | sha256sum -c -
-      - name: Verify exact socket+lek combined HELD map and execute cumulative tests once in isolated host
+      - name: Apply exact product transport and isolated fixture deltas from pinned final HELD map
         shell: bash
         run: |
           set -euo pipefail
           lab="$LUNA_RUNIT_LAB"
-          manifest="$lab/combined-map.json"
-          test "$(git hash-object "$manifest")" = 7a8e0eee8e016eb3b3601ba00f44367a01313636
+          git fetch --no-tags --depth=1 origin 70489022a5292e18a625c7c3033f4986bba89180
+          test "$(git rev-parse '70489022a5292e18a625c7c3033f4986bba89180^{commit}')" = 70489022a5292e18a625c7c3033f4986bba89180
+          git show 70489022a5292e18a625c7c3033f4986bba89180:termux/desarrollo/contexto-durable/divisas-transporte-held/transporte.patch > "$lab/transport.patch"
+          echo "d6cdbe89f735ae1230bc20dc00433ba262b09007ee0b0de2d9ebf45e0c4a6ffc  $lab/transport.patch" | sha256sum -c -
+          git fetch --no-tags --depth=1 origin 79da73570c64bb3a7a1dd0915707b45814beaceb
+          test "$(git rev-parse '79da73570c64bb3a7a1dd0915707b45814beaceb^{commit}')" = 79da73570c64bb3a7a1dd0915707b45814beaceb
+          git show 79da73570c64bb3a7a1dd0915707b45814beaceb:termux/desarrollo/contexto-durable/divisas-transporte-held/test-fixture-isolation.patch > "$lab/fixture.patch"
+          echo "184f08b1b210c390f9e1cc5a161ca0380bdd47116faa28042c62749636b35b40  $lab/fixture.patch" | sha256sum -c -
+          git fetch --no-tags --depth=1 origin 6749bac0b4dcb0dc1f102625a960b3c68268d9d6
+          test "$(git rev-parse '6749bac0b4dcb0dc1f102625a960b3c68268d9d6^{commit}')" = 6749bac0b4dcb0dc1f102625a960b3c68268d9d6
+          git show 6749bac0b4dcb0dc1f102625a960b3c68268d9d6:termux/desarrollo/manifiesto-8.0.44-divisas-transporte-HELD-QA.json > "$lab/transport-map.json"
+          echo "396b044d3d92edfe4c3a509538857ff1df52c6acc788477fc8dfd3876758a8ea  $lab/transport-map.json" | sha256sum -c -
+          test "$(git hash-object "$lab/transport-map.json")" = 822b9a952e8df2e53fb36fc9b69dc6aef9f314ee
+          /usr/bin/python3 -I - "$lab" <<'PY'
+          import hashlib,json,sys
+          from pathlib import Path
+          lab=Path(sys.argv[1]);m0=json.loads((lab/"combined-map.json").read_bytes());m1=json.loads((lab/"transport-map.json").read_bytes())
+          get=lambda m:{**m["new"]["product"],**m["new"]["test_fixture"]}
+          x,y=map(get,(m0,m1))
+          assert len(x)==len(y)==204 and set(x)==set(y) and m0["old"]==m1["old"] and m0["public_assets"]==m1["public_assets"]
+          assert set(m0["new"]["product"])==set(m1["new"]["product"]) and set(m0["new"]["test_fixture"])==set(m1["new"]["test_fixture"])
+          assert {k for k in m0["new"]["product"] if m0["new"]["product"][k]!=m1["new"]["product"][k]}=={"luna_divisas.py"}
+          assert {k for k in m0["new"]["test_fixture"] if m0["new"]["test_fixture"][k]!=m1["new"]["test_fixture"][k]}=={"test_luna_divisas_entrada_qa.py"}
+          assert x["luna_divisas.py"]=="f87c256a55548a3e0d87eb50634985cf68fc54aa574a2310f31b857186b53037" and y["luna_divisas.py"]=="e3d3730a187bb3861274b8554e78f4a8469c73ac71096344207761309065e125"
+          assert x["test_luna_divisas_entrada_qa.py"]=="4f6c198285789dc1f4158c3e68b240d16dbe13ba11a77968303aa8b11757673c" and y["test_luna_divisas_entrada_qa.py"]=="56118f27942c5cd39dae1322d3dca459963368b30790391d4e1c4f90c67e2366"
+          mapping=lambda root:{p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in root.glob("*.py")}
+          assert mapping(lab/"quietQA")==x
+          old={**m0["old"]["product"],**m0["old"]["test_fixture"]}
+          assert len(old)==112 and mapping(lab/"exact43")==old
+          print("TRANSPORT_CUMULATIVE_OLD112_NEW204_EXACT_BEFORE_PATCH_PRODUCT1_FIXTURE1",flush=True)
+          PY
+          (cd "$lab/quietQA"; patch --batch --forward --fuzz=0 -p1 < "$lab/transport.patch"; patch --batch --forward --fuzz=0 -p1 < "$lab/fixture.patch")
+          echo "e3d3730a187bb3861274b8554e78f4a8469c73ac71096344207761309065e125  $lab/quietQA/luna_divisas.py" | sha256sum -c -
+          echo "56118f27942c5cd39dae1322d3dca459963368b30790391d4e1c4f90c67e2366  $lab/quietQA/test_luna_divisas_entrada_qa.py" | sha256sum -c -
+      - name: Verify exact transport and fixture HELD map and execute cumulative tests once in isolated host
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$LUNA_RUNIT_LAB"
+          manifest="$lab/transport-map.json"
+          test "$(git hash-object "$manifest")" = 822b9a952e8df2e53fb36fc9b69dc6aef9f314ee
           sudo apt-get -qq update
           sudo apt-get -qq install --no-install-recommends tesseract-ocr tesseract-ocr-eng runit python3-pil python3-requests python3-bs4
           cat >"$lab/cumulative-durable.py" <<'PY'
@@ -699,7 +738,7 @@ jobs:
           expected={**m["new"]["product"],**m["new"]["test_fixture"]}
           before={**m["old"]["product"],**m["old"]["test_fixture"]}
           assert len(expected)==204 and len(before)==112 and mapping(root)==expected and mapping(old)==before
-          print("COMBINED_CUMULATIVE_204_PRE_EXACT",flush=True)
+          print("TRANSPORT_CUMULATIVE_204_PRE_EXACT",flush=True)
           print("SYSTEM_TOOLCHAIN",sys.version.split()[0],flush=True)
           os.chdir(root)
           sys.path.insert(0,str(root))
@@ -707,16 +746,16 @@ jobs:
           suite=loader.discover(str(root),pattern="test_*.py",top_level_dir=str(root))
           discovered=suite.countTestCases()
           assert discovered==1224,(discovered,loader.errors)
-          print("COMBINED_CUMULATIVE_DISCOVERED",discovered,flush=True)
+          print("TRANSPORT_CUMULATIVE_DISCOVERED",discovered,flush=True)
           result=unittest.TextTestRunner(verbosity=2,stream=sys.stdout).run(suite)
           skipped=collections.Counter(reason for _,reason in result.skipped)
           pprint=lambda obj:print(json.dumps(obj,ensure_ascii=False,sort_keys=True),flush=True)
           assert mapping(root)==expected and mapping(old)==before
-          print("COMBINED_CUMULATIVE_204_POST_EXACT",flush=True)
-          pprint({"marker":"COMBINED_CUMULATIVE_RESULT","discovered":discovered,"ran":result.testsRun,"passed":result.testsRun-len(result.skipped)-len(result.failures)-len(result.errors)-len(result.expectedFailures)-len(result.unexpectedSuccesses),"skipped":len(result.skipped),"failures":len(result.failures),"errors":len(result.errors),"expected_failures":len(result.expectedFailures),"unexpected_successes":len(result.unexpectedSuccesses),"skip_reasons":dict(skipped),"skipped_ids":[test.id() for test,_ in result.skipped],"failure_ids":[test.id() for test,_ in result.failures],"error_ids":[test.id() for test,_ in result.errors],"loader_errors":len(loader.errors)})
+          print("TRANSPORT_CUMULATIVE_204_POST_EXACT",flush=True)
+          pprint({"marker":"TRANSPORT_CUMULATIVE_RESULT","discovered":discovered,"ran":result.testsRun,"passed":result.testsRun-len(result.skipped)-len(result.failures)-len(result.errors)-len(result.expectedFailures)-len(result.unexpectedSuccesses),"skipped":len(result.skipped),"failures":len(result.failures),"errors":len(result.errors),"expected_failures":len(result.expectedFailures),"unexpected_successes":len(result.unexpectedSuccesses),"skip_reasons":dict(skipped),"skipped_ids":[test.id() for test,_ in result.skipped],"failure_ids":[test.id() for test,_ in result.failures],"error_ids":[test.id() for test,_ in result.errors],"loader_errors":len(loader.errors)})
           assert discovered==result.testsRun
           assert result.wasSuccessful() and not loader.errors
-          print("COMBINED_CUMULATIVE_HOST_PASS_NO_NATIVE_MATRIX_NO_MANUAL_NO_RELEASE",flush=True)
+          print("TRANSPORT_CUMULATIVE_HOST_PASS_NO_NATIVE_MATRIX_NO_MANUAL_NO_RELEASE",flush=True)
           PY
           sudo unshare --net -- /bin/bash -c '
             set -e
@@ -724,6 +763,6 @@ jobs:
             test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
             if /usr/sbin/ip route get 192.0.2.1; then exit 1; fi
             if /usr/sbin/ip -6 route get 2001:db8::1; then exit 1; fi
-            echo COMBINED_204_CUMULATIVE_LOOPBACK_ONLY
+            echo TRANSPORT_204_CUMULATIVE_LOOPBACK_ONLY
             exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" TMPDIR="$2/tmp" PATH="/usr/bin:/bin:/usr/sbin:/sbin" LANG=C.UTF-8 /usr/bin/python3 -B -I -u "$2/cumulative-durable.py" "$2" "$3"
           ' _ "$(id -un)" "$lab" "$manifest"
