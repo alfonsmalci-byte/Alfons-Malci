@@ -41,6 +41,8 @@ jobs:
               for p in (ls,dp,cache): p.mkdir(parents=True)
               for p in (ls/'lock',dp/'lock',dp/'lock-frontend',cache/'lock'):p.touch()
               (dp/'status').write_text(installed)
+              etc=root/'etc/apt';etc.mkdir(parents=True)
+              (etc/'sources.list').write_text('deb https://packages.termux.dev/apt/termux-main stable main\n')
               index=ls/(m.STEM+f'main_binary-{arch}_Packages')
               raw=(pkg('espeak',fields='Depends: libvoice (>= 2)\n')+pkg('opus-tools',fields='Depends: libvoice (>= 2)\n')+pkg('libvoice',v='2',fields=voice)+extra).encode()
               index.write_bytes(raw)
@@ -54,11 +56,15 @@ jobs:
           original_run=m.run
           def trace_run(args,*a,**kw):
               result=original_run(args,*a,**kw)
-              if str(args[0])=='/usr/bin/apt-get': print('SYNTHETIC_SOLVER_DIAGNOSTIC',result,flush=True)
+              if str(args[0])=='/usr/bin/apt-get':
+                  assert args[1:]==['--simulate','--no-install-recommends','install','espeak','opus-tools'],args
+                  cfg=P(kw.get('extra',a[1] if len(a)>1 else {})['APT_CONFIG']).read_text()
+                  assert 'Dir::Bin::Methods' in cfg and '/methods/no-dpkg' in cfg and list((a[0]/'methods').iterdir())==[]
+                  print('SYNTHETIC_SOLVER_DIAGNOSTIC',result,flush=True)
               return result
           m.run=trace_run
           def call(root,key):
-              return m.verify_plan(root,arch,key,scratch_parent=base,apt='/usr/bin/apt-get',gpgv='/usr/bin/gpgv',helper='/usr/lib/apt/apt-helper',key_sha=m.sha(keybytes),key_fpr=fpr)
+              return m.verify_plan(root,arch,key,scratch_parent=base,apt='/usr/bin/apt-get',gpgv='/usr/bin/gpgv',helper='/usr/lib/apt/apt-helper',key_sha=m.sha(keybytes),key_fpr=fpr,enforce_policy=True)
           def check(tag,fixture,expect=None):
               root,key,_=fixture;before=byteset(root)
               try:
@@ -73,6 +79,11 @@ jobs:
           check('UPGRADE_BLOCK',make('upgrade',status('libvoice','1')),{'ACTUALIZACION_O_PAQUETE_NO_FIRMADO','PLAN_AMBIGUO_O_ACTUALIZACION','RESUMEN_PLAN_AMBIGUO','SOLVER_NO_SEGURO'})
           check('REMOVAL_BLOCK',make('conflict',status('libold'),voice='Conflicts: libold\n'),{'ELIMINACION_NO_AUTORIZADA','SOLVER_NO_SEGURO','RESUMEN_PLAN_AMBIGUO'})
           check('HALF_CONFIGURED_BLOCK',make('half',status('libold',state='install ok unpacked')),{'ESTADO_DPKG_NO_LIMPIO'})
+          check('HOLD_BLOCK',make('hold',status('libold',state='hold ok installed')),{'ESTADO_DPKG_NO_LIMPIO'})
+          root,key,index=make('custom');(root/'etc/apt/preferences').write_text('Package: espeak\nPin: version 2\nPin-Priority: 1001\n')
+          check('CUSTOM_PREFS_BLOCK',(root,key,index),{'PREFERENCIAS_O_CONFIG_PERSONALIZADA'})
+          root,key,index=make('extra');(root/'etc/apt/sources.list').write_text('deb https://packages.termux.dev/apt/termux-main stable main\ndeb https://other.example.invalid stable main\n')
+          check('EXTRA_REPO_BLOCK',(root,key,index),{'FUENTES_PERSONALIZADAS'})
           root,key,index=make('tamper');index.write_bytes(index.read_bytes()+b'\n')
           check('TAMPER_BLOCK',(root,key,index),{'HASH_INDICE_NO_COINCIDE'})
           root,key,index=make('missing');(index.parent/(m.STEM+'InRelease')).unlink()
