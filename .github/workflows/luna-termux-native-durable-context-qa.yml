@@ -1,7 +1,7 @@
-name: Luna Termux final transport rollback diagnostic HELD QA
+name: Luna Termux final checkpoint boundary HELD QA
 on:
   push:
-    branches: [luna-termux-final-transport-rollback-diag-held-20261227]
+    branches: [luna-termux-final-checkpoint-boundary-held-20261227]
     paths: ['.github/workflows/luna-termux-native-durable-context-qa.yml']
 permissions:
   contents: read
@@ -970,7 +970,7 @@ jobs:
             if /usr/sbin/ip -6 route get 2001:db8::1; then exit 1; fi
             exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" TMPDIR="$2/tmp" PATH="/usr/bin:/bin" LANG=C.UTF-8 /usr/bin/python3 -I -u "$3/extend_native_context.py" "$2"
           ' _ "$(id -un)" "$lab" "$work"
-      - name: Instrument only the unresolved interrupted-state assertion
+      - name: Capture the exact map before and after the same interruption boundary
         shell: bash
         run: |
           set -euo pipefail
@@ -980,21 +980,25 @@ jobs:
           p=Path(sys.argv[1]);before=p.read_bytes()
           assert hashlib.sha256(before).hexdigest()=="2f3674fddb373827475c286d9d4aa9345b77ff92bc4b74692e808ba3f17dcf3c"
           s=before.decode()
-          old='        assert code_map(root)==maps["new"] and b.inspect()[0]=="guarded"'
-          assert s.count(old)==1
-          new='''        actual_map=code_map(root)
-                  expected_map=maps["new"]
-                  boot_status=b.inspect()[0]
-                  missing=sorted(set(expected_map)-set(actual_map))
-                  extra=sorted(set(actual_map)-set(expected_map))
-                  changed=sorted(k for k in set(actual_map)&set(expected_map) if actual_map[k]!=expected_map[k])
-                  print("NATIVE_ROLLBACK_INTERRUPTED_STATE_DIAGNOSTIC",__import__("json").dumps({"missing":missing,"extra":extra,"changed":changed,"boot_status":boot_status,"expected_count":len(expected_map),"actual_count":len(actual_map)},sort_keys=True),flush=True)
-                  assert actual_map==expected_map and boot_status=="guarded"'''
-          s=s.replace(old,new,1)
-          assert s.replace(new,old,1).encode()==before
+          pairs=[["        marker=base/\"fixture-checkpoint\"\n        fd=os.open(marker,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)","        # Child-side read-only snapshot, immediately before the existing marker/exit.\n        # Only the disposable lab checkout and boot category are sampled.\n        import json,re,time\n        from manual_integrated_941_qa import code_map\n        from manual_entry_preflight_qa import maps_from_bytes\n        from boot_guard_install_qa import BootProtection\n        expected=maps_from_bytes(maps)[\"new\"]\n        assert len(expected)==204\n        snapshot=code_map(base/\"home\"/\"luna\")\n        assert len(snapshot)<=256\n        assert all(re.fullmatch(r\"[A-Za-z0-9_.-]{1,120}\",n) and re.fullmatch(r\"[0-9a-f]{64}\",v) for n,v in snapshot.items())\n        boot_state=BootProtection(base/\"home\",boot).inspect()[0]\n        assert isinstance(boot_state,str) and re.fullmatch(r\"[A-Za-z0-9_-]{1,64}\",boot_state)\n        raw=json.dumps({\"map\":snapshot,\"boot\":boot_state,\"monotonic_ns\":time.monotonic_ns()},sort_keys=True,separators=(\",\",\":\")).encode()\n        assert len(raw)<=65536\n        fd=os.open(base/\"fixture-checkpoint-state.json\",os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW|os.O_CLOEXEC,0o600)\n        with os.fdopen(fd,\"wb\") as saved:\n            saved.write(raw)\n        marker=base/\"fixture-checkpoint\"\n        fd=os.open(marker,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)"],["        q=subprocess.run([sys.executable,\"-I\",\"-c\",worker,str(bundle),str(base)],env=env_clean,capture_output=True,text=True,timeout=240)\n        if q.returncode!=79:","        q=subprocess.run([sys.executable,\"-I\",\"-c\",worker,str(bundle),str(base)],env=env_clean,capture_output=True,text=True,timeout=240)\n        if q.returncode==79:\n            # First read after the wait: no other fixture work, sleeps or retries.\n            parent_map=code_map(root)\n            parent_boot=b.inspect()[0]\n            parent_time=time.monotonic_ns()\n            assert len(parent_map)<=256 and all(re.fullmatch(r\"[A-Za-z0-9_.-]{1,120}\",n) and re.fullmatch(r\"[0-9a-f]{64}\",v) for n,v in parent_map.items())\n            assert isinstance(parent_boot,str) and re.fullmatch(r\"[A-Za-z0-9_-]{1,64}\",parent_boot)\n            prior=base/\"fixture-checkpoint-state.json\"\n            fd=os.open(prior,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_CLOEXEC)\n            with os.fdopen(fd,\"rb\") as saved:\n                st=os.fstat(saved.fileno())\n                assert stat.S_ISREG(st.st_mode) and st.st_uid==os.getuid() and st.st_nlink==1 and st.st_mode&0o777==0o600 and 0<st.st_size<=65536\n                raw=saved.read(65537)\n                assert len(raw)==st.st_size\n            child=json.loads(raw)\n            child_map=child[\"map\"];child_boot=child[\"boot\"]\n            assert len(child_map)<=256 and all(re.fullmatch(r\"[A-Za-z0-9_.-]{1,120}\",n) and re.fullmatch(r\"[0-9a-f]{64}\",v) for n,v in child_map.items())\n            assert isinstance(child_boot,str) and re.fullmatch(r\"[A-Za-z0-9_-]{1,64}\",child_boot)\n            expected=maps[\"new\"];assert len(expected)==204\n            def hexmap(m):\n                return hashlib.sha256(json.dumps(m,sort_keys=True,separators=(\",\",\":\")).encode()).hexdigest()\n            def contrast(tag,left,right):\n                missing=sorted(set(right)-set(left));extra=sorted(set(left)-set(right));changed=sorted(k for k in set(left)&set(right) if left[k]!=right[k])\n                print(\"NATIVE_ROLLBACK_BOUNDARY\",tag,json.dumps({\"count\":len(left),\"reference_count\":len(right),\"sha\":hexmap(left),\"reference_sha\":hexmap(right),\"missing_count\":len(missing),\"extra_count\":len(extra),\"changed_count\":len(changed)},sort_keys=True),flush=True)\n                rows=[[\"missing\",n,None,right[n]] for n in missing]+[[\"extra\",n,left[n],None] for n in extra]+[[\"changed\",n,left[n],right[n]] for n in changed]\n                for i in range(0,len(rows),8):\n                    print(\"NATIVE_ROLLBACK_BOUNDARY_DIFF\",tag,json.dumps(rows[i:i+8],separators=(\",\",\":\")),flush=True)\n            contrast(\"child_expected\",child_map,expected)\n            contrast(\"parent_expected\",parent_map,expected)\n            contrast(\"child_parent\",child_map,parent_map)\n            print(\"NATIVE_ROLLBACK_BOUNDARY_BOOT\",json.dumps({\"child\":child_boot,\"parent\":parent_boot,\"capture_elapsed_ns\":parent_time-child[\"monotonic_ns\"],\"expected\":\"guarded\"},sort_keys=True),flush=True)\n        if q.returncode!=79:"]]
+          for old,new in pairs:
+              assert s.count(old)==1
+              s=s.replace(old,new,1)
+          undo=s
+          for old,new in reversed(pairs):
+              assert undo.count(new)==1
+              undo=undo.replace(new,old,1)
+          assert undo.encode()==before
+          assert s.count('        assert code_map(root)==maps["new"] and b.inspect()[0]=="guarded"')==1
           compile(s,str(p),"exec")
+          # compile the embedded worker string separately; outer compile alone cannot check it
+          outer=ast.parse(s)
+          workers=[n.value.value for n in ast.walk(outer) if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id=="worker" for t in n.targets) and isinstance(n.value,ast.Constant) and isinstance(n.value.value,str)]
+          assert len(workers)==1
+          compile(workers[0],"<checkpoint-worker>","exec")
+          assert hashlib.sha256(s.encode()).hexdigest()=="81488446a497985aa2516a1261e33148541535c3fb9965c86a4b55d69ff6dcd9"
           p.write_text(s)
-          print("ROLLBACK_DIAGNOSTIC_FIXTURE_ONLY_ONE_ASSERT_SPLIT",hashlib.sha256(before).hexdigest(),hashlib.sha256(s.encode()).hexdigest(),flush=True)
+          print("ROLLBACK_BOUNDARY_FIXTURE_ONLY_EXACT_INVERSE_COMPILE_PASS",hashlib.sha256(before).hexdigest(),hashlib.sha256(s.encode()).hexdigest(),flush=True)
           PY
       - name: Verify public APK, signed package index and exact Luna source
         shell: bash
