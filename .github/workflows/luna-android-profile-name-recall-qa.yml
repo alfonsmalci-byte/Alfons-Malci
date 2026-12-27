@@ -1,4 +1,4 @@
-name: Luna · Profile recall wording and direct provenance — native UI QA
+name: Luna · Profile recall truthful wording correction — native UI QA
 on:
   push:
     branches: [luna-android-profile-name-recall-qa-20261227]
@@ -441,12 +441,41 @@ jobs:
           assert set(changed)=={str(p),str(a)},changed
           pathlib.Path(sys.argv[2]).write_text(json.dumps({"after":m,"changed_from_prior":changed},sort_keys=True,indent=2)+"\n")
           print("LUNA_PROFILE_TWO_PRODUCT_DELTA",json.dumps(changed,sort_keys=True),flush=True)
+          # Reconstruct the previously tested candidate EXACTLY, then change only
+          # its inaccurate disclosure wording and comment.
+          import subprocess
+          oldmap=subprocess.check_output(["git","show","d8f3bf9ccce8eb87de52fff24befbabec54c7968:.github/qa-manifests/luna-android-profile-name-recall-source-QA.json"])
+          assert hashlib.sha256(oldmap).hexdigest()=="70f798acd990cd4c045c2274f1f247a853541b377b63abaa6ce22d998f07df22"
+          last=json.loads(oldmap)["after"]
+          assert last==m
+          assert len(last["product_tree"])==61 and len(last["qa_tree"])==118
+          for tree in last.values():
+              for name,digest in tree.items():
+                  assert hashlib.sha256(pathlib.Path(name).read_bytes()).hexdigest()==digest,name
+          previous=p.read_bytes()
+          assert hashlib.sha256(previous).hexdigest()=="84040f2948a929d57e0ba52194180cdfa4987c5e10fbf6cbc7e3d777db55cc4e"
+          old_comment=b"// Never consult the accepted name from a draft marked as derived."
+          new_comment=b"// Suppress the computed profile reply when the draft is marked as derived."
+          old_phrase="No consulté tu perfil: necesito una pregunta directa sin adjuntos ni citas.".encode("utf-8")
+          new_phrase="Para responder sobre tu perfil, necesito una pregunta directa sin adjuntos ni citas.".encode("utf-8")
+          assert previous.count(old_comment)==1 and previous.count(old_phrase)==1
+          new=previous.replace(old_comment,new_comment).replace(old_phrase,new_phrase)
+          assert new.replace(new_comment,old_comment).replace(new_phrase,old_phrase)==previous
+          p.write_bytes(new)
+          actual={}
+          for tree in last.values():
+              for path,digest in tree.items():
+                  v=hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()
+                  if v!=digest: tree[path]=v;actual[path]=v
+          assert set(actual)=={str(p)},actual
+          pathlib.Path(sys.argv[2]).write_text(json.dumps({"after":last,"changed_from_prior":actual},sort_keys=True,indent=2)+"\n")
+          print("LUNA_PROFILE_WORDING_EXACT_179_PARENT_ONE_COMMENT_AND_LITERAL_DELTA",json.dumps(actual,sort_keys=True),flush=True)
           PY
           cat >"$f2/ProfileAfter.java" <<'JAVA'
           package org.luna.autonoma;
           public final class ProfileAfter{
               static final String YES="Me dijiste que te llamas Irene. Yo soy Luna.";
-              static final String NO="No consulté tu perfil: necesito una pregunta directa sin adjuntos ni citas.";
+              static final String NO="Para responder sobre tu perfil, necesito una pregunta directa sin adjuntos ni citas.";
               static String reply(String q,String name,boolean attached){return LunaContext.profileReplyFromDraft(q,name,null,attached);}
               static void eq(String expected,String actual,String what){if(!java.util.Objects.equals(expected,actual))throw new AssertionError(what+" "+actual);}
               public static void main(String[] args){
@@ -499,7 +528,7 @@ jobs:
           public final class DeviceTest extends Instrumentation {
               Activity a;String mode;
               static final String YES="Me dijiste que te llamas Irene. Yo soy Luna.";
-              static final String NO="No consulté tu perfil: necesito una pregunta directa sin adjuntos ni citas.";
+              static final String NO="Para responder sobre tu perfil, necesito una pregunta directa sin adjuntos ni citas.";
               static final String TEACH="Me llamo Irene", SCREENSHOT="Y yo como me llamo?", QUOTED="«¿Cómo me llamo?»", ASK="¿Cómo me llamo?";
               static final String[] BASE={TEACH,SCREENSHOT,ASK};
               static final String[] BASE_ANS={"Entendido, Irene. Tú eres Irene y yo soy Luna.",YES,YES};
@@ -724,7 +753,7 @@ jobs:
           assert len(rows)==11 and len({row[1] for row in rows})==11,rows
           assert [list(row) for row in rows[:3]]==json.loads(pathlib.Path(sys.argv[1]).read_text()),rows
           yes="Me dijiste que te llamas Irene. Yo soy Luna."
-          no="No consulté tu perfil: necesito una pregunta directa sin adjuntos ni citas."
+          no="Para responder sobre tu perfil, necesito una pregunta directa sin adjuntos ni citas."
           expected=[("Y yo como me llamo?",yes),("¿Te acuerdas de cómo me llamo?",yes),("¿Me puedes decir cómo me llamo?",yes),("¿Recuerdas mi nombre?",yes),("¿Qué sabes de mi nombre?",yes),("¿Cómo me llamo?",no),("¿Cómo te llamas?","Soy Luna, tu asistente de IA local en Android."),("Yo soy Irene","Sí. Tú eres Irene y yo soy Luna.")]
           assert [(row[2],row[3]) for row in rows[3:]]==expected,rows
           pathlib.Path(sys.argv[2]).write_text(json.dumps(rows,ensure_ascii=False))
