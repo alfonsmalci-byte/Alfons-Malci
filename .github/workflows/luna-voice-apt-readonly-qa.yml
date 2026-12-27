@@ -1,0 +1,104 @@
+name: Luna Termux voice read-only APT preflight QA
+on:
+  push:
+    branches: [luna-termux-voice-apt-readonly-qa-20261227]
+    paths: ['.github/workflows/luna-voice-apt-readonly-qa.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Real isolated APT solver on signed synthetic package state
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d)"
+          cat >"$work/test.py" <<'PY'
+          import datetime,email.utils,fcntl,hashlib,importlib.util,multiprocessing,os,pathlib,subprocess,sys,tempfile
+          P=pathlib.Path
+          spec=importlib.util.spec_from_file_location('preflight',sys.argv[1])
+          m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
+          base=P(sys.argv[2]); gl=base/'gnupg';gl.mkdir(mode=0o700)
+          env={'PATH':'/usr/bin:/bin','HOME':str(base),'GNUPGHOME':str(gl),'LC_ALL':'C'}
+          def gpg(args,data=None):
+              return subprocess.run(['gpg','--batch','--pinentry-mode','loopback','--passphrase','',*args],input=data,capture_output=True,check=True,env=env).stdout
+          gpg(['--quick-generate-key','Luna QA synthetic signer','ed25519','sign','1d'])
+          lines=gpg(['--with-colons','--list-keys']).decode().splitlines(); fpr=next(x.split(':')[9] for x in lines if x.startswith('fpr:'))
+          keybytes=gpg(['--export',fpr]); assert keybytes and len(fpr)==40
+          arch=subprocess.check_output(['dpkg','--print-architecture'],text=True).strip();assert arch=='amd64'
+          def pkg(n,v='1',fields=''):
+              return f'Package: {n}\nVersion: {v}\nArchitecture: {arch}\nPriority: optional\nSection: sound\nMaintainer: QA <qa@example.invalid>\nDescription: synthetic QA\nFilename: pool/main/{n}_{v}_{arch}.deb\nSize: 12345\nSHA256: '+hashlib.sha256(n.encode()).hexdigest()+'\n'+fields+'\n'
+          def status(n,v='1',state='install ok installed'):
+              return f'Package: {n}\nStatus: {state}\nPriority: optional\nSection: sound\nInstalled-Size: 1\nMaintainer: QA <qa@example.invalid>\nArchitecture: {arch}\nVersion: {v}\nDescription: synthetic QA\n\n'
+          def make(name,installed='',extra='',voice=''):
+              root=base/name; ls=root/'var/lib/apt/lists'; dp=root/'var/lib/dpkg';cache=root/'var/cache/apt/archives'
+              for p in (ls,dp,cache): p.mkdir(parents=True)
+              for p in (ls/'lock',dp/'lock',dp/'lock-frontend',cache/'lock'):p.touch()
+              (dp/'status').write_text(installed)
+              index=ls/(m.STEM+f'main_binary-{arch}_Packages')
+              raw=(pkg('espeak',fields='Depends: libvoice (>= 2)\n')+pkg('opus-tools',fields='Depends: libvoice (>= 2)\n')+pkg('libvoice',v='2',fields=voice)+extra).encode()
+              index.write_bytes(raw)
+              date=email.utils.format_datetime(datetime.datetime.now(datetime.timezone.utc),usegmt=True)
+              rel=f'Origin: LunaQA\nLabel: LunaQA\nSuite: stable\nCodename: stable\nDate: {date}\nArchitectures: {arch}\nComponents: main\nDescription: synthetic fixture\nSHA256:\n {m.sha(raw)} {len(raw)} main/binary-{arch}/Packages\n'
+              (ls/(m.STEM+'InRelease')).write_bytes(gpg(['--local-user',fpr,'--clearsign'],rel.encode()))
+              key=root/'key.gpg';key.write_bytes(keybytes)
+              return root,key,index
+          def byteset(root):
+              return {str(p.relative_to(root)):(m.sha(p.read_bytes()),p.stat().st_mode,p.stat().st_ino) for p in root.rglob('*') if p.is_file()}
+          def call(root,key):
+              return m.verify_plan(root,arch,key,scratch_parent=base,apt='/usr/bin/apt-get',gpgv='/usr/bin/gpgv',helper='/usr/lib/apt/apt-helper',key_sha=m.sha(keybytes),key_fpr=fpr)
+          def check(tag,fixture,expect=None):
+              root,key,_=fixture;before=byteset(root)
+              try:
+                  got=call(root,key)
+                  assert expect is None,(tag,got)
+                  assert got['estado']=='PLAN_NUEVO_SIN_CAMBIOS_BASE' and got['nuevos']==3 and got['bytes_paquetes']==37035 and not got['autorizacion'] and not got['instalado'],got
+              except m.Held as e:
+                  assert expect is not None and str(e) in expect,(tag,str(e),expect)
+              assert byteset(root)==before,tag
+              print('LUNA_VOICE_READONLY_'+tag+'_PASS',flush=True)
+          check('CLEAN_NEW_PLAN',make('clean'))
+          check('UPGRADE_BLOCK',make('upgrade',status('libvoice','1')),{'ACTUALIZACION_O_PAQUETE_NO_FIRMADO','PLAN_AMBIGUO_O_ACTUALIZACION','RESUMEN_PLAN_AMBIGUO','SOLVER_NO_SEGURO'})
+          check('REMOVAL_BLOCK',make('conflict',status('libold'),voice='Conflicts: libold\n'),{'ELIMINACION_NO_AUTORIZADA','SOLVER_NO_SEGURO','RESUMEN_PLAN_AMBIGUO'})
+          check('HALF_CONFIGURED_BLOCK',make('half',status('libold',state='install ok unpacked')),{'ESTADO_DPKG_NO_LIMPIO'})
+          root,key,index=make('tamper');index.write_bytes(index.read_bytes()+b'\n')
+          check('TAMPER_BLOCK',(root,key,index),{'HASH_INDICE_NO_COINCIDE'})
+          root,key,index=make('missing');(index.parent/(m.STEM+'InRelease')).unlink()
+          before=byteset(root)
+          try:call(root,key)
+          except FileNotFoundError:pass
+          else:raise AssertionError('missing accepted')
+          assert byteset(root)==before
+          print('LUNA_VOICE_READONLY_MISSING_SIGNATURE_BLOCK_PASS',flush=True)
+          root,key,index=make('lock')
+          def locker(path,ready,release):
+              with open(path,'r+b') as f:
+                  fcntl.lockf(f,fcntl.LOCK_EX);ready.set();release.wait(30)
+          ready=multiprocessing.Event();release=multiprocessing.Event()
+          p=multiprocessing.Process(target=locker,args=(root/'var/lib/dpkg/lock-frontend',ready,release));p.start()
+          try:
+              assert ready.wait(10);check('LOCK_BLOCK',(root,key,index),{'GESTOR_PAQUETES_OCUPADO'})
+          finally:release.set();p.join(10);assert p.exitcode==0
+          # Actual solver output plus adversarial parser-only controls.
+          for bad in (b'Remv base [1]\n0 upgraded, 0 newly installed, 1 to remove and 0 not upgraded.\n',b'Inst espeak [1] (2 QA [amd64])\n0 upgraded, 1 newly installed, 0 to remove and 0 not upgraded.\n',b'Inst espeak (1 QA [amd64])\n0 upgraded, 1 newly installed, 0 to remove and 0 not upgraded.\n'):
+              try:m.parse_plan(bad,{}, {('espeak','1'):(1,'amd64')}, ('espeak',))
+              except m.Held:pass
+              else:raise AssertionError('bad parser output accepted')
+          print('LUNA_VOICE_READONLY_AMBIGUOUS_PLAN_BLOCK_PASS',flush=True)
+          print('LUNA_VOICE_READONLY_REAL_APT_SOLVER_SYNTHETIC_ISOLATED_NO_INSTALL_PASS',flush=True)
+          PY
+          sudo unshare --net -- bash -c '
+            set -euo pipefail
+            /usr/sbin/ip link set lo up
+            test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
+            if /usr/sbin/ip route get 192.0.2.1; then exit 1; fi
+            if /usr/sbin/ip -6 route get 2001:db8::1; then exit 1; fi
+            echo LUNA_VOICE_READONLY_NO_EGRESS_PASS
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2" PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 -B -I "$2/test.py" "$3" "$2"
+          ' _ "$(id -un)" "$work" "$GITHUB_WORKSPACE/termux/desarrollo/qa/luna_voice_apt_readonly_qa.py"
