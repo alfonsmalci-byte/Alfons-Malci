@@ -51,6 +51,12 @@ jobs:
               return root,key,index
           def byteset(root):
               return {str(p.relative_to(root)):(m.sha(p.read_bytes()),p.stat().st_mode,p.stat().st_ino) for p in root.rglob('*') if p.is_file()}
+          original_run=m.run
+          def trace_run(args,*a,**kw):
+              result=original_run(args,*a,**kw)
+              if str(args[0])=='/usr/bin/apt-get': print('SYNTHETIC_SOLVER_DIAGNOSTIC',result,flush=True)
+              return result
+          m.run=trace_run
           def call(root,key):
               return m.verify_plan(root,arch,key,scratch_parent=base,apt='/usr/bin/apt-get',gpgv='/usr/bin/gpgv',helper='/usr/lib/apt/apt-helper',key_sha=m.sha(keybytes),key_fpr=fpr)
           def check(tag,fixture,expect=None):
