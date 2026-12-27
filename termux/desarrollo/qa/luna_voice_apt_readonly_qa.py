@@ -96,6 +96,8 @@ def index_records(raw, arch):
         n=p.get("Package");v=p.get("Version")
         require(n and re.fullmatch(NAME,n) and v and p.get("Architecture") in (arch,"all"),"INDICE_INVALIDO")
         require((n,v) not in records,"INDICE_DUPLICADO")
+        filename=p.get("Filename","")
+        require(filename.startswith("pool/main/") and filename.endswith(".deb") and all(part not in ("",".","..") and re.fullmatch(r"[A-Za-z0-9._+~:-]+",part) for part in filename.split("/")),"RUTA_PAQUETE_NO_SEGURA")
         size=p.get("Size","")
         require(size.isdigit() and 0<int(size)<=35_000_000 and re.fullmatch(r"[a-f0-9]{64}",p.get("SHA256","")),"PAQUETE_SIN_HASH")
         records[n,v]=(int(size),p["Architecture"])
@@ -158,7 +160,7 @@ def local_policy_snapshot(root, arch):
     require(not dpkg_arch or dpkg_arch.decode().split()==[arch],"ABI_FORANEA")
     return snapshot
 
-def verify_plan(root, arch, keyfile, *, scratch_parent, apt, gpgv, helper, key_sha=KEY_SHA, key_fpr=KEY_FPR, enforce_policy=False):
+def verify_plan(root, arch, keyfile, *, scratch_parent, apt, gpgv, helper, file_method, file_method_sha, key_sha=KEY_SHA, key_fpr=KEY_FPR, enforce_policy=False):
     """Local only. Test harness injects its synthetic origin/signing key.
     Production caller fixes prefix/paths and pins; no install action is exposed."""
     root=Path(root); require(root.resolve()==root,"RUTA_NO_SEGURA")
@@ -203,10 +205,23 @@ def verify_plan(root, arch, keyfile, *, scratch_parent, apt, gpgv, helper, key_s
             require(len(raw)==size and sha(raw)==digest,"HASH_INDICE_NO_COINCIDE")
             records=index_records(raw,arch)
             for d in ("lists","cache","etc","etc/parts","etc/sources","etc/trusted","etc/preferences.d","methods","cache/archives","lists/partial","state"): (t/d).mkdir(parents=True,exist_ok=True)
-            (t/"lists"/rel.name).write_bytes(snaps[rel]);(t/"lists"/indexbase.name).write_bytes(raw)
+            # The signed index is copied unchanged to a file-only scratch
+            # origin. Only the locally installed official apt file method
+            # verified by the caller is copied; HTTPS is not a source here.
+            repo=t/"repo"; distro=repo/"dists/stable"; packages=distro/f"main/binary-{arch}"
+            packages.mkdir(parents=True)
+            (distro/"InRelease").write_bytes(snaps[rel]); (packages/"Packages").write_bytes(raw)
+            stem=str(repo).replace("/","_")+"_dists_stable_"
+            (t/"lists"/(stem+"InRelease")).write_bytes(snaps[rel])
+            (t/"lists"/(stem+f"main_binary-{arch}_Packages")).write_bytes(raw)
+            method=Path(file_method)
+            require(method.is_absolute() and method.resolve()==method and method.name=="file","METODO_LOCAL_NO_VERIFICADO")
+            mb=read_regular(method.parent,method,2_000_000)
+            require(sha(mb)==file_method_sha and mb.startswith(b"\x7fELF") and os.access(method,os.X_OK),"METODO_LOCAL_NO_VERIFICADO")
+            localmethod=t/"methods/file";localmethod.write_bytes(mb);localmethod.chmod(0o500)
             (t/"state/status").write_bytes(snaps[status])
             if extended is not None:(t/"state/extended_states").write_bytes(extended)
-            (t/"etc/sources.list").write_text(f"deb [arch={arch} signed-by={localkey}] {BASE} stable main\n")
+            (t/"etc/sources.list").write_text(f"deb [arch={arch} signed-by={localkey}] file:{repo} stable main\n")
             config=t/"apt.conf"
             config.write_text(f'''Dir "{t}";
 Dir::State "state";
@@ -235,13 +250,15 @@ Debug::NoLocking "true";
 ''')
             wanted=("espeak","opus-tools")
             # --no-download checks archive availability even during -s; this is
-            # an intentionally empty archive snapshot. Simulate only with all
-            # acquisition methods and dpkg executable disabled in scratch.
+            # an intentionally empty archive snapshot. Use only the verified
+            # official file method and nonexistent dpkg within scratch.
             # No real install, retry, update, or missing-archive fallback.
             code,out,err=run([apt,"--simulate","--no-install-recommends","install",*wanted],t,{"APT_CONFIG":str(config),"PATH":str(Path(apt).parent)})
             require(code==0 and not err.strip(),"SOLVER_NO_SEGURO")
             result=parse_plan(out,initial_installed,records,wanted)
             require((t/"state/status").read_bytes()==snaps[status],"SOLVER_MODIFICO_ESTADO")
+            require(not any(t.rglob("*.deb")) and list((t/"methods").iterdir())==[localmethod] and sha(localmethod.read_bytes())==file_method_sha,"SOLVER_ACTIVO_O_METODO_CAMBIO")
+            require((distro/"InRelease").read_bytes()==snaps[rel] and (packages/"Packages").read_bytes()==raw,"INDICE_CAMBIO")
         for p,b in snaps.items():
             require(read_regular(root,p,200000 if p==rel else LIMIT)==b,"ESTADO_CAMBIO_DURANTE_PLAN")
         require(read_regular(root,Path(keyfile),100000)==key,"CLAVE_CAMBIO")
@@ -265,7 +282,18 @@ def preflight(keyfile):
             c,arch,_=run([bin/"dpkg","--print-architecture"],t,env)
             arch=arch.decode().strip()
             require(c==0 and arch in ("aarch64","x86_64"),"ABI_NO_ADMITIDA")
-        return verify_plan(root,arch,keyfile,scratch_parent=root/"tmp",apt=bin/"apt-get",gpgv=bin/"gpgv",helper=helper,enforce_policy=True)
+        # No method path from repository input. A native acceptance gate is
+        # required before this QA preflight may be integrated. Locally verify
+        # package ownership/integrity; this is not remote package attestation.
+        method=root/"lib/apt/methods/file"
+        with tempfile.TemporaryDirectory(prefix="luna-voice-method-",dir=root/"tmp") as tmp:
+            t=Path(tmp); env={"PATH":str(bin)}
+            c,out,err=run([bin/"dpkg-query","-S",method],t,env)
+            require(c==0 and not err.strip() and out.decode().strip()=="apt: "+str(method),"METODO_LOCAL_NO_VERIFICADO")
+            c,out,err=run([bin/"dpkg","--verify","apt"],t,env)
+            require(c==0 and not out.strip() and not err.strip(),"METODO_APT_NO_VERIFICADO")
+            methodsha=sha(read_regular(root,method,2_000_000))
+        return verify_plan(root,arch,keyfile,scratch_parent=root/"tmp",apt=bin/"apt-get",gpgv=bin/"gpgv",helper=helper,file_method=method,file_method_sha=methodsha,enforce_policy=True)
     except Held as e:
         return {"estado":"BLOQUEADO","motivo":str(e),"instalado":False,"autorizacion":False}
     except (OSError,ValueError,UnicodeError,subprocess.SubprocessError):
