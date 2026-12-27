@@ -887,6 +887,7 @@ jobs:
           compile(updated,str(path),"exec");path.write_text(updated)
           after=actual();assert set(after)==set(expected)|{helper.name}
           assert {k for k in expected if expected[k]!=after[k]}=={path.name}
+          assert (sha(path),sha(helper),receipt)==("fd449b0442f83b2e767e9a2b635ca19f8451cebd9f77918d347252568020844c","84608fd3bcf4baed873913d8570db08d3522df6797778f8382ddec2e4cda161b","fb1ae2f26293acd8a41d9ee1ef1317cb79b74dce5eca98f40305dd2ff1237b6c"),"not the same exact candidate/receipt; stop"
           print("VOICE_HANDLER_EXACT_204_DELTA",sha(path),sha(helper),receipt,flush=True)
           (lab/"native-map.sha256").write_text("".join(h+"  qa-src/"+name+"\n" for name,h in sorted(after.items())))
           
@@ -944,7 +945,7 @@ jobs:
               bot=tl.TelegramBot("123:fixture",solicitante=Mock(side_effect=denied))
               app.telegram.enviar_voz=bot.enviar_voz
               start=len(packets)
-              with patch.dict(os.environ,{"LUNA_VOZ_PRIVADA":str(selected)}),patch.object(socket,"socket",NoNetwork),patch.object(socket,"getaddrinfo",denied),patch.object(socket,"create_connection",denied),patch.object(tl.urllib.request,"urlopen",side_effect=fake),patch.object(voz,"_ejecutar",side_effect=denied):
+              with patch.dict(os.environ,{"LUNA_VOZ_PRIVADA":str(selected)}),patch.object(socket,"socket",NoNetwork),patch.object(socket,"getaddrinfo",denied),patch.object(socket,"create_connection",denied),patch.object(tl,"_abrir_api",side_effect=fake),patch.object(voz,"_ejecutar",side_effect=denied):
                   with patch.object(priv.subprocess,"Popen",wraps=priv.subprocess.Popen) as launch:
                       app.manejar({"chat":{"id":1,"type":"private"},"from":{"id":1,"is_bot":False},"text":"/voz Hola, soy Luna."})
                       assert launch.call_count==(2 if valid else 0),(launch.call_count,app.telegram.enviados)
@@ -983,7 +984,10 @@ jobs:
           finally:
               link.unlink();link.symlink_to(target)
           assert priv.verified_runtime(voice)
+          import time
+          voice_start=time.monotonic()
           audio=handler(voice,True)
+          print("VOICE_HANDLER_SYNTH_SECONDS",round(time.monotonic()-voice_start,3),flush=True)
           with tempfile.TemporaryDirectory(prefix="decode-",dir=workspace) as temp:
               temp=Path(temp);decoded=temp/"decoded.wav"
               priv.invoke(voice,temp,"opusdec",["--quiet","-",decoded],audio,"libopusfile")
