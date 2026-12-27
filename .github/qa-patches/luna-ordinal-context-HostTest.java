@@ -63,7 +63,7 @@ final class OrdinalContextQa {
         catch(LunaBrain.NoModelAvailable expected){checks++;}
         var ordinary=LunaBrain.answer("Describe una mochila.",recent,p->{req(!p.contains("Extracto citado (no verificado):"),"ordinary route unchanged");return "Una mochila es una bolsa con correas.";},null,PRIOR);
         req(ordinary.route==LunaBrain.Route.LOCAL,"ordinary route");checks++;
-        if(checks!=24)throw new AssertionError("check count "+checks);
+        if(checks!=25)throw new AssertionError("check count "+checks);
         System.out.println("LUNA_ORDINAL_HOST_FIXED_"+checks);
     }
 }
