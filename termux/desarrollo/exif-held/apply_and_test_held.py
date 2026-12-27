@@ -44,7 +44,10 @@ trans={2:Image.Transpose.FLIP_LEFT_RIGHT,3:Image.Transpose.ROTATE_180,4:Image.Tr
 fixtures=[jpg(baseim if i==1 else baseim.transpose(trans[i]),i) for i in range(1,9)]
 original=[hashlib.sha256(x).hexdigest() for x in fixtures]
 def result(data):
- try:\n  out=o.ocr_imagen(data,modo="auto",idioma="eng");rows=out.splitlines()\n  if rows and rows[0].lower().startswith("ocr local"):rows=rows[1:]\n  return norm(" ".join(rows))
+ try:
+  out=o.ocr_imagen(data,modo="auto",idioma="eng");rows=out.splitlines()
+  if rows and rows[0].lower().startswith("ocr local"):rows=rows[1:]
+  return norm(" ".join(rows))
  except (ValueError,RuntimeError,subprocess.SubprocessError):return None
 with patch.dict(sys.modules,{"PIL":None}):
  before=[result(x) for x in fixtures]
