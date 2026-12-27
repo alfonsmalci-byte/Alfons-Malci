@@ -1,0 +1,600 @@
+name: Luna Termux - pinned ARM64 private voice metadata and ELF graph HELD
+on:
+  push:
+    branches: [luna-termux-private-voice-arm64-snapshot-held-qa-20261227]
+    paths: ['.github/workflows/luna-termux-private-voice-arm64-pinned-guard-held-qa-20261227.yml']
+permissions:
+  contents: read
+jobs:
+  arm64-metadata-only:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: da125f82da198285446f5e346825ede4af7a11b6
+          persist-credentials: false
+      - name: Rebuild exact archived signed ARM64 data, verify metadata guard and identify ambient loader hazards; never execute package binaries
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          test "$(git rev-parse HEAD)" = da125f82da198285446f5e346825ede4af7a11b6
+          src="$RUNNER_TEMP/receipt-arm-pinned-inputs"
+          mkdir -m 700 "$src"
+          for name in termux_age_runtime_pins_qa.json fetch_termux_python_runtime_qa.py; do
+            cp "$GITHUB_WORKSPACE/termux/desarrollo/qa/$name" "$src/$name"
+          done
+          echo "48b4ff4665e663e914a306be698f7cee0555f2f28ca97548518fd9ae6535447e  $src/termux_age_runtime_pins_qa.json" | sha256sum -c -
+          echo "903700c38194d2b9d8b3b7781f06214878631dd385d7b0de0a3292ecd6df1b94  $src/fetch_termux_python_runtime_qa.py" | sha256sum -c -
+          snapshot="$GITHUB_WORKSPACE/termux/desarrollo/provenance/voice-arm64-20261227T103417Z"
+          echo "1be852f8782d1613c0abf008fed25962c59b5207a2a61fa88c2eb9338e8d3f5e  $snapshot/snapshot-metadata.json" | sha256sum -c -
+          cat >"$src/arm-held-guard.py" <<'PY'
+          import os,stat,hashlib,json,subprocess,time,tempfile,threading,wave,fcntl
+          from pathlib import Path
+          PIN="8b1c7a7768cfdbc733c456dea91aef4226298971b79827ee96349b732b017831"
+          CANONICAL=Path("/data/data/com.termux/files/usr")
+          SYSTEM=("/apex/","/system/","/system_ext/","/vendor/","/product/","/odm/")
+          # Receipt and all input reads are bounded before content is consumed.
+          MAX_RECEIPT=2_000_000
+          MAX_ENTRIES=6031
+          MAX_PACKAGES=32
+          MAX_FILE=64*1024*1024
+          MAX_TOTAL=128*1024*1024
+          MAX_DEPTH=32
+          MAX_PATH=1024
+          MAX_LINK=4096
+          READ_FLAGS=os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_CLOEXEC
+          DIR_FLAGS=READ_FLAGS|os.O_DIRECTORY
+          
+          def _identity(s):
+              return (s.st_dev,s.st_ino,s.st_mode,s.st_uid,s.st_size,s.st_mtime_ns,s.st_ctime_ns,s.st_nlink)
+          def _dirkey(s):
+              return (s.st_dev,s.st_ino,s.st_mode,s.st_uid)
+          def _valid_rel(rel):
+              return (type(rel) is str and 0<len(rel)<=MAX_PATH and
+                      len(rel.split("/"))<=MAX_DEPTH and
+                      all(n not in ("",".","..") and len(os.fsencode(n))<=255 and "\0" not in n for n in rel.split("/")))
+          def _read_exact(fd,n):
+              if not 0<=n<=MAX_RECEIPT:raise ValueError("read cap")
+              data=bytearray()
+              while len(data)<n:
+                  part=os.read(fd,min(65536,n-len(data)))
+                  if not part:raise ValueError("short read")
+                  data.extend(part)
+              if os.read(fd,1):raise ValueError("extra byte")
+              return bytes(data)
+          def _file_digest(fd,n):
+              if not 0<=n<=MAX_FILE:raise ValueError("file cap")
+              h=hashlib.sha256();left=n
+              while left:
+                  part=os.read(fd,min(65536,left))
+                  if not part:raise ValueError("short file")
+                  h.update(part);left-=len(part)
+              if os.read(fd,1):raise ValueError("grown file")
+              return h.hexdigest()
+          def _expected_receipt(raw):
+              if hashlib.sha256(raw).hexdigest()!=PIN:raise ValueError("receipt digest")
+              receipt=json.loads(raw)
+              if (type(receipt) is not dict or set(receipt)!={"schema","index_sha256","release_sha256","packages","entries"} or
+                  receipt["schema"]!="luna-private-voice-arm64-v1" or type(receipt["packages"]) is not dict or
+                  len(receipt["packages"])!=MAX_PACKAGES or type(receipt["entries"]) is not dict or
+                  len(receipt["entries"])!=MAX_ENTRIES):raise ValueError("receipt schema")
+              entries=receipt["entries"];total=0
+              for rel,row in entries.items():
+                  if not _valid_rel(rel) or type(row) is not list or len(row)<2 or type(row[1]) is not int or not 0<=row[1]<=0o7777:raise ValueError("receipt row")
+                  parent=rel.rpartition("/")[0]
+                  if parent and entries.get(parent,[""])[0]!="dir":raise ValueError("receipt parent")
+                  kind=row[0]
+                  if kind=="file":
+                      if (len(row)!=4 or type(row[2]) is not int or not 0<=row[2]<=MAX_FILE or
+                          type(row[3]) is not str or len(row[3])!=64 or any(c not in "0123456789abcdef" for c in row[3])):raise ValueError("receipt file")
+                      total+=row[2]
+                      if total>MAX_TOTAL:raise ValueError("receipt total")
+                  elif kind=="link":
+                      if (len(row)!=3 or type(row[2]) is not str or not 0<len(row[2])<=MAX_LINK or
+                          "\0" in row[2] or os.path.isabs(row[2])):raise ValueError("receipt link")
+                  elif kind!="dir" or len(row)!=2:raise ValueError("receipt type")
+              return entries
+          def _receipt(parentfd):
+              name="voice-receipt.json"
+              st=os.stat(name,dir_fd=parentfd,follow_symlinks=False)
+              if (not stat.S_ISREG(st.st_mode) or st.st_uid!=os.getuid() or stat.S_IMODE(st.st_mode)!=0o600 or
+                  st.st_nlink!=1 or not 0<st.st_size<=MAX_RECEIPT):raise ValueError("receipt metadata")
+              fd=os.open(name,READ_FLAGS,dir_fd=parentfd)
+              try:
+                  if _identity(os.fstat(fd))!=_identity(st):raise ValueError("receipt changed before read")
+                  raw=_read_exact(fd,st.st_size)
+                  if _identity(os.fstat(fd))!=_identity(st) or _identity(os.stat(name,dir_fd=parentfd,follow_symlinks=False))!=_identity(st):raise ValueError("receipt changed")
+              finally:os.close(fd)
+              return _expected_receipt(raw)
+          
+          def _scan(rootfd,root,expected,uid,first=None):
+              """First pass is metadata-only. Only hash after the entire tree is exact."""
+              ids={};count=0;total=0
+              def walk(fd,prefix):
+                  nonlocal count,total
+                  dir_start=_identity(os.fstat(fd))
+                  with os.scandir(fd) as iterator:
+                      for d in iterator:
+                          count+=1
+                          if count>MAX_ENTRIES:raise ValueError("entry cap")
+                          name=d.name;rel=prefix+name
+                          if not _valid_rel(rel) or rel in ids:raise ValueError("bad entry")
+                          row=expected.get(rel)
+                          # Unknown names never reach stat, open, hash or link resolution.
+                          if row is None:raise ValueError("unexpected entry")
+                          st=os.stat(name,dir_fd=fd,follow_symlinks=False);ident=_identity(st)
+                          if st.st_uid!=uid or stat.S_IMODE(st.st_mode)!=row[1]:raise ValueError("entry mode or owner")
+                          if first is not None and first.get(rel)!=ident:raise ValueError("entry changed before hash")
+                          kind=row[0]
+                          if kind=="dir" and stat.S_ISDIR(st.st_mode):
+                              child=os.open(name,DIR_FLAGS,dir_fd=fd)
+                              try:
+                                  if _identity(os.fstat(child))!=ident:raise ValueError("directory changed")
+                                  walk(child,rel+"/")
+                                  if _identity(os.fstat(child))!=ident:raise ValueError("directory changed during scan")
+                              finally:os.close(child)
+                          elif kind=="link" and stat.S_ISLNK(st.st_mode):
+                              target=os.readlink(name,dir_fd=fd)
+                              if target!=row[2]:raise ValueError("link target")
+                              if not (root/rel).resolve().is_relative_to(root):raise ValueError("link escape")
+                          elif kind=="file" and stat.S_ISREG(st.st_mode):
+                              if st.st_size!=row[2] or st.st_size>MAX_FILE:raise ValueError("file extent")
+                              total+=st.st_size
+                              if total>MAX_TOTAL:raise ValueError("tree extent")
+                              if first is not None:
+                                  child=os.open(name,READ_FLAGS,dir_fd=fd)
+                                  try:
+                                      if _identity(os.fstat(child))!=ident:raise ValueError("file changed before open")
+                                      if _file_digest(child,row[2])!=row[3]:raise ValueError("file digest")
+                                      if _identity(os.fstat(child))!=ident:raise ValueError("file changed during read")
+                                  finally:os.close(child)
+                          else:raise ValueError("entry type")
+                          if _identity(os.stat(name,dir_fd=fd,follow_symlinks=False))!=ident:raise ValueError("entry changed after scan")
+                          ids[rel]=ident
+                  if _identity(os.fstat(fd))!=dir_start:raise ValueError("directory changed during scan")
+              walk(rootfd,"")
+              if len(ids)!=MAX_ENTRIES or ids.keys()!=expected.keys():raise ValueError("closure mismatch")
+              return ids
+          
+          def _open_parent(root):
+              root=Path(root)
+              if (not root.is_absolute() or root!=root.resolve(strict=True) or
+                  root.is_relative_to(CANONICAL.resolve()) or CANONICAL.resolve().is_relative_to(root)):raise ValueError("bad root")
+              parent=root.parent
+              if parent!=parent.resolve():raise ValueError("parent symlink")
+              st=parent.lstat()
+              if not stat.S_ISDIR(st.st_mode) or st.st_uid!=os.getuid() or stat.S_IMODE(st.st_mode)!=0o700:raise ValueError("bad parent")
+              fd=os.open(parent,DIR_FLAGS)
+              if _dirkey(os.fstat(fd))!=_dirkey(st):
+                  os.close(fd);raise ValueError("parent changed")
+              return fd
+          
+          def verified_runtime(root):
+              root=Path(root);uid=os.getuid();parentfd=_open_parent(root)
+              try:
+                  expected=_receipt(parentfd)
+                  s=os.stat(root.name,dir_fd=parentfd,follow_symlinks=False)
+                  if not stat.S_ISDIR(s.st_mode) or s.st_uid!=uid or stat.S_IMODE(s.st_mode)!=0o700:raise ValueError("root metadata")
+                  rootfd=os.open(root.name,DIR_FLAGS,dir_fd=parentfd)
+                  try:
+                      if _identity(os.fstat(rootfd))!=_identity(s):raise ValueError("root changed")
+                      first=_scan(rootfd,root,expected,uid)
+                      ids=_scan(rootfd,root,expected,uid,first)
+                      if first!=ids:raise ValueError("closure changed")
+                      if _identity(os.fstat(rootfd))!=_identity(s) or _identity(root.lstat())!=_identity(s):raise ValueError("root changed")
+                      if _dirkey(root.parent.lstat())!=_dirkey(os.fstat(parentfd)):raise ValueError("parent changed")
+                      for name in ("espeak-ng","opusenc","opusdec"):
+                          row=expected.get("bin/"+name)
+                          if not row or row[0]!="file" or not row[1]&0o100:raise ValueError("bad executable")
+                      # Include the directory identity across pre/post-exec checks.
+                      ids["."]=_identity(s)
+                      return ids
+                  finally:os.close(rootfd)
+              finally:os.close(parentfd)
+          def mapped(pid,root,ids):
+              status=Path(f"/proc/{pid}/status").read_text()
+              uid=[x.split()[1:] for x in status.splitlines() if x.startswith("Uid:")][0]
+              if not all(int(x)==os.getuid() for x in uid):raise ValueError("child uid")
+              paths=set()
+              for line in Path(f"/proc/{pid}/maps").read_text().splitlines():
+                  fields=line.split(maxsplit=5)
+                  if len(fields)!=6 or not fields[5].startswith("/"):continue
+                  p=fields[5]
+                  if p.endswith(" (deleted)"):raise ValueError("deleted mapping")
+                  resolved=Path(p).resolve()
+                  if resolved.is_relative_to(CANONICAL.resolve()):raise ValueError("ambient mapping")
+                  if resolved.is_relative_to(root):
+                      rel=resolved.relative_to(root).as_posix();entry=ids.get(rel)
+                      if not entry or not stat.S_ISREG(entry[2]) or int(fields[4])!=entry[1]:raise ValueError("uncatalogued mapping")
+                      major,minor=(int(x,16) for x in fields[3].split(":"))
+                      if (major,minor)!=(os.major(entry[0]),os.minor(entry[0])):raise ValueError("mapped device mismatch")
+                  elif "x" in fields[1] and not any(p.startswith(prefix) for prefix in SYSTEM):raise ValueError("external executable mapping")
+                  if "x" in fields[1]:paths.add(str(resolved))
+              return paths
+          def invoke(root,temp,name,args,payload,expected,guard=None):
+              ids=verified_runtime(root)
+              if guard is not None:guard()
+              exe=root/"bin"/name
+              home=temp/"home"
+              home.mkdir(mode=0o700,exist_ok=True)
+              env={"HOME":str(home),"TMPDIR":str(temp),"PATH":str(root/"bin"),"PREFIX":str(root),"LD_LIBRARY_PATH":str(root/"lib"),"ESPEAK_DATA_PATH":str(root/"share"),"LANG":"C","LC_ALL":"C","ANDROID_ROOT":"/system","ANDROID_DATA":"/data"}
+              # Only the selected, complete private closure; no ambient paths or shells.
+              p=subprocess.Popen([str(exe),*map(str,args)],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,env=env,cwd=temp,start_new_session=True)
+              paths=set();outcome=[];errors=[]
+              try:
+                  until=time.monotonic()+3
+                  while time.monotonic()<until and p.poll() is None:
+                      paths |= mapped(p.pid,root,ids)
+                      if any(expected in Path(x).name and Path(x).is_relative_to(root) for x in paths):break
+                      time.sleep(.025)
+                  if not any(expected in Path(x).name and Path(x).is_relative_to(root) for x in paths):raise ValueError("private mapping not seen")
+                  if verified_runtime(root)!=ids:raise ValueError("closure changed around exec")
+                  paths |= mapped(p.pid,root,ids)
+                  if p.poll() is not None:raise ValueError("early child exit")
+                  if guard is not None:guard()
+                  print("VOICE_HANDLER_PRE_STDIN_MAP_PASS",name,len(paths),flush=True)
+                  def communicate():
+                      try:outcome.append(p.communicate(payload,timeout=15))
+                      except BaseException as e:errors.append(e)
+                  t=threading.Thread(target=communicate,daemon=True);t.start()
+                  while t.is_alive() and p.poll() is None:
+                      try:paths |= mapped(p.pid,root,ids)
+                      except FileNotFoundError:pass
+                      time.sleep(.015)
+                  t.join(timeout=17)
+                  if t.is_alive() or errors or p.returncode!=0:raise ValueError("voice child failed")
+                  if verified_runtime(root)!=ids:raise ValueError("closure changed during voice")
+                  if any(len(x)>65536 for x in outcome[0]):raise ValueError("child output too long")
+                  print("VOICE_HANDLER_SAMPLED_MAP_PASS",name,len(paths),sorted(Path(x).name for x in paths if Path(x).is_relative_to(root)),flush=True)
+              finally:
+                  if p.poll() is None:p.kill();p.wait(timeout=5)
+          def _valid_lock(st):
+              return stat.S_ISREG(st.st_mode) and st.st_uid==os.getuid() and stat.S_IMODE(st.st_mode)==0o600 and st.st_nlink==1 and st.st_size==0
+          def _check_lock(parentfd,fd,root,lock):
+              st=os.fstat(fd)
+              if (not _valid_lock(st) or _identity(os.stat(lock,dir_fd=parentfd,follow_symlinks=False))!=_identity(st) or
+                  _dirkey(os.fstat(parentfd))!=_dirkey(root.parent.lstat())):raise ValueError("lock or parent changed")
+          def synth(text,language,selected):
+              if language!="es" or type(text) is not str or not text.strip() or len(text.encode("utf-8"))>2000:raise ValueError("unsupported private speech")
+              root=Path(selected)
+              # Cooperative lock is scoped to the trusted same-UID updater. This cannot
+              # defend a hostile same-UID process. No writes in canonical package prefix.
+              parentfd=_open_parent(root)
+              fd=None
+              lock="voice-operation.lock"
+              try:
+                  # A nonregular lock is rejected before opening; NONBLOCK also makes a
+                  # replacement FIFO/socket unable to hang this path.
+                  try:
+                      before=os.stat(lock,dir_fd=parentfd,follow_symlinks=False)
+                  except FileNotFoundError:before=None
+                  if before is not None and not _valid_lock(before):raise ValueError("bad lock")
+                  fd=os.open(lock,os.O_CREAT|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_CLOEXEC|os.O_RDWR,0o600,dir_fd=parentfd)
+                  locked=os.fstat(fd)
+                  if not _valid_lock(locked) or (before is not None and _identity(locked)!=_identity(before)):raise ValueError("bad lock")
+                  fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                  guard=lambda:_check_lock(parentfd,fd,root,lock)
+                  guard()
+                  verified_runtime(root)
+                  with tempfile.TemporaryDirectory(prefix="speech-",dir=root.parent) as temp:
+                      temp=Path(temp);wav=temp/"voice.wav";ogg=temp/"voice.ogg"
+                      invoke(root,temp,"espeak-ng",["--stdin","-v","es","--path="+str(root/"share"),"-w",wav],text.encode("utf-8"),"libespeak",guard)
+                      if not 44<wav.stat().st_size<=1_048_576:raise ValueError("bad wav size")
+                      with wave.open(str(wav),"rb") as f:
+                          if f.getnchannels()!=1 or f.getsampwidth()!=2 or f.getcomptype()!="NONE" or not 8000<=f.getframerate()<=48000:raise ValueError("bad wave")
+                          seconds=f.getnframes()/f.getframerate()
+                      if not 0<seconds<15:raise ValueError("bad duration")
+                      invoke(root,temp,"opusenc",["--quiet","--bitrate","32","-",ogg],wav.read_bytes(),"libopusenc",guard)
+                      data=ogg.read_bytes();i=data.find(b"OpusHead",0,128)
+                      if not 0<len(data)<=131072 or not data.startswith(b"OggS") or i<0 or data[i+8:i+10]!=b"\x01\x01":raise ValueError("bad ogg")
+                      _check_lock(parentfd,fd,root,lock)
+                      return data,seconds
+              finally:
+                  if fd is not None:os.close(fd)
+                  os.close(parentfd)
+          
+          PY
+          echo "050207df7da38b18eb261e48450fd3ee54a8c9350ae647061324ede636188e32  $src/arm-held-guard.py" | sha256sum -c -
+          cat >"$src/pinned.py" <<'PY'
+          import sys,importlib.util,gzip,json,re,subprocess,urllib.parse,concurrent.futures,hashlib,datetime,email.utils
+          from pathlib import Path
+          root,pinfile,prior,snapshot,helper_path=map(Path,sys.argv[1:])
+          spec=importlib.util.spec_from_file_location("signed",prior)
+          mod=importlib.util.module_from_spec(spec);spec.loader.exec_module(mod)
+          root.mkdir(mode=0o700)
+          import os
+          assert not os.path.lexists("/data/data/com.termux/files/usr")
+          import base64,zlib
+          archived={"receipt-zlib":{"full_len":310596,"encsha":"ff2032a13f78a9cfd33349d5946d841f9766e1895db87a3efa7d0733217ed064","binsha":"d0b6cd0fde8a8e33b4c253761ccf96cad4b3f4316dc2087461659cb6536e6be3","parts":[["receipt-zlib.00.b64",220000],["receipt-zlib.01.b64",90596]]},"InRelease":{"full_len":18688,"encsha":"89335c9ae6911509e7b3437a2d0abc6a5040b0db90e331683f80672c9a947dfb","binsha":"fc1317720fb01032d8c7b301c831fb5577c5ad0913e9e1670fc6755f403dbf3b","parts":[["InRelease.00.b64",18688]]},"Packages-gz":{"full_len":990968,"encsha":"825021be65abb5fb33dc90ff8e93ba44b1e2f57cc99411ff0abe2dab2e6783c8","binsha":"8a3b83b862d91ad82dbf543073e21beece04ac352a8d741dbcd491d899aaf853","parts":[["Packages-gz.00.b64",220000],["Packages-gz.01.b64",220000],["Packages-gz.02.b64",220000],["Packages-gz.03.b64",220000],["Packages-gz.04.b64",110968]]},"signer-key":{"full_len":3280,"encsha":"0dc5b233a3eb0b4e302fa846bfe9fdeeda4d683aa707ad622dd091a265df0d69","binsha":"21c385d5a30107453bd60582d64e2f6e5f5ce11e340ac05e57f943f9c0235420","parts":[["signer-key.00.b64",3280]]}}
+          assert set(p.name for p in snapshot.glob("*.b64"))=={name for o in archived.values() for name,_ in o["parts"]}
+          def unpack(name,max_bytes):
+              o=archived[name];pieces=[]
+              for fname,count in o["parts"]:
+                  f=snapshot/fname
+                  assert f.is_file() and not f.is_symlink() and f.stat().st_size==count+1
+                  data=f.read_bytes();assert data.endswith(b"\n") and len(data)==count+1
+                  pieces.append(data[:-1])
+              encoded=b"".join(pieces)
+              assert len(encoded)==o["full_len"] and hashlib.sha256(encoded).hexdigest()==o["encsha"]
+              data=base64.b64decode(encoded,validate=True)
+              assert len(data)<=max_bytes and hashlib.sha256(data).hexdigest()==o["binsha"]
+              return data
+          key=root/"key.gpg";key.write_bytes(unpack("signer-key",100000));assert hashlib.sha256(key.read_bytes()).hexdigest()==mod.KEY_SHA
+          release=root/"InRelease";release.write_bytes(unpack("InRelease",200000))
+          packed=unpack("receipt-zlib",1000000)
+          dec=zlib.decompressobj()
+          archived_raw=dec.decompress(packed,760357+1)
+          assert len(archived_raw)==760357 and dec.eof and not dec.unconsumed_tail and not dec.unused_data
+          assert hashlib.sha256(archived_raw).hexdigest()=="8b1c7a7768cfdbc733c456dea91aef4226298971b79827ee96349b732b017831"
+          archived_receipt=json.loads(archived_raw)
+          assert archived_receipt["schema"]=="luna-private-voice-arm64-v1"
+          print("VOICE_ARM64_PINNED_PUBLIC_ARCHIVE_BYTES_PASS",flush=True)
+          verified=root/"Release"
+          sig=subprocess.run(["gpgv","--keyring",str(key),"--status-fd","1","--output",str(verified),str(release)],capture_output=True,text=True,check=True)
+          assert any(line.startswith("[GNUPG:] VALIDSIG "+mod.FPR+" ") and line.split()[-1]==mod.FPR for line in sig.stdout.splitlines()),"signer mismatch"
+          rr=verified.read_text();assert "Suite: stable\n" in rr
+          ds=[x[6:] for x in rr.splitlines() if x.startswith("Date: ")];assert len(ds)==1
+          date=email.utils.parsedate_to_datetime(ds[0]);capture=datetime.datetime(2026,12,27,10,34,17,tzinfo=datetime.timezone.utc)
+          assert datetime.timedelta(minutes=-5)<=capture-date<=datetime.timedelta(days=7)
+          hashes=rr.split("\nSHA256:\n",1)[1].split("\nSHA512:",1)[0]
+          rows=[x.split() for x in hashes.splitlines() if x.strip()]
+          assert len({x[2] for x in rows})==len(rows)
+          bypath={p:(h,int(n)) for h,n,p in rows};p="main/binary-aarch64/Packages.gz";sha,size=bypath[p]
+          data=unpack("Packages-gz",3_000_000)
+          assert len(data)==size and hashlib.sha256(data).hexdigest()==sha==archived_receipt["index_sha256"]
+          assert hashlib.sha256(release.read_bytes()).hexdigest()==archived_receipt["release_sha256"]
+          import io
+          with gzip.GzipFile(fileobj=io.BytesIO(data)) as gz:
+              unpacked=gz.read(12*1024*1024+1)
+          assert len(unpacked)<=12*1024*1024
+          ix=mod.parse(unpacked.decode())
+          fields=("Package","Version","Architecture","Filename","Size","SHA256")
+          # All 32 package rows from prior signed static ARM64 provenance 51871283736/job160368836063.
+          prior_rows={"abseil-cpp":["20260817.0","aarch64","1214712","b698963bb7096494ad928ce89cd869a53e6adf0b05f5f407b40fda9c85c6e2b0"],"dbus":["1.16.6","aarch64","428268","7fdc2d7891b80504808e762e010aff221555f7e7b66ad89b3a19e56add490e1b"],"espeak":["1.52.0-1","aarch64","8843796","e8a73c52e95489d3da9bb46117f3e2078000f24da8e4723dc1d6a77ef6642a89"],"libandroid-execinfo":["0.1-3","aarch64","14964","725dd2c6da7fc96e860fcc928e18aa9fb0e85e0bdcaf4f8ce0f0654ca6860fc2"],"libandroid-glob":["0.6-3","aarch64","7032","2276ae8adedf0db76c2f4ffc94cc4cceb2f4f5d78e021b54e2e046d1233e7826"],"libandroid-stub":["30-4","aarch64","27368","fc4be1b4b3ec9ccc190268c3fcdb2b56703231372f3e7d00984a55f835d4ee9f"],"libandroid-support":["29-1","aarch64","10880","f2f145d6135ad4843ac9670153be3e3944dc1e6f1736d46d2306c28f2b86f517"],"libc++":["30","aarch64","341604","53d0b84a7ba7459024257cb94d5b136fe13ef858567f65a8064b35950799f2ca"],"libexpat":["2.11.0","aarch64","106144","ac744cb7cd047997da4410ca11d356ca9c952aa474b14a0032414d5677e0fbf1"],"libflac":["1.5.0-1","aarch64","202828","d1d6fcac6fd6d15c36f34464cb01d5e2140e321d8448dfc396cd7eb1536b1f6c"],"libiconv":["1.19.1","aarch64","562252","a1c6323eff4f660e16ae6f5832356444b3269c19a4f61146355a49e7c4be5ed1"],"libltdl":["2.6.2","aarch64","17996","7b4643fe9d0ab42c0c3c8a1018640816bdb43d422f2268a5e4ea80675624f539"],"libmp3lame":["4.1","aarch64","101844","a7d6c13c198f719d519e06e324436bea2f9d8dd4b3433e5acba1d8dfe744255d"],"libmpg123":["1.33.7","aarch64","175116","883b104faae53820b2e758363300ccf99e28f627a263d766af61ae07b73b07b3"],"libogg":["1.3.6-1","aarch64","188636","4f1700a532f251ad3600f44f88cd764f1f6b0542d3343391117944b47a92802d"],"libopus":["1.6.1","aarch64","191480","005a9335ce0ec0f510bbe6e0229c901d6f920cc375fcda56461e96cef70f8ff0"],"libopusenc":["0.3","aarch64","24352","9e945639891a38149aef4f7cdd07a14d7bbfbb784250000ff0bd1f317bbb1d44"],"libsndfile":["1.2.2-3","aarch64","223576","1e1fb77b14ec26f3ff6ded069e9ec816ab7535ae5d074122c6727b0f59d8aff3"],"libsoxr":["0.1.3-8","aarch64","282436","a1c5f66aae3b9900e9a492b43901b2b98586870c7905feb9f3c835cc9af464be"],"libvorbis":["1.3.7-4","aarch64","261740","6bfd70c4b570b85594bd06116b75a6f8109ec58cbc123e938b630a6eefdedf4e"],"libwebrtc-audio-processing":["2.1","aarch64","325772","42d9e12e057dbbbbd513cab67a902ebff0f991c4b1cfe58a42374ab18c278be0"],"libx11":["1.8.14","aarch64","1910512","c5206ee9cc26a63985d110b57bc24f23c7c97505e6100c4d6a8547a1aeed5532"],"libxau":["1.0.12-2","aarch64","9120","2d86bed61ce89dd8fdb55e565aede10155f2ce3adaccb61d5f1375aec3314083"],"libxcb":["1.17.0-1","aarch64","913948","191c3642b6a8c754bc75b69b94a81858ecb5f18766dc085aff55559b8087ad34"],"libxdmcp":["1.1.5-2","aarch64","24460","caea0cf5c0028af0840774094b8900ef7afffd8f9bbd7b1abfbe66851f0d6077"],"opus-tools":["0.2-4","aarch64","54060","4b48148f8454559085345cfcee7edd6a438f95bcfb11860c5c46bb0ed479d88e"],"opusfile":["0.12-4","aarch64","42588","6792d9e3c12bc51f92af9d83229c3cec13c1889cb8836b03c49db60d44bfb3bf"],"pcaudiolib":["1.3-1","aarch64","4332","bc094b98ec986891c718bdb81bf7d72d7d26d4df979b8dc40b7881ad4578f433"],"pulseaudio":["17.0-5","aarch64","848676","4e110e32007fee5aaf67cfa2f35ae67c11ed53f45da857d0def426e2ca66f8c8"],"speexdsp":["1.2.1-1","aarch64","37332","21cd5d122a8d24dffb9b2926dff7059f8f42cde7c5a91f27ea5c9b4f40356be0"],"xorg-util-macros":["1.20.2","all","21948","11765ad1a6f181e36f807464f7b4360593d847dce245202a393eb2ca156520d0"],"xorgproto":["2026.1","all","249848","2463651143a386eba0d7baebac87ca5d2db5239d36cf38f9b2086f3c1bfdcbce"]}
+          for n,identity in sorted(prior_rows.items()):
+              row=ix.get(n)
+              actual=[row.get(x) for x in ("Version","Architecture","Size","SHA256")] if row else None
+              if actual!=identity:
+                  print("VOICE_ARM64_PACKAGE_DRIFT",n,identity,actual,flush=True)
+                  raise ValueError("signed ARM package identity changed: stop; no silent repin")
+          print("VOICE_ARM64_ALL_PRIOR_32_IDENTITIES_MATCH",flush=True)
+          rx=re.compile(r"([a-z0-9+.-]+)(?:\s*\((>=|<=|=|>>|<<)\s*([^()\s]+)\))?")
+          def choose(expr):
+              for arm in expr.split("|"):
+                  m=rx.fullmatch(arm.strip());assert m,arm
+                  n,op,v=m.groups();p=ix.get(n)
+                  if p is None:continue
+                  if op and subprocess.run(["dpkg","--compare-versions",p["Version"],op,v]).returncode:continue
+                  return n
+              raise ValueError("unresolved signed dependency")
+          chosen=set()
+          def visit(n):
+              if n in chosen:return
+              p=ix[n];assert p["Architecture"] in ("aarch64","all");chosen.add(n);assert len(chosen)<110
+              for k in ("Depends","Pre-Depends"):
+                  for item in p.get(k,"").split(","):
+                      if item.strip():visit(choose(item.strip()))
+          for n in ("espeak","opus-tools"):visit(n)
+          voice_size=sum(int(ix[n]["Size"]) for n in chosen)
+          assert len(chosen)==32 and voice_size==17669620,"closure shape changed from prior; stop data capture"
+          assert chosen==set(prior_rows),"closure names changed; stop"
+          assert {n:{f:ix[n][f] for f in fields} for n in sorted(chosen)}==archived_receipt["packages"],"archived exact signed row mismatch"
+          print("VOICE_ARM64_PRIVATE_SIGNED_CLOSURE",len(chosen),voice_size,flush=True)
+          debs=root/"debs";debs.mkdir(mode=0o700)
+          all_names=chosen
+          def get(n):
+              p=ix[n];f=p["Filename"];size=int(p["Size"]);sha=p["SHA256"]
+              assert size<35_000_000 and re.fullmatch(r"[a-f0-9]{64}",sha)
+              assert re.fullmatch(r"pool/main/[a-z0-9+.-]+/[a-z0-9+.-]+/[A-Za-z0-9._:+~-]+\.deb",f)
+              target=debs/(n+".deb");mod.download(mod.BASE+urllib.parse.quote(f,safe="/:+~"),target,size,sha,size)
+              actual=subprocess.check_output(["dpkg-deb","-f",str(target),"Package","Version","Architecture"],text=True)
+              for k in ("Package","Version","Architecture"):assert k+": "+p[k] in actual
+          with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:list(pool.map(get,sorted(all_names)))
+          print("VOICE_ARM64_CAPTURE_SIGNER_INDEX_ALL_BYTES_PASS",len(all_names),flush=True)
+          package_rows={n:{f:ix[n][f] for f in fields} for n in sorted(chosen)}
+          for name,group in (("voice",chosen),):
+              stage=root/(name+"-extract");stage.mkdir(mode=0o700)
+              # Data-only extraction. Verify tar metadata and aggregate bounds before
+              # extracting; no package binary or maintainer script is ever executed.
+              import tarfile,posixpath
+              total=0;members=0
+              for n in sorted(group):
+                  package=debs/(n+".deb");popen=subprocess.Popen(["dpkg-deb","--fsys-tarfile",str(package)],stdout=subprocess.PIPE)
+                  try:
+                      with tarfile.open(fileobj=popen.stdout,mode="r|") as tf:
+                          for t in tf:
+                              members+=1;assert members<20000
+                              p=posixpath.normpath(t.name)
+                              assert not p.startswith("/") and not p.startswith("../") and p!=".."
+                              assert p in (".","data","data/data","data/data/com.termux","data/data/com.termux/files","data/data/com.termux/files/usr") or p.startswith("data/data/com.termux/files/usr/"),p
+                              if t.isfile():
+                                  assert 0<=t.size<=64*1024*1024
+                                  total+=t.size;assert total<=128*1024*1024
+                              elif t.issym():
+                                  target=posixpath.normpath(posixpath.join(posixpath.dirname(p),t.linkname))
+                                  assert not t.linkname.startswith("/") and (target=="data/data/com.termux/files/usr" or target.startswith("data/data/com.termux/files/usr/")),(p,target)
+                              elif t.islnk():
+                                  target=posixpath.normpath(t.linkname)
+                                  assert target.startswith("data/data/com.termux/files/usr/"),(p,target)
+                              else:assert t.isdir(),(p,t.type)
+                      assert popen.wait(timeout=10)==0
+                  finally:
+                      if popen.poll() is None:popen.kill();popen.wait(timeout=5)
+                  subprocess.run(["dpkg-deb","-x",str(package),str(stage)],check=True)
+              print("VOICE_ARM64_CAPTURE_ARCHIVE_BOUNDS",members,total,flush=True)
+              p=stage/"data/data/com.termux/files/usr";assert p.is_dir()
+              p.rename(root/name)
+          # Full signed closure receipt: package identity + exact extracted tree.
+          import os,stat
+          path=root/"voice";path.chmod(0o700)
+          entries={}
+          for directory,dirs,files in os.walk(path,followlinks=False):
+              for name in sorted(dirs+files):
+                  f=Path(directory)/name;s=f.lstat();rel=f.relative_to(path).as_posix()
+                  mode=stat.S_IMODE(s.st_mode)
+                  if stat.S_ISLNK(s.st_mode):
+                      target=os.readlink(f)
+                      assert not os.path.isabs(target) and f.resolve().is_relative_to(path),("outside signed closure link",rel,target)
+                      item=["link",mode,target]
+                  elif stat.S_ISREG(s.st_mode):item=["file",mode,s.st_size,hashlib.file_digest(f.open("rb"),"sha256").hexdigest()]
+                  elif stat.S_ISDIR(s.st_mode):item=["dir",mode]
+                  else:raise AssertionError(("special extracted object",rel))
+                  entries[rel]=item
+          receipt={"schema":"luna-private-voice-arm64-v1","index_sha256":sha,"release_sha256":hashlib.sha256(release.read_bytes()).hexdigest(),"packages":package_rows,"entries":entries}
+          raw=json.dumps(receipt,sort_keys=True,separators=(",",":")).encode()
+          print("VOICE_ARM64_PUBLIC_SNAPSHOT_DISTINCT_INDEX",receipt["index_sha256"],receipt["release_sha256"],flush=True)
+          assert raw==archived_raw and len(raw)==760357 and len(entries)==6031 and len(package_rows)==32
+          sizes=[item[2] for item in entries.values() if item[0]=="file"]
+          assert len(sizes)==5704 and max(sizes)==8538195 and sum(sizes)==64602397
+          (root/"voice-receipt.json").write_bytes(raw);(root/"voice-receipt.json").chmod(0o600)
+          print("VOICE_ARM64_PINNED_EXACT_RECEIPT_REBUILT_PASS",flush=True)
+          print("VOICE_COMPLETE_RECEIPT",len(package_rows),len(entries),hashlib.sha256(raw).hexdigest(),flush=True)
+          print("VOICE_RECEIPT_EXTENTS",len(raw),len(sizes),max(sizes),sum(sizes),flush=True)
+          print("VOICE_RECEIPT_PUBLIC_PROVENANCE",mod.BASE,mod.KEY_URL,mod.KEY_SHA,mod.FPR,receipt["index_sha256"],receipt["release_sha256"],flush=True)
+          # Architecture-specific metadata guard derived from verified x86 helper only by receipt digest/schema replacement.
+          assert hashlib.sha256(helper_path.read_bytes()).hexdigest()=="050207df7da38b18eb261e48450fd3ee54a8c9350ae647061324ede636188e32"
+          spec=importlib.util.spec_from_file_location("arm_guard_held",helper_path)
+          guard=importlib.util.module_from_spec(spec);spec.loader.exec_module(guard)
+          from unittest.mock import patch
+          # Actual extracted ARM data, Linux ARM host; no Android runtime or ELF entry execution.
+          ids=guard.verified_runtime(path)
+          assert len(ids)==6032
+          print("VOICE_ARM64_HELD_METADATA_GUARD_EXACT_TREE_PASS",len(ids),flush=True)
+          def reject(label,zero_hash=True):
+              counts=[0]
+              old=guard._file_digest
+              def spy(fd,n):
+                  counts[0]+=1
+                  return old(fd,n)
+              # No package ELF execution, even if an unexpected guard regression allows launch.
+              with patch.object(guard,"_file_digest",side_effect=spy),patch.object(guard.subprocess,"Popen",side_effect=AssertionError("unexpected launch")) as launch:
+                  try:guard.synth("Texto sintético QA","es",str(path))
+                  except (ValueError,OSError) as exc:pass
+                  else:raise AssertionError(("unexpected acceptance",label))
+                  assert launch.call_count==0,("launch before rejection",label)
+              if zero_hash:assert counts[0]==0,("hash before metadata rejection",label,counts)
+              print("VOICE_ARM64_HELD_METADATA_NEGATIVE_ZERO_LAUNCH",label,counts[0],flush=True)
+          
+          receipt_path=root/"voice-receipt.json"
+          saved_receipt=root/"receipt-saved"
+          receipt_path.rename(saved_receipt)
+          try:
+              with receipt_path.open("wb") as f:f.truncate(guard.MAX_RECEIPT+1)
+              receipt_path.chmod(0o600);reject("oversized_receipt")
+              receipt_path.unlink();os.mkfifo(receipt_path,0o600);reject("fifo_receipt")
+              receipt_path.unlink();receipt_path.write_bytes(archived_raw.replace(b"luna-private-voice-arm64-v1",b"luna-private-voice-x86-v1"));receipt_path.chmod(0o600);reject("wrong_receipt_schema_or_pin")
+          finally:
+              if os.path.lexists(receipt_path):receipt_path.unlink()
+              saved_receipt.rename(receipt_path)
+          extra=path/"unexpected-large"
+          try:
+              with extra.open("wb") as f:f.truncate(guard.MAX_FILE+1)
+              reject("unknown_extra")
+          finally:extra.unlink()
+          target=path/"bin"/"espeak-ng";saved=root/"bin-espeak-saved";target.rename(saved)
+          try:
+              os.mkfifo(target,entries["bin/espeak-ng"][1]);reject("fifo_executable")
+              target.unlink();target.symlink_to("../share/espeak-ng-data");reject("symlink_executable")
+          finally:
+              if os.path.lexists(target):target.unlink()
+              saved.rename(target)
+          assert guard.verified_runtime(path).keys()==ids.keys()
+          assert not os.path.lexists("/data/data/com.termux/files/usr")
+          print("VOICE_ARM64_HELD_METADATA_GUARD_6_NEGATIVES_RESTORED_PASS",flush=True)
+          # ELF64/AArch64 metadata and recursive DT_NEEDED audit; never run package ELF.
+          # Search private lib first; a canonical RUNPATH is documented, not trusted as fallback.
+          canonical=Path("/data/data/com.termux/files/usr")
+          assert not os.path.lexists(canonical),"canonical prefix exists; skip to preserve"
+          graph={}
+          todo=[path/"bin"/n for n in ("espeak-ng","opusenc","opusdec")]
+          system_expected={"libc.so","libm.so","libdl.so","liblog.so","libz.so","libandroid.so","libOpenSLES.so","libaaudio.so","libnativewindow.so","libmediandk.so"}
+          while todo:
+              candidate=todo.pop().resolve(strict=True)
+              assert candidate.is_relative_to(path) and candidate.is_file()
+              rel=candidate.relative_to(path).as_posix()
+              if rel in graph:continue
+              assert len(graph)<128 and entries[rel][0]=="file"
+              with candidate.open("rb") as f:header=f.read(64)
+              assert len(header)==64 and header[0:6]==b"\x7fELF\x02\x01" and int.from_bytes(header[18:20],"little")==183,rel
+              elf=subprocess.check_output(["readelf","-W","-h","-l","-d",str(candidate)],text=True,timeout=10)
+              needed=re.findall(r"\(NEEDED\).*?\[(.*?)\]",elf)
+              runpaths=re.findall(r"\((?:RPATH|RUNPATH)\).*?\[(.*?)\]",elf)
+              interp=re.findall(r"Requesting program interpreter:\s*(.*?)\]",elf)
+              if rel.startswith("bin/"):
+                  assert interp==["/system/bin/linker64"],(rel,interp)
+                  assert entries[rel][1]&0o100
+              else:assert not interp,(rel,interp)
+              private={}
+              system=[]
+              candidates_unreachable={}
+              canonical_hazards=[]
+              relative_dirs=[]
+              unknown_paths=[]
+              for value in runpaths:
+                  for item in value.split(":"):
+                      if item.startswith(str(canonical)+"/"):
+                          suffix=Path(item).relative_to(canonical)
+                          if ".." in suffix.parts:
+                              unknown_paths.append(item)
+                              continue
+                          mirror=(path/suffix).resolve()
+                          if not mirror.is_relative_to(path) or not mirror.is_dir():
+                              unknown_paths.append(item)
+                              continue
+                          # Canonical absolute RUNPATH can load ambient bytes; record as a hazard only.
+                          # A private mirror is not considered reachable until current env/search allows.
+                          canonical_hazards.append({"canonical":item,"mirror":mirror.relative_to(path).as_posix()})
+                      elif item in ("$ORIGIN","$"+"{ORIGIN}","$ORIGIN/../lib","$"+"{ORIGIN}/../lib"):
+                          d=(candidate.parent/(".." if "/../" in item else ".")/("lib" if "/../" in item else ".")).resolve()
+                          if d.is_relative_to(path) and d.is_dir():relative_dirs.append(d)
+                          else:unknown_paths.append(item)
+                      else:unknown_paths.append(item)
+              assert not unknown_paths,("unknown loader path; fail closed",rel,unknown_paths)
+              for n in needed:
+                  assert re.fullmatch(r"[a-zA-Z0-9._+-]+",n),(rel,n)
+                  possible=[path/"lib"/n]+[d/n for d in relative_dirs]
+                  target=None
+                  for lib in possible:
+                      if os.path.lexists(lib):
+                          resolved=lib.resolve(strict=True)
+                          assert resolved.is_relative_to(path) and resolved.is_file() and entries[resolved.relative_to(path).as_posix()][0]=="file"
+                          target=resolved
+                          break
+                  if target is not None:
+                      private[n]=target.relative_to(path).as_posix()
+                      todo.append(target)
+                  elif n in system_expected:
+                      system.append(n)
+                  else:
+                      # Missing from private LD_LIBRARY_PATH and relative dirs: never deem canonical
+                      # fallback safe. Inspect only the private mirror to establish what is missing.
+                      mirrors=[]
+                      for h in canonical_hazards:
+                          p=path/h["mirror"]/n
+                          if os.path.lexists(p):
+                              target=p.resolve(strict=True)
+                              assert target.is_relative_to(path) and target.is_file() and entries[target.relative_to(path).as_posix()][0]=="file"
+                              mirrors.append(target.relative_to(path).as_posix())
+                              todo.append(target)
+                      candidates_unreachable[n]=mirrors
+              graph[rel]={"interpret":interp,"runpaths":runpaths,"canonical_ambient_fallback_hazards":canonical_hazards,"known_ndk_candidates_not_verified_runtime":system,"private_needed":private,"unreachable_or_unknown_needed":candidates_unreachable,"sha256":entries[rel][3]}
+          assert not os.path.lexists(canonical)
+          assert (path/"share/espeak-ng-data").is_dir()
+          print("VOICE_ARM64_STATIC_ELF_GRAPH",json.dumps(graph,sort_keys=True,separators=(",",":")),flush=True)
+          unknown={p:o["unreachable_or_unknown_needed"] for p,o in graph.items() if o["unreachable_or_unknown_needed"]}
+          system_names=sorted({n for o in graph.values() for n in o["known_ndk_candidates_not_verified_runtime"]})
+          canonical_hazards={p:o["canonical_ambient_fallback_hazards"] for p,o in graph.items() if o["canonical_ambient_fallback_hazards"]}
+          print("VOICE_ARM64_STATIC_SYSTEM_NDK_CANDIDATES_ONLY",system_names,"https://developer.android.com/ndk/guides/stable_apis",flush=True)
+          print("VOICE_ARM64_STATIC_CANONICAL_AMBIENT_FALLBACK_HAZARD_COUNT",len(canonical_hazards),flush=True)
+          print("VOICE_ARM64_STATIC_UNREACHABLE_OR_UNKNOWN_NEEDED",json.dumps(unknown,sort_keys=True),flush=True)
+          print("VOICE_ARM64_STATIC_ELF_GRAPH_ENUMERATED",len(graph),"canonical-prefix-never-created","no-elf-executed",flush=True)
+          # Unknown or mirror-only dependency is a hard blocker; metadata is still persisted, no activation.
+          assert not unknown,("dependency not reachable through private lib or relative path; HOLD",unknown)
+          print("VOICE_ARM64_STATIC_ALL_NEEDED_HAVE_CANDIDATES_NOT_RUNTIME_SAFE",flush=True)
+          PY
+          /usr/bin/python3 -I -m py_compile "$src/arm-held-guard.py" "$src/pinned.py"
+          /usr/bin/python3 -I "$src/pinned.py" "$RUNNER_TEMP/arm-private-voice-held" "$src/termux_age_runtime_pins_qa.json" "$src/fetch_termux_python_runtime_qa.py" "$snapshot" "$src/arm-held-guard.py"
+          
