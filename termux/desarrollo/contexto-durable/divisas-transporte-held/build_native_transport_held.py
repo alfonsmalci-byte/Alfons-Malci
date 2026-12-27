@@ -149,6 +149,9 @@ t('if any(i.file_size>2*1024*1024 or i.is_dir() or i.flag_bits&1 for i in entrie
             raise RuntimeError("código comprimido fuera de límite")
         if any((i.file_size!=sizes[i.filename] if i.filename in sizes else i.file_size>2*1024*1024) or i.is_dir() or i.flag_bits&1 for i in entries) or sum(i.file_size for i in entries if i.filename not in sizes)>3*1024*1024:''')
 script=template.replace("__PINS__",repr(dict(sorted(pins.items())))).replace("__PAYLOAD_SHA__",repr(digest(body))).replace("__PAYLOAD__",repr(base64.b64encode(body).decode("ascii"))).encode()
+# Independent root pin from previous exact envelope + new source deltas; fail before any candidate execution.
+assert len(script)==3071339 and digest(script)=="8db8bfbee00285f06abc1d5a262c019323543b8295a68eb9e440e5b8c62953eb"
+print("FINAL_MANUAL_INDEPENDENT_BYTE_PIN_PASS",len(script),digest(script),flush=True)
 assert len(script)<=4*1024*1024
 assert digest(script)!="76c23705f5b7fd9500f35116b7a754e0c02a4ef128dfc6a12134444954a39af1"
 # New deterministic QA bundle: get its first digest from these exact inputs,
