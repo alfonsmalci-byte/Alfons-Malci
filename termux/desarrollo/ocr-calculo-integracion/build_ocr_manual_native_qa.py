@@ -103,8 +103,8 @@ assert signature.endswith("):") and "entry_guard=" in signature
 replace(entry,signature,signature[:-2]+",ocr_assets=None):")
 replace(entry,"    if type(vision_selected) is not bool:","    validate_assets(ocr_assets)\n    if type(vision_selected) is not bool:")
 replace(entry,'                if phase=="new" and vision_selected and not verify_exact_assets(root):return "unknown"','                if phase=="new" and not verify_ocr(root/"ocr-data"):return "unknown"\n                if phase=="new" and vision_selected and not verify_exact_assets(root):return "unknown"')
-replace(entry,"            motor.aplicar(root,package,TARGET,verificar=True)","            if os.path.lexists(root/\"ocr-data\") and not verify_ocr(root/\"ocr-data\"):raise RuntimeError(\"activos OCR ajenos conservados\")\n            if not verify_ocr(root/\"ocr-data\") and shutil.disk_usage(root).free<16*1024*1024:raise RuntimeError(\"espacio OCR insuficiente\")\n            motor.aplicar(root,package,TARGET,verificar=True)")
-replace(entry,"            accept_provision(result,vision_selected,lambda:verify_exact_assets(root))","            accept_provision(result,vision_selected,lambda:verify_exact_assets(root))\n            ocr_result=provision_ocr(root,*ocr_assets)\n            if ocr_result not in (\"prepared_verified\",\"already_verified\") or not verify_ocr(root/\"ocr-data\"):raise RuntimeError(\"activos OCR no verificados\")")
+replace(entry,"            motor.aplicar(root,package,TARGET,verificar=True)","            if os.path.lexists(root/\"ocr-data\") and not verify_ocr(root/\"ocr-data\"):raise RuntimeError(\"activos OCR ajenos conservados\")\n            if not verify_ocr(root/\"ocr-data\") and shutil.disk_usage(root).free<16*1024*1024:raise RuntimeError(\"espacio OCR insuficiente\")\n            ocr_result=provision_ocr(root,*ocr_assets)\n            if ocr_result not in (\"prepared_verified\",\"already_verified\") or not verify_ocr(root/\"ocr-data\"):raise RuntimeError(\"activos OCR no verificados\")\n            motor.aplicar(root,package,TARGET,verificar=True)")
+# OCR must be present before the original motor runs its full new-code tests; a validated cache is safe to retain on rollback.
 replace(entry,'        if boot_initial[0]=="legacy":','        detail+=" OCR local incluido en el instalador; sin descarga durante instalación."\n        if boot_initial[0]=="legacy":')
 # Recovery uses the same embedded bytes, but does not publish or overwrite
 # assets; old code ignores the verified separate cache.
@@ -155,6 +155,7 @@ for n,h in [("native_single_canonical_1205_qa.py","06c5c1ffb9333964932eb3f26f9b3
         global s
         assert s.count(a)==1,a;s=s.replace(a,b,1)
     if n.startswith("native_single"):
+        once('            if rc!=0:\n                print("NATIVE_SINGLE_1205_TERMINAL",rc,screen,flush=True)','            if rc!=0 or code_map(root)!=maps["new"] or not verify_seal(root,maps["new"],"8.0.44"):\n                print("NATIVE_SINGLE_1205_TERMINAL",rc,screen,flush=True)')
         once('("python3.14","python3","python","sv","runsv")','("python3.14","python3","python","sv","runsv","tesseract")')
         once('created=[];stdlib=original/"lib/python3.14"','created=[];stdlib=original/"lib/python3.14";tessdata=original/"share/tessdata"\n    assert not os.path.lexists(tessdata)')
         once('        source_std=staged/"lib/python3.14"','        shutil.copytree(staged/"share/tessdata",tessdata)\n        assert digest(tessdata/"eng.traineddata")=="daa0c97d651c19fba3b25e81317cd697e9908c8208090c94c3905381c23fc047"\n        source_std=staged/"lib/python3.14"')
