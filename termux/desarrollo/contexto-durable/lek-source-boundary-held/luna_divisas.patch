@@ -1,0 +1,44 @@
+--- a/luna_divisas.py
++++ b/luna_divisas.py
+@@ -19,11 +19,19 @@
+     t = "".join(c for c in unicodedata.normalize("NFKD", texto.casefold()) if not unicodedata.combining(c))
+     if re.search(r"\b(?:cu[aá]nto cuesta|precio de|presupuesto)\b",t) and not re.search(r"\b(?:cambio|conversion|convertir|equivale)\b",t):
+         return None
+-    if not INTENCION.search(t):
+-        return None
+     monedas = list(MONEDA.finditer(t))
+     if len({m.lastgroup for m in monedas}) < 2:
+         return None
++    # Explicit colloquial denominations are not official current ALL.
++    # Handle only a conversion intent or the exact Albanian "sa euro/lek" shape.
++    all_alias = r"(?:lek(?:e|es|s)?|all)"
++    qualifier = r"(?:viej[oa]s?|nuev[oa]s?|antigu[oa]s?|te\s+(?:vjetr[ae]|vjeter|rinj|reja|re))"
++    lek_ambiguo = any(m.lastgroup=="ALL" for m in monedas) and re.search(
++        r"(?<!\w)(?:"+all_alias+r"\s+"+qualifier+r"|"+qualifier+r"\s+"+all_alias+r")(?!\w)", t)
++    if not INTENCION.search(t) and not (lek_ambiguo and re.search(r"\bsa\s+(?:euro|leke?)\b",t)):
++        return None
++    if lek_ambiguo:
++        return ("denominacion_lek",)
+     if re.search(r"\b(?:histori[ac]\w*|ayer|manana|pronostico|prediccion|202[0-9]|201[0-9])\b", t):
+         return ("historica",)
+     origen = monedas[0].lastgroup
+@@ -37,6 +45,10 @@
+         return ("ambigua",)
+     if cantidades:
+         m = cantidades[0]
++        # Never treat a suffix of a grouped number or a detached sign as the amount.
++        # NFKD already converts no-break spaces into ordinary spaces.
++        if re.search(r"\d(?:\s+|\s*['’]\s*)$|[-−]\s*$", t[:m.start()]):
++            return ("ambigua",)
+         moneda = MONEDA.match(t, m.end())
+         origen = moneda.lastgroup
+         destino = next(x.lastgroup for x in monedas if x.lastgroup != origen)
+@@ -73,6 +85,8 @@
+     global _CACHE
+     consulta=interpretar(texto)
+     if consulta is None: return None
++    if consulta == ("denominacion_lek",):
++        return "¿Te refieres a lek albaneses actuales (ALL)? Indica la cantidad en ALL de hoy, sin «viejos» ni «nuevos». No asumiré una conversión entre denominaciones."
+     if len(consulta)==1:
+         return "Solo puedo consultar una cotización de referencia reciente. Indica dos monedas y, opcionalmente, una cantidad sin separador de miles."
+     origen,destino,monto=consulta
