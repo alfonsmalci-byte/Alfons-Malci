@@ -1,0 +1,87 @@
+--- a/luna_divisas.py
++++ b/luna_divisas.py
+@@ -2,6 +2,8 @@
+ import json
+ import re
+ import time
++import threading
++import urllib.error
+ import unicodedata
+ import urllib.request
+ from datetime import datetime, timezone
+@@ -14,6 +16,9 @@
+ MONEDA = re.compile(r"(?<!\w)(?:" + "|".join(f"(?P<{k}>{v})" for k,v in ALIAS.items()) + r")(?!\w)")
+ INTENCION = re.compile(r"\b(?:cambio|cambiar|conversion|convertir|convierte|cotizacion|equivale[n]?|cuantos?|cuanto|valuta|divisa[s]?)\b")
+ _CACHE = None
++_PROXIMO_INTENTO = None
++_CANDADO = threading.Lock()
++_INTERVALO = 3600  # El servicio gratuito actualiza una vez al día; máximo un intento por hora.
+ 
+ def interpretar(texto):
+     t = "".join(c for c in unicodedata.normalize("NFKD", texto.casefold()) if not unicodedata.combining(c))
+@@ -57,11 +62,19 @@
+         return ("ambigua",)
+     return origen, destino, monto
+ 
++class _SinRedireccion(urllib.request.HTTPRedirectHandler):
++    def redirect_request(self, req, fp, code, msg, headers, newurl):
++        return None  # HTTPError de urllib, sin solicitar otro destino.
++
+ def descargar():
+     req=urllib.request.Request(URL, headers={"User-Agent":"Luna/8.0.35","Accept":"application/json"})
+-    with urllib.request.urlopen(req,timeout=10) as r:
+-        raw=r.read(65537)
+-        if len(raw)>65536: raise ValueError("respuesta extensa")
++    try:
++        with urllib.request.build_opener(urllib.request.ProxyHandler({}), _SinRedireccion()).open(req, timeout=10) as r:
++            raw=r.read(65537)
++            if len(raw)>65536: raise ValueError("respuesta extensa")
++    except urllib.error.HTTPError as exc:
++        exc.close()
++        raise
+     return json.loads(raw,parse_float=Decimal)
+ 
+ def validar(data, ahora):
+@@ -81,8 +94,24 @@
+     if valores.get("EUR")!=1: raise ValueError("base inválida")
+     return fecha,valores
+ 
++def _obtener_cotizacion(ahora):
++    """Un intento por hora por proceso, incluso tras error/429; no amplía vigencia."""
++    global _CACHE, _PROXIMO_INTENTO
++    with _CANDADO:
++        reloj = time.monotonic()
++        if _PROXIMO_INTENTO is not None and reloj < _PROXIMO_INTENTO:
++            if _CACHE is None:
++                raise ValueError("consulta en pausa")
++            return validar(_CACHE, ahora)
++        # Reservar antes de iniciar la consulta, también si falla o se limita.
++        _PROXIMO_INTENTO = reloj + _INTERVALO
++        _CACHE = None
++        data = descargar()
++        resultado = validar(data, ahora)
++        _CACHE = data
++        return resultado
++
+ def responder(texto, *, obtener=None, ahora=None):
+-    global _CACHE
+     consulta=interpretar(texto)
+     if consulta is None: return None
+     if consulta == ("denominacion_lek",):
+@@ -92,14 +121,9 @@
+     origen,destino,monto=consulta
+     ahora=time.time() if ahora is None else ahora
+     try:
+-        # Reutilizar brevemente una respuesta válida, nunca una fecha caducada.
+-        if obtener is None and _CACHE and 0<=ahora-_CACHE[0]<900:
+-            data=_CACHE[1]
+-        else:
+-            data=(obtener or descargar)()
+-        fecha, rates=validar(data,ahora)
++        fecha, rates = (validar(obtener(), ahora) if obtener is not None
++                        else _obtener_cotizacion(ahora))
+         tasa=rates[destino]/rates[origen]
+-        if obtener is None: _CACHE=(ahora,data)
+         def fmt(x):return format(x,".8f").rstrip("0").rstrip(".").replace(".",",") or "0"
+         utc=datetime.fromtimestamp(fecha,timezone.utc).strftime("%d/%m/%Y %H:%M UTC")
+         return (f"{fmt(monto)} {origen} ≈ {fmt(monto*tasa)} {destino}\n"
