@@ -1,0 +1,55 @@
+--- a/luna_ocr.py
++++ b/luna_ocr.py
+@@ -1,5 +1,5 @@
+ """OCR local con límites; no envía documentos a terceros."""
+-import os,shutil,subprocess,tempfile,time
++import hashlib,os,shutil,stat,subprocess,tempfile,time
+ from luna_recursos import exigir_ram
+ _CACHE_IDIOMAS={}
+ def _entorno_ocr():return dict(os.environ,OMP_THREAD_LIMIT="1",OMP_NUM_THREADS="1")
+@@ -8,6 +8,30 @@
+ 
+ IDIOMAS=('spa','sqi','ita','eng')
+ 
++# Optional official tessdata_fast 4.1.0 asset, provisioned separately by the
++# verified updater. Never download or modify system models in an OCR request.
++_FAST_ENG_SIZE=4113088
++_FAST_ENG_SHA256='7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2'
++_FAST_ENG_PATH=Path(__file__).resolve().parent/'ocr-data'/'eng.traineddata'
++
++def _fast_eng_args(tempdir):
++ # Use a private verified snapshot, not an unverified mutable model path.
++ # Missing, damaged or unsupported data keeps the original OCR route.
++ src=_FAST_ENG_PATH
++ try:
++  if src.parent.is_symlink():return []
++  fd=os.open(src,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
++  with os.fdopen(fd,'rb') as f:
++   info=os.fstat(f.fileno())
++   if not stat.S_ISREG(info.st_mode) or info.st_size!=_FAST_ENG_SIZE:return []
++   model=f.read(_FAST_ENG_SIZE+1)
++  if len(model)!=_FAST_ENG_SIZE or hashlib.sha256(model).hexdigest()!=_FAST_ENG_SHA256:return []
++  dst=Path(tempdir)/'tessdata-fast'
++  dst.mkdir(mode=0o700)
++  (dst/'eng.traineddata').write_bytes(model)
++ except (OSError,AttributeError):return []
++ return ['--tessdata-dir',str(dst),'--oem','1']
++
+ def ocr_imagen(data, *, modo='auto', idioma=None):
+  modos={'auto':('3','11'),'linea':('7',),'bloque':('6',)}
+  if modo not in modos:raise ValueError('Modo OCR inválido.')
+@@ -28,12 +52,13 @@
+  if not chosen:raise ValueError('No hay idiomas OCR compatibles instalados.')
+  with tempfile.TemporaryDirectory(prefix='luna-ocr-') as t:
+   p=Path(t)/'imagen';p.write_bytes(data)
++  extra=_fast_eng_args(t) if chosen=='eng' else []
+   limite=time.monotonic()+40
+   for psm in modos[modo]:
+    exigir_ram(512,'OCR')
+    restante=limite-time.monotonic()
+    if restante<=0:break
+-   r=subprocess.run([binary,str(p),'stdout','-l',chosen,'--psm',psm],capture_output=True,text=True,timeout=restante,env=_entorno_ocr())
++   r=subprocess.run([binary,str(p),'stdout','-l',chosen,'--psm',psm]+extra,capture_output=True,text=True,timeout=restante,env=_entorno_ocr())
+    if r.returncode:raise ValueError('Tesseract no pudo leer la imagen; formato o imagen no válidos.')
+    text=r.stdout.strip()
+    if text:
