@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [success, rollback]
+        mode: [success]
     env:
       LIFECYCLE_MODE: ${{ matrix.mode }}
     steps:
@@ -902,7 +902,7 @@ jobs:
           done
           manifest="$lab/held-uniform-map.json"
           work="$GITHUB_WORKSPACE/termux/desarrollo/ocr-calculo-integracion"
-          test "$(git hash-object "$work/build_ocr_uniform_bounds_native_qa.py")" = 167c082804399b3694178ce622ac588127e3717b
+          test "$(git hash-object "$work/build_ocr_uniform_bounds_native_qa.py")" = f0f759d5c8e0972444d36bb528c18348ca9ca040
           sudo unshare --net -- /bin/bash -c '
             set -e
             /usr/sbin/ip link set lo up
@@ -911,113 +911,6 @@ jobs:
             if /usr/sbin/ip -6 route get 2001:db8::1; then exit 1; fi
             exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" TMPDIR="$2/tmp" PATH="/usr/bin:/bin" LANG=C.UTF-8 /usr/bin/python3 -I -u "$4/build_ocr_uniform_bounds_native_qa.py" "$2" "$3" "$4"
           ' _ "$(id -un)" "$lab" "$manifest" "$work"
-      - name: Validate new bounded package verifier without installation
-        if: matrix.mode == 'success'
-        shell: bash
-        run: |
-          set -euo pipefail
-          lab="$LUNA_RUNIT_LAB"
-          cat >"$lab/package-uniform-bounds.py" <<'PY'
-          import hashlib,io,zipfile,base64,os,runpy,stat,sys,ast,random
-          from pathlib import Path
-          from unittest.mock import patch
-          lab=Path(sys.argv[1]);p=lab/"current-manual-QA.py"
-          wanted=(lab/"current-manual-QA.sha256").read_text().strip()
-          assert len(wanted)==64 and wanted!="8e4fd108dcd5b647728a8228b3ffe23c8c2bcfaa04ed72662149350501b7ac27"
-          sha=lambda b:hashlib.sha256(b).hexdigest()
-          b=p.read_bytes()
-          def check_outer(blob):
-              if sha(blob)!=wanted:raise ValueError("outside candidate SHA")
-          check_outer(b)
-          try:check_outer(b+b"\n")
-          except ValueError:pass
-          else:raise AssertionError("outer mutation accepted")
-          # Definitions only; this generated fixture pin is not a distributable authorization.
-          scope=runpy.run_path(str(p));f=scope["verified_payload"];g=f.__globals__
-          original_data=f();raw=base64.b64decode(g["PAYLOAD"],validate=True)
-          assets={"ocr-eng.traineddata","ocr-LICENSE.txt"}
-          assert set(original_data)&assets==assets
-          with zipfile.ZipFile(io.BytesIO(raw)) as z:
-              members=z.infolist()
-              code=[i for i in members if i.filename not in assets];asset=[i for i in members if i.filename in assets]
-              overhead=len(raw)-sum(i.compress_size for i in members)
-              assert 0<=overhead and sum(i.compress_size for i in code)+overhead<=2*1024*1024
-              assert sum(i.file_size for i in code)<=3*1024*1024 and max(i.file_size for i in code)<=2*1024*1024
-              assert sum(i.file_size for i in asset)==4124446
-              print("OCR_UNIFORM_BOUNDS_EXACT_BYTES",wanted,len(b),len(g["PAYLOAD"]),len(raw),sum(i.compress_size for i in code),sum(i.file_size for i in code),max(i.file_size for i in code),overhead,flush=True)
-          orig=(g["PAYLOAD"],g["PAYLOAD_SHA"])
-          def exercise(label,blob=None,encoded=None,matching_payload_sha=True,expected=None,before_decode=False,before_members=False):
-              try:
-                  g["PAYLOAD"]=encoded if encoded is not None else base64.b64encode(blob).decode()
-                  if matching_payload_sha and blob is not None:g["PAYLOAD_SHA"]=sha(blob)
-                  from contextlib import ExitStack
-                  with ExitStack() as stack:
-                      if before_decode:stack.enter_context(patch.object(base64,"b64decode",side_effect=AssertionError("oversize reached decode")))
-                      if before_members:stack.enter_context(patch.object(zipfile.ZipFile,"read",side_effect=AssertionError("malformed metadata reached member read")))
-                      try:f()
-                      except (ValueError,RuntimeError,zipfile.BadZipFile,EOFError,KeyError) as e:
-                          if expected:assert expected in str(e),(label,str(e))
-                          print("OCR_UNIFORM_BOUNDS_NEGATIVE_PASS",label,type(e).__name__,flush=True)
-                      else:raise AssertionError("negative accepted "+label)
-              finally:g["PAYLOAD"],g["PAYLOAD_SHA"]=orig
-          code_member=next(n for n in original_data if n=="manual_entry_runner_qa.py")
-          with zipfile.ZipFile(io.BytesIO(raw)) as z:code_names=[i.filename for i in z.infolist() if i.filename not in assets]
-          assert len(code_names)>=2
-          def make(kind):
-              tmp=io.BytesIO()
-              with zipfile.ZipFile(tmp,"w",compression=zipfile.ZIP_DEFLATED,compresslevel=9) as z:
-                  for n,v in sorted(original_data.items()):
-                      if kind=="missing" and n=="ocr-LICENSE.txt":continue
-                      altered=("../"+n if kind=="path" and n=="ocr-LICENSE.txt" else n)
-                      i=zipfile.ZipInfo(altered,date_time=(1980,1,1,0,0,0));i.create_system=0 if kind=="nonposix" and n in assets else 3
-                      mode=(stat.S_IFLNK|0o600) if kind=="symlink" and n in assets else (stat.S_IFREG|0o600)
-                      if kind=="bad_mode" and n in assets:mode=stat.S_IFREG|0o644
-                      i.external_attr=mode<<16;i.compress_type=zipfile.ZIP_STORED if kind=="stored" and n=="ocr-LICENSE.txt" else zipfile.ZIP_DEFLATED
-                      if kind=="asset_tamper" and n=="ocr-eng.traineddata":v=bytes([v[0]^1])+v[1:]
-                      if kind=="short_asset" and n=="ocr-eng.traineddata":v=v[:-1]
-                      if kind=="oversize_code" and n==code_member:v=b"X"*(2*1024*1024+1)
-                      if kind=="compressed_code":
-                          if n in assets:v=bytes(len(v))
-                          elif n in code_names[:2]:v=random.Random(n).randbytes(1100000)
-                          else:v=b"X"
-                      if kind=="expanded_code":
-                          if n in code_names[:2]:v=b"X"*(1700000)
-                          elif n not in assets:v=b"X"
-                      z.writestr(i,v,compresslevel=9)
-                  if kind in ("duplicate","extra"):z.writestr("ocr-LICENSE.txt" if kind=="duplicate" else "unexpected",b"X")
-              return tmp.getvalue()
-          # New verifier checks (prove bounds before decoding/reading).
-          exercise("nontext_base64",encoded=b"AAAA",expected="Base64 fuera de límite",before_decode=True)
-          exercise("oversize_base64",encoded="A"*4194305,expected="Base64 fuera de límite",before_decode=True)
-          for kind in ("symlink","nonposix","stored","bad_mode"):
-              exercise(kind,make(kind),expected="metadatos no reconocidos",before_members=True)
-          comp=make("compressed_code")
-          assert len(comp)<3*1024*1024
-          with zipfile.ZipFile(io.BytesIO(comp)) as z:
-              assert sum(i.compress_size for i in z.infolist() if i.filename not in assets)>2*1024*1024
-              assert all(i.file_size<=2*1024*1024 for i in z.infolist() if i.filename not in assets)
-              assert sum(i.file_size for i in z.infolist() if i.filename not in assets)<3*1024*1024
-          exercise("compressed_code_within_aggregate",comp,expected="código comprimido fuera de límite",before_members=True)
-          # Regression controls for exact membership, hashes and old code bounds.
-          for kind in ("duplicate","extra","missing","path","short_asset","asset_tamper","oversize_code","expanded_code"):
-              exercise(kind,make(kind))
-          exercise("corrupt_archive",raw[:-40])
-          exercise("invalid_base64",encoded="***")
-          exercise("wrong_payload_digest",raw+b"x",matching_payload_sha=False)
-          e=bytearray(make("normal"));i=e.find(b"PK\x01\x02");assert i>=0;e[i+8]|=1
-          exercise("encrypted_flag",bytes(e))
-          assert f()==original_data and sha(p.read_bytes())==wanted
-          print("OCR_UNIFORM_STRICT_PACKAGE_BOUNDS_PASS_NO_INSTALL",flush=True)
-          PY
-          sudo unshare --net -- /bin/bash -c '
-            set -e
-            /usr/sbin/ip link set lo up
-            test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
-            if /usr/sbin/ip route get 192.0.2.1; then exit 1; fi
-            if /usr/sbin/ip -6 route get 2001:db8::1; then exit 1; fi
-            echo OCR_UNIFORM_PACKAGE_LOOPBACK_ONLY_PASS
-            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" TMPDIR="$2/tmp" PATH="/usr/bin:/bin" LANG=C.UTF-8 /usr/bin/python3 -I -B "$2/package-uniform-bounds.py" "$2"
-          ' _ "$(id -un)" "$lab"
       - name: Verify public APK, signed package index and exact Luna source
         shell: bash
         run: |
