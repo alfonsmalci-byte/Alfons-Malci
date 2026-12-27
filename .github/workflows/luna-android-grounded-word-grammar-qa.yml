@@ -1,0 +1,408 @@
+name: Luna · Grounded control word grammar — Android 15 actual UI QA
+on:
+  push:
+    branches: [luna-android-gramatica-segura-qa-20261227]
+    paths: ['.github/workflows/luna-android-grounded-word-grammar-qa.yml']
+permissions:
+  contents: read
+jobs:
+  verify-grounded-identifiers:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+          cache-disabled: true
+          dependency-graph: disabled
+      - name: Locate and check the Android SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [[ ! -d "$sdk_root" ]]; then
+            echo "::error::Android SDK directory not found: $sdk_root"
+            exit 1
+          fi
+          sdk_bin=
+          for candidate in "$sdk_root/cmdline-tools/latest/bin" "$sdk_root"/cmdline-tools/*/bin; do
+            if [[ -x "$candidate/sdkmanager" && -x "$candidate/avdmanager" ]]; then
+              sdk_bin="$candidate"
+              break
+            fi
+          done
+          if [[ -z "$sdk_bin" ]]; then
+            echo "::error::No executable sdkmanager and avdmanager pair under $sdk_root/cmdline-tools"
+            ls -la "$sdk_root/cmdline-tools" || true
+            exit 1
+          fi
+          printf 'Android SDK: %s\nAndroid CLI: %s\n' "$sdk_root" "$sdk_bin"
+          printf 'ANDROID_HOME=%s\nANDROID_SDK_ROOT=%s\nLUNA_SDK_BIN=%s\n' "$sdk_root" "$sdk_root" "$sdk_bin" >> "$GITHUB_ENV"
+          printf '%s\n' "$sdk_bin" "$sdk_root/platform-tools" "$sdk_root/emulator" >> "$GITHUB_PATH"
+          "$sdk_bin/sdkmanager" --sdk_root="$sdk_root" --version
+      - name: Verify the exact stage and prepare Android platform
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git hash-object .github/actions/luna-android-exact-stage/action.yml)" = '090f5d66b2b8d1a2ed072cda94c192be6262324d'
+          if [[ ! -f "$ANDROID_HOME/platforms/android-35/android.jar" || ! -x "$ANDROID_HOME/build-tools/35.0.0/aapt" ]]; then
+            "$LUNA_SDK_BIN/sdkmanager" --sdk_root="$ANDROID_HOME" 'platforms;android-35' 'build-tools;35.0.0'
+          fi
+      - uses: ./.github/actions/luna-android-exact-stage
+      - name: Reconstruct reviewed cumulative source, apply two exact GroundedComparison deltas
+        shell: bash
+        run: |
+          set -euo pipefail
+          prior="$RUNNER_TEMP/luna-reviewed-angle-workflow.yml"
+          git show e1fd97528cae3272217f54037f9a94e8675bd7f5:.github/workflows/luna-android-memory-punctuation-qa.yml > "$prior"
+          test "$(git hash-object "$prior")" = 594b2e2c10982654a330ca651e036739ce38150a
+          # Reuse the previously verified, pinned source reconstruction only.
+          # Fixture generation is harmless; no earlier Java/C++ tests are re-run.
+          python3 - "$prior" "$RUNNER_TEMP/luna-reconstruct-reviewed.sh" <<'PY'
+          import pathlib,sys
+          p=pathlib.Path(sys.argv[1]).read_text().splitlines()
+          assert len(p)==899,(len(p), "Unexpected pinned workflow size")
+          assert p[60].startswith("      - name: Reconstruct exact")
+          assert p[275].startswith("      - name: Apply exact shared deadline")
+          assert p[412].startswith("      - name: Verify literal loss")
+          assert "literal-map.json" in p[505] and p[565].strip()=="PY"
+          spans=[(64,275),(279,412),(416,430),(506,566)]
+          lines=[]
+          for start,end in spans:
+              for line in p[start-1:end]:
+                  assert not line or line.startswith("          "),repr(line)
+                  lines.append(line[10:] if line else "")
+          pathlib.Path(sys.argv[2]).write_text("\n".join(lines)+"\n")
+          PY
+          bash -n "$RUNNER_TEMP/luna-reconstruct-reviewed.sh"
+          bash "$RUNNER_TEMP/luna-reconstruct-reviewed.sh"
+          map="$RUNNER_TEMP/luna-grounded-parent-map.json"
+          git show 2df4fb6d6b17f98dd5a5ad1d0af6fbe9689a6d0d:.github/qa-manifests/luna-android-literal-angle-boundary-source-QA.json > "$map"
+          echo "006dd0372c194219ae23be7f70db83efb7891fcb9085583dfd121e4499af9a03  $map" | sha256sum -c -
+          python3 - "$map" <<'PY'
+          import hashlib,json,pathlib,subprocess,sys
+          m=json.load(open(sys.argv[1]))["after"]
+          assert len(m["product_tree"])==61 and len(m["qa_tree"])==118
+          for tree in m.values():
+              for path,digest in tree.items():
+                  assert hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()==digest,path
+          patch="25b92db1a76e7428efc9ff3cfed01cfd7129d20d"
+          changed={
+            "android-autonoma/app/src/main/java/org/luna/autonoma/GroundedComparison.java":"b42ee689518180e45c56e2c2b1f91e75b37e83cc39354f84bc2474e911bf234e",
+            "android-autonoma/tests/GroundedComparisonTest.java":"e150441adbafb1aea9da8b030f9d6ab69704b3c9d536568084aa97cc2dc1fbe6"
+          }
+          for filename,digest in changed.items():
+              data=subprocess.check_output(["git","show",patch+":"+filename])
+              assert hashlib.sha256(data).hexdigest()==digest,filename
+              pathlib.Path(filename).write_bytes(data)
+          actual={}
+          for tree in m.values():
+              for path,digest in tree.items():
+                  value=hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()
+                  if value!=digest:actual[path]=value
+          assert actual==changed,actual
+          print("LUNA_GROUNDED_EXACT_PARENT_179_AND_TWO_FILE_DELTA_PASS",json.dumps(actual,sort_keys=True),flush=True)
+          parent=subprocess.check_output(["git","show","0044a338465f3a99a100e62cad02d6f096ab6839:.github/qa-manifests/luna-android-grounded-ascii-source-QA.json"])
+          assert hashlib.sha256(parent).hexdigest()=="4d885cc4f8e9c07675d4014e4ecaf699b344b1c16ffe133847dc3e7a6bf0d8e4"
+          m=json.loads(parent)["after"]
+          assert len(m["product_tree"])==61 and len(m["qa_tree"])==118
+          for tree in m.values():
+              for path,digest in tree.items():
+                  assert hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()==digest,path
+          patch="82a5ed6a133d3ec58914899729f5026d2f5e1244"
+          changed={
+            "android-autonoma/app/src/main/java/org/luna/autonoma/GroundedComparison.java":"245237dd4a15e707725ffbb8433b42633cc7273afd5b9ec56b97e8245a31c06d",
+            "android-autonoma/tests/GroundedComparisonTest.java":"4b89e9432aeffd41bdf38a4204f7256e6ff04d5a327371676560893f6dbb4a54"
+          }
+          for filename,digest in changed.items():
+              data=subprocess.check_output(["git","show",patch+":"+filename])
+              assert hashlib.sha256(data).hexdigest()==digest,filename
+              pathlib.Path(filename).write_bytes(data)
+          actual={}
+          for tree in m.values():
+              for path,digest in tree.items():
+                  value=hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()
+                  if value!=digest:actual[path]=value
+          assert actual==changed,actual
+          print("LUNA_GROUNDED_WORD_EXACT_PARENT_179_AND_TWO_FILE_DELTA_PASS",json.dumps(actual,sort_keys=True),flush=True)
+          PY
+      - name: Build exact model-free laboratory APK and Android instrumentation
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat >"$RUNNER_TEMP/luna-maven-repository.init.gradle" <<'GROOVY'
+          import org.gradle.api.artifacts.repositories.MavenArtifactRepository
+          gradle.settingsEvaluated { settings ->
+              [settings.pluginManagement.repositories, settings.dependencyResolutionManagement.repositories].each { repositories ->
+                  repositories.withType(MavenArtifactRepository).configureEach { repo ->
+                      if (repo.url.host in ['repo.maven.apache.org', 'repo1.maven.org']) {
+                          repo.setUrl('https://maven-central.storage-download.googleapis.com/maven2/')
+                      }
+                  }
+              }
+          }
+          GROOVY
+          f="$RUNNER_TEMP/grounded-fixture"; mkdir -m 700 "$f"
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          export QA_ONLY_PASS=$(openssl rand -hex 24)
+          keytool -genkeypair -keystore "$f/lab.p12" -storetype PKCS12 -storepass:env QA_ONLY_PASS \
+            -keyalg RSA -keysize 2048 -validity 2 -alias qa -dname 'CN=Luna grounded QA only'
+          gradle -I "$RUNNER_TEMP/luna-maven-repository.init.gradle" --no-daemon --no-build-cache --max-workers=2 -p android-autonoma -PlunaCognitive=false :app:assembleRelease
+          "$bt/apksigner" sign --ks "$f/lab.p12" --ks-key-alias qa --ks-pass env:QA_ONLY_PASS \
+            --out "$f/candidate.apk" android-autonoma/app/build/outputs/apk/release/app-release-unsigned.apk
+          "$bt/apksigner" verify --min-sdk-version 35 --max-sdk-version 35 "$f/candidate.apk"
+          "$bt/aapt" dump badging "$f/candidate.apk" > "$f/candidate.badge"
+          grep -F "package: name='org.luna.autonoma'" "$f/candidate.badge"
+          if grep -Fq 'application-debuggable' "$f/candidate.badge"; then exit 1; fi
+          if unzip -Z1 "$f/candidate.apk" | grep -Eq '\.(gguf|litertlm)$'; then exit 1; fi
+          echo LUNA_GROUNDED_QA_APK_HAS_NO_WEIGHTS
+          mkdir -p "$f/device-test/classes" "$f/device-test/dex"
+          cat >"$f/device-test/AndroidManifest.xml" <<'XML'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.luna.qa.device">
+            <uses-sdk android:minSdkVersion="35" android:targetSdkVersion="35"/>
+            <application android:label="Luna grounded comparison QA"/>
+            <instrumentation android:name=".DeviceTest" android:targetPackage="org.luna.autonoma" android:label="Grounded comparison Android QA"/>
+          </manifest>
+          XML
+          cat >"$f/device-test/DeviceTest.java" <<'JAVA'
+          package org.luna.qa.device;
+          import android.app.*;
+          import android.content.*;
+          import android.os.*;
+          import android.widget.*;
+          import java.lang.reflect.*;
+          import java.util.*;
+          public final class DeviceTest extends Instrumentation {
+              Activity a;
+              private static String command(String goal,String condition,String interruption) { return "/comparar "+goal+": 500 céntimos, 40 min, "+condition+"; A: 100 céntimos, 30 min, no interrumpe, valor 2; B: 200 céntimos, 10 min, "+interruption+", valor 9"; }
+              private static String wording(String condition,String objective,String interruption) { return "Compara estas opciones: presupuesto máximo de 5 euros y 40 minutos, "+condition+". Elige "+objective+": A cuesta 1 euro, tarda 30 minutos, no interrumpe y tiene valor 2; B cuesta 2 euros, tarda 10 minutos, "+interruption+" y tiene valor 9."; }
+              private static String cash(String command,String field) { return command+" límite: 1500 céntimos; base: -10000,+11000,-11000 céntimos; A: +9000 céntimos, "+field+" 600 céntimos, 0 días; B: +10100 céntimos, comisión 0 céntimos, 3 días"; }
+              private static void require(boolean value,String what){if(!value)throw new AssertionError(what);}
+              private static Object field(Object o,String n)throws Exception{
+                  Field f=o.getClass().getDeclaredField(n);f.setAccessible(true);return f.get(o);
+              }
+              @Override public void onCreate(Bundle b){super.onCreate(b);start();}
+              private void main(RunnableThrows task)throws Exception{
+                  Throwable[] errors={null};
+                  runOnMainSync(()->{try{task.run();}catch(Throwable e){errors[0]=e;}});
+                  if(errors[0]!=null)throw new AssertionError(errors[0]);
+              }
+              interface RunnableThrows{void run()throws Exception;}
+              private String[] ui()throws Exception{
+                  String[] result={null,null,null,null};
+                  main(()->{
+                      result[0]=((EditText)field(a,"prompt")).getText().toString();
+                      result[1]=((TextView)field(a,"status")).getText().toString();
+                      result[2]=(String)field(a,"lastAnswer");
+                      result[3]=String.valueOf(field(a,"busy"));
+                  });
+                  return result;
+              }
+              private String[] ready()throws Exception{
+                  for(int i=0;i<200;i++){
+                      String[] s=ui();
+                      if("false".equals(s[3]))return s;
+                      Thread.sleep(100);
+                  }
+                  throw new AssertionError("busy timeout");
+              }
+              private String[] send(String text)throws Exception{
+                  main(()->{
+                      EditText p=(EditText)field(a,"prompt");
+                      require(!((Boolean)field(a,"busy")),"not busy before click");
+                      p.setText(text);
+                      require(((Button)field(a,"send")).performClick(),"actual Send");
+                  });
+                  return ready();
+              }
+              private static String route(Method m,String text)throws Exception {
+                  return (String)m.invoke(null,text);
+              }
+              private static void prefix(String value,String expected)throws Exception {
+                  require(value!=null&&value.startsWith(expected),"expected "+expected+" got "+value);
+              }
+              @Override public void onStart(){
+                  Bundle out=new Bundle();
+                  try{
+                      Class<?> actual=Class.forName("org.luna.autonoma.GroundedComparison",true,getTargetContext().getClassLoader());
+                      Method route=actual.getDeclaredMethod("route",String.class); route.setAccessible(true);
+                      prefix(route(route,command("coſte","sin interrupción","no interrumpe")),"No pude comparar");
+                      for(String v:new String[]{"ſin interrupción","sın interrupción","SİN INTERRUPCIÓN"})prefix(route(route,command("valor",v,"interrumpe")),"No pude comparar");
+                      for(String v:new String[]{"ınterrumpe","İNterrumpe","İNTERRUMPE"})prefix(route(route,command("valor","sin interrupción",v)),"No pude comparar");
+                      for(String v:new String[]{"ſin interrupciones","sın interrupciones","SİN INTERRUPCIONES"})prefix(route(route,wording(v,"la de mayor valor","interrumpe")),"No pude comparar");
+                      for(String v:new String[]{"ınterrumpe","İNterrumpe","interrupción deſconocida","interrupción desconocıda"})prefix(route(route,wording("sin interrupciones","la de mayor valor",v)),"No pude comparar");
+                      prefix(route(route,wording("sin interrupciones","la máſ barata","no interrumpe")),"No pude comparar");
+                      prefix(route(route,cash("/ſaldo","comisión")),"No pude calcular");
+                      prefix(route(route,cash("/saldo","comiſión")),"No pude calcular");
+                      prefix(route(route,command("coste","sin interrupción","no interrumpe")),"Elijo A");
+                      prefix(route(route,command("valor","sin interrupción","interrumpe")),"Elijo A");
+                      prefix(route(route,command("tiempo","permite interrupción","interrumpe")),"Elijo B");
+                      prefix(route(route,command("VALOR","SIN INTERRUPCIÓN","INTERRUMPE")),"Elijo A");
+                      prefix(route(route,wording("sin interrupciones","la de mayor valor","interrumpe")),"Elijo A");
+                      prefix(route(route,wording("sin interrupciones","la de mayor valor","interrupción desconocida")),"Elijo A");
+                      prefix(route(route,wording("con interrupciones permitidas","la de mayor valor","interrumpe")),"Elijo B");
+                      prefix(route(route,wording("SIN INTERRUPCIONES","LA DE MAYOR VALOR","INTERRUMPE")),"Elijo A");
+                      prefix(route(route,cash("/saldo","comisión")),"Movimientos comunes:");
+                      prefix(route(route,cash("/SALDO","COMISIÓN")),"Movimientos comunes:");
+                      require(route(route,"Hola, ı")==null,"ordinary");
+                      android.util.Log.i("LunaGroundedQA","LUNA_GROUNDED_ART_17_CONTROL_WORD_REJECTIONS_11_REGRESSIONS_PASS");
+                      Intent i=getTargetContext().getPackageManager().getLaunchIntentForPackage("org.luna.autonoma");
+                      require(i!=null,"launch");i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                      a=startActivitySync(i);waitForIdleSync();ready();
+                      require(!((Boolean)field(a,"bundledModel")),"no bundled model");
+                      String[] requests={command("coſte","sin interrupción","no interrumpe"),command("valor","sın interrupción","interrumpe"),wording("sin interrupciones","la de mayor valor","interrupción deſconocida"),cash("/ſaldo","comisión"),command("coste","sin interrupción","no interrumpe"),command("valor","sin interrupción","interrumpe"),wording("con interrupciones permitidas","la de mayor valor","interrumpe"),cash("/saldo","comisión")};
+                      String[] expected={"No pude comparar","No pude comparar","No pude comparar","No pude calcular","Elijo A","Elijo A","Elijo B","Elijo B"};
+                      for(int n=0;n<requests.length;n++){
+                          String[] s=send(requests[n]);
+                          require(s[0].isEmpty()&&s[1].contains("Herramienta local")&&s[2]!=null&&s[2].contains(expected[n]),"actual local route UI "+n+" "+Arrays.toString(s));
+                          android.util.Log.i("LunaGroundedQA","LUNA_GROUNDED_ACTUAL_UI_LOCAL_ROW_"+n+"_PASS");
+                      }
+                      main(a::finish);
+                      out.putString("result","LUNA_GROUNDED_WORD_ACTUAL_UI_8_PASS");
+                      finish(Activity.RESULT_OK,out);
+                  }catch(Throwable e){out.putString("failure",android.util.Log.getStackTraceString(e));finish(Activity.RESULT_CANCELED,out);}
+              }
+          }
+          JAVA
+          androidjar="$ANDROID_HOME/platforms/android-35/android.jar"
+          javac -source 8 -target 8 -encoding UTF-8 -cp "$androidjar" -d "$f/device-test/classes" "$f/device-test/DeviceTest.java"
+          "$bt/d8" --min-api 35 --lib "$androidjar" --output "$f/device-test/dex" "$f/device-test/classes/org/luna/qa/device/"*.class
+          "$bt/aapt" package -f -M "$f/device-test/AndroidManifest.xml" -I "$androidjar" -F "$f/device-test/unsigned.apk"
+          (cd "$f/device-test/dex"; "$bt/aapt" add "$f/device-test/unsigned.apk" classes.dex)
+          "$bt/zipalign" -f 4 "$f/device-test/unsigned.apk" "$f/device-test/aligned.apk"
+          "$bt/apksigner" sign --ks "$f/lab.p12" --ks-key-alias qa --ks-pass env:QA_ONLY_PASS --out "$f/device-test/test.apk" "$f/device-test/aligned.apk"
+      - name: Boot a clean Android 15 emulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          IMAGE='system-images;android-35;google_apis;x86_64'
+          "$LUNA_SDK_BIN/sdkmanager" --sdk_root="$ANDROID_HOME" "$IMAGE" 'platform-tools' emulator
+          export ANDROID_USER_HOME="$RUNNER_TEMP/luna-android-user"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          printf 'no\n' | "$LUNA_SDK_BIN/avdmanager" create avd --name luna-qa --package "$IMAGE" --path "$ANDROID_AVD_HOME/luna-qa.avd" --force
+          test -f "$ANDROID_AVD_HOME/luna-qa.ini"
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx luna-qa
+          # Download tooling before isolation; no physical, veth, or bridge interface
+          # is added to the namespace where emulator and its adb server run.
+          sudo ip netns add luna-qa
+          sudo ip -n luna-qa link set lo up
+          sudo ip -n luna-qa -brief link show
+          test "$(sudo ip -n luna-qa -o link show | wc -l)" = 1
+          if sudo ip -n luna-qa route get 192.0.2.1; then exit 1; fi
+          if sudo ip -n luna-qa -6 route get 2001:db8::1; then exit 1; fi
+          echo 'luna_host_netns_no_egress=PASS'
+          mkdir -p "$RUNNER_TEMP/luna-netns-bin"
+          cat >"$RUNNER_TEMP/luna-netns-bin/adb" <<'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          exec sudo nsenter --net=/run/netns/luna-qa --setgid "$(id -g)" --setuid "$(id -u)" -- \
+            /usr/bin/env HOME="$HOME" "$ANDROID_HOME/platform-tools/adb" "$@"
+          SH
+          chmod +x "$RUNNER_TEMP/luna-netns-bin/adb"
+          echo "$RUNNER_TEMP/luna-netns-bin" >> "$GITHUB_PATH"
+          export PATH="$RUNNER_TEMP/luna-netns-bin:$PATH"
+          nohup sudo nsenter --net=/run/netns/luna-qa --setgid "$(id -g)" --setuid "$(id -u)" -- \
+            /usr/bin/env HOME="$HOME" ANDROID_USER_HOME="$ANDROID_USER_HOME" ANDROID_EMULATOR_HOME="$ANDROID_EMULATOR_HOME" ANDROID_AVD_HOME="$ANDROID_AVD_HOME" \
+            "$ANDROID_HOME/emulator/emulator" -avd luna-qa -partition-size 4096 -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -memory 4096 > "$RUNNER_TEMP/emulator.log" 2>&1 < /dev/null &
+          timeout 240 adb wait-for-device || { tail -80 "$RUNNER_TEMP/emulator.log"; exit 1; }
+          for i in $(seq 1 90); do
+            if [[ $(adb shell getprop sys.boot_completed | tr -d '\r') == 1 ]]; then
+              adb shell getprop ro.build.version.sdk
+              adb shell getprop ro.product.cpu.abilist
+              exit 0
+            fi
+            sleep 3
+          done
+          tail -80 "$RUNNER_TEMP/emulator.log"
+          exit 1
+      - name: Actual isolated ART and UI comparison, preserving exact history
+        shell: bash
+        run: |
+          set -euo pipefail
+          # adb must never consume the loop's remaining interface rows via its stdin.
+          shell() { timeout 12 adb shell -n "$@" </dev/null; }
+          test "$(shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+          test "$(shell getprop ro.build.version.sdk | tr -d '\r')" = 35
+          guest_links() { shell su 0 ip -o link show "$@" | tr -d '\r'; }
+          only_loopback_up() {
+            local links
+            links=$(guest_links up) || return 1
+            printf 'Up guest interfaces:\n%s\n' "$links"
+            [[ "$links" =~ ^[0-9]+:[[:space:]]lo:[[:space:]] && "$links" != *$'\n'* ]]
+          }
+          isolate_guest() {
+            local links iface line
+            shell cmd connectivity airplane-mode enable || return 1
+            shell svc wifi disable || return 1
+            shell svc data disable || return 1
+            links=$(guest_links up) || return 1
+            printf 'Guest interfaces before shutdown:\n%s\n' "$links"
+            [[ -n "$links" ]] || return 1
+            while IFS= read -r line; do
+              if [[ "$line" =~ ^[0-9]+:[[:space:]]([a-zA-Z0-9._-]+)(@[^[:space:]]+)?:[[:space:]] ]]; then
+                iface=${BASH_REMATCH[1]}
+              else
+                printf 'Unrecognized interface row: %s\n' "$line" >&2; return 1
+              fi
+              [[ "$iface" == lo ]] && continue
+              printf 'Bringing down %s\n' "$iface"
+              shell su 0 ip link set dev "$iface" down || return 1
+            done <<<"$links"
+            only_loopback_up
+          }
+          offline=0
+          for attempt in 1 2 3; do
+            printf 'Guest isolation attempt %s/3\n' "$attempt"
+            if isolate_guest && { sleep 2; only_loopback_up; }; then offline=1; break; fi
+            sleep 2
+          done
+          test "$offline" = 1
+          echo 'luna_guest_only_loopback_up=PASS'
+          f="$RUNNER_TEMP/grounded-fixture"
+          adb install "$f/candidate.apk"
+          adb install "$f/device-test/test.apk"
+          adb logcat -c
+          timeout 160 adb shell am instrument -w org.luna.qa.device/.DeviceTest | tee "$f/device-test/result"
+          grep -F 'INSTRUMENTATION_CODE: -1' "$f/device-test/result"
+          grep -F 'LUNA_GROUNDED_WORD_ACTUAL_UI_8_PASS' "$f/device-test/result"
+          adb logcat -d -s 'LunaGroundedQA:I' '*:S' > "$f/device-test/log"
+          grep -F 'LUNA_GROUNDED_ART_17_CONTROL_WORD_REJECTIONS_11_REGRESSIONS_PASS' "$f/device-test/log"
+          for n in 0 1 2 3 4 5 6 7; do grep -F "LUNA_GROUNDED_ACTUAL_UI_LOCAL_ROW_"$n"_PASS" "$f/device-test/log"; done
+          adb shell am force-stop org.luna.autonoma
+          adb shell am start -W -n org.luna.autonoma/.MainActivity
+          PYTHONPATH="$GITHUB_WORKSPACE/android-cognitive-qa" timeout 60 python3 -u - <<'PY'
+          from core_rehearsal import read_history,offline
+          def command(goal,condition,interruption):return "/comparar "+goal+": 500 céntimos, 40 min, "+condition+"; A: 100 céntimos, 30 min, no interrumpe, valor 2; B: 200 céntimos, 10 min, "+interruption+", valor 9"
+          def wording(condition,objective,interruption):return "Compara estas opciones: presupuesto máximo de 5 euros y 40 minutos, "+condition+". Elige "+objective+": A cuesta 1 euro, tarda 30 minutos, no interrumpe y tiene valor 2; B cuesta 2 euros, tarda 10 minutos, "+interruption+" y tiene valor 9."
+          def cash(command,field):return command+" límite: 1500 céntimos; base: -10000,+11000,-11000 céntimos; A: +9000 céntimos, "+field+" 600 céntimos, 0 días; B: +10100 céntimos, comisión 0 céntimos, 3 días"
+          requests=[command("coſte","sin interrupción","no interrumpe"),command("valor","sın interrupción","interrumpe"),wording("sin interrupciones","la de mayor valor","interrupción deſconocida"),cash("/ſaldo","comisión"),command("coste","sin interrupción","no interrumpe"),command("valor","sin interrupción","interrumpe"),wording("con interrupciones permitidas","la de mayor valor","interrumpe"),cash("/saldo","comisión")]
+          expected=["No pude comparar","No pude comparar","No pude comparar","No pude calcular","Elijo A","Elijo A","Elijo B","Elijo B"]
+          rows=read_history()
+          assert len(rows)==8,rows
+          for n,row in enumerate(rows):
+              assert row[2]==requests[n] and expected[n] in row[3],row
+          offline()
+          print("LUNA_GROUNDED_WORD_ACTUAL_SQLITE_RAW_8_REOPEN_PASS")
+          PY
+      - name: Stop isolated emulator
+        if: always()
+        shell: bash
+        run: |
+          if sudo ip netns list | grep -q '^luna-qa\b'; then
+            "$RUNNER_TEMP/luna-netns-bin/adb" emu kill || true
+            "$RUNNER_TEMP/luna-netns-bin/adb" kill-server || true
+            sudo ip netns delete luna-qa
+          fi
