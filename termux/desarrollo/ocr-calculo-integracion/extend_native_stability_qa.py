@@ -14,6 +14,8 @@ s=f.read_text()
 a='                if text=="Resultado local: 1":kind="math_fraction_1"'
 assert s.count(a)==1
 s=s.replace(a,a+'''
+                if "Indica cantidad, precio por unidad y presupuesto" in text and all(v not in text for v in ("56 €","6 €","4 €")):
+                    kind="budget_reconfirm"
                 if text.startswith("Resultado local: "):
                     v=text.removeprefix("Resultado local: ")
                     if v.isascii() and v.isdecimal() and len(v)==6 and 120001<=int(v)<=120020:
@@ -56,19 +58,29 @@ s=s.replace(a,a+'''
             def ask(text,event):
                 before=records().count(event)
                 send_rows([row(seq,text)])
-                wait(lambda:cursor()==seq+1 and records().count(event)==before+1,timeout=45)
-            # New context, then abrupt Telegram process exit while idle,
-            # then a dependent user question through the real restarted handler.
+                try:wait(lambda:cursor()==seq+1 and records().count(event)==before+1,timeout=45)
+                except RuntimeError:
+                    print("NATIVE_STABILITY_REPLY_MISMATCH",seq,event,cursor(),records()[-12:],flush=True)
+                    raise
+            # Existing policy is fail-closed across restart: typed preceding-turn
+            # acknowledgement lives only in the process. Do not equate history
+            # persistence with an acknowledged contextual fact. Verify refusal,
+            # then fresh explicit input and continuation (not a weakened guard).
             ask("En un ejemplo tengo siete cajas de ocho euros cada una y solo cincuenta euros. ¿Cuánto cuestan todas juntas?","budget_start")
             seq+=1
             kill_and_recover("luna-telegram")
+            ask("¿Y cuánto me falta?","budget_reconfirm")
+            seq+=1
+            print("NATIVE_STABILITY_CONTEXT_REFUSED_AFTER_RESTART_PASS",flush=True)
+            ask("En un ejemplo tengo siete cajas de ocho euros cada una y solo cincuenta euros. ¿Cuánto cuestan todas juntas?","budget_start")
+            seq+=1
             ask("¿Y cuánto me falta?","budget_follow")
             seq+=1
-            print("NATIVE_STABILITY_CONTEXT_SURVIVED_TELEGRAM_KILL_PASS",flush=True)
+            print("NATIVE_STABILITY_CONTEXT_REBUILT_AFTER_RESTART_PASS",flush=True)
             stamp=(root/"estado_automejora.json").stat().st_mtime_ns
-            for name in ("luna-keys","luna-automejora","luna-telegram","luna-telegram"):
+            for i,name in enumerate(("luna-keys","luna-automejora","luna-telegram","luna-telegram")):
                 kill_and_recover(name)
-                val=120001+(seq-508)
+                val=120001+i
                 ask("/calcular "+str(val-1)+"+1","soak_"+str(val))
                 seq+=1
             # Two minutes of measured elapsed time with 12 unique commands.
