@@ -16,9 +16,10 @@ mf=Path(sys.argv[2]); assert sha(mf.read_bytes())=="5754142b8b583532a988a3a57358
 j=json.loads(mf.read_bytes());expected={**j["new"]["product"],**j["new"]["test_fixture"]}
 actual=mapping(source)
 pins={"luna_herramientas_v10.py":"bc4c0c0bc376cec81fc3b2bb017ba329d941e07560dbeff6cd4a4b92ca152767","luna_ocr.py":"365bc0cb95e046d3b50c32457907dd42f449fef2baab820fff76526684971fcd"}
-assert len(expected)==204 and actual==dict(expected,**pins)
+fixture={"test_automejora_luna.py":"51501763b042b3dea24990b1818e18c056e39e504f9a9e051b3cadf9d4fd5fae"}
+assert len(expected)==204 and actual==dict(expected,**pins,**fixture)
 base_map=mapping(old);assert len(base_map)==112
-print("INTEGRATED_204_EXACT_TWO_PRODUCT_DELTAS",json.dumps(pins),flush=True)
+print("INTEGRATED_204_EXACT_TWO_PRODUCT_DELTAS_AND_ONE_PERMISSION_FIXTURE",json.dumps(dict(pins,**fixture)),flush=True)
 # Prepare the same literal delta format the installed .43 motor accepts.
 delta={}
 for p in sorted(source.glob("*.py")):
