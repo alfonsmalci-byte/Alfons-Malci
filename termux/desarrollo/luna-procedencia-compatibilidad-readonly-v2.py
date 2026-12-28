@@ -212,7 +212,7 @@ def examine(root,product=PRODUCT,fixture=FIXTURE,canon_diff=CANON_DIFF):
         return results
 
 def main():
-    if (not sys.flags.isolated or not sys.dont_write_bytecode or not hasattr(os,'getuid') or os.getuid()<10000
+    if (not sys.flags.isolated or not sys.flags.no_site or not sys.dont_write_bytecode or not hasattr(os,'getuid') or os.getuid()<10000
         or os.environ.get('HOME')!=str(HOME) or os.environ.get('PREFIX')!=str(PREFIX)):
         print('TERMUX=NO_COMPROBADO');return 2
     try:
