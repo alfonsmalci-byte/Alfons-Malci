@@ -98,6 +98,17 @@ public final class DeviceTest extends Instrumentation {
         req(count(db,"SELECT count(*) FROM turn_memory_acceptance")==3,"receipt count unchanged");
         req(count(db,"SELECT count(*) FROM turns WHERE prompt=?",FRUIT)==1&&count(db,"SELECT count(*) FROM turns WHERE prompt=?",UNACCEPTED)==1,"old nonaccepted history retained");
     }
+    String receiptSnapshot()throws Exception{
+        JSONArray receiptRows=new JSONArray();
+        try(Cursor c=database().rawQuery("SELECT * FROM turn_memory_acceptance ORDER BY uid",null)){
+            while(c.moveToNext()){
+                JSONArray row=new JSONArray();
+                for(int col=0;col<c.getColumnCount();col++)row.put(c.getString(col));
+                receiptRows.put(row);
+            }
+        }
+        return receiptRows.toString();
+    }
     @Override public void onStart(){
         Bundle out=new Bundle();
         try{
@@ -151,7 +162,7 @@ public final class DeviceTest extends Instrumentation {
                 assertReceipts();
                 out.putString("marker","LUNA_LOCALE_RECALL_REOPEN_ACCEPTED_ONLY");
             }else throw new AssertionError("mode");
-            out.putString("results",rows.toString());main(a::finish);finish(Activity.RESULT_OK,out);
+            out.putString("receipts",receiptSnapshot());out.putString("results",rows.toString());main(a::finish);finish(Activity.RESULT_OK,out);
         }catch(Throwable e){out.putString("failure",android.util.Log.getStackTraceString(e));finish(Activity.RESULT_CANCELED,out);}
     }
 }
