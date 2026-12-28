@@ -1,0 +1,357 @@
+name: Luna Termux native no-site managed worker startup HELD QA
+on:
+  push:
+    branches: [luna-termux-managed-workers-qa-20261228]
+    paths: ['.github/workflows/luna-termux-managed-worker-no-site-native-qa.yml']
+permissions:
+  contents: read
+jobs:
+  native-managed-worker:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: 2182a2727fac0b9facc49d4ccc354b3ebf6b776d
+      - name: Verify pinned public historical source reconstruction action
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 2182a2727fac0b9facc49d4ccc354b3ebf6b776d
+          base=dbabb99d26753f3c912c79eac3377b39d4d5e4a9
+          git fetch --no-tags --depth=1 origin "$base"
+          test "$(git rev-parse "$base^{commit}")" = "$base"
+          git diff --exit-code "$base" HEAD -- termux/desarrollo/qa
+          test "$(git hash-object .github/actions/luna-termux-exact-stage/action.yml)" = 8659af17b660c1b257ab5af066518b9af35d16ae
+          test "$(git hash-object .github/workflows/luna-termux-native-durable-context-qa.yml)" = ce90a408cbcffaaf750d8aab8ecde21bde598aa3
+      - name: Reuse exact public source reconstruction without release
+        uses: ./.github/actions/luna-termux-exact-stage
+      - name: Apply only the pinned prior source transformations
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$LUNA_RUNIT_LAB"
+          recipe=".github/workflows/luna-termux-native-durable-context-qa.yml"
+          /usr/bin/python3 -I - "$lab" "$recipe" <<'PY'
+          import sys
+          from pathlib import Path
+          lab,recipe=map(Path,sys.argv[1:]);s=recipe.read_text()
+          names=[
+              "Reconstruct the verified cumulative context source without rerunning host tests",
+              "Reconstruct only the verified Unicode helper and exact current source",
+              "Assemble exact candidate2 and targeted fixtures without repeating host scenarios",
+              "Materialize previously verified exact objective source",
+              "Integrate both pinned corrections and verify public offline OCR assets",
+              "Materialize held uniform source from immutable prior PASS only",
+              "Apply exact host-verified context source delta only",
+              "Apply exact final socket and currency sources and one QA isolation delta",
+          ]
+          for i,n in enumerate(names):
+              start="      - name: "+n+"\n        shell: bash\n        run: |\n"
+              assert s.count(start)==1
+              part=s.split(start,1)[1].split("\n      - name:",1)[0].rstrip("\n")
+              assert all(x.startswith("          ") or not x for x in part.splitlines())
+              b="\n".join(x[10:] for x in part.splitlines())+"\n"
+              if i==3:
+                  # Prior exact actual decimal baseline was verified in the
+                  # immutable source workflow; only replay its source change.
+                  old='    /usr/bin/python3 -B -I \\"$2/decimal-objective-qa.py\\" \\"$2/quietQA\\" \\"$3\\" baseline\n'
+                  assert b.count(old)==1,repr([x for x in b.splitlines() if 'baseline' in x][-3:])
+                  b=b.replace(old,"")
+                  mark="sudo unshare --net -- /bin/bash -c '"
+                  assert b.count(mark)==1
+                  b=b.replace(mark,"printf '%s\\n' '{\"baseline\":\"valid 1/3 blocked\",\"rows\":2}' > \"$lab/decimal-objective-baseline.json\"\n"+mark)
+              if i==4:
+                  # OCR byte asset is not needed for this transaction test.
+                  anchor='mkdir -m 700 "$lab/public-ocr" "$lab/public-ocr/termux"'
+                  assert b.count(anchor)==1
+                  b=b.split(anchor,1)[0]
+              (lab/f"adaptive-reconstruct-{i}.sh").write_text(b)
+          PY
+          for i in $(seq 0 7); do
+            bash -n "$lab/adaptive-reconstruct-$i.sh"
+            bash "$lab/adaptive-reconstruct-$i.sh"
+          done
+          echo EXACT_PUBLIC_SOURCE_TRANSFORMATIONS_REPLAYED_NO_RELEASE
+      - name: Assemble exact strict public-only native worker fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$LUNA_RUNIT_LAB"
+          mkdir -m700 "$lab/adaptive-worker-input" "$lab/adaptive-worker-input/extras" "$lab/adaptive-worker-input/docs" "$lab/adaptive-worker-fixture"
+          base="https://raw.githubusercontent.com/alfonsmalci-byte/Alfons-Malci"
+          fetch() {
+            local commit="$1" path="$2" dest="$3" sha="$4"
+            curl -q --proto '=https' --proto-redir '=https' -fLsS --max-time 60 --retry 2 "$base/$commit/$path" -o "$dest"
+            printf '%s  %s\n' "$sha" "$dest" | sha256sum -c -
+          }
+          fetch 87bf304f631d0757fd04a8eabdacbcf1f2bc96c8 termux/desarrollo/qa/adaptive_managed_stage_qa.py "$lab/adaptive-worker-input/adaptive_managed_stage_qa.py" 6a0e9bfce664d65dddcb9cd393efc505e0a3aa5ec462dff3efab5e0609aa5d1f
+          fetch ed146164e7b25a234a75de48d17e2dd8b798323e termux/desarrollo/qa/adaptive_actual_descriptor_qa.py "$lab/adaptive-worker-input/adaptive_actual_descriptor_qa.py" 8d6ab71427fdf5ee36371854e618df94d8dc58ab3503c738bfb63630e96fb0de
+          fetch cc354572b98daed9099f3aedf391db9dd2c318d5 termux/desarrollo/qa/adaptive_lifecycle_seal_qa.py "$lab/adaptive-worker-input/adaptive_lifecycle_seal_qa.py" 70c5ad9d14419017ecc1984ba0a396414ec070772565db26cf074dcd70b90eb2
+          fetch 189954f4f2089b063ac344cf48a87a295387286d termux/desarrollo/qa/adaptive_ocr_preflight_qa.py "$lab/adaptive-worker-input/adaptive_ocr_preflight_qa.py" 1a7125abab14003d8779adb8752734c8272af4bc9270b217c95988d6b308bbd1
+          fetch ba619336fb78831bbf6b8ade554b05ebe43e7674 termux/desarrollo/qa/assemble_public_native_worker_fixture_qa.py "$lab/adaptive-worker-input/assemble.py" 228f628b40a21bc5c917964b9ad246fbab9384b4625b6ad4a01251606d232ed0
+          cp "$lab/42.tgz" "$lab/adaptive-worker-input/42.tgz"
+          echo "b62da4952801c0d47422ecef8ad194cbd394a9415c966b022fcb53d5acf0a124  $lab/adaptive-worker-input/42.tgz" | sha256sum -c -
+          fetch 7deb1d87ebcb55922857adc147609b81ceda38cb cerebro_local_luna.py "$lab/adaptive-worker-input/extras/cerebro_local_luna.py" ca2cbd3ba7e52a9c9f0532760ee81b1f5d85b81345aaee5247afc4fda1aa387e
+          fetch 7deb1d87ebcb55922857adc147609b81ceda38cb comprobar_termux_luna.py "$lab/adaptive-worker-input/extras/comprobar_termux_luna.py" 72d56a285ef1afb3690ea3da8f02968783ade17cc10a21de9c36b0c7aa7f73fe
+          fetch 62f345abfeb1166fadd3c4086d295d0123ad745a desplegar_luna_oracle.sh "$lab/adaptive-worker-input/extras/desplegar_luna_oracle.sh" 915965854f7afad0e3248bbf64e3b352b1a54b21974996feea66e1f1d720e75c
+          fetch 7deb1d87ebcb55922857adc147609b81ceda38cb instalar_puente_luna8.py "$lab/adaptive-worker-input/extras/instalar_puente_luna8.py" c9fc0bab3575c064d6d0e98b42cc4c6e597dd24e17c6d324e7953cf5a2ea093f
+          fetch 62f345abfeb1166fadd3c4086d295d0123ad745a instalar_servicio_termux.sh "$lab/adaptive-worker-input/extras/instalar_servicio_termux.sh" 3e090cb3ae547719835723d1b7d9808a4df2c789302414a79ba3de96944fd7fa
+          fetch 7deb1d87ebcb55922857adc147609b81ceda38cb preparar_puente_android.py "$lab/adaptive-worker-input/extras/preparar_puente_android.py" 0f5b659853c0a48fac7abb6f0efe852b50addc56ca9b16142f6e3d3e1256e749
+          fetch 7deb1d87ebcb55922857adc147609b81ceda38cb puente_luna.py "$lab/adaptive-worker-input/extras/puente_luna.py" d40c41f57c76617a65078f829c8856f35e5efbc1c28fb98eaccddab15a523c7f
+          fetch 7deb1d87ebcb55922857adc147609b81ceda38cb test_comprobar_termux_luna.py "$lab/adaptive-worker-input/extras/test_comprobar_termux_luna.py" b56cc35df47e5ccf2f6aad35e3c30a544074d797473a1adc1994c78cc07ecacc
+          fetch 7deb1d87ebcb55922857adc147609b81ceda38cb test_instalar_puente_luna8.py "$lab/adaptive-worker-input/extras/test_instalar_puente_luna8.py" 10cbae41835fcfee54d963631c327ad878eccf379737a1f25407deaddb30c545
+          fetch 7deb1d87ebcb55922857adc147609b81ceda38cb test_puente_luna.py "$lab/adaptive-worker-input/extras/test_puente_luna.py" b440638c6340bcc98e00a2781e4358eba4b018b23873505f0fb0d2d344852ec3
+          fetch 7deb1d87ebcb55922857adc147609b81ceda38cb AGENTS.md "$lab/adaptive-worker-input/docs/AGENTS.md" 0f129777e065b3648814927ff2737e514a9cb0fa895990032078b695d0bff7c8
+          fetch b51892db1db9f3dc71f355682b6d22616ecaaeec ARQUITECTURA.md "$lab/adaptive-worker-input/docs/ARQUITECTURA.md" 2d069ffb56a3f316159b07390cee7b761ac7e632b53cd87f1b30944a2573274c
+          fetch 62f345abfeb1166fadd3c4086d295d0123ad745a GESTOR_KEYS.md "$lab/adaptive-worker-input/docs/GESTOR_KEYS.md" 6b46af3191231a18de850b94177a68af6ce217b5a00753dfb0b7292f9e96da2b
+          fetch 62f345abfeb1166fadd3c4086d295d0123ad745a README.md "$lab/adaptive-worker-input/docs/README.md" 03c52449cb0ef5f9b4edc25b5977eb44e14a59639f922256dfec7ae7c7b420e3
+          fetch 62f345abfeb1166fadd3c4086d295d0123ad745a RESUMEN_ARCHIVOS_LUNA.md "$lab/adaptive-worker-input/docs/RESUMEN_ARCHIVOS_LUNA.md" 825a214650b6b655931ec0a6afd87bd1325f69909cac9f59b655ca819fad4b88
+          fetch 62f345abfeb1166fadd3c4086d295d0123ad745a RESUMEN_LUNA_COMPLETO.md "$lab/adaptive-worker-input/docs/RESUMEN_LUNA_COMPLETO.md" 819ef4ecf48f8789cbd2ccbde2a5b7ac49efd1cbc471646aae28e65ca9e64a21
+          sudo unshare --net -- /bin/bash -c '
+            set -e
+            /usr/sbin/ip link set lo up
+            test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
+            if /usr/sbin/ip route get 192.0.2.1; then exit 1; fi
+            if /usr/sbin/ip -6 route get 2001:db8::1; then exit 1; fi
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" TMPDIR="$2/tmp" PATH="/usr/bin:/bin" LANG=C.UTF-8 /usr/bin/python3 -I -B "$2/adaptive-worker-input/assemble.py" "$2/exact43" "$2/quietQA" "$2/adaptive-worker-input" "$2/adaptive-worker-fixture"
+          ' _ "$(id -un)" "$lab"
+      - name: Locate Android SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          sdk_bin=
+          for candidate in "$sdk_root/cmdline-tools/latest/bin" "$sdk_root"/cmdline-tools/*/bin; do
+            if [[ -x "$candidate/sdkmanager" && -x "$candidate/avdmanager" ]]; then sdk_bin="$candidate"; break; fi
+          done
+          test -n "$sdk_bin"
+          printf 'ANDROID_HOME=%s\nANDROID_SDK_ROOT=%s\nLUNA_SDK_BIN=%s\n' "$sdk_root" "$sdk_root" "$sdk_bin" >> "$GITHUB_ENV"
+          printf '%s\n' "$sdk_bin" "$sdk_root/platform-tools" "$sdk_root/emulator" >> "$GITHUB_PATH"
+      - name: Verify public Termux APK, signed runtime and exact synthetic fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$LUNA_SDK_BIN/sdkmanager" --sdk_root="$ANDROID_HOME" 'build-tools;35.0.0'
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          src=termux/desarrollo/qa
+          echo "48b4ff4665e663e914a306be698f7cee0555f2f28ca97548518fd9ae6535447e  $src/termux_age_runtime_pins_qa.json" | sha256sum -c -
+          echo "903700c38194d2b9d8b3b7781f06214878631dd385d7b0de0a3292ecd6df1b94  $src/fetch_termux_python_runtime_qa.py" | sha256sum -c -
+          echo "00bc4244008a0162c811441d849e458cb9dcce25e50c9847302b45eac44b0580  $src/materialize_age_ingress_qa.py" | sha256sum -c -
+          lab="$RUNNER_TEMP/luna-termux-official"
+          /usr/bin/python3 -I "$src/fetch_termux_python_runtime_qa.py" "$lab" "$src/termux_age_runtime_pins_qa.json"
+          "$bt/apksigner" verify --print-certs "$lab/termux.apk"
+          "$bt/aapt" dump badging "$lab/termux.apk" | grep -F "package: name='com.termux'"
+          mkdir -m700 "$lab/serve" "$lab/native-entry" "$lab/payload"
+          qa_source="$LUNA_RUNIT_LAB/adaptive-worker-fixture"
+          base="https://raw.githubusercontent.com/alfonsmalci-byte/Alfons-Malci"
+          pin() {
+            local commit="$1" path="$2" name="$3" sha="$4"
+            curl -q --proto '=https' --proto-redir '=https' -fLsS --max-time 60 --retry 2 "$base/$commit/$path" -o "$lab/native-entry/$name"
+            printf '%s  %s\n' "$sha" "$lab/native-entry/$name" | sha256sum -c -
+          }
+          pin cc354572b98daed9099f3aedf391db9dd2c318d5 termux/desarrollo/qa/adaptive_lifecycle_seal_qa.py adaptive_lifecycle_seal_qa.py 70c5ad9d14419017ecc1984ba0a396414ec070772565db26cf074dcd70b90eb2
+          pin 7e5898d2fe5c9ead86a32fc7586980e12586fd2f termux/desarrollo/qa/adaptive_managed_maintenance_qa.py adaptive_managed_maintenance_qa.py d6709c49aff1420fb0b53ea5b9b5c0cef5f0a1e16634d2a83a47a7e43f95c129
+          pin a7aff34a41cf514ee74967b1b0bab86079aa2f04 termux/desarrollo/qa/adaptive_managed_workers_no_site_qa.py adaptive_managed_workers_no_site_qa.py 435c8a650072c93cec25ee21897ba31f92d452b735ec5e639f97d1b3261b34e7
+          pin 4f5b285c68159e7bb9983c89692c61ccca6ab9d3 termux/desarrollo/qa/adaptive_worker_socket_filter_qa.py adaptive_worker_socket_filter_qa.py ae2e71f3a4d0080eb5272bac5cecbd1875502487ed1e117fb68d56d53628205c
+          pin 5ef8e3b2da21607b454f94b4aa8b598207221e69 termux/desarrollo/qa/test_adaptive_cycle_handoff_qa.py test_adaptive_cycle_handoff_qa.py 462f9acddfbaa712315bb514a82aee22166171cf283e2d546dbb3da3cea7aea0
+          pin 528397684e841f657aa867f3ca95fde47cddfce1 termux/desarrollo/qa/test_native_worker_no_site_qa.py test_native_worker_no_site_qa.py e1db7aa1550bd212821bc2ae0438ab90380e3e83ffdb45be0e10c2434cf0314d
+          chmod 600 "$lab/native-entry/"*.py
+          cp "$qa_source/fixture.json" "$lab/native-entry/fixture.json"
+          cp -a "$qa_source/seed" "$qa_source/stage" "$lab/native-entry/"
+          sha256sum "$lab/native-entry/"*.py
+          # Signed payload staging only. No package scripts, installer or bootstrap mutation.
+          for deb in "$lab"/debs/*.deb; do dpkg-deb -x "$deb" "$lab/payload"; done
+          mv "$lab/payload/data/data/com.termux/files/usr" "$lab/runtime"
+          test -f "$lab/runtime/bin/python3.14"
+          test -x "$lab/runtime/bin/runsv" && test -x "$lab/runtime/bin/sv"
+          readelf -h "$lab/runtime/bin/python3.14" | grep -E 'Machine:.*X86-64'
+          tar -czf "$lab/serve/luna-qa.tar.gz" -C "$lab" runtime native-entry
+          bundle_sha="$(sha256sum "$lab/serve/luna-qa.tar.gz" | cut -d' ' -f1)"
+          printf 'EXPECTED=%s\n' "$bundle_sha" > "$lab/serve/qa-run.sh"
+          cat >>"$lab/serve/qa-run.sh" <<'SH'
+          set -eu
+          logqa() { /system/bin/log -t LunaTermuxQA "QA: $1"; }
+          trap 'logqa TERMUX_PYTHON_GUARD_QA_FAIL' EXIT
+          test "$(id -u)" -ge 10000
+          test "$PREFIX" = /data/data/com.termux/files/usr
+          cd "$HOME"
+          mkdir -m 700 luna-qa
+          cd luna-qa
+          curl -q -fsS --max-time 60 http://127.0.0.1:8765/luna-qa.tar.gz -o bundle.tar.gz
+          printf '%s  %s\n' "$EXPECTED" bundle.tar.gz | sha256sum -c -
+          tar -xzf bundle.tar.gz
+          logqa TERMUX_LAB_SIGNED_PAYLOAD_STAGED
+          export LUNA_QA_APP_PREFIX="$PREFIX"
+          mv runtime usr
+          export PREFIX="$PWD/usr"
+          test -x "$PREFIX/bin/python3.14"
+          if [[ ! -e "$PREFIX/bin/sh" ]]; then ln -s "$LUNA_QA_APP_PREFIX/bin/sh" "$PREFIX/bin/sh"; fi
+          export LD_LIBRARY_PATH="$PREFIX/lib:$LUNA_QA_APP_PREFIX/lib"
+          export PATH="$PREFIX/bin:$LUNA_QA_APP_PREFIX/bin:$PATH"
+          mkdir -m700 fixture-tmp
+          export TMPDIR="$PWD/fixture-tmp"
+          if ! "$PREFIX/bin/python" -I -S -B -c 'import sys; assert sys.flags.no_site and "site" not in sys.modules; import ctypes,fcntl,sqlite3; assert sys.version_info[:3]==(3,14,11); print(sys.flags.no_site)' > runtime.log 2>&1; then
+              cat runtime.log | while IFS= read -r line; do logqa "$line"; done
+              exit 1
+          fi
+          logqa TERMUX_LAB_SIGNED_PAYLOAD_PYTHON_PASS
+          logqa "LUNA_ADAPTIVE_NATIVE_UID=$(id -u) ANDROID=$(/system/bin/getprop ro.build.version.sdk) ABI=$(/system/bin/getprop ro.product.cpu.abi)"
+          rc=0
+          "$PREFIX/bin/python" -I -S -B "$PWD/native-entry/test_native_worker_no_site_qa.py" "$PWD/native-entry/seed" "$PWD/native-entry/stage" "$PWD/native-entry/fixture.json" > qa.log 2>&1 || rc=$?
+          logqa "TERMUX_NATIVE_MANAGED_WORKER_TEST_EXIT=$rc"
+          while IFS= read -r line; do logqa "$line"; done < qa.log
+          test "$rc" = 0
+          logqa TERMUX_NATIVE_MANAGED_WORKER_RESULT
+          trap - EXIT
+          SH
+      - name: Boot a clean Android 15 emulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          IMAGE='system-images;android-35;google_apis;x86_64'
+          "$LUNA_SDK_BIN/sdkmanager" --sdk_root="$ANDROID_HOME" "$IMAGE" 'platform-tools' emulator
+          export ANDROID_USER_HOME="$RUNNER_TEMP/luna-android-user"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          printf 'no\n' | "$LUNA_SDK_BIN/avdmanager" create avd --name luna-qa --package "$IMAGE" --path "$ANDROID_AVD_HOME/luna-qa.avd" --force
+          test -f "$ANDROID_AVD_HOME/luna-qa.ini"
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx luna-qa
+          # Download tooling before isolation; no physical, veth, or bridge interface
+          # is added to the namespace where emulator and its adb server run.
+          sudo ip netns add luna-qa
+          sudo ip -n luna-qa link set lo up
+          sudo ip -n luna-qa -brief link show
+          test "$(sudo ip -n luna-qa -o link show | wc -l)" = 1
+          if sudo ip -n luna-qa route get 192.0.2.1; then exit 1; fi
+          if sudo ip -n luna-qa -6 route get 2001:db8::1; then exit 1; fi
+          echo 'luna_host_netns_no_egress=PASS'
+          mkdir -p "$RUNNER_TEMP/luna-netns-bin"
+          cat >"$RUNNER_TEMP/luna-netns-bin/adb" <<'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          exec sudo nsenter --net=/run/netns/luna-qa --setgid "$(id -g)" --setuid "$(id -u)" -- \
+            /usr/bin/env HOME="$HOME" "$ANDROID_HOME/platform-tools/adb" "$@"
+          SH
+          chmod +x "$RUNNER_TEMP/luna-netns-bin/adb"
+          echo "$RUNNER_TEMP/luna-netns-bin" >> "$GITHUB_PATH"
+          export PATH="$RUNNER_TEMP/luna-netns-bin:$PATH"
+          nohup sudo nsenter --net=/run/netns/luna-qa --setgid "$(id -g)" --setuid "$(id -u)" -- \
+            /usr/bin/env HOME="$HOME" ANDROID_USER_HOME="$ANDROID_USER_HOME" ANDROID_EMULATOR_HOME="$ANDROID_EMULATOR_HOME" ANDROID_AVD_HOME="$ANDROID_AVD_HOME" \
+            "$ANDROID_HOME/emulator/emulator" -avd luna-qa -partition-size 4096 -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -memory 4096 > "$RUNNER_TEMP/emulator.log" 2>&1 < /dev/null &
+          timeout 240 adb wait-for-device || { tail -80 "$RUNNER_TEMP/emulator.log"; exit 1; }
+          for i in $(seq 1 90); do
+            if [[ $(adb shell getprop sys.boot_completed | tr -d '\r') == 1 ]]; then
+              adb shell getprop ro.build.version.sdk
+              adb shell getprop ro.product.cpu.abilist
+              exit 0
+            fi
+            sleep 3
+          done
+          tail -80 "$RUNNER_TEMP/emulator.log"
+          exit 1
+      - name: Execute in actual disposable Termux terminal app domain
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$RUNNER_TEMP/luna-termux-official"
+          test "$(adb shell -n getprop ro.kernel.qemu | tr -d '\r')" = 1
+          test "$(adb shell -n getprop ro.build.version.sdk | tr -d '\r')" = 35
+          test "$(adb shell -n getprop ro.product.cpu.abi | tr -d '\r')" = x86_64
+          test "$(sudo ip -n luna-qa -o link show | wc -l)" = 1
+          adb shell -n cmd connectivity airplane-mode enable
+          adb shell -n svc wifi disable
+          adb shell -n svc data disable
+          nohup sudo nsenter --net=/run/netns/luna-qa --setgid "$(id -g)" --setuid "$(id -u)" -- \
+            /usr/bin/python3 -m http.server 8765 --bind 127.0.0.1 --directory "$lab/serve" > "$lab/server.log" 2>&1 < /dev/null &
+          # Confirm the loopback server and exact script before opening the app.
+          script_sha="$(sha256sum "$lab/serve/qa-run.sh" | cut -d' ' -f1)"
+          for i in $(seq 1 20); do
+            if sudo nsenter --net=/run/netns/luna-qa curl -q -fsS --max-time 2 http://127.0.0.1:8765/qa-run.sh -o "$lab/loopback-script"; then break; fi
+            sleep 1
+          done
+          printf '%s  %s\n' "$script_sha" "$lab/loopback-script" | sha256sum -c -
+          echo TERMUX_HOST_LOOPBACK_SCRIPT_VERIFIED
+          adb reverse tcp:8765 tcp:8765
+          adb reverse --list | grep -E 'tcp:8765[[:space:]]+tcp:8765'
+          adb install "$lab/termux.apk"
+          # Only the disposable lab app; never configure RUN_COMMAND,
+          # external apps, storage permissions or root on a user's device.
+          adb shell -n pm grant com.termux android.permission.POST_NOTIFICATIONS || true
+          adb shell -n input keyevent KEYCODE_WAKEUP
+          adb shell -n wm dismiss-keyguard
+          adb logcat -c
+          adb shell -n am start -n com.termux/.app.TermuxActivity
+          sleep 20
+          terminal_command() {
+            local encoded="$1"
+            adb shell -n dumpsys window | grep -E 'mCurrentFocus=.*com.termux/.*TermuxActivity'
+            adb shell -n input tap 160 200
+            sleep 1
+            adb shell -n "input text '$encoded'"
+            sleep 1
+            adb shell -n input keyevent 66
+          }
+          marker() {
+            local name="$1" tries="$2"
+            for ((i=0;i<tries;i++)); do
+              if adb logcat -d -s 'LunaTermuxQA:I' '*:S' | grep -F "$name" >/dev/null; then return 0; fi
+              sleep 1
+            done
+            return 1
+          }
+          diagnose() {
+            adb logcat -d -s 'LunaTermuxQA:I' '*:S' || true
+            tail -10 "$lab/server.log" || true
+            adb shell -n uiautomator dump /sdcard/qa-window.xml || true
+            adb shell -n cat /sdcard/qa-window.xml | head -c 6000 || true
+            # This is a fresh synthetic test app only; no owner data is present.
+            if command -v tesseract >/dev/null; then
+              adb exec-out screencap -p > "$lab/lab-terminal.png" && tesseract "$lab/lab-terminal.png" stdout --psm 6 2>/dev/null | head -c 1500 || true
+            fi
+          }
+          # Previous attempt had no HTTP request or log marker. Prove terminal
+          # keyboard/Enter execution independently; do not retry an actual script.
+          ready=0
+          for attempt in 1 2 3; do
+            terminal_command '/system/bin/log%s-t%sLunaTermuxQA%sTERMUX_KEYBOARD_PASS'
+            if marker TERMUX_KEYBOARD_PASS 12; then ready=1; break; fi
+          done
+          if [[ "$ready" != 1 ]]; then echo TERMUX_KEYBOARD_NOT_CONFIRMED; diagnose; exit 1; fi
+          terminal_command 'curl%s-q%s-fsS%s--max-time%s60%shttp://127.0.0.1:8765/qa-run.sh%s-o%sqa-run.sh%s&&%s/system/bin/log%s-t%sLunaTermuxQA%sTERMUX_GUEST_FETCH_PASS'
+          if ! marker TERMUX_GUEST_FETCH_PASS 75; then echo TERMUX_GUEST_FETCH_NOT_CONFIRMED; diagnose; exit 1; fi
+          encoded="echo%s\"$script_sha%s%sqa-run.sh\"%s|%ssha256sum%s-c%s-%s&&%s/system/bin/log%s-t%sLunaTermuxQA%sTERMUX_SCRIPT_SHA_PASS%s&&%sbash%sqa-run.sh"
+          terminal_command "$encoded"
+          if ! marker TERMUX_SCRIPT_SHA_PASS 20; then echo TERMUX_SCRIPT_SHA_NOT_CONFIRMED; diagnose; exit 1; fi
+          for i in $(seq 1 720); do
+            log="$(adb logcat -d -s 'LunaTermuxQA:I' '*:S')"
+            if grep -Fq TERMUX_NATIVE_MANAGED_WORKER_RESULT <<<"$log"; then
+              printf '%s\n' "$log"
+              grep -Fq TERMUX_LAB_SIGNED_PAYLOAD_PYTHON_PASS <<<"$log"
+              grep -Fq TERMUX_NATIVE_MANAGED_WORKER_TEST_EXIT=0 <<<"$log"
+              grep -Fq LUNA_ADAPTIVE_NATIVE_UID <<<"$log"
+              grep -Fq NATIVE_NO_SITE_STARTUP_STDLIB_ONLY <<<"$log"
+              grep -Fq NATIVE_NO_SITE_SOCKET_FILTER_PASS <<<"$log"
+              grep -Fq NATIVE_SYNTHETIC_PTH_NO_SITE_HELD <<<"$log"
+              grep -Fq NATIVE_NO_SITE_ACTUAL_PARENT_BOUNDED_WORKER <<<"$log"
+              grep -Fq NATIVE_NO_SITE_WRONG_STDLIB_AND_SITE_PATH_HELD <<<"$log"
+              grep -Fq NATIVE_NO_SITE_WORKER_QA_PASS_NO_THIRD_PARTY_PATH <<<"$log"
+              echo NATIVE_MANAGED_WORKER_NO_SITE_PASS_QA_ONLY_NO_REAL_SERVICE
+              exit 0
+            fi
+            if grep -Fq TERMUX_PYTHON_GUARD_QA_FAIL <<<"$log"; then printf '%s\n' "$log"; exit 1; fi
+            sleep 1
+          done
+          diagnose
+          exit 1
+      - name: Stop disposable emulator
+        if: always()
+        shell: bash
+        run: |
+          adb emu kill || true
+          sudo ip netns del luna-qa || true
