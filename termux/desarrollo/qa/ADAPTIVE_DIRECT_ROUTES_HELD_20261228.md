@@ -6,7 +6,7 @@ No release, production change, real service launch, owner data, provider generat
 
 Ran actual exact managed handler after pin-qualified method adaptation, under verified imports (`python -I -B`), synthetic private owner, transport sink, kernel seccomp denying all new socket syscalls, Python network/Popen sentinel; no Android runtime or provider. The attempted network namespace was unavailable; seccomp test succeeded.
 
-- `/lenguajes`: actual MotorPoliglota 204 managed Python files reviewed and validated, zero errors. An opaque synthetic third shell with invalid syntax never entered scan or execution (no subprocess).
+- `/lenguajes`: actual MotorPoliglota 204 managed Python files reviewed and validated, zero errors. An additional opaque synthetic shell (12 extras total, including the fixture-only baseline sentinel) with invalid syntax never entered scan or execution (no subprocess).
 - `/probar_capacidades`: original audit runner with exactly 3 reviewed pure local cases, temporary managed stage, no notification, no live report. Calculation/logic, optimization, metacognition: 3/3 ok. Explicitly limited; not evidence of full capabilities, voice/OCR/model/network, service status, or owner data.
 - `/reparar`: safe exact-code no-op reported no restoration; altered managed file held and left byte-identical. Missing-only restoration is delegated to prior exact managed policy/verifier and not exercised here again; no general ciclo, provider, or service start.
 - Both actual full-audit launch references (`luna_auditoria_capacidades.lanzar`, `luna_mejora_continua.lanzar`) same hold; manual and periodic alias verified without spawning. Original uncurated full audit remains held.
@@ -24,3 +24,4 @@ Owner third shell identity/metadata/bytes remain unknown; a synthetic inert fixt
 ## Additional actual periodic success gate
 
 Host rerun passed original `luna_mejora_continua.ciclo` success branch on disposable stage. It records the aliased full-audit HOLD and `ultimo_intento=10000`; does not create capability report or invoke Popen. Marker `ACTUAL_PERIODIC_SUCCESS_AUDIT_HELD_PASS`; adapter unchanged. Extended test immutable commit `4471c468f626695822d08c6ad1908319290915fa`, SHA256 `06124dcdb6bb800ffe5d0fd738e9662ff413bbf3b2478c350289840a68735563` (read-back exact).
+Focused disconnected native Android 15 x86_64 QA is pending at workflow run `52203755598`, immutable workflow commit `75f40954ec62cfdeaf9055ec6097025cb030280b`. No ARM64 or physical Redmi claim.
