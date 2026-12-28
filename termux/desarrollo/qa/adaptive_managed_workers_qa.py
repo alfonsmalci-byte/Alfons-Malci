@@ -52,14 +52,33 @@ def reject_packages(root):
             require(i<2048)
             if item.is_dir(follow_symlinks=False):
                 require(not os.path.lexists(Path(item.path)/"__init__.py"))
+def verified_runtime_lib(cfg):
+    info=cfg.get("runtime_lib")
+    if info is None:return None
+    # Native signed-runtime provenance must be verified by the trusted parent;
+    # this check binds the exact interpreter prefix/lib identity, nothing from
+    # ambient LD_LIBRARY_PATH. Directory identity is not a library attestation.
+    require(Path("/system/bin/getprop").is_file() and os.getuid()>=10000)
+    require(type(info)==dict and set(info)=={"path","dev","ino","uid","mode"})
+    python=Path(cfg["python"]);prefix=python.parent.parent;lib=prefix/"lib"
+    require(str(lib)==info["path"] and lib.resolve(strict=True)==lib)
+    root=Path(cfg["root"]);require(root!=lib and root not in lib.parents and lib not in root.parents)
+    for path in (prefix,python,lib):
+        st=path.stat();require(st.st_uid==os.getuid() and not st.st_mode&0o022)
+    st=lib.stat();require(stat.S_ISDIR(st.st_mode))
+    require(info=={"path":str(lib),"dev":st.st_dev,"ino":st.st_ino,"uid":st.st_uid,"mode":stat.S_IMODE(st.st_mode)})
+    require(":" not in str(lib) and "\n" not in str(lib))
+    return str(lib)
 def config(cfg):
-    require(set(cfg)=={"root","policy","pin","package","base","helper","python","parent","uid"})
+    required={"root","policy","pin","package","base","helper","python","parent","uid"}
+    require(set(cfg) in (required,required|{"runtime_lib"}))
     require(cfg["uid"]==os.getuid() and isinstance(cfg["parent"],int))
     root,policy,base,python=map(Path,[cfg["root"],cfg["policy"],cfg["base"],cfg["python"]])
     for path in (root,policy,base,python):require(path.is_absolute() and path.resolve(strict=True)==path)
     require(base!=root and root not in base.parents and python==Path(sys.executable).resolve())
     require(base.stat().st_uid==os.getuid() and not base.stat().st_mode&0o022)
     read_pinned(base/"adaptive_managed_workers_qa.py",cfg["helper"])
+    verified_runtime_lib(cfg)
     g,p=load_helpers(base)
     pol=p.ManagedPolicy.load(root,policy,cfg["pin"],cfg["package"])
     return g,p,pol
@@ -125,6 +144,7 @@ def child(fd,route,mode):
 class Worker:
     def __init__(self,cfg):
         self.cfg=dict(cfg);require(cfg["parent"]==os.getpid())
+        if "runtime_lib" in cfg:self.cfg["runtime_lib"]=dict(cfg["runtime_lib"])
         self.g,self.p,self.policy=config(cfg)
         self._maintenance=contextvars.ContextVar("verified_curiosity_maintenance",default=None)
     @contextmanager
@@ -162,7 +182,11 @@ class Worker:
         try:
             name=str(Path(self.cfg["base"])/"adaptive_managed_workers_qa.py")
             snapshot=read_pinned(name,self.cfg["helper"])
-            env={k:os.environ[k] for k in ("PATH","PREFIX","HOME","TMPDIR","LANG","LC_ALL","SSL_CERT_FILE","SSL_CERT_DIR") if k in os.environ}
+            keys=("PATH","PREFIX","TMPDIR","LANG","LC_ALL")
+            keys+=("SSL_CERT_FILE","SSL_CERT_DIR") if route=="batch" else ("HOME",)
+            env={k:os.environ[k] for k in keys if k in os.environ}
+            lib=verified_runtime_lib(self.cfg)
+            if lib is not None:env["LD_LIBRARY_PATH"]=lib
             # No credentials/data passed; actual worker cwd is original, sys.path -I.
             with self.launch_locks(route) as locks, tempfile.TemporaryFile(dir=self.cfg["base"]) as code, tempfile.TemporaryFile(dir=self.cfg["base"]) as out,tempfile.TemporaryFile(dir=self.cfg["base"]) as err:
                 child_cfg=dict(self.cfg)
