@@ -118,14 +118,15 @@ def hash_only(fd,n,budget):
         if stream.read(1) or identity(a)!=identity(os.fstat(stream.fileno())) or identity(a)!=identity(os.stat(n,dir_fd=fd,follow_symlinks=False)):raise Invalid()
         return h.hexdigest(),identity(a)
 
-def shadow_guard(fd,names,expected,extras):
+def shadow_count(fd,names,expected,extras):
     forbidden={n[:-3].casefold() for n in set(expected)|set(TARGET_ADDED) if n.endswith('.py')} | {n.casefold() for n in set(sys.stdlib_module_names)|DEPS}
-    if any(n.casefold().endswith(('.pyc','.pyo','.so','.pyd')) for n in names):raise Invalid()
-    if any(n.endswith('.py') and n[:-3].casefold() in forbidden for n in extras):raise Invalid()
+    shadow={n for n in names if n.casefold().endswith(('.pyc','.pyo','.so','.pyd'))}
+    shadow|={n for n in extras if n.endswith('.py') and n[:-3].casefold() in forbidden}
     for n in names:
         if n.casefold() in forbidden:
-            s=os.stat(n,dir_fd=fd,follow_symlinks=False)
-            if stat.S_ISDIR(s.st_mode) or stat.S_ISLNK(s.st_mode):raise Invalid()
+            st=os.stat(n,dir_fd=fd,follow_symlinks=False)
+            if stat.S_ISDIR(st.st_mode) or stat.S_ISLNK(st.st_mode):shadow.add(n)
+    return len(shadow)
 
 def examine(root,product=PRODUCT,fixture=FIXTURE,canon_diff=CANON_DIFF):
     expected={**product,**fixture};canon={**expected,**canon_diff}
@@ -137,43 +138,49 @@ def examine(root,product=PRODUCT,fixture=FIXTURE,canon_diff=CANON_DIFF):
         names=list_names(d)
         if pending(names):raise Invalid()
         top=code_names(names);extras=top-set(expected)
+        if len(top)>600:raise Invalid()
         py_extra={n for n in extras if n.endswith('.py')};sh_extra=extras-py_extra
         opaque='CANDIDATO_SH=OPACO NO_AUTORIZA'
-        overview=f'TOP={len(top)} EXTRA_PY={len(py_extra)} EXTRA_SH={len(sh_extra)}'
-        if len(top)!=123 or len(py_extra)!=8 or len(sh_extra)!=3 or not set(expected)<=top or extras&set(TARGET_ADDED):
-            return [overview,opaque]
-        shadow_guard(d,names,expected,extras)
+        collisions=extras&set(TARGET_ADDED);shadows=shadow_count(d,names,expected,extras)
+        overview=f'TOP={len(top)} EXTRA_PY={len(py_extra)} EXTRA_SH={len(sh_extra)} COLISIONES={len(collisions)} SOMBRA={shadows}'
+        shape_ok=(len(top)==123 and len(py_extra)==8 and len(sh_extra)==3 and set(expected)<=top and not collisions and not shadows)
         sfd=open_dir('.luna_last_good',d);stack.callback(os.close,sfd)
         s_names=list_names(sfd);version,fs,mstamp,mdigest=manifest(sfd)
-        if version!='8.0.43' or len(fs)!=196 or sum(k.endswith('.py') for k in fs)!=166 or sum(k.endswith('.sh') for k in fs)!=24:
-            return [overview,'MANIF_PERFIL=NO_COINCIDE',opaque]
-        if {n for n in fs if '/' not in n and n.endswith(('.py','.sh'))}!=top or code_names(s_names)!=top:
-            return [overview,'TOP_MANIF=NO_COINCIDE',opaque]
+        profile_ok=(version=='8.0.43' and len(fs)==196 and sum(k.endswith('.py') for k in fs)==166 and sum(k.endswith('.sh') for k in fs)==24)
+        top_manifest_ok=({n for n in fs if '/' not in n and n.endswith(('.py','.sh'))}==top and code_names(s_names)==top)
         # Never inspect any nested manifest item or unknown directory contents.
         # Only known public flat code and, last, one strictly shaped shell.
-        snap_live={};snap_seal={};lb=[0];cb=[0];labels={};public_labels={};base_ok=True
-        def compare(n):
-            x,s=hash_only(d,n,lb);y,t=hash_only(sfd,n,cb)
-            snap_live[n]=s;snap_seal[n]=t
-            if x!=y or x!=fs[n]:raise Invalid()
-            return x
+        snap_live={};snap_seal={};lb=[0];cb=[0];labels={};public_labels={};base_ok=True;topmap={}
+        def single(fd,n,allowed,snaps,budget):
+            if n not in allowed:return None
+            try:
+                h,s=hash_only(fd,n,budget);snaps[n]=s;return h
+            except (OSError,ValueError):return None
+        def pair(n):
+            # Known public catalog names only; manifest listing is mandatory.
+            if n not in fs:return None,None,False
+            x=single(d,n,top,snap_live,lb);y=single(sfd,n,s_names,snap_seal,cb)
+            match=x is not None and x==y and x==fs[n]
+            if match:topmap[n]=x
+            return x,y,match
+        def label(n,h):return 'NO_LEIDO' if h is None else CATALOG[n].get(h,'NO_CATALOGADO')
         for n in sorted(expected):
-            h=compare(n)
+            x,y,match=pair(n)
             if n in CATALOG:
-                label=CATALOG[n].get(h,'NO_CATALOGADO')
-                labels[n]=label
-                base_ok &= label.startswith('BASE_')
-            elif h not in {expected[n],canon[n]}:base_ok=False
+                v,c=label(n,x),label(n,y);labels[n]=(v,c)
+                base_ok &= match and v.startswith('BASE_')
+            else:base_ok &= match and x in {expected[n],canon[n]}
         for n in sorted(extras&set(EXTRA_CATALOG)):
-            h=compare(n);label=EXTRA_CATALOG[n].get(h)
-            if label:public_labels[n]=label
+            x,y,match=pair(n);pub=EXTRA_CATALOG[n].get(x)
+            if match and pub:public_labels[n]=pub
         unidentified=extras-set(public_labels)
         # Exact public variants can be reported; no raw unknown names/hashes.
         candidate=None
-        if base_ok and len(public_labels)==10 and len(unidentified)==1:
+        if shape_ok and profile_ok and top_manifest_ok and base_ok and len(public_labels)==10 and len(unidentified)==1:
             n=next(iter(unidentified))
             if n in sh_extra and safe_shell_name(n,expected):
-                h=compare(n);candidate=n+':'+h
+                x,y,match=pair(n)
+                if match:candidate=n+':'+x
         # Recheck exact manifest bytes digest+identity, two root name sets,
         # candidate/top identities, lock identity, and no new pending marker.
         # A stable manifest is not proof of all recursive entries or a match
@@ -190,10 +197,12 @@ def examine(root,product=PRODUCT,fixture=FIXTURE,canon_diff=CANON_DIFF):
             if identity(os.stat(n,dir_fd=d,follow_symlinks=False))!=identity(os.fstat(fd)):raise Invalid()
         final=os.stat(root,follow_symlinks=False);opened=os.fstat(d)
         if not owned_dir(final) or (final.st_dev,final.st_ino)!=(opened.st_dev,opened.st_ino):raise Invalid()
-        results=[overview,'MANIF_PERFIL=196_ESTABLE NO_CERTIFICA_SELLO_RECURSIVO',
-                 'VARIANTES='+' '.join(n+'='+labels[n] for n in sorted(labels)),
+        results=[overview,'MANIF_PERFIL='+('196_ESTABLE' if profile_ok else 'OTRO_ESTABLE')+' TOP_MANIF='+('IGUAL' if top_manifest_ok else 'NO_COINCIDE')+' NO_CERTIFICA_SELLO_RECURSIVO',
+                 'VARIANTES='+' '.join(n+' V='+labels[n][0]+' C='+labels[n][1] for n in sorted(labels)),
                  'PUBLICOS_COINCIDENTES='+(','.join(n+':'+public_labels[n] for n in sorted(public_labels)) or '-'),
-                 'NO_CATALOGADOS='+str(len(unidentified))]
+                 'NO_CATALOGADOS='+str(len(unidentified))+' BASE_112='+('COMPROBADA' if base_ok else 'NO_COINCIDE')]
+        results.append('COLISIONES_DESTINO='+(','.join(n+':NO_LEIDO' for n in sorted(collisions)[:12]) or '-')+(f',+{len(collisions)-12}' if len(collisions)>12 else ''))
+        results.append('MAPA_VIVO='+ (digest(topmap) if candidate and set(topmap)==top else 'PARCIAL'))
         results.append('CANDIDATO_SH='+candidate+' NO_AUTORIZA' if candidate else opaque)
         return results
 
@@ -208,5 +217,12 @@ def main():
         print('CONTROL=OCUPADO NO_SE_MODIFICO_NADA');return 1
     except (OSError,ValueError,TypeError,RecursionError,AttributeError):
         print('CONTROL=NO_COMPROBADO CANDIDATO_SH=OPACO NO_SE_MODIFICO_NADA');return 1
+    try:
+        with open('/proc/self/exe','rb') as binary:header=binary.read(20)
+        if len(header)!=20 or header[:4]!=bytes((127,69,76,70)) or header[4] not in (1,2) or header[5] not in (1,2):raise Invalid()
+        machine=int.from_bytes(header[18:20],'little' if header[5]==1 else 'big')
+        elf='ARM64' if machine==183 and header[4]==2 else 'OTRO'
+    except (OSError,ValueError):elf='NO_COMPROBADO'
+    lines.append('PROCESO_BITS='+str(sys.maxsize.bit_length()+1)+' ELF='+elf)
     print('\n'.join(lines));return 0
 if __name__=='__main__':raise SystemExit(main())
