@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Synthetic code+seal transaction integration QA. No owner data/services."""
 from __future__ import annotations
-import hashlib,json,os,signal,shutil,sqlite3,subprocess,sys,tempfile,time
+import hashlib,importlib,json,os,signal,shutil,sqlite3,subprocess,sys,tempfile,time
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 import adaptive_lifecycle_seal_qa as g
@@ -151,16 +151,29 @@ def main(seed,stage,descriptor):
             assert all(p.poll() is None for p,_ in svc.processes)
             tx,rec,ns=a.apply_code(r,f,t,svc.stop)
             new_exact(r,tx,rec,ns);assert check_data(r)==before
+            plan=a.read_plan(tx);policy=a.m.ManagedPolicy.load(r,tx/a.POLICY,plan["policy_pin"],a.PACKAGE_PIN)
+            try:
+                with a.m.verified_imports(policy):raise AssertionError("pending imported")
+            except a.m.PolicyHeld as e:assert str(e)=="pending transition"
             svc.start("new")
             try:a.release(r,f,t,"new",lambda *x:False,svc.idle)
             except a.Held:pass
             else:raise AssertionError("unverified policy released")
             assert (r/g.JOURNAL).exists() and svc.idle("new")
-            def policy(phase,tx,rec,ns):
+            def policy_callback(phase,tx,rec,ns):
                 return phase=="new" and g.verify_phase(r,rec,ns,phase,t)
-            assert a.release(r,f,t,"new",policy,svc.idle)
+            assert a.release(r,f,t,"new",policy_callback,svc.idle)
             insist(not (r/g.JOURNAL).exists(),"journal release")
             insist(svc.active("new"),"post-release actual fixture service")
+            assert policy.ready()
+            with a.m.verified_imports(policy) as finder:
+                mod=importlib.import_module("luna_recursos")
+                assert mod.__file__==str(r/"luna_recursos.py") and finder.loaded==["luna_recursos.py"]
+                try:importlib.import_module("test_fixture_side_effect")
+                except ImportError:pass
+                else:raise AssertionError("preserved code executed")
+            del sys.modules["luna_recursos"]
+            assert not (Path(tempfile.gettempdir())/"LUNA_MUST_NOT_EXECUTE").exists()
             try:a.rollback(r,f,t,svc.stop)
             except (a.Held,g.Held,OSError):pass
             else:raise AssertionError("committed rollback allowed")
@@ -186,6 +199,10 @@ def main(seed,stage,descriptor):
                 svc.start("old")
                 assert a.release(r,f,t,"old",lambda phase,*x:phase=="old",svc.idle)
                 assert svc.active("old");old_exact(r,rec);assert check_data(r)==before
+                plan=a.read_plan(tx);policy=a.m.ManagedPolicy.load(r,tx/a.POLICY,plan["policy_pin"],a.PACKAGE_PIN)
+                try:policy.ready()
+                except a.m.PolicyHeld:pass
+                else:raise AssertionError(".44 policy trusted after old rollback")
         finally:svc.close()
         passed+=1;print("ACTUAL_SYNTHETIC_IMMEDIATE_ROLLBACK",label,flush=True)
     # Actual SIGKILL under separate process, locks then reacquired.
@@ -272,7 +289,21 @@ def main(seed,stage,descriptor):
             assert (r/n).read_bytes()==b"SYNTHETIC_FINAL_UNKNOWN_CHANGE"
     finally:svc.close()
     passed+=1;print("ACTUAL_SYNTHETIC_FINAL_PHASE_CHANGE_HELD_NO_RELEASE",flush=True)
-    assert passed==11
+
+    # A mutable private policy receipt must not grant runtime/recovery trust.
+    r=setup(seed,work,"policy-tamper");svc=Services(r,work/"svc-policy-tamper");svc.start("old-running")
+    try:
+        with g.fixture_locks(r) as t:
+            tx,rec,ns,_,_=a.prepare(r,stage,f,t)
+            put(tx/a.POLICY,(tx/a.POLICY).read_bytes()+b" ")
+            try:a.apply_code(r,f,t,svc.stop)
+            except a.m.PolicyHeld:pass
+            else:raise AssertionError("altered policy accepted")
+            assert (r/g.JOURNAL).exists() and all(p.poll() is None for p,_ in svc.processes)
+            old_exact(r,rec)
+    finally:svc.close()
+    passed+=1;print("ACTUAL_SYNTHETIC_TAMPERED_MANAGED_POLICY_HELD",flush=True)
+    assert passed==12
     print("ADAPTIVE_CODE_TRANSACTION_HOST_OR_NATIVE_QA_PASS",passed,flush=True)
 
 if __name__=="__main__":
