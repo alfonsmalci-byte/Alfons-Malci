@@ -14,7 +14,7 @@ PINS={
  "runit_identity_qa":"e84df5eca7c1331f5dd577f3a9f59ba966f73a4348cee8f017605fef56da570e",
  "runit_identity_strict_qa":"65e952606fe555630ad6e9d114c786d2f72ba7f891bf36de1cbd43246d1b807b",
  "run_script_env_gate_qa":"cc16c6422bdd769fa41852c7c2967aa1a569be03c8387855e1e544fbed755367",
- "adaptive_idle_boundary_qa":"c554c439eb4e11e038ab0c208a47c2db4fd5a517ddf4da594e776b29bb257192",
+ "adaptive_idle_boundary_qa":"9d9169bc02d2fc62db6e64f1cc249b1a237c7678f36a86157d49826f994e2486",
 }
 
 def trusted_module(name,pin,base):
