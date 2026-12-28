@@ -9,7 +9,7 @@ SEED=Path(sys.argv[1]).resolve(strict=True)
 def load(name,path,pin):
     assert hashlib.sha256(path.read_bytes()).hexdigest()==pin
     spec=importlib.util.spec_from_file_location(name,path);m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m);return m
-p=load('prov2',B/'luna-procedencia-compatibilidad-readonly-v2.py','c8bb6d541232211c71a897dfc6997396b319f74bd6e6aa8937499f82c196a3c5')
+p=load('prov2',B/'luna-procedencia-compatibilidad-readonly-v2.py','fba1c28f1fab4d25823097245a5d8374ae3ded222f2aefc4f290660277f7571f')
 v1=load('prov1',B/'provenance-v1-original.py','eddb7cea599b7f4d6d689b6fe89eb30f26ed17dc5940bd5f5b62e729aa9c4612')
 PUBLIC=(B/'public-test-puente.py').read_bytes();assert hashlib.sha256(PUBLIC).hexdigest()=='b440638c6340bcc98e00a2781e4358eba4b018b23873505f0fb0d2d344852ec3'
 CAND='luna_actualizar.sh';SECRET=b'#!/bin/sh\n# PRIVATE_SYNTHETIC_SECRET_MARKER\nfalse\n';DIGEST=hashlib.sha256(SECRET).hexdigest()
@@ -88,3 +88,14 @@ with setup() as (root,seal,m,data):
     out,names=run(root,block_name=CAND)
     assert 'gestor_keys_luna.py V=BASE_LF2 C=BASE_LF1' in out and 'CANDIDATO_SH=OPACO' in out and 'BASE_112=NO_COINCIDE' in out
 print('SEPARATE_PUBLIC_CURRENT_SEAL_LABELS_PASS')
+# The only additional digest allowed: known public basename with identical
+# live/seal/manifest bytes, never unknown filename or raw contents.
+with setup() as (root,seal,m,data):
+    n='gestor_keys_luna.py';raw=b'# PRIVATE_SYNTHETIC_KNOWN_NAME_MARKER\n';h=hashlib.sha256(raw).hexdigest()
+    (root/n).write_bytes(raw);(seal/n).write_bytes(raw);data['files'][n]=h;m.write_text(json.dumps(data))
+    out,names=run(root,block_name=CAND)
+    assert n+' V=OTRA_'+h+' C=OTRA_'+h in out and 'PRIVATE_SYNTHETIC_KNOWN_NAME_MARKER' not in out and 'CANDIDATO_SH=OPACO' in out
+    (root/n).write_bytes(raw+b'changed');other=hashlib.sha256(raw+b'changed').hexdigest()
+    out,names=run(root,block_name=CAND)
+    assert n+' V=NO_CATALOGADO C=NO_CATALOGADO' in out and h not in out and other not in out and 'CANDIDATO_SH=OPACO' in out
+print('ONLY_MATCHED_KNOWN_BASENAME_OTHER_HASH_PASS')
