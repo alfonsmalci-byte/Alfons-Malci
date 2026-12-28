@@ -122,6 +122,33 @@ def journal_receipt(c):
         raise IdleHeld("transition package")
     return r
 
+def reject_package_shadows(root):
+    # Metadata only: direct identifier directories and exact importable
+    # package init names, no content reads or recursive private inventory.
+    # Namespace directories without init remain outside the verified finder's
+    # sys.path; they are not promoted to known managed modules.
+    import importlib.machinery
+    initials={"__init__.py","__init__.pyc","__init__.pyo"}|{"__init__"+x for x in importlib.machinery.EXTENSION_SUFFIXES}
+    with g.directory(Path(root)) as fd:
+        names=os.listdir(fd)
+        if len(names)>2048:raise IdleHeld("root metadata bound")
+        for n in names:
+            if not n.isidentifier() or len(n)>128:continue
+            st=os.stat(n,dir_fd=fd,follow_symlinks=False)
+            if stat.S_ISLNK(st.st_mode):raise IdleHeld("unapproved package alias")
+            if not stat.S_ISDIR(st.st_mode):continue
+            child=os.open(n,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=fd)
+            try:
+                now=os.fstat(child)
+                if (now.st_dev,now.st_ino)!=(st.st_dev,st.st_ino):raise IdleHeld("package directory replaced")
+                for name in initials:
+                    try:os.stat(name,dir_fd=child,follow_symlinks=False)
+                    except FileNotFoundError:continue
+                    raise IdleHeld("unapproved importable package")
+                again=os.stat(n,dir_fd=fd,follow_symlinks=False)
+                if (again.st_dev,again.st_ino)!=(now.st_dev,now.st_ino):raise IdleHeld("package directory replaced")
+            finally:os.close(child)
+
 def plan_policy(c):
     root=Path(c["root"]);tx=root/TXN
     plan,_=private_json(tx/PLAN,c["plan_sha"])
@@ -129,6 +156,7 @@ def plan_policy(c):
         raise IdleHeld("transition plan identity")
     policy=m.ManagedPolicy.load(root,tx/POLICY,c["policy_pin"],c["package"])
     policy.shadow_guard()
+    reject_package_shadows(root)
     actual=g.top_snapshot(root)
     if {n:x["sha256"] for n,x in actual.items()}!={**policy.managed,**policy.preserved} or {n:x["mode"] for n,x in actual.items()}!=policy.modes:
         raise IdleHeld("mixed managed/live map")
