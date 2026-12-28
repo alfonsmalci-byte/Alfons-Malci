@@ -63,6 +63,15 @@ try:
             out=run('/probar_capacidades');print('AUDIT',out);assert out.count(': ok')==3
             out=run('/reparar');print('REPAIR',out);assert 'sin restauración' in out
             assert q.lanzar is m.lanzar and 'retenida' in q.lanzar(f.root) and 'retenida' in m.lanzar(f.root,forzar=True)
+            # Actual periodic-success branch: on disposable managed stage,
+            # original coordinator calls the aliased hold and records it;
+            # it neither launches the full audit nor claims completion.
+            with policy.stage(policy.root) as cycle_stage:
+                rec=m.ciclo(cycle_stage,{'ok':True,'version_luna':m.NUCLEO_VERSION},ahora=10000)
+                assert rec['estado']==r.AUDIT_HELD and rec['ultimo_intento']==10000
+                assert json.loads((cycle_stage/m.ARCHIVO).read_text())['estado']==r.AUDIT_HELD
+                assert not (cycle_stage/q.ARCHIVO).exists()
+                print('ACTUAL_PERIODIC_SUCCESS_AUDIT_HELD_PASS')
             for command in ['/reanudar_actualizaciones','/pausar_actualizaciones']:assert run(command)==r.CHANNEL_HELD
             for kwargs in ({'from':{'id':124,'is_bot':False}},{'forward_origin':{}},{'reply_to_message':{}},{'derived':True}):assert 'No ejecuté' in run('/lenguajes',**kwargs)
             for command in ['/reparar algo','/probar_capacidades@otro','/reanudar_actualizaciones ahora']:assert 'No ejecuté' in run(command)
