@@ -183,7 +183,9 @@ def publish_new(root,n,entry,candidate,slot,token,checkpoint):
 
 def apply_code(root,stage_receipt,token,stop,checkpoint=lambda _:None):
     root=Path(root);tx,r,ns,bak,cand=load(root,stage_receipt,token)
-    g.assert_old(root,r,token);stop();checkpoint("services_stopped")
+    g.assert_old(root,r,token)
+    if stop() is not True:raise Held("services not stopped")
+    checkpoint("services_stopped")
     g.assert_old(root,r,token);verify_slots(tx,r,cand)
     slot=tx/"work-code"
     for n in sorted(r["managed_new"]):
@@ -203,7 +205,8 @@ def apply_code(root,stage_receipt,token,stop,checkpoint=lambda _:None):
 
 def rollback(root,stage_receipt,token,stop,checkpoint=lambda _:None):
     root=Path(root);tx,r,ns,bak,cand=load(root,stage_receipt,token)
-    stop();checkpoint("rollback_services_stopped")
+    if stop() is not True:raise Held("rollback services not stopped")
+    checkpoint("rollback_services_stopped")
     tx,r,ns,bak,cand=load(root,stage_receipt,token)
     got=g.verify_mixed_top(root,r);slot=tx/"rollback-code"
     for n,x in sorted(got.items()):
@@ -227,12 +230,19 @@ def release(root,stage_receipt,token,phase,policy_check,idle_ready,checkpoint=la
     """
     root=Path(root);tx,r,ns,bak,cand=load(root,stage_receipt,token)
     g.verify_phase(root,r,ns,phase,token);verify_archived(tx,r)
+    if phase=="new":g.same_tree(tx/"old-active-archive",r["old_seals"][g.SEALS[0]])
     if policy_check(phase,tx,r,ns) is not True:raise Held("policy not verified")
     if idle_ready(phase) is not True:raise Held("idle handshake not verified")
     g.verify_phase(root,r,ns,phase,token)
     if policy_check(phase,tx,r,ns) is not True:raise Held("policy changed")
     if idle_ready(phase) is not True:raise Held("idle handshake lost")
     checkpoint("before_release")
+    # Revalidate after the final checkpoint too; a noncooperating change
+    # must not turn a verified stale phase into a release.
+    tx,r,ns,bak,cand=load(root,stage_receipt,token)
+    g.verify_phase(root,r,ns,phase,token);verify_archived(tx,r)
+    if phase=="new":g.same_tree(tx/"old-active-archive",r["old_seals"][g.SEALS[0]])
+    if policy_check(phase,tx,r,ns) is not True or idle_ready(phase) is not True:raise Held("final policy or idle mismatch")
     gate(root,token)
     if g.journal_read(root,g.sha(g.json_bytes(r)),PACKAGE_PIN,token)!=r:raise Held("journal changed")
     # Journal unlink is sole release boundary. Success retained transaction
