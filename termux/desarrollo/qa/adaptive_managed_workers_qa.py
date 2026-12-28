@@ -3,6 +3,7 @@ import ast, hashlib, importlib, json, os, stat, subprocess, sys, tempfile, textw
 from pathlib import Path
 from contextlib import contextmanager
 import resource
+import fcntl, contextvars
 
 PINS={
 "adaptive_lifecycle_seal_qa":"70c5ad9d14419017ecc1984ba0a396414ec070772565db26cf074dcd70b90eb2",
@@ -12,6 +13,16 @@ ROUTES={
 "research":("luna_web_avanzada","a38732d0de038243c4cbb799750858381b0cb3939591e5e004ca701408db2ef7",50),
 "curiosity":("luna_curiosidad","f59f035d2ede714ab67a7791c49a563b43875acd0634212cf9e04a36fd8e8cb9",60)}
 HELD=72
+BOOTSTRAP = """import os,sys,stat,hashlib
+fd=int(sys.argv[1]);pin=sys.argv[2];name=sys.argv[3]
+with os.fdopen(fd,"rb") as f:
+    st=os.fstat(f.fileno())
+    if not stat.S_ISREG(st.st_mode) or st.st_uid!=os.getuid() or st.st_size>524288:sys.exit(72)
+    raw=f.read(524289)
+if len(raw)!=st.st_size or hashlib.sha256(raw).hexdigest()!=pin:sys.exit(72)
+sys.argv=[name,*sys.argv[4:]]
+exec(compile(raw,name,"exec"),{"__name__":"__main__","__file__":name,"__package__":None})
+"""
 def sha(data):return hashlib.sha256(data).hexdigest()
 class Held(ValueError):pass
 def require(condition):
@@ -62,6 +73,29 @@ def validate(route,mode,data):
         require(type(d)==dict and set(d)=={"urls","tema"} and type(d["urls"])==list and len(d["urls"])<=2 and all(type(u)==str and len(u)<=4096 for u in d["urls"]) and type(d["tema"])==str and len(d["tema"])<=500)
     elif route=="research":require(mode in ("navegar","contrastar"))
     else:require(mode=="" and data=="")
+def verified_lock_fd(g,root,name,fd):
+    # Independent open must be locked by another OFD; inherited OFD must
+    # already own that lock. Never call LOCK_UN on an inherited descriptor.
+    with g.directory(root) as d:
+        st=os.fstat(fd);g.owner_regular(st,128)
+        require(g.ident(st)==g.ident(os.stat(name,dir_fd=d,follow_symlinks=False)))
+        probe=os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=d)
+        try:
+            require(g.ident(os.fstat(probe))==g.ident(st))
+            try:fcntl.flock(probe,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            except BlockingIOError:pass
+            else:raise Held("missing inherited flock")
+            fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        finally:os.close(probe)
+@contextmanager
+def worker_locks(g,root,ids):
+    if ids is None:
+        with g.fixture_locks(root):yield
+        return
+    require(type(ids)==list and len(ids)==2 and len(set(ids))==2 and all(type(x)==int and x>=3 for x in ids))
+    for name,fd in zip(g.LOCKS,ids):verified_lock_fd(g,root,name,fd)
+    # Parent owns both open descriptions throughout wait. Child never unlocks.
+    yield
 def child(fd,route,mode):
     require(sys.flags.isolated and sys.dont_write_bytecode)
     with os.fdopen(fd,"rb") as f:
@@ -69,11 +103,13 @@ def child(fd,route,mode):
         raw=f.read(8193)
     require(len(raw)<=8192)
     cfg=json.loads(raw)
+    ids=cfg.pop("locks",None)
+    require(ids is None or route=="curiosity")
     require(os.getppid()==cfg["parent"])
     data=sys.stdin.read(10001);validate(route,mode,data)
     g,p,pol=config(cfg)
     # Native parent may already hold a lock; no nested bypass or wait.
-    with g.fixture_locks(pol.root):
+    with worker_locks(g,pol.root,ids):
         reject_packages(pol.root)
         with p.verified_imports(pol):
             name,pin,_=ROUTES[route]
@@ -90,18 +126,52 @@ class Worker:
     def __init__(self,cfg):
         self.cfg=dict(cfg);require(cfg["parent"]==os.getpid())
         self.g,self.p,self.policy=config(cfg)
+        self._maintenance=contextvars.ContextVar("verified_curiosity_maintenance",default=None)
+    @contextmanager
+    def maintenance_handoff(self,stream):
+        # Call only from exact adapted automejora cycle while its actual stream
+        # remains locked and alive. Channel lock acquired nonblocking below.
+        require(self._maintenance.get() is None)
+        self.policy.check_maintenance(stream)
+        verified_lock_fd(self.g,self.policy.root,self.g.LOCKS[1],stream.fileno())
+        token=self._maintenance.set(stream)
+        try:yield
+        finally:self._maintenance.reset(token)
+    @contextmanager
+    def launch_locks(self,route):
+        stream=self._maintenance.get()
+        if route!="curiosity" or stream is None:
+            yield None
+            return
+        self.policy.check_maintenance(stream)
+        verified_lock_fd(self.g,self.policy.root,self.g.LOCKS[1],stream.fileno())
+        with self.g.directory(self.policy.root) as d:
+            n=self.g.LOCKS[0]
+            channel=os.open(n,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=d)
+            try:
+                self.g.owner_regular(os.fstat(channel),128)
+                require(self.g.ident(os.fstat(channel))==self.g.ident(os.stat(n,dir_fd=d,follow_symlinks=False)))
+                fcntl.flock(channel,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                verified_lock_fd(self.g,self.policy.root,n,channel)
+                yield [channel,stream.fileno()]
+            finally:os.close(channel)
     def run(self,route,mode,data):
         validate(route,mode,data)
         self.policy.ready();reject_packages(self.policy.root)
         r,w=os.pipe()
         try:
-            raw=json.dumps(self.cfg,separators=(",",":")).encode()
-            require(len(raw)<=4096);require(os.write(w,raw)==len(raw));os.close(w);w=-1
+            name=str(Path(self.cfg["base"])/"adaptive_managed_workers_qa.py")
+            snapshot=read_pinned(name,self.cfg["helper"])
             env={k:os.environ[k] for k in ("PATH","PREFIX","HOME","TMPDIR","LANG","LC_ALL","SSL_CERT_FILE","SSL_CERT_DIR") if k in os.environ}
             # No credentials/data passed; actual worker cwd is original, sys.path -I.
-            cmd=[self.cfg["python"],"-I","-B",str(Path(self.cfg["base"])/"adaptive_managed_workers_qa.py"),"--child",str(r),route,mode]
-            with tempfile.TemporaryFile(dir=self.cfg["base"]) as out,tempfile.TemporaryFile(dir=self.cfg["base"]) as err:
-                proc=subprocess.run(cmd,input=data.encode(),stdout=out,stderr=err,pass_fds=(r,),cwd=self.policy.root,env=env,timeout=ROUTES[route][2])
+            with self.launch_locks(route) as locks, tempfile.TemporaryFile(dir=self.cfg["base"]) as code, tempfile.TemporaryFile(dir=self.cfg["base"]) as out,tempfile.TemporaryFile(dir=self.cfg["base"]) as err:
+                child_cfg=dict(self.cfg)
+                if locks is not None:child_cfg["locks"]=locks
+                raw=json.dumps(child_cfg,separators=(",",":")).encode()
+                require(len(raw)<=4096);require(os.write(w,raw)==len(raw));os.close(w);w=-1
+                code.write(snapshot);code.flush();code.seek(0)
+                cmd=[self.cfg["python"],"-I","-B","-c",BOOTSTRAP,str(code.fileno()),self.cfg["helper"],name,"--child",str(r),route,mode]
+                proc=subprocess.run(cmd,input=data.encode(),stdout=out,stderr=err,pass_fds=(r,code.fileno(),*(locks or [])),cwd=self.policy.root,env=env,timeout=ROUTES[route][2])
                 out.seek(0);answer=out.read(50001)
                 if len(answer)>50000:return subprocess.CompletedProcess(cmd,HELD,"","HELD")
                 return subprocess.CompletedProcess(cmd,proc.returncode,answer.decode("utf-8"),"HELD" if proc.returncode else "")
