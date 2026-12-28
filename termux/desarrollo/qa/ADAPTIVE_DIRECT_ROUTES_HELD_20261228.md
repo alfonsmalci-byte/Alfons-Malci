@@ -1,0 +1,22 @@
+# HELD — direct managed route QA (2026-12-28)
+
+No release, production change, real service launch, owner data, provider generation, or channel activation. Exact 204-source synthetic fixture; managed-map canonical SHA-256 `1e7b0fbfda2469012fa51a4fc5e865c47b754e6bf9d82d67bbe0608265f54e06`. Base policy helper commit `7e5898d2fe5c9ead86a32fc7586980e12586fd2f`, SHA-256 `d6709c49aff1420fb0b53ea5b9b5c0cef5f0a1e16634d2a83a47a7e43f95c129`. Adapter SHA-256 `a0e2a720c2c946bafe0ec0c8c68cd6153a4b49f6caa31e6ee0d55d518599e037`, test SHA-256 `68de5b7bfcf9140ae0aafde8e8f62c91b870f678bac359d5aa6de7c777b2fb9c`. Read-back exact at commit `fbcea3bc54476dd777721ca0b5fd955be149305d`.
+
+## Observed host QA
+
+Ran actual exact managed handler after pin-qualified method adaptation, under verified imports (`python -I -B`), synthetic private owner, transport sink, kernel seccomp denying all new socket syscalls, Python network/Popen sentinel; no Android runtime or provider. The attempted network namespace was unavailable; seccomp test succeeded.
+
+- `/lenguajes`: actual MotorPoliglota 204 managed Python files reviewed and validated, zero errors. An opaque synthetic third shell with invalid syntax never entered scan or execution (no subprocess).
+- `/probar_capacidades`: original audit runner with exactly 3 reviewed pure local cases, temporary managed stage, no notification, no live report. Calculation/logic, optimization, metacognition: 3/3 ok. Explicitly limited; not evidence of full capabilities, voice/OCR/model/network, service status, or owner data.
+- `/reparar`: safe exact-code no-op reported no restoration; altered managed file held and left byte-identical. Missing-only restoration is delegated to prior exact managed policy/verifier and not exercised here again; no general ciclo, provider, or service start.
+- Both actual full-audit launch references (`luna_auditoria_capacidades.lanzar`, `luna_mejora_continua.lanzar`) same hold; manual and periodic alias verified without spawning. Original uncurated full audit remains held.
+- `/pausar_actualizaciones` and `/reanudar_actualizaciones`: hold, existing pause unchanged. No channel release.
+- Forwarding, quoted reply, alternate sender, derived input, extra args, wrong bot mention denied. Exact bot mention accepted. Busy maintenance lock, altered extra, altered managed source held. 54 verified managed imports. Synthetic owner/private state, extras and previous seal unmodified. No live capability report.
+
+## Launcher integration requirement
+
+Only in verified -I -B trusted launcher, exact pin-qualified helper and policy receipt. In Telegram call `install_telegram_routes(policy, telegram_luna)` before loop. In automejora call `install_audit_hold(policy)` after entering verified imports and before first ciclo; never call periodic full auditor in uncurated root. These do not modify product source files or authorize real unknown extras. Do not claim user phone updated.
+
+## Remaining holds / smallest safe boundary
+
+Owner third shell identity/metadata/bytes remain unknown; a synthetic inert fixture is not authorization. Exact approved extras and code-import shadowing must be checked first. Restrict execution to pin-qualified service and command entry, no live-root on sys.path, no uncontrolled wrappers. Direct legacy `luna_control.probar` (root unittest discovery), inventory `--integrar` (arbitrary top-level scan), legacy repair/master sync (mutations/possible secret transmission), legacy service-up commands, full channel recovery/update and unmanaged script entry remain unsupported, not repaired. Exact managed subprocess worker scripts in curiosity/web routes need a separate verified import launch boundary before treating arbitrary extras as inert. Preserve read-only status only where validated; never activate held channel. Manual terminal can invoke arbitrary files independently; no claim that this QA intercepts arbitrary owner shell. No broad whitelist or inferred approval. Do not ship until actual launcher integration, descriptor/transaction, physical compatibility and native gate are satisfied.
