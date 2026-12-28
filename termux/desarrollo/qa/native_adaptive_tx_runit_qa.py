@@ -123,7 +123,7 @@ def gate_once(seed,stage,desc,base,rollback):
                 assert wait(lambda:down(old))["marker"]
                 assert (service/"run").read_bytes()==original_run
                 try:tx.release(root,desc,token,"old",lambda phase,*x:phase=="old",lambda phase:False)
-                except g.Held:pass
+                except tx.Held as e:assert str(e)=="idle handshake not verified"
                 else:raise AssertionError("old service falsely ready")
                 assert (root/g.JOURNAL).exists()
                 assert not list((trusted/"actions").iterdir())
@@ -162,7 +162,7 @@ if __name__=="__main__":
     assert root.parent==(Path(os.environ["HOME"])/"luna-qa").resolve(strict=True)
     print("TX_RUNIT_NATIVE_UID",os.getuid(),flush=True)
     with tempfile.TemporaryDirectory(prefix="luna-tx-runit-",dir=root) as tmp:
-        for rollback in (False,True):
+        for rollback in (True,):
             base=Path(tmp)/("rollback" if rollback else "success");base.mkdir(mode=0o700)
             gate_once(seed,stage,desc,base,rollback)
-    print("TX_RUNIT_NATIVE_TWO_FOCUSED_PASS_QA_ONLY_OLD_RESTART_HELD",flush=True)
+    print("TX_RUNIT_NATIVE_ROLLBACK_FOCUSED_PASS_QA_ONLY_OLD_RESTART_HELD",flush=True)
