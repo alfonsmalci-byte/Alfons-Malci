@@ -5,15 +5,21 @@ assert len(sys.argv)==5, "usage: test_workers.py STAGE OLD DESCRIPTOR FIXTURE_TE
 STAGE,OLD,DESC,FIXTURE=map(lambda x:Path(x).resolve(strict=True),sys.argv[1:])
 base=Path(__file__).parent.resolve()
 # Seccomp is inherited across exec; no real sockets in parent or child.
-lib=ctypes.CDLL("libseccomp.so.2")
-lib.seccomp_init.restype=ctypes.c_void_p
-lib.seccomp_rule_add.argtypes=[ctypes.c_void_p,ctypes.c_uint32,ctypes.c_int,ctypes.c_uint]
-lib.seccomp_load.argtypes=[ctypes.c_void_p]
-ctx=lib.seccomp_init(0x7fff0000)
-for n in (b"socket",b"connect",b"sendto",b"sendmsg",b"sendmmsg"):
-    nr=lib.seccomp_syscall_resolve_name(n)
-    assert nr>=0 and lib.seccomp_rule_add(ctx,0x50000|errno.EPERM,nr,0)==0
-assert lib.seccomp_load(ctx)==0
+if Path("/system/bin/getprop").is_file() and os.getuid()>=10000:
+    # Native workflow validates emulator air gap and host network namespace.
+    # This branch does not claim the Linux seccomp filter on Android.
+    assert os.environ.get("LUNA_QA_NATIVE_NO_EGRESS")=="1"
+    print("native network: isolated emulator workflow")
+else:
+    lib=ctypes.CDLL("libseccomp.so.2")
+    lib.seccomp_init.restype=ctypes.c_void_p
+    lib.seccomp_rule_add.argtypes=[ctypes.c_void_p,ctypes.c_uint32,ctypes.c_int,ctypes.c_uint]
+    lib.seccomp_load.argtypes=[ctypes.c_void_p]
+    ctx=lib.seccomp_init(0x7fff0000)
+    for n in (b"socket",b"connect",b"sendto",b"sendmsg",b"sendmmsg"):
+        nr=lib.seccomp_syscall_resolve_name(n)
+        assert nr>=0 and lib.seccomp_rule_add(ctx,0x50000|errno.EPERM,nr,0)==0
+    assert lib.seccomp_load(ctx)==0
 # Reuse exact synthetic fixture builder and peer policy, not production.
 sys.argv=[str(base/"fixture_source.py"),str(STAGE),str(OLD),str(DESC),"d6709c49aff1420fb0b53ea5b9b5c0cef5f0a1e16634d2a83a47a7e43f95c129"]
 ns={"__file__":sys.argv[0],"__name__":"fixture"}
@@ -62,6 +68,22 @@ try:
     try:w.run("batch","",'{"urls":[],"tema":"x"}');raise AssertionError("shadow")
     except mod.Held:pass
     (d/"__init__.py").unlink();d.rmdir()
+    # Exercise actual timeout+kill/wait with only the test parent deadline
+    # reduced. Child source/argv remain pinned; no provider/network.
+    import subprocess
+    old=mod.ROUTES["batch"];seen=[];real_popen=subprocess.Popen
+    def track(*args,**kw):
+        child=real_popen(*args,**kw);seen.append(child);return child
+    try:
+        mod.ROUTES["batch"]=(*old[:2],0.001)
+        subprocess.Popen=track
+        try:w.run("batch","",'{"urls":[],"tema":"x"}');raise AssertionError("timeout expected")
+        except subprocess.TimeoutExpired:pass
+        assert len(seen)==1 and seen[0].poll() is not None
+        try:os.kill(seen[0].pid,0);raise AssertionError("child still present")
+        except ProcessLookupError:pass
+        print("actual timeout child reaped")
+    finally:subprocess.Popen=real_popen;mod.ROUTES["batch"]=old
     # Direct child without inherited FIFO fails closed; ordinary path does not
     # pass config via argv. A same-UID attacker is not a trusted parent.
     import subprocess
@@ -83,5 +105,5 @@ try:
     assert raw_child("batch","",'{"urls":[],"tema":"x"}').returncode==72
     journal.unlink()
     f.unchanged_extra_private()
-    print("PASS")
+    print("ACTUAL_MANAGED_WORKER_SUBPROCESSES_PASS")
 finally:f.close()
