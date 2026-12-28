@@ -8,9 +8,11 @@ from __future__ import annotations
 import ctypes, hashlib, json, os, stat
 from pathlib import Path
 import adaptive_lifecycle_seal_qa as g
+import adaptive_managed_maintenance_qa as m
 
 TXN=".luna_adaptive_code_HELD_QA"
 PLAN="plan.json"
+POLICY="managed-policy-pending.json"
 LAB_MARK=".luna_synthetic_fixture_ONLY"
 LAB_MARK_RAW=b"LUNA_ADAPTIVE_QA_SYNTHETIC_20261228\n"
 PACKAGE_PIN="3937d76dd08196ea0719c6978367e98c439dcb91cbffea9ec6174fe4ac312af6"
@@ -114,6 +116,40 @@ def create_candidate(stage,tx,receipt):
     g.validate_new_seals(receipt,new_seals)
     return candidate,new_seals
 
+def expected_policy(receipt,new_seals,candidate):
+    modes={n:x["mode"] for n,x in receipt["old_top"].items() if n in receipt["preserved_top"]}
+    modes.update({n:exact_new_entry(receipt,candidate,n)["mode"] for n in receipt["managed_new"]})
+    return m.make_policy(receipt["managed_new"],receipt["preserved_top"],receipt["package"],new_seals[g.SEALS[1]],modes)
+
+def check_policy_receipt(root,tx,receipt,new_seals,candidate,pin):
+    expected=expected_policy(receipt,new_seals,candidate)
+    if m.policy_pin(expected)!=pin:raise Held("bound policy pin")
+    policy=m.ManagedPolicy.load(root,tx/POLICY,pin,receipt["package"])
+    if (policy.managed,policy.preserved,policy.previous,policy.modes)!=(expected["managed_new"],expected["preserved_top"],expected["previous"],expected["modes"]):raise Held("policy identity")
+    return policy
+
+def check_transitional_policy(root,tx,receipt,new_seals,candidate,pin,token):
+    # Structural validation only during authenticated pending transition.
+    # No generic pending bypass, no imports, no cycle or service action.
+    g.verify_phase(root,receipt,new_seals,"new",token)
+    policy=check_policy_receipt(root,tx,receipt,new_seals,candidate,pin)
+    policy.shadow_guard()
+    actual=g.top_snapshot(root)
+    if {n:x["sha256"] for n,x in actual.items()}!={**policy.managed,**policy.preserved} or {n:x["mode"] for n,x in actual.items()}!=policy.modes or policy.previous!=new_seals[g.SEALS[1]] or policy.seal()!=new_seals[g.SEALS[0]]:
+        raise Held("transition policy differs")
+    try:policy.ready()
+    except m.PolicyHeld as exc:
+        if str(exc)!="pending transition":raise
+    else:raise Held("pending policy mistakenly executable")
+    return True
+
+def read_plan(tx):
+    with g.directory(tx) as fd:raw,mode,_=g.read_at(fd,PLAN,g.MAX_MANIFEST)
+    if mode!=0o600:raise Held("plan mode")
+    plan=json.loads(raw,object_pairs_hook=g.unique_pairs)
+    if g.json_bytes(plan)!=raw or set(plan)!={"schema","package","receipt_sha256","new_seals","policy_pin"} or plan["schema"]!=2 or plan["package"]!=PACKAGE_PIN:raise Held("plan schema")
+    return plan
+
 def prepare(root,stage,stage_receipt,token,checkpoint=lambda _:None):
     """Caller already performed isolated actual QA, runtime preflight, and
     authorization. No code change or service stop before durable journal.
@@ -130,7 +166,9 @@ def prepare(root,stage,stage_receipt,token,checkpoint=lambda _:None):
     candidate,new_seals=create_candidate(stage,tx,receipt)
     g.assert_old(root,receipt,token);g.assert_stage(stage,receipt)
     g.verify_backup(backup,receipt);g.validate_new_seals(receipt,new_seals)
-    plan={"schema":1,"package":PACKAGE_PIN,"receipt_sha256":g.sha(g.json_bytes(receipt)),"new_seals":new_seals}
+    policy_pin=m.save_policy(tx/POLICY,expected_policy(receipt,new_seals,candidate))
+    check_policy_receipt(root,tx,receipt,new_seals,candidate,policy_pin)
+    plan={"schema":2,"package":PACKAGE_PIN,"receipt_sha256":g.sha(g.json_bytes(receipt)),"new_seals":new_seals,"policy_pin":policy_pin}
     raw=g.json_bytes(plan)
     if len(raw)>g.MAX_MANIFEST:raise Held("plan bound")
     with g.directory(tx) as fd:g.write_private_new(fd,PLAN,raw)
@@ -141,11 +179,7 @@ def prepare(root,stage,stage_receipt,token,checkpoint=lambda _:None):
 
 def load(root,stage_receipt,token):
     root=Path(root);gate(root,token);tx=root/TXN;exact_dir(tx)
-    with g.directory(tx) as fd:
-        raw,mode,_=g.read_at(fd,PLAN,g.MAX_MANIFEST)
-    if mode!=0o600:raise Held("plan mode")
-    plan=json.loads(raw,object_pairs_hook=g.unique_pairs)
-    if set(plan)!={"schema","package","receipt_sha256","new_seals"} or plan["schema"]!=1 or plan["package"]!=PACKAGE_PIN:raise Held("plan schema")
+    plan=read_plan(tx)
     receipt=g.journal_read(root,plan["receipt_sha256"],PACKAGE_PIN,token)
     old,new,extra=identity(stage_receipt)
     if (receipt["managed_old"],receipt["managed_new"],receipt["preserved_top"])!=(old,new,extra):raise Held("trusted descriptor mismatch")
@@ -154,6 +188,7 @@ def load(root,stage_receipt,token):
     candidate=tx/"candidate";exact_dir(candidate)
     if g.top_hashes(candidate)!=new:raise Held("private candidate map")
     for n in new:exact_new_entry(receipt,candidate,n)
+    check_policy_receipt(root,tx,receipt,new_seals,candidate,plan["policy_pin"])
     g.same_tree(tx/"new-active-seal",new_seals[g.SEALS[0]])
     verify_slots(tx,receipt,candidate)
     g.verify_mixed_top(root,receipt);g.check_mixed_seals(root,receipt["old_seals"],new_seals)
@@ -200,6 +235,7 @@ def apply_code(root,stage_receipt,token,stop,checkpoint=lambda _:None):
     checkpoint("old_active_archived")
     g.stage_tree(tx/"new-active-seal",root/g.SEALS[0],ns[g.SEALS[0]],checkpoint,stage_parent=tx)
     g.verify_phase(root,r,ns,"new",token);verify_archived(tx,r)
+    check_transitional_policy(root,tx,r,ns,cand,read_plan(tx)["policy_pin"],token)
     checkpoint("new_phase_exact")
     return tx,r,ns
 
@@ -230,7 +266,9 @@ def release(root,stage_receipt,token,phase,policy_check,idle_ready,checkpoint=la
     """
     root=Path(root);tx,r,ns,bak,cand=load(root,stage_receipt,token)
     g.verify_phase(root,r,ns,phase,token);verify_archived(tx,r)
-    if phase=="new":g.same_tree(tx/"old-active-archive",r["old_seals"][g.SEALS[0]])
+    if phase=="new":
+        g.same_tree(tx/"old-active-archive",r["old_seals"][g.SEALS[0]])
+        check_transitional_policy(root,tx,r,ns,cand,read_plan(tx)["policy_pin"],token)
     if policy_check(phase,tx,r,ns) is not True:raise Held("policy not verified")
     if idle_ready(phase) is not True:raise Held("idle handshake not verified")
     g.verify_phase(root,r,ns,phase,token)
@@ -241,7 +279,9 @@ def release(root,stage_receipt,token,phase,policy_check,idle_ready,checkpoint=la
     # must not turn a verified stale phase into a release.
     tx,r,ns,bak,cand=load(root,stage_receipt,token)
     g.verify_phase(root,r,ns,phase,token);verify_archived(tx,r)
-    if phase=="new":g.same_tree(tx/"old-active-archive",r["old_seals"][g.SEALS[0]])
+    if phase=="new":
+        g.same_tree(tx/"old-active-archive",r["old_seals"][g.SEALS[0]])
+        check_transitional_policy(root,tx,r,ns,cand,read_plan(tx)["policy_pin"],token)
     if policy_check(phase,tx,r,ns) is not True or idle_ready(phase) is not True:raise Held("final policy or idle mismatch")
     gate(root,token)
     if g.journal_read(root,g.sha(g.json_bytes(r)),PACKAGE_PIN,token)!=r:raise Held("journal changed")
