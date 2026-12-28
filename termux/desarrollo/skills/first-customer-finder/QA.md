@@ -1,0 +1,11 @@
+# Candidata aislada — 29 diciembre 2026
+Encargo de Alfons: comprobar las herramientas de los cuatro vídeos e instalar solo con evidencia funcional y coste 0. No activa ningún servicio, no altera memoria/firma, ni modifica el canal de instalación.
+
+Fuente vendorizada sin modificaciones: https://github.com/carolinacherry/claude-first-customer-finder-skill/tree/2304f8730bb97adb96822e1a2fa9015ddab3a886 (MIT, licencia incluida).
+- Ejecución local de Python: compilación y CLI del generador original con fixture sintético; comprobadas URL de fuente, borrador no enviado y escape de HTML. PASS.
+- Piloto manual de investigación (hipótesis de traducción técnica al español; no oferta contractual): abiertas las fuentes originales https://github.com/NoFxAiOS/nofx/issues/1718 (propuesta de vendedor, trabajo competido y duplicado) y https://github.com/urllib3/urllib3/issues/5495 (rechazo de financiación por mantenedor). Ambas descartadas; cero compradores verificados. No se contactó a nadie.
+- El generador renderiza datos; no verifica por sí solo evidencia, consentimiento ni puntuaciones. Integración de búsqueda/Q&A y validación de puntuaciones aún pendiente. No declarar instalada en el móvil.
+- Siguiente: usar el módulo existente de ingresos y su búsqueda pública; seleccionar una oferta real, aplicar las cinco líneas de búsqueda y validar fuentes, ausencia de pagos automáticos y privacidad. Probar en copia aislada; no desplegar hasta comprobar extremo a extremo.
+- OmniRoute (MIT): Node >=22.22.2 <23 o >=24 <27 según package.json v3.8.57; comprobar arquitectura Android/Bionic, RAM, dependencia nativa y routing solo a cuotas gratuitas, sin claves de pago ni saltarse límites. Descarga directa desde el entorno falló por TLS (no desactivar verificación). Sin instalación ni prueba de inferencia.
+- FreeLLMAPI: README limita a experimentación personal, no producción; no usar para actividad de ingresos; no activar en paralelo con OmniRoute ni prometer tokens. Verificar términos de cada proveedor.
+- GitDiagram / GitMCP: solo código público para servicios externos, sin secretos ni datos del propietario; comprobar llamada real con repositorio de demostración antes de integrar. GitReverse genera prompt inferido, no original; prioridad baja.
