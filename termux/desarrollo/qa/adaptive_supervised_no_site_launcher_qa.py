@@ -21,7 +21,7 @@ PINS={
  "runit_identity_qa":"e84df5eca7c1331f5dd577f3a9f59ba966f73a4348cee8f017605fef56da570e",
  "runit_identity_strict_qa":"65e952606fe555630ad6e9d114c786d2f72ba7f891bf36de1cbd43246d1b807b",
  "run_script_env_gate_qa":"cc16c6422bdd769fa41852c7c2967aa1a569be03c8387855e1e544fbed755367",
- "adaptive_idle_boundary_no_site_qa":"9e892b7af835f709ea956b70da12b94324619944a916b2d2b9f1623d394fdeb2",
+ "adaptive_idle_boundary_no_site_qa":"52f853c53265fe1632f4bae3dcedb9809b286b2594b0ea366bf622a1a14f755b",
  "adaptive_worker_socket_filter_qa":"ae2e71f3a4d0080eb5272bac5cecbd1875502487ed1e117fb68d56d53628205c",
  "adaptive_managed_workers_no_site_qa":"435c8a650072c93cec25ee21897ba31f92d452b735ec5e639f97d1b3261b34e7",
 }
