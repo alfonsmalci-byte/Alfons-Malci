@@ -85,6 +85,7 @@ class Services:
         for p,path in self.processes:
             p.wait(timeout=8)
         self.processes=[]
+        return True
     def reap(self):
         for p,path in self.processes:p.wait(timeout=8)
         self.processes=[]
@@ -96,13 +97,14 @@ class Services:
 
 def stop_services(folder):
     f=folder/"pids.json"
-    if not f.exists():return
+    if not f.exists():return True
     rows=json.loads(f.read_text())
     for item in rows:
         path=folder/item["marker"]
         if path.exists() and path.read_text()=="STOPPED":continue
         os.kill(item["pid"],signal.SIGTERM)
         if not wait_mark(path,"STOPPED"):raise AssertionError("stop not proved")
+    return True
 
 def invoke_child(mode,root,stage,descriptor,folder,checkpoint):
     p=subprocess.run([sys.executable,"-I","-B",__file__,"--child",mode,str(root),str(stage),str(descriptor),str(folder),checkpoint],stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=240)
@@ -240,7 +242,37 @@ def main(seed,stage,descriptor):
             assert (r/g.JOURNAL).exists() and g.top_snapshot(r)==snap
     finally:svc.close()
     passed+=1;print("ACTUAL_SYNTHETIC_UNKNOWN_EDIT_HOLD_NO_REPAIR",flush=True)
-    assert passed==9
+
+    # A missing explicit stop acknowledgment must hold before first mutation.
+    r=setup(seed,work,"stop-false");svc=Services(r,work/"svc-stop-false");svc.start("old-running")
+    try:
+        with g.fixture_locks(r) as t:
+            tx,rec,ns,_,_=a.prepare(r,stage,f,t)
+            try:a.apply_code(r,f,t,lambda:False)
+            except a.Held as e:assert str(e)=="services not stopped"
+            else:raise AssertionError("unverified stop accepted")
+            assert (r/g.JOURNAL).exists() and all(p.poll() is None for p,_ in svc.processes)
+            old_exact(r,rec)
+            a.rollback(r,f,t,svc.stop)
+    finally:svc.close()
+    passed+=1;print("ACTUAL_SYNTHETIC_UNVERIFIED_STOP_HELD_NO_CODE_MUTATION",flush=True)
+    # This injection occurs after all earlier phase/policy/idle verifications.
+    # Final checkpoint must not authorize stale verified state.
+    r=setup(seed,work,"final-checkpoint-change");svc=Services(r,work/"svc-final-change");svc.start("old-running")
+    try:
+        with g.fixture_locks(r) as t:
+            a.prepare(r,stage,f,t);a.apply_code(r,f,t,svc.stop);svc.start("new")
+            n=next(iter(extra))
+            def alter(point):
+                if point=="before_release":put(r/n,b"SYNTHETIC_FINAL_UNKNOWN_CHANGE")
+            try:a.release(r,f,t,"new",lambda *x:True,svc.idle,alter)
+            except (a.Held,g.Held):pass
+            else:raise AssertionError("stale verified phase released")
+            assert (r/g.JOURNAL).exists() and svc.idle("new")
+            assert (r/n).read_bytes()==b"SYNTHETIC_FINAL_UNKNOWN_CHANGE"
+    finally:svc.close()
+    passed+=1;print("ACTUAL_SYNTHETIC_FINAL_PHASE_CHANGE_HELD_NO_RELEASE",flush=True)
+    assert passed==11
     print("ADAPTIVE_CODE_TRANSACTION_HOST_OR_NATIVE_QA_PASS",passed,flush=True)
 
 if __name__=="__main__":
