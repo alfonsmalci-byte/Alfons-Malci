@@ -1,0 +1,37 @@
+name: Luna · adaptive recursive seal synthetic lifecycle HELD QA
+on:
+  push:
+    branches: [luna-termux-adaptive-lifecycle-qa-20261228]
+    paths: ['.github/workflows/luna-termux-adaptive-lifecycle-qa.yml']
+permissions:
+  contents: read
+jobs:
+  verify-adaptive-seal:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify exact fixture-only files and run as nonroot in isolated network
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/termux/desarrollo/qa"
+          test "$(git hash-object adaptive_lifecycle_seal_qa.py)" = 'c2de36d9d14f1b1cc1af19f53dfff62ad9feffea'
+          test "$(git hash-object test_adaptive_lifecycle_seal_qa.py)" = '7f9e4790cd02beaf97d97765aea35eece3388680'
+          lab="$(mktemp -d /tmp/luna-lifecycle.XXXXXX)"
+          mkdir -m700 "$lab/home" "$lab/tmp"
+          cp adaptive_lifecycle_seal_qa.py test_adaptive_lifecycle_seal_qa.py "$lab/"
+          sha256sum "$lab/"*.py
+          sudo unshare --net -- /bin/bash -c '
+            set -euo pipefail
+            /usr/sbin/ip link set lo up
+            test "$(/usr/sbin/ip -o link show | wc -l)" = 1
+            if /usr/sbin/ip route get 192.0.2.1 >/dev/null 2>&1; then exit 1; fi
+            if /usr/sbin/ip -6 route get 2001:db8::1 >/dev/null 2>&1; then exit 1; fi
+            echo LUNA_ADAPTIVE_SEAL_HOST_NO_EGRESS
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" TMPDIR="$2/tmp" PATH="/usr/bin:/bin" LANG=C.UTF-8 PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 -I -B "$2/test_adaptive_lifecycle_seal_qa.py"
+          ' _ "$(id -un)" "$lab"
+          echo LUNA_ADAPTIVE_SEAL_NO_ARTIFACTS_NO_OWNER_DATA
