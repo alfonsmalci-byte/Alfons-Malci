@@ -31,6 +31,10 @@ raw=(base/"adaptive_managed_workers_qa.py").read_bytes()
 mod=types.ModuleType("workers");mod.__file__=str(base/"adaptive_managed_workers_qa.py")
 exec(compile(raw,mod.__file__,"exec"),mod.__dict__)
 cfg={"root":str(f.root),"policy":str(f.file),"pin":f.pin,"package":ns["PACKAGE"],"base":str(base),"helper":sha(raw),"python":str(Path(sys.executable).resolve()),"parent":os.getpid(),"uid":os.getuid()}
+if Path("/system/bin/getprop").is_file() and os.getuid()>=10000:
+    # Exact signed runtime staged by native QA workflow, not ambient env.
+    lib=Path(cfg["python"]).parent.parent/"lib";st=lib.stat()
+    cfg["runtime_lib"]={"path":str(lib),"dev":st.st_dev,"ino":st.st_ino,"uid":st.st_uid,"mode":stat.S_IMODE(st.st_mode)}
 w=mod.Worker(cfg)
 try:
     import subprocess,fcntl
@@ -39,6 +43,15 @@ try:
     r=w.run("batch","",payload)
     assert r.returncode==0 and "Dirección privada" in r.stdout
     print("verified snapshot positive")
+    r=w.run("research","navegar","not-a-url");assert r.returncode==0 and "Usa /navegar" in r.stdout
+    print("actual direct research",r.stdout)
+    if "runtime_lib" in cfg:
+        old=dict(w.cfg["runtime_lib"]);w.cfg["runtime_lib"]["ino"]+=1
+        try:
+            try:w.run("batch","",payload);raise AssertionError("runtime identity")
+            except mod.Held:pass
+        finally:w.cfg["runtime_lib"]=old
+        print("runtime lib identity mismatch held")
     marker=f.base/"MUST_NOT_RUN"
     bad=("from pathlib import Path\nPath("+repr(str(marker))+").write_text('BAD')\n").encode()
     original=script.read_bytes()
@@ -69,9 +82,27 @@ try:
     finally:subprocess.Popen=real
     assert not marker.exists()
     print("snapshot change negatives 3/3")
+    old_route=mod.ROUTES["batch"];seen=[]
+    def track(*args,**kw):
+        child=real(*args,**kw);seen.append(child);return child
+    try:
+        mod.ROUTES["batch"]=(*old_route[:2],0.001);subprocess.Popen=track
+        try:w.run("batch","",payload);raise AssertionError("timeout expected")
+        except subprocess.TimeoutExpired:pass
+        assert len(seen)==1 and seen[0].poll() is not None
+        try:os.kill(seen[0].pid,0);raise AssertionError("child still present")
+        except ProcessLookupError:pass
+        print("actual timeout child reaped")
+    finally:subprocess.Popen=real;mod.ROUTES["batch"]=old_route
     with w.p.verified_imports(w.policy):
         w.install()
-        import luna_curiosidad
+        import luna_curiosidad,luna_web_real,luna_web_avanzada
+        r=luna_web_real.lectura_acotada(["http://127.0.0.1/"],"QA")
+        assert "Dirección privada" in r["http://127.0.0.1/"]["error"]
+        print("actual parent batch",r)
+        r=luna_web_avanzada.InvestigacionWeb(f.root).ejecutar("navegar","not-a-url")
+        assert "Usa /navegar" in r
+        print("actual parent research",r)
         cur=luna_curiosidad.Curiosidad(f.root)
         def due():
             with cur._db() as db:
