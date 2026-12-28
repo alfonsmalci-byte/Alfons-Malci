@@ -167,7 +167,12 @@ def examine(root,product=PRODUCT,fixture=FIXTURE,canon_diff=CANON_DIFF):
         for n in sorted(expected):
             x,y,match=pair(n)
             if n in CATALOG:
-                v,c=label(n,x),label(n,y);labels[n]=(v,c)
+                v,c=label(n,x),label(n,y)
+                # Only five pinned public basenames, and only when both
+                # local copies match the active manifest. A mismatch never
+                # emits an unknown hash or promotes a candidate shell.
+                if match and v=='NO_CATALOGADO':v=c='OTRA_'+x
+                labels[n]=(v,c)
                 base_ok &= match and v.startswith('BASE_')
             else:base_ok &= match and x in {expected[n],canon[n]}
         for n in sorted(extras&set(EXTRA_CATALOG)):
