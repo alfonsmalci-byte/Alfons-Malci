@@ -94,7 +94,7 @@ def expected_argv(c,path,pin):
 def expected_run(c,path,pin):
     # All words validated safe ASCII absolute and no whitespace; no shell
     # expansion or optional commands. Existing nonadaptive grammar untouched.
-    return ("#!"+c["prefix"]+"/bin/sh\ncd "+c["root"]+" || exit 1\nexec "+" ".join(expected_argv(c,path,pin))+"\n").encode("ascii")
+    return ("#!"+c["prefix"]+"/bin/sh\ncd "+c["root"]+" || exit 1\nexport LD_LIBRARY_PATH="+c["runtime_lib"]["path"]+"\nexec "+" ".join(expected_argv(c,path,pin))+"\n").encode("ascii")
 
 def run_hash(c,path,pin):
     service=Path(c["service"])
