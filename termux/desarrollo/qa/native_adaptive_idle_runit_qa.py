@@ -110,6 +110,8 @@ def perform():
             pin=q.write_json(path,config)
             put(service/"run",q.expected_run(config,path,pin),0o700)
             original_run=(service/"run").read_bytes()
+            reject(lambda:q.envgate.validate(original_run,q.NAME,root,prefix,python.resolve(strict=True)))
+            print("LUNA_IDLE_FROZEN_LEGACY_GRAMMAR_REJECTS_NEW_LAUNCHER",flush=True)
             # Existing runsv normally up; g.JOURNAL itself is adaptive hold.
             # No extra adaptive down flag that could race final journal unlink.
             with log.open("wb") as stream:
