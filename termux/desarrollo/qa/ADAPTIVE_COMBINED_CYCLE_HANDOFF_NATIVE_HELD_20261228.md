@@ -1,0 +1,25 @@
+# Actual combined adaptive maintenance cycle + v3 worker handoff — host and native targeted PASS, release HELD
+
+Host actual full verifier and cycle evidence: 3e914545e6bb6df2c86dd3a9d9399201ca83f706, `ADAPTIVE_COMBINED_CYCLE_HANDOFF_HOST_HELD_20261228.md`, run52206821773/job161441148099; 1,224 actual original tests, rc0, 44 skips, 21.503s; genuine first no-cache cycle and genuine second same-policy cache reuse.
+
+Native focused workflow52eef7e41975d6bdc10f8a9d6ad04d268a444ee7, [run52207105463](https://github.com/alfonsmalci-byte/Alfons-Malci/actions/runs/52207105463), job161442048867 PASS. Actual official signed Termux Python3.14.11 app UID10209 on Android15 SDK35 x86_64 emulator; inherited actual x86 BPF socket denial tested, host network namespace loopback-only/no IPv4 or IPv6 egress, guest airplane/wifi/data disabled. Exact strict public synthetic fixture: old112/new204 managed raw-deviation map 1e7b0fbfda2469012fa51a4fc5e865c47b754e6bf9d82d67bbe0608265f54e06, ten public extras, 196 old active seal and 109 previous .42 files. No real owner data, traffic, provider, expenditure, production file change, install or release.
+
+Native verifier is **explicit controlled exact map + real compilation of the 204 managed Python files, not a native full unit suite**. Native logs `suite: []; native_full_suite:false`. Original derived cycle uses that controlled result for this localized route experiment only; the synthetic cache is cleared after each native cycle, and second native cycle executes controlled verification again (mode completas). No fake native suite/cache reuse. Genuine host full original suite result remains separate.
+
+```
+TERMUX_LAB_SIGNED_PAYLOAD_PYTHON_PASS
+LUNA_ADAPTIVE_NATIVE_UID=10209 ANDROID=35 ABI=x86_64
+TERMUX_NATIVE_MANAGED_WORKER_TEST_EXIT=0
+ACTUAL_CYCLE_SOCKET_FILTER_PASS
+ACTUAL_COMBINED_CYCLE_FIRST {"order":["objective","curiosity","knowledge"],"curiosity":"Investigación #5: sin_fuentes. Fuentes leídas relevantes: 0; coincidencias literales: 0. No prueba verdad independiente.","objective":["completado","Resultado local: 87",1],"curiosity_row":["sin_fuentes",1,1,null,null],"durable":true,"mode":"completas","suite":[],"native_full_suite":false}
+ACTUAL_COMBINED_CYCLE_CHANNEL_HELD {"order":["objective","curiosity","knowledge"],"curiosity":"Investigación retenida o interrumpida; se conserva la cola.","queue_unchanged":true,"durable":true,"mode":"completas"}
+ACTUAL_COMBINED_CYCLE_PENDING_WRONG_LOCK_HELD_NO_ACTION 40 managed imports; extras unchanged
+ACTUAL_COMBINED_CYCLE_HANDOFF_QA_PASS
+NATIVE_COMBINED_CYCLE_HANDOFF_PASS_QA_ONLY_NO_REAL_SERVICE
+```
+
+Actual derived SistemaAutomejora.ciclo invoked original Integracion.ciclo_autorizado; instrumented wrappers trace actual methods without replacing their effects. Parent's real original maintenance flock remains verified before and after each of objective→curiosity→knowledge. Objective87 durable completed once; actual original Curiosidad worker spawned through verified v3 subprocess, due synthetic public topic consumed one attempt/failure, no evidence or date fabricated, returned sin_fuentes matches persisted cycle. Competing channel lock yields exact honest held status, new topic remains pending untouched while original objective and knowledge order maintained; returned and persisted state match. Pending journal and wrong original maintenance flock return held before authorized trio; queue and prior report unchanged. All ten extras, synthetic private bytes and prior seal unchanged; 40 managed imports, no extras, zero external notifier. No cache remains in native synthetic state.
+
+Exact adapter `adaptive_cycle_handoff_qa.py` commit29c05bf26a0eaa58c59311b4bcc0ca2f5361eb75 SHA256 32b8cc40e30fb95bffcac83fa7e74dd14a6cb2ed9238b05127edae6464911d9f. Test `test_adaptive_cycle_handoff_qa.py` commit5ef8e3b2da21607b454f94b4aa8b598207221e69 SHA256 462f9acddfbaa712315bb514a82aee22166171cf283e2d546dbb3da3cea7aea0. V3 worker helper commit30edbc50d721704d4bbac41704b9432a1c2439df SHA256 c4907d9117e0f4864ffa31d816adbbcbde8415964c38a4473fec817dc41fe3cc. V3 separate native subprocess worker gate run52205537198 and report d69c78a44f4e8a6333b45cc21c47ca8905e806eb.
+
+Integration interface: one worker=Worker(trusted external cfg) and one worker.p.verified_imports(worker.policy) context. worker.install() before service imports, then exact direct route/audit holds. `Combined=compose.compose(worker,auto,worker_module)` returns exact prior derived maintenance system with one added scope `with self._verified_worker_scope(bloqueo): objetivo,investigacion=integracion.ciclo_autorizado()`; scope revalidates exact policy/current original flock and delegates to v3 maintenance_handoff. No original product file modified, no generic nested lock bypass, no stale post-cycle status. Parent configuration and runtime lib identity remain external trusted pins. Combined fixture proof not a claim that complete main EVAL/runit entry pipeline, ARM64/physical Redmi, real internet, provider usability or production release passed. Brain/JS and unqualified legacy routes remain HELD; main envelope needs independent exact integration.
