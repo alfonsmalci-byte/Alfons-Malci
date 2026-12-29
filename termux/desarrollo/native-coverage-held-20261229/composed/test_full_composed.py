@@ -142,6 +142,40 @@ def protected_backup(r,verify):
     print('PROTECTED_KNOWN_8_DATA_FILES_RESTORE_TWO_SQLITE_OK_TAMPER_NO_WRITES',flush=True)
     return backup,restore,tag,data
 class AdmissionHeld(RuntimeError):pass
+def verified_pidfd(pid):
+    # This bank only invokes the documented public Android 31+ libc wrapper.
+    # No raw syscall, alternate credential or weakened sandbox fallback.
+    assert type(pid) is int and pid>0
+    if hasattr(os,"pidfd_open"):
+        fd=os.pidfd_open(pid,0);api="PYTHON"
+    else:
+        if os.environ.get("LUNA_QA_APP_PREFIX")!="/data/data/com.termux/files/usr":
+            raise AdmissionHeld("PIDFD_API_UNAVAILABLE_HELD")
+        import ctypes,sysconfig
+        print("NATIVE_PIDFD_PYTHON_BINDING_ABSENT",sysconfig.get_config_var("HAVE_PIDFD_OPEN"),flush=True)
+        try:
+            fn=ctypes.CDLL("libc.so",use_errno=True).pidfd_open
+        except (OSError,AttributeError) as exc:
+            raise AdmissionHeld("PUBLIC_BIONIC_PIDFD_SYMBOL_UNAVAILABLE_HELD") from exc
+        fn.argtypes=(ctypes.c_int,ctypes.c_uint)
+        fn.restype=ctypes.c_int
+        fd=fn(pid,0);api="BIONIC_PUBLIC_API31"
+        if fd<0:
+            error=ctypes.get_errno()
+            raise AdmissionHeld("PUBLIC_BIONIC_PIDFD_DENIED_OR_UNAVAILABLE_HELD errno="+str(error))
+    try:
+        if not fcntl.fcntl(fd,fcntl.F_GETFD)&fcntl.FD_CLOEXEC:
+            raise AdmissionHeld("PIDFD_NOT_CLOEXEC_HELD")
+        if os.readlink(f"/proc/self/fd/{fd}")!="anon_inode:[pidfd]":
+            raise AdmissionHeld("PIDFD_IDENTITY_UNVERIFIED_HELD")
+        with open(f"/proc/self/fdinfo/{fd}","rb") as stream:
+            raw=stream.read(4097)
+        if len(raw)>4096 or raw.splitlines().count(f"Pid:\t{pid}".encode())!=1:
+            raise AdmissionHeld("PIDFD_LIVE_PID_RECEIPT_UNVERIFIED_HELD")
+        print("NATIVE_PIDFD_EXACT_LIVE_RECEIPT",api,flush=True)
+        return fd
+    except BaseException:
+        os.close(fd);raise
 class WriterClosure:
     """Synthetic supervisor for only the two actual known lab processes.
     No claim that legacy wrappers or unenumerated app processes follow it."""
@@ -154,7 +188,11 @@ class WriterClosure:
         self.handles.append(proc);return proc
     def pid_ready(self):
         poll=select.poll();poll.register(self.audit_fd,select.POLLIN)
-        return bool(poll.poll(0))
+        events=poll.poll(0)
+        if not events:return False
+        if len(events)!=1 or events[0][0]!=self.audit_fd or events[0][1]&(select.POLLERR|select.POLLNVAL) or not events[0][1]&select.POLLIN:
+            raise AdmissionHeld('PIDFD_UNEXPECTED_POLL_EVENT_HELD')
+        return True
     def verify(self):
         if self.admitting or self.audit_fd is None or any(p.poll()!=0 for p in self.handles) or not self.pid_ready():
             raise AdmissionHeld('known admitted writer not reaped')
@@ -184,8 +222,7 @@ def actual_closure(r,mode):
         wait_path(r/('entered' if mode=='active' else 'ready-before-lock'),audit)
         pid=int((r/'child-pid').read_text())
         assert os.getsid(pid)==pid
-        assert hasattr(os,'pidfd_open'), 'PIDFD_API_UNAVAILABLE_NATIVE_HELD'
-        c.audit_fd=os.pidfd_open(pid)
+        c.audit_fd=verified_pidfd(pid)
         assert not c.pid_ready()
         # Real old Telegram normal path runs while audit child remains in flight.
         service=c.launch([private/'test_old_normal.py',r,'normal'])
