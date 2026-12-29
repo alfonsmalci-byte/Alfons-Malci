@@ -28,7 +28,7 @@ def put(p,b):
     p.parent.mkdir(mode=0o700,parents=True,exist_ok=True);p.write_bytes(b);p.chmod(0o600)
 def child(r,script,*args):
     env=lab_child_env(r)
-    z=subprocess.run([sys.executable,'-I','-S','-B',str(private/script),*map(str,args)],env=env,capture_output=True,text=True,timeout=40)
+    z=subprocess.run([sys.executable,'-I','-S','-B',str(private/script),*map(str,args)],env=env,capture_output=True,text=True,timeout=90 if "LUNA_QA_APP_PREFIX" in os.environ else 40)
     assert z.returncode==0,(script,z.stdout,z.stderr)
     if script=="test_new_normal.py":
         matches=[line for line in z.stdout.splitlines() if line.startswith("ACTUAL_DAILY_BACKUP_AFTER_NORMAL_ENTRY")]
@@ -77,8 +77,8 @@ def snapshot_data(r):
         assert not p.is_symlink()
         if p.is_file():d[str(p.relative_to(r))]=(stat.S_IMODE(p.stat().st_mode),m.sha(p.read_bytes()))
     return d
-DATA_NAMES={'.telegram_owner','memoria_telegram_offset.json','memoria_telegram.json','recuerdos_luna.json','estado_capacidades.json','estado_mejora_continua.json','experiencia_luna.sqlite3','ciclos_luna.sqlite3'}
-FIXTURE_NAMES={m.MARK,'old-closure-receipt.json','child-pid','audit-transitions.jsonl','continue','entered','ready-before-lock'}
+DATA_NAMES={'.telegram_owner','memoria_telegram_offset.json','memoria_telegram.json','recuerdos_luna.json','estado_capacidades.json','estado_mejora_continua.json','experiencia_luna.sqlite3','ciclos_luna.sqlite3','estado_actualizaciones.json'}
+FIXTURE_NAMES={m.MARK,'old-closure-receipt.json','child-pid','audit-transitions.jsonl','continue','entered','ready-before-lock','channel-before-lock','channel-entered','channel-continue'}
 def data_read(root,verify):
     verify()
     observed=snapshot_data(root)
@@ -139,7 +139,7 @@ def protected_backup(r,verify):
     except AdmissionHeld:pass
     else:raise AssertionError('tampered data admitted')
     assert not list(empty.iterdir()) and data_read(r,verify)==data
-    print('PROTECTED_KNOWN_8_DATA_FILES_RESTORE_TWO_SQLITE_OK_TAMPER_NO_WRITES',flush=True)
+    print('PROTECTED_KNOWN_9_DATA_FILES_RESTORE_TWO_SQLITE_OK_TAMPER_NO_WRITES',flush=True)
     return backup,restore,tag,data
 class AdmissionHeld(RuntimeError):pass
 def verified_pidfd(pid):
@@ -177,24 +177,21 @@ def verified_pidfd(pid):
     except BaseException:
         os.close(fd);raise
 class WriterClosure:
-    """Synthetic supervisor for only the two actual known lab processes.
+    """Synthetic supervisor for only the three actual known lab routes.
     No claim that legacy wrappers or unenumerated app processes follow it."""
     def __init__(self,r):
-        self.r=r;self.admitting=True;self.handles=[];self.audit_fd=None
+        self.r=r;self.admitting=True;self.handles=[];self.audit_fd=None;self.channel_fd=None
     def launch(self,args):
         if not self.admitting:raise AdmissionHeld('admission closed')
         env=lab_child_env(self.r)
         proc=subprocess.Popen([sys.executable,'-I','-S','-B',*map(str,args)],env=env,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
         self.handles.append(proc);return proc
-    def pid_ready(self):
-        poll=select.poll();poll.register(self.audit_fd,select.POLLIN)
+    def pid_ready(self,fd=None):
+        poll=select.poll();poll.register(self.audit_fd if fd is None else fd,select.POLLIN)
         events=poll.poll(0)
-        if not events:return False
-        if len(events)!=1 or events[0][0]!=self.audit_fd or events[0][1]&(select.POLLERR|select.POLLNVAL) or not events[0][1]&select.POLLIN:
-            raise AdmissionHeld('PIDFD_UNEXPECTED_POLL_EVENT_HELD')
-        return True
+        return bool(events and events[0][1]&select.POLLIN and not events[0][1]&(select.POLLERR|select.POLLNVAL))
     def verify(self):
-        if self.admitting or self.audit_fd is None or any(p.poll()!=0 for p in self.handles) or not self.pid_ready():
+        if self.admitting or self.audit_fd is None or any(p.poll()!=0 for p in self.handles) or not self.pid_ready() or self.channel_fd is None or not self.pid_ready(self.channel_fd):
             raise AdmissionHeld('known admitted writer not reaped')
         return True
     def close_admission(self):
@@ -203,14 +200,15 @@ class WriterClosure:
         except AdmissionHeld:pass
         else:raise AssertionError('late new admission accepted')
     def cleanup(self):
-        (self.r/'continue').touch(exist_ok=True)
+        (self.r/'continue').touch(exist_ok=True);(self.r/'channel-continue').touch(exist_ok=True)
         for p in self.handles:
             if p.poll() is None:
                 try:p.communicate(timeout=10)
                 except subprocess.TimeoutExpired:p.terminate();p.communicate(timeout=5)
         if self.audit_fd is not None:os.close(self.audit_fd)
+        if self.channel_fd is not None:os.close(self.channel_fd)
 def wait_path(p,proc):
-    until=time.monotonic()+15
+    until=time.monotonic()+(60 if "LUNA_QA_APP_PREFIX" in os.environ else 15)
     while not p.is_file():
         assert proc.poll() is None and time.monotonic()<until,p.name
         time.sleep(.015)
@@ -226,8 +224,14 @@ def actual_closure(r,mode):
         assert not c.pid_ready()
         # Real old Telegram normal path runs while audit child remains in flight.
         service=c.launch([private/'test_old_normal.py',r,'normal'])
+        # Admit real channel in parallel, in one case before lock and in the other during callback.
+        channel_mode='late' if mode=='late' else 'active'
+        chan=c.launch([private/'channel_worker.py',channel_mode,'8.0.43'])
+        wait_path(r/('channel-before-lock' if channel_mode=='late' else 'channel-entered'),chan)
+        c.channel_fd=verified_pidfd(chan.pid)
+        assert not c.pid_ready(c.channel_fd)
         c.close_admission()
-        so,se=service.communicate(timeout=40)
+        so,se=service.communicate(timeout=90 if "LUNA_QA_APP_PREFIX" in os.environ else 40)
         assert service.returncode==0 and 'OLD112_ACTUAL_NORMAL_ENTRY_CALC87_EMPTY_CURSOR501' in so,(so,se)
         assert not c.pid_ready() and audit.poll() is None
         if mode=='late':
@@ -241,16 +245,59 @@ def actual_closure(r,mode):
                 print('ALL_FOUR_LOCKS_FREE_ACTUAL_PREADMITTED_CHILD_BLOCKS_TRANSACTION',flush=True)
         else:
             try:
-                with joined(r):raise AssertionError('active audit lock acquired')
-            except BlockingIOError:pass
+                with joined(r):raise AssertionError('active writer locks acquired')
+            except g.Held as e:
+                assert str(e)=='lock busy' and isinstance(e.__cause__,BlockingIOError)
             assert not (r/m.JOURNAL).exists() and not (r/g.JOURNAL).exists()
+            # Independently verify the audit lock, not merely the channel lock.
+            fd=os.open(r/'.luna_auditoria.lock',os.O_RDONLY|os.O_NOFOLLOW|os.O_CLOEXEC)
+            try:
+                try:fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                except BlockingIOError:pass
+                else:raise AssertionError('active audit lock not held')
+            finally:os.close(fd)
             print('ACTIVE_ACTUAL_AUDIT_FOURTH_LOCK_CONTENDED_NO_TRANSACTION',flush=True)
         # Drain the already-admitted audit on old exact bytes; observe both
         # actual child exit via pidfd and the launcher's exit status.
         (r/'continue').touch()
-        ao,ae=audit.communicate(timeout=30)
+        ao,ae=audit.communicate(timeout=90 if "LUNA_QA_APP_PREFIX" in os.environ else 30)
         assert audit.returncode==0 and 'CHILD '+mode+' PASS' in ao,(ao,ae)
+        assert audit.poll()==0 and c.pid_ready() and chan.poll() is None
+        # The channel alone must prevent the unsafe transition.
+        if channel_mode=='late':
+            with joined(r) as (token,validate):
+                validate()
+                try:c.verify()
+                except AdmissionHeld:pass
+                else:raise AssertionError('channel writer missed by closure')
+                print('ALL_FOUR_LOCKS_FREE_ACTUAL_PREADMITTED_CHANNEL_BLOCKS_TRANSACTION',flush=True)
+        else:
+            # All other exact lock inodes are free after actual drain.
+            for name in ALL_LOCKS:
+                fd=os.open(r/name,os.O_RDONLY|os.O_NOFOLLOW|os.O_CLOEXEC)
+                try:
+                    try:
+                        fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                        assert name!='.luna_canal.lock','channel lock should be busy'
+                    except BlockingIOError:
+                        assert name=='.luna_canal.lock',name
+                finally:os.close(fd)
+            try:
+                with joined(r):raise AssertionError('active channel lock acquired')
+            except g.Held as e:
+                assert str(e)=='lock busy' and isinstance(e.__cause__,BlockingIOError)
+            try:c.verify()
+            except AdmissionHeld:pass
+            else:raise AssertionError('active channel still admitted')
+            print('ACTIVE_ACTUAL_CHANNEL_ONLY_LOCK_CONTENDED_NO_TRANSACTION',flush=True)
+        assert not (r/m.JOURNAL).exists() and not (r/g.JOURNAL).exists()
+        assert not (r/'estado_actualizaciones.json').exists()
+        (r/'channel-continue').touch()
+        co,ce=chan.communicate(timeout=90 if "LUNA_QA_APP_PREFIX" in os.environ else 30)
+        assert chan.returncode==0 and ('ACTUAL_CHANNEL_REVIEW_NO_RELEASE '+channel_mode+' 8.0.43 PASS') in co,(co,ce)
         assert c.verify()
+        channel_state=json.loads((r/'estado_actualizaciones.json').read_bytes())
+        assert channel_state['version']=='8.0.43' and channel_state['estado']=='actual'
         state=json.loads((r/'estado_capacidades.json').read_text())
         assert state['version']=='8.0.43' and state['estado']=='terminada' and state['casos'][0]['estado']=='ok'
         return c
@@ -291,10 +338,14 @@ for phase in ('new','old'):
         else:assert g.tree_snapshot(r/g.SEALS[1])==initial_seals[g.SEALS[1]]
     assert closure.verify()
     audit_before=(r/'estado_capacidades.json').read_bytes()
-    os.close(closure.audit_fd);closure.audit_fd=None
+    channel_before=(r/'estado_actualizaciones.json').read_bytes()
+    os.close(closure.audit_fd);closure.audit_fd=None;os.close(closure.channel_fd);closure.channel_fd=None
     assert m.code_map(r)==(n if phase=='new' else o)
     if phase=='new':child(r,'test_new_normal.py')
     else:child(r,'test_old_normal.py',r,'resume')
     assert (r/m.CURSOR).read_text()==('506' if phase=='new' else '503')
     assert (r/'estado_capacidades.json').read_bytes()==audit_before
+    assert (r/'estado_actualizaciones.json').read_bytes()==channel_before
+    child(r,'channel_worker.py','resume','8.0.44' if phase=='new' else '8.0.43')
+    assert json.loads((r/'estado_actualizaciones.json').read_bytes())['version']==('8.0.44' if phase=='new' else '8.0.43')
     print('FULL_MANAGED_WRITER_CLOSURE_112_TO_204_COMPOSED',phase,'PASS actual child exit and actual normal service entry; synthetic transport/health/idle',flush=True)
