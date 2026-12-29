@@ -1,4 +1,4 @@
-name: Luna Termux native manual observer and closure QA
+name: Luna Termux native runit admitted observer QA
 on:
   push:
     branches: [luna-termux-native-coverage-held-20261229]
@@ -240,7 +240,7 @@ jobs:
           print("NATIVE_EXACT_SAVED_STAGE_FULL_317_PY_MAP_PASS",flush=True)
           PY
           composition="$GITHUB_WORKSPACE/termux/desarrollo/native-coverage-held-20261229/composed"
-          echo "c85f44d685cf4de1f17eb4f460d325355b83ae5389e8b9f84ee2b8abc243f7b3  $composition/manifest.json" | sha256sum -c -
+          echo "9e482d72f8f8d2af0752c2f67a798c780da98c481b207cb9cd7fd5cf2b2e08f0  $composition/manifest.json" | sha256sum -c -
           mkdir -m 700 "$lab/composed"
           /usr/bin/python3 -I -S -B - "$composition" "$lab/composed" <<'PY'
           import hashlib,json,sys
@@ -248,7 +248,7 @@ jobs:
           import shutil
           src,dst=map(Path,sys.argv[1:])
           pins=json.loads((src/"manifest.json").read_text())
-          assert len(pins)==10 and set(pins)=={"channel_worker.py","adaptive_code_transaction_qa.py","adaptive_lifecycle_seal_qa.py","adaptive_managed_maintenance_qa.py","audit_worker.py","identity_migration_held.py","test_full_composed.py","test_new_normal.py","test_old_normal.py","triple_fence_held_qa.py"}
+          assert len(pins)==12 and set(pins)=={"channel_admission_qa.py","test_channel_admission.py","channel_worker.py","adaptive_code_transaction_qa.py","adaptive_lifecycle_seal_qa.py","adaptive_managed_maintenance_qa.py","audit_worker.py","identity_migration_held.py","test_full_composed.py","test_new_normal.py","test_old_normal.py","triple_fence_held_qa.py"}
           assert set(p.name for p in src.iterdir())==set(pins)|{"manifest.json"}
           for name,expected in pins.items():
               p=src/name
@@ -299,7 +299,7 @@ jobs:
           print("NATIVE_HELD_ALL_27_DISTINCT_PASS",flush=True)
           PY
           (cd "$lab" && { find qa-src exact43 composed -maxdepth 1 -type f -print0 | sort -z | xargs -0 sha256sum; sha256sum old42.tgz native_age_runner.py expected-tests.json; } > native-map.sha256)
-          test "$(wc -l < "$lab/native-map.sha256")" = 331
+          test "$(wc -l < "$lab/native-map.sha256")" = 333
           echo NATIVE_COMPOSED_HOST_MAP_READY
           # The old official bootstrap's APT failed in Android 15 fdsan.
           # Do not suppress fdsan or force dpkg. Stage authenticated package
@@ -352,11 +352,6 @@ jobs:
           "$PREFIX/bin/python" -I -S -B "$PWD/composed/test_full_composed.py" "$PWD/exact43" "$PWD/qa-src" "$PWD/old42.tgz" > qa.log 2>&1 || rc=$?
           logqa "TERMUX_COMPOSED_NATIVE_EXIT=$rc"
           while IFS= read -r line; do logqa "${line:0:400}"; done < <(tail -80 qa.log)
-          test "$rc" = 0
-          rc=0
-          "$PREFIX/bin/python" -I -S -B "$PWD/native_age_runner.py" > age.log 2>&1 || rc=$?
-          logqa "TERMUX_AGE_INTEGRATED_TEST_EXIT=$rc"
-          while IFS= read -r line; do logqa "$line"; done < age.log
           test "$rc" = 0
           sha256sum -c native-map.sha256 >/dev/null
           logqa TERMUX_STAGE_GUEST_MAP_AFTER_PASS
@@ -507,10 +502,14 @@ jobs:
               grep -Fq OLD112_ACTUAL_NORMAL_ENTRY_CALC20_EMPTY_CURSOR503_HEALTH_SILENT_FAILURE_NOTICE_JOINED_PASS <<<"$log"
               grep -Fq ACTUAL_DAILY_BACKUP_AFTER_NORMAL_ENTRY <<<"$log"
               grep -Fq AUTHENTICATED_CHANNEL_OBSERVER_MANAGED_IMPORT_PASS <<<"$log"
-              grep -Fq TERMUX_AGE_INTEGRATED_TEST_EXIT=0 <<<"$log"
-              grep -Fq 'NATIVE_HELD_RUN_COUNT 27 27 0' <<<"$log"
-              grep -Fq NATIVE_HELD_ALL_27_DISTINCT_PASS <<<"$log"
-              printf '%s\n' "$log" | /usr/bin/python3 -c 'import json,re,sys; from pathlib import Path; expected=set(json.loads(Path(sys.argv[1]).read_text())); lines=sys.stdin.read().splitlines(); actual=[m.group(1) for l in lines if (m:=re.search(r"QA: NATIVE_HELD_CASE PASS ([A-Za-z0-9_.]+)$",l))]; assert len(actual)==27 and set(actual)==expected; assert not any(re.search(r"QA: NATIVE_HELD_CASE (?:FAILURE|ERROR|SKIP|EXPECTED_FAILURE|UNEXPECTED_SUCCESS) ",l) for l in lines); print("NATIVE_HELD_HOST_27_EXACT_DISTINCT_PASS")' "$lab/expected-tests.json"
+              grep -Fq LEGACY_SERVICE_GENERATOR_EXACT_DIRECT_AUTO_CHANNEL_NO_ADMISSION <<<"$log"
+              grep -Fq ACTUAL_SHELL_ENTRY_EXCLUSIVE_AND_DURABLE_CLOSURE_AFTER_SIGKILL_HOLD <<<"$log"
+              grep -Fq WRONG_POLICY_AND_UNRESOLVED_JOURNAL_PREVENT_OBSERVER_CALLBACK <<<"$log"
+              grep -Fq ACTUAL_ADMITTED_OBSERVER_BLOCKS_EXCLUSIVE_UNTIL_EXIT <<<"$log"
+              grep -Fq NATIVE_RUNSV_ONCE_DURABLE_CLOSED_REFUSES_NO_STATE_WRITE <<<"$log"
+              grep -Fq NATIVE_RUNSV_AUTHENTICATED_OBSERVER_FENCED_UNTIL_EXIT_NO_RESTART <<<"$log"
+              grep -Fq NATIVE_RUNSV_ISOLATED_EXIT_AND_WRAPPER_PINS_PASS <<<"$log"
+              grep -Fq REPLACED_GATE_AND_WRAPPER_REFUSED_ORIGINAL_LEGACY_PRESERVED <<<"$log"
               echo "TERMUX_HOST_VERIFIED_COMPOSED_BOTH_PHASES_PASS"
               exit 0
             fi

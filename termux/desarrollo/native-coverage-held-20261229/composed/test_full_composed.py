@@ -352,6 +352,8 @@ for phase in ('new','old'):
     if phase=='new':
         pin=code.read_plan(r/code.TXN)['policy_pin']
         child(r,'channel_worker.py','resume','8.0.44',pin)
+        from test_channel_admission import prove
+        prove(r,pin,private,lab_child_env(r))
     else:
         child(r,'channel_worker.py','resume','8.0.43')
     state=json.loads((r/'estado_actualizaciones.json').read_bytes())
