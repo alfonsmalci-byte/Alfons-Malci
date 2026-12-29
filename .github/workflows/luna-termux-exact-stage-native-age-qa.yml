@@ -133,8 +133,24 @@ jobs:
           done
           echo "48b4ff4665e663e914a306be698f7cee0555f2f28ca97548518fd9ae6535447e  $src/termux_age_runtime_pins_qa.json" | sha256sum -c -
           echo "903700c38194d2b9d8b3b7781f06214878631dd385d7b0de0a3292ecd6df1b94  $src/fetch_termux_python_runtime_qa.py" | sha256sum -c -
+          # Signed repository index dated 2026-12-29 10:26:36 UTC changed only two x86_64 curses payloads.
+          # Preserve all other pins and the original fetcher's signature, size, hash and APK checks.
+          /usr/bin/python3 -I - "$src/termux_age_runtime_pins_qa.json" "$src/refreshed-pins.json" <<'PY'
+          import json,sys
+          from pathlib import Path
+          orig,dest=map(Path,sys.argv[1:])
+          pins=json.loads(orig.read_text())
+          replacements=json.loads('{"ncurses":{"Architecture":"x86_64","Filename":"pool/main/n/ncurses/ncurses_6.6.20260307+really6.5.20250830-1_x86_64.deb","Package":"ncurses","SHA256":"2e7c0d535c343f235eac5a6df627fba7907525018def0af76354716f6f25d0ba","Size":"569860","Version":"6.6.20260307+really6.5.20250830-1"},"ncurses-ui-libs":{"Architecture":"x86_64","Filename":"pool/main/n/ncurses-ui-libs/ncurses-ui-libs_6.6.20260307+really6.5.20250830-1_x86_64.deb","Package":"ncurses-ui-libs","SHA256":"48de83366cdd9338b26f672e57407e65cb96e374d1cc5da8b3428fb3e3d9443e","Size":"35520","Version":"6.6.20260307+really6.5.20250830-1"}}')
+          assert set(replacements)=={"ncurses","ncurses-ui-libs"}
+          for name,entry in replacements.items():
+              assert pins["x86_64"][name]["Version"]=="6.6.20260307+really6.5.20250830"
+              assert entry["Package"]==name and entry["Architecture"]=="x86_64"
+              pins["x86_64"][name]=entry
+          dest.write_text(json.dumps(pins,indent=2,sort_keys=True)+"\n")
+          PY
+          echo "c70fa725e103b0daedae1e2eeb19ab17406b84146210a233b4ecd1ac941053eb  $src/refreshed-pins.json" | sha256sum -c -
           lab="$RUNNER_TEMP/luna-termux-official"
-          /usr/bin/python3 -I "$src/fetch_termux_python_runtime_qa.py" "$lab" "$src/termux_age_runtime_pins_qa.json"
+          /usr/bin/python3 -I "$src/fetch_termux_python_runtime_qa.py" "$lab" "$src/refreshed-pins.json"
           "$bt/apksigner" verify --print-certs "$lab/termux.apk" | tee "$lab/apk-cert.log"
           grep -Fx 'Signer #1 certificate SHA-256 digest: b6da01480eefd5fbf2cd3771b8d1021ec791304bdd6c4bf41d3faabad48ee5e1' "$lab/apk-cert.log"
           echo TERMUX_APK_EXACT_SIGNER_PASS
