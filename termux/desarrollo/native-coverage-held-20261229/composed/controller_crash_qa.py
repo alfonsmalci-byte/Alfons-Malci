@@ -274,7 +274,10 @@ def orchestrate():
                 print("RECOVERY_UNKNOWN_CODE_HELD_ACTIVE_UNCHANGED",flush=True)
             z=subprocess.run([*base,'recover',*args],env=env,capture_output=True,text=True,timeout=120)
             print(z.stdout,end='',flush=True)
-            assert z.returncode==0,(z.stdout,z.stderr)
+            if z.returncode!=0:
+                for line in z.stderr.splitlines()[-12:]:
+                    for i in range(0,min(len(line),1600),200):print("RECOVERY_DIAGNOSTIC",line[i:i+200],flush=True)
+                raise AssertionError("independent recovery process failed")
             assert load(bundle/"supervisor-exit.json",key)=={"pid":server.pid,"controller":ctl["pid"],"stage":stage,"pidfd_exit":True}
             assert sup.ready(fd,15000);server.wait(timeout=15);assert server.returncode==0
             print("INDEPENDENT_SURVIVING_RUNSV_REAPED_BY_ORCHESTRATOR",stage,flush=True)

@@ -24,8 +24,8 @@ def sink(url,*,metodo,cuerpo,timeout):
         poll+=1
         if poll<=4:
             if poll==1:assert 'offset' not in cuerpo and not sent
-            if poll==2:assert len(sent)==1 and '20' in sent[0]
             else:assert cuerpo['offset']==501+poll
+            if poll==2:assert len(sent)==1 and '20' in sent[0]
             return {'ok':True,'result':[{'update_id':502+i,'message':{'chat':{'id':owner,'type':'private'},'from':{'id':owner,'is_bot':False},'message_id':76+i,'date':int(time.time()),'text':text}} for i,text in enumerate(['/calcular 10*4/2','/aprender ano del proyecto => Anatomía','/consultar_recuerdo año del proyecto','/consultar_recuerdo ano del proyecto']) if i==poll-1]}
         assert cuerpo['offset']==506;raise KeyboardInterrupt
     if op=='sendChatAction':return {'ok':True,'result':True}
