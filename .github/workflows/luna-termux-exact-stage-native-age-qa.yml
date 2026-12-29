@@ -1,4 +1,4 @@
-name: Luna Termux exact held 27 native omissions QA
+name: Luna Termux native composed writer closure QA
 on:
   push:
     branches: [luna-termux-native-coverage-held-20261229]
@@ -178,49 +178,28 @@ jobs:
               for f in files:shutil.copyfile(f,lab/dst/f.name)
           print("NATIVE_EXACT_SAVED_STAGE_FULL_316_PY_MAP_PASS",flush=True)
           PY
-          cat >"$lab/expected-tests.json" <<'JSON'
-          ["test_luna_ingreso_local_qa.NativeMenu.test_prepare_cancel_and_existing_copy_never_changes","test_luna_ingreso_local_qa.NativeMenu.test_recovery_preflights_existing_invalid_artifacts_before_any_write","test_luna_ingreso_local_qa.NativeMenu.test_separate_copy_and_activation_cancel_then_restore_both","test_luna_ingreso_local_qa.NativeMenu.test_wrong_identity_or_insecure_file_refuses_activation","test_luna_ingreso_privado_qa.Activated.test_actual_durable_delivery_no_replay_after_uncertain_send","test_luna_ingreso_privado_qa.Activated.test_alternate_valid_capsule_refuses_restore_and_no_overwrite","test_luna_ingreso_privado_qa.Activated.test_capacity_refuses_without_discarding_old_records","test_luna_ingreso_privado_qa.Activated.test_cipher_byte_bound_preserves_existing_records","test_luna_ingreso_privado_qa.Activated.test_corrupt_envelope_query_and_delivery_preserve_everything","test_luna_ingreso_privado_qa.Activated.test_corrupt_envelope_refuses_missing_key_or_capsule_recovery","test_luna_ingreso_privado_qa.Activated.test_deep_local_key_query_and_save_preserve_bytes","test_luna_ingreso_privado_qa.Activated.test_duplicate_conflict_secret_forward_and_invalid_owner","test_luna_ingreso_privado_qa.Activated.test_failed_query_forwarded_never_reproduces","test_luna_ingreso_privado_qa.Activated.test_failed_real_handler_and_read_after_reopen_no_model_history","test_luna_ingreso_privado_qa.Activated.test_failure_after_prior_success_does_not_pollute_next_prompt","test_luna_ingreso_privado_qa.Activated.test_missing_capsule_and_missing_key_fail_closed","test_luna_ingreso_privado_qa.Activated.test_old_writer_retains_activation_and_ciphertext","test_luna_ingreso_privado_qa.Activated.test_prepared_but_disabled_requires_copied_capsule","test_luna_ingreso_privado_qa.Activated.test_real_process_death_after_encrypted_save_before_failure_send","test_luna_ingreso_privado_qa.Activated.test_send_failure_still_durable_and_not_primary","test_luna_ingreso_privado_qa.Activated.test_wrong_recovery_identity_and_invalid_public_recipient","test_luna_cerebro_framing_qa.Actual.test_actual_peer_chunked_complete_truncated_and_close_all_refused","test_luna_cerebro_framing_qa.Actual.test_actual_peer_truncated_valid_json_and_exact_control","test_luna_cerebro_socket_qa.TestActualPeer.test_impostor_pid_receives_zero_bytes","test_luna_cerebro_socket_qa.TestActualPeer.test_parent_death_stops_actual_child","test_luna_cerebro_socket_qa.TestActualPeer.test_regular_file_symlink_and_insecure_parent_denied","test_luna_cerebro_socket_qa.TestActualPeer.test_verified_peer_receives_one_message"]
-          JSON
-          cat >"$lab/native_age_runner.py" <<'PY'
-          import contextlib,io,json,os,resource,sys,unittest
+          composition="$GITHUB_WORKSPACE/termux/desarrollo/native-coverage-held-20261229/composed"
+          echo "9fbd459ce4db92979020b2001cbbe2143346ededf7d22bbb6249475286e7b7c0  $composition/manifest.json" | sha256sum -c -
+          mkdir -m 700 "$lab/composed"
+          /usr/bin/python3 -I -S -B - "$composition" "$lab/composed" <<'PY'
+          import hashlib,json,sys
           from pathlib import Path
-          root=Path(__file__).resolve().parent
-          sys.path.insert(0,str(root/"qa-src"))
-          expected=set(json.loads((root/"expected-tests.json").read_text()))
-          assert len(expected)==27 and sum(".NativeMenu." in k for k in expected)==4 and sum(".Activated." in k for k in expected)==17 and sum(".TestActualPeer." in k for k in expected)==4 and sum(".Actual." in k for k in expected)==2
-          os.chdir(root/"qa-src")
-          class Result(unittest.TextTestResult):
-              def __init__(self,*args,**kwargs):
-                  super().__init__(*args,**kwargs)
-                  self.passed=[]
-              def addSuccess(self,test):
-                  super().addSuccess(test)
-                  self.passed.append(test.id())
-          # Capture fixture diagnostic prints (some interleave with unittest status);
-          # only structured actual test result names/statuses and bounded metrics leave the guest.
-          with contextlib.redirect_stdout(io.StringIO()),contextlib.redirect_stderr(io.StringIO()):
-              suite=unittest.defaultTestLoader.loadTestsFromNames(sorted(expected))
-              def flatten(s):
-                  for t in s:
-                      if isinstance(t,unittest.TestSuite):yield from flatten(t)
-                      else:yield t.id()
-              loaded=list(flatten(suite))
-              assert len(loaded)==27 and set(loaded)==expected
-              result=unittest.TextTestRunner(stream=io.StringIO(),verbosity=2,resultclass=Result).run(suite)
-          for name in sorted(result.passed): print("NATIVE_HELD_CASE PASS",name,flush=True)
-          for seq,kind in ((result.failures,"FAILURE"),(result.errors,"ERROR"),(result.skipped,"SKIP"),(result.expectedFailures,"EXPECTED_FAILURE")):
-              for test,_ in seq: print("NATIVE_HELD_CASE",kind,test.id(),flush=True)
-          for test in result.unexpectedSuccesses:print("NATIVE_HELD_CASE UNEXPECTED_SUCCESS",test.id(),flush=True)
-          print("AGE_QA_PYTHON_PEAK_RSS_KIB",resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,flush=True)
-          print("AGE_QA_CHILD_PEAK_RSS_KIB",resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss,flush=True)
-          print("NATIVE_HELD_RUN_COUNT",result.testsRun,len(result.passed),len(result.skipped),flush=True)
-          assert result.wasSuccessful() and not result.skipped and not result.expectedFailures and not result.unexpectedSuccesses
-          assert result.testsRun==27 and len(result.passed)==27 and set(result.passed)==expected
-          print("NATIVE_HELD_ALL_27_DISTINCT_PASS",flush=True)
+          import shutil
+          src,dst=map(Path,sys.argv[1:])
+          pins=json.loads((src/"manifest.json").read_text())
+          assert len(pins)==9 and set(pins)=={"adaptive_code_transaction_qa.py","adaptive_lifecycle_seal_qa.py","adaptive_managed_maintenance_qa.py","audit_worker.py","identity_migration_held.py","test_full_composed.py","test_new_normal.py","test_old_normal.py","triple_fence_held_qa.py"}
+          assert set(p.name for p in src.iterdir())==set(pins)|{"manifest.json"}
+          for name,expected in pins.items():
+              p=src/name
+              assert p.is_file() and not p.is_symlink() and hashlib.sha256(p.read_bytes()).hexdigest()==expected
+              shutil.copyfile(p,dst/name)
+          shutil.copyfile(src/"manifest.json",dst/"manifest.json")
           PY
-          (cd "$lab" && { find qa-src exact43 -maxdepth 1 -type f -name '*.py' -print0 | sort -z | xargs -0 sha256sum; sha256sum native_age_runner.py expected-tests.json; } > native-map.sha256)
-          test "$(wc -l < "$lab/native-map.sha256")" = 318
-          echo NATIVE_EXACT_STAGE_HOST_MAP_READY
+          cp "$LUNA_RUNIT_LAB/42.tgz" "$lab/old42.tgz"
+          echo "b62da4952801c0d47422ecef8ad194cbd394a9415c966b022fcb53d5acf0a124  $lab/old42.tgz" | sha256sum -c -
+          (cd "$lab" && { find qa-src exact43 composed -maxdepth 1 -type f -print0 | sort -z | xargs -0 sha256sum; sha256sum old42.tgz; } > native-map.sha256)
+          test "$(wc -l < "$lab/native-map.sha256")" = 327
+          echo NATIVE_COMPOSED_HOST_MAP_READY
           # The old official bootstrap's APT failed in Android 15 fdsan.
           # Do not suppress fdsan or force dpkg. Stage authenticated package
           # payloads under a new lab HOME, no package scripts or bootstrap changes.
@@ -231,7 +210,7 @@ jobs:
           test -f "$lab/runtime/bin/runsv"
           readelf -h "$lab/runtime/bin/python3.14" | grep -E 'Machine:.*X86-64'
           readelf -h "$lab/runtime/bin/age" | grep -E 'Machine:.*X86-64'
-          tar -czf "$lab/serve/luna-qa.tar.gz" -C "$lab" runtime qa-src exact43 native-map.sha256 native_age_runner.py expected-tests.json
+          tar -czf "$lab/serve/luna-qa.tar.gz" -C "$lab" runtime qa-src exact43 composed native-map.sha256 old42.tgz
           bundle_sha="$(sha256sum "$lab/serve/luna-qa.tar.gz" | cut -d' ' -f1)"
           printf 'EXPECTED=%s\n' "$bundle_sha" > "$lab/serve/qa-run.sh"
           cat >>"$lab/serve/qa-run.sh" <<'SH'
@@ -269,13 +248,13 @@ jobs:
           version="$("$PREFIX/bin/age" --version)"
           logqa "TERMUX_AGE_NATIVE_VERSION=$version"
           rc=0
-          ("$PREFIX/bin/python" -I -S -B "$PWD/native_age_runner.py") > qa.log 2>&1 || rc=$?
-          logqa "TERMUX_AGE_INTEGRATED_TEST_EXIT=$rc"
-          while IFS= read -r line; do logqa "$line"; done < qa.log
+          "$PREFIX/bin/python" -I -S -B "$PWD/composed/test_full_composed.py" "$PWD/exact43" "$PWD/qa-src" "$PWD/old42.tgz" > qa.log 2>&1 || rc=$?
+          logqa "TERMUX_COMPOSED_NATIVE_EXIT=$rc"
+          while IFS= read -r line; do logqa "${line:0:400}"; done < <(tail -80 qa.log)
           test "$rc" = 0
           sha256sum -c native-map.sha256 >/dev/null
           logqa TERMUX_STAGE_GUEST_MAP_AFTER_PASS
-          logqa TERMUX_AGE_NATIVE_EXACT_STAGE_PASS
+          logqa TERMUX_COMPOSED_NATIVE_PASS
           trap - EXIT
           SH
       - name: Boot a clean Android 15 emulator
@@ -399,20 +378,24 @@ jobs:
           encoded="echo%s\"$script_sha%s%sqa-run.sh\"%s|%ssha256sum%s-c%s-%s&&%s/system/bin/log%s-t%sLunaTermuxQA%sTERMUX_SCRIPT_SHA_PASS%s&&%sbash%sqa-run.sh"
           terminal_command "$encoded"
           if ! marker TERMUX_SCRIPT_SHA_PASS 20; then echo TERMUX_SCRIPT_SHA_NOT_CONFIRMED; diagnose; exit 1; fi
-          for i in $(seq 1 200); do
+          for i in $(seq 1 240); do
             log="$(adb logcat -d -s 'LunaTermuxQA:I' '*:S')"
-            if grep -Fq TERMUX_AGE_NATIVE_EXACT_STAGE_PASS <<<"$log"; then
+            if grep -Fq TERMUX_COMPOSED_NATIVE_PASS <<<"$log"; then
               printf '%s\n' "$log"
               grep -Fq TERMUX_LAB_SIGNED_PAYLOAD_PYTHON_PASS <<<"$log"
-              grep -Fq "NATIVE_HELD_RUN_COUNT 27 27 0" <<<"$log"
-              grep -Fq "NATIVE_HELD_ALL_27_DISTINCT_PASS" <<<"$log"
+              grep -Fq TERMUX_COMPOSED_NATIVE_EXIT=0 <<<"$log"
               grep -Eq 'TERMUX_STAGE_REAL_UID=[1-9][0-9]{4,}' <<<"$log"
               grep -Fq TERMUX_STAGE_GUEST_MAP_PASS <<<"$log"
               grep -Fq TERMUX_STAGE_GUEST_MAP_AFTER_PASS <<<"$log"
-              printf '%s\n' "$log" | /usr/bin/python3 -c 'import json,re,sys; from pathlib import Path; expected=set(json.loads(Path(sys.argv[1]).read_text())); lines=sys.stdin.read().splitlines(); actual=[m.group(1) for l in lines if (m:=re.search(r"QA: NATIVE_HELD_CASE PASS ([A-Za-z0-9_.]+)$",l))]; assert len(actual)==27 and set(actual)==expected; assert not any(re.search(r"QA: NATIVE_HELD_CASE (?:FAILURE|ERROR|SKIP|EXPECTED_FAILURE|UNEXPECTED_SUCCESS) ",l) for l in lines); print("NATIVE_HELD_HOST_27_EXACT_DISTINCT_PASS")' "$lab/expected-tests.json"
-              grep -Fq "TERMUX_AGE_INTEGRATED_TEST_EXIT=0" <<<"$log"
-              grep -Fq AGE_QA_CHILD_PEAK_RSS_KIB <<<"$log"
-              echo "Official Termux v0.118.3 app UID; authenticated staged native age 1.4 PQ and Python 3.14.11 x86_64 on Android 15 only; 27 formerly omitted exact-stage cases (21 age and 6 IPC), no package installation, no user data or Redmi proof."
+              grep -Fq ALL_FOUR_LOCKS_FREE_ACTUAL_PREADMITTED_CHILD_BLOCKS_TRANSACTION <<<"$log"
+              grep -Fq ACTIVE_ACTUAL_AUDIT_FOURTH_LOCK_CONTENDED_NO_TRANSACTION <<<"$log"
+              test "$(grep -Fc PROTECTED_KNOWN_8_DATA_FILES_RESTORE_TWO_SQLITE_OK_TAMPER_NO_WRITES <<<"$log")" = 2
+              grep -Fq 'FULL_MANAGED_WRITER_CLOSURE_112_TO_204_COMPOSED new PASS' <<<"$log"
+              grep -Fq 'FULL_MANAGED_WRITER_CLOSURE_112_TO_204_COMPOSED old PASS' <<<"$log"
+              grep -Fq NEW204_ACTUAL_PROCESS_ENTRY_FROM_SWITCHED_ROOT_CALC20_MEMORY_DISTINCT_CURSOR506_PASS <<<"$log"
+              grep -Fq OLD112_ACTUAL_NORMAL_ENTRY_CALC20_EMPTY_CURSOR503_HEALTH_SILENT_FAILURE_NOTICE_JOINED_PASS <<<"$log"
+              grep -Fq ACTUAL_DAILY_BACKUP_AFTER_NORMAL_ENTRY <<<"$log"
+              echo "TERMUX_HOST_VERIFIED_COMPOSED_BOTH_PHASES_PASS"
               exit 0
             fi
             if grep -Fq TERMUX_PYTHON_GUARD_QA_FAIL <<<"$log"; then printf '%s\n' "$log"; exit 1; fi
