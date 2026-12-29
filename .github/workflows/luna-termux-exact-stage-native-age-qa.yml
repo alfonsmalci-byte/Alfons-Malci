@@ -1,4 +1,4 @@
-name: Luna Termux native transaction admission QA
+name: Luna Termux native whole controller recovery QA
 on:
   push:
     branches: [luna-termux-native-coverage-held-20261229]
@@ -240,7 +240,7 @@ jobs:
           print("NATIVE_EXACT_SAVED_STAGE_FULL_317_PY_MAP_PASS",flush=True)
           PY
           composition="$GITHUB_WORKSPACE/termux/desarrollo/native-coverage-held-20261229/composed"
-          echo "9d35840f37cbf66dc51df04bc1c049714e130bb0c11869f42e19d13a2a9f5927  $composition/manifest.json" | sha256sum -c -
+          echo "351bef50e37e6ee2fe2ce847acd782ba5a8917146676c0af5f9607ec562c011a  $composition/manifest.json" | sha256sum -c -
           mkdir -m 700 "$lab/composed"
           /usr/bin/python3 -I -S -B - "$composition" "$lab/composed" <<'PY'
           import hashlib,json,sys
@@ -248,7 +248,7 @@ jobs:
           import shutil
           src,dst=map(Path,sys.argv[1:])
           pins=json.loads((src/"manifest.json").read_text())
-          assert len(pins)==14 and set(pins)=={"transition_admission_qa.py","wrapper_exchange_child.py","channel_admission_qa.py","test_channel_admission.py","channel_worker.py","adaptive_code_transaction_qa.py","adaptive_lifecycle_seal_qa.py","adaptive_managed_maintenance_qa.py","audit_worker.py","identity_migration_held.py","test_full_composed.py","test_new_normal.py","test_old_normal.py","triple_fence_held_qa.py"}
+          assert len(pins)==17 and set(pins)=={"crash_transition_admission_qa.py","controller_crash_qa.py","fixture_helpers.py","transition_admission_qa.py","wrapper_exchange_child.py","channel_admission_qa.py","test_channel_admission.py","channel_worker.py","adaptive_code_transaction_qa.py","adaptive_lifecycle_seal_qa.py","adaptive_managed_maintenance_qa.py","audit_worker.py","identity_migration_held.py","test_full_composed.py","test_new_normal.py","test_old_normal.py","triple_fence_held_qa.py"}
           assert set(p.name for p in src.iterdir())==set(pins)|{"manifest.json"}
           for name,expected in pins.items():
               p=src/name
@@ -299,7 +299,7 @@ jobs:
           print("NATIVE_HELD_ALL_27_DISTINCT_PASS",flush=True)
           PY
           (cd "$lab" && { find qa-src exact43 composed -maxdepth 1 -type f -print0 | sort -z | xargs -0 sha256sum; sha256sum old42.tgz native_age_runner.py expected-tests.json; } > native-map.sha256)
-          test "$(wc -l < "$lab/native-map.sha256")" = 335
+          test "$(wc -l < "$lab/native-map.sha256")" = 338
           echo NATIVE_COMPOSED_HOST_MAP_READY
           # The old official bootstrap's APT failed in Android 15 fdsan.
           # Do not suppress fdsan or force dpkg. Stage authenticated package
@@ -349,9 +349,9 @@ jobs:
           version="$("$PREFIX/bin/age" --version)"
           logqa "TERMUX_AGE_NATIVE_VERSION=$version"
           rc=0
-          "$PREFIX/bin/python" -I -S -B "$PWD/composed/test_full_composed.py" "$PWD/exact43" "$PWD/qa-src" "$PWD/old42.tgz" > qa.log 2>&1 || rc=$?
+          "$PREFIX/bin/python" -I -S -B "$PWD/composed/controller_crash_qa.py" "$PWD/exact43" "$PWD/qa-src" "$PWD/old42.tgz" > qa.log 2>&1 || rc=$?
           logqa "TERMUX_COMPOSED_NATIVE_EXIT=$rc"
-          while IFS= read -r line; do logqa "${line:0:400}"; done < <(tail -80 qa.log)
+          while IFS= read -r line; do logqa "${line:0:400}"; done < <(tail -100 qa.log)
           test "$rc" = 0
           sha256sum -c native-map.sha256 >/dev/null
           logqa TERMUX_STAGE_GUEST_MAP_AFTER_PASS
@@ -479,7 +479,7 @@ jobs:
           encoded="echo%s\"$script_sha%s%sqa-run.sh\"%s|%ssha256sum%s-c%s-%s&&%s/system/bin/log%s-t%sLunaTermuxQA%sTERMUX_SCRIPT_SHA_PASS%s&&%sbash%sqa-run.sh"
           terminal_command "$encoded"
           if ! marker TERMUX_SCRIPT_SHA_PASS 20; then echo TERMUX_SCRIPT_SHA_NOT_CONFIRMED; diagnose; exit 1; fi
-          for i in $(seq 1 240); do
+          for i in $(seq 1 300); do
             log="$(adb logcat -d -s 'LunaTermuxQA:I' '*:S')"
             if grep -Fq TERMUX_COMPOSED_NATIVE_PASS <<<"$log"; then
               printf '%s\n' "$log"
@@ -495,19 +495,22 @@ jobs:
               grep -Fq ACTIVE_ACTUAL_CHANNEL_ONLY_LOCK_CONTENDED_NO_TRANSACTION <<<"$log"
               grep -Fq 'ACTUAL_CHANNEL_REVIEW_NO_RELEASE resume 8.0.43 PASS' <<<"$log"
               test "$(grep -Fc PROTECTED_KNOWN_9_DATA_FILES_RESTORE_TWO_SQLITE_OK_TAMPER_NO_WRITES <<<"$log")" = 2
-              grep -Fq 'FULL_MANAGED_WRITER_CLOSURE_112_TO_205_COMPOSED new PASS' <<<"$log"
-              grep -Fq 'FULL_MANAGED_WRITER_CLOSURE_112_TO_205_COMPOSED old PASS' <<<"$log"
               grep -Fq NEW205_ACTUAL_PROCESS_ENTRY_FROM_SWITCHED_ROOT_CALC20_MEMORY_DISTINCT_CURSOR506_PASS <<<"$log"
               grep -Fq OLD112_ACTUAL_NORMAL_ENTRY_CALC20_EMPTY_CURSOR503_HEALTH_SILENT_FAILURE_NOTICE_JOINED_PASS <<<"$log"
               grep -Fq ACTUAL_DAILY_BACKUP_AFTER_NORMAL_ENTRY <<<"$log"
-              for stage in before_prepare after_prepare_before_code after_code_and_identity_apply after_code_release_before_identity_finish after_both_journals_before_unlock; do
+              for stage in before_code_release after_code_release; do
+                for mark in SYNTHETIC_AGE_ENCRYPTED_KEY_CUSTODY_VERIFIED WHOLE_CONTROLLER_SIGKILL_REAPED DURABLE_GATE_REFUSES_WITH_NO_CONTROLLER_PROCESS RECOVERY_WRONG_INDEPENDENT_KEY_PIN_HELD; do
+                  test "$(grep -Fc "$mark $stage" <<<"$log")" = 1
+                done
+              done
+              for stage in whole_controller_pre_kill after_whole_controller_death after_recovered_journals_before_unlock; do
                 test "$(grep -Fc "TRANSITION_RUN_REFUSED $stage" <<<"$log")" = 2
               done
               test "$(grep -Fc TRANSITION_HELPER_SIGKILL_EXACT_WRAPPER_PAIR_RECOVERED <<<"$log")" = 2
-              test "$(grep -Fc TRANSITION_ALTERED_RECEIPT_REJECTED <<<"$log")" = 2
-              test "$(grep -Fc TRANSITION_RUNSV_REAPED_DOWN <<<"$log")" = 2
-              grep -Fq TRANSITION_FINAL_POLICY_RELEASE_ACTUAL_GUARDED_RUN_PASS <<<"$log"
-              grep -Fq TRANSITION_ROLLBACK_OLD_WRAPPER_EXACT_DOWN_NO_ACTIVATION_PASS <<<"$log"
+              grep -Fq RECOVERY_TAMPERED_AGE_CIPHERTEXT_HELD <<<"$log"
+              grep -Fq RECOVERY_UNKNOWN_CODE_HELD_ACTIVE_UNCHANGED <<<"$log"
+              grep -Fq WHOLE_CONTROLLER_DEATH_ROLLBACK_OLD_NORMAL_PASS <<<"$log"
+              grep -Fq WHOLE_CONTROLLER_DEATH_RESUME_COMMIT_NEW_NORMAL_PASS <<<"$log"
               echo "TERMUX_HOST_VERIFIED_COMPOSED_BOTH_PHASES_PASS"
               exit 0
             fi
