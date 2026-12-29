@@ -6,7 +6,7 @@ def deny(event,args):
 sys.addaudithook(deny);sys.path.insert(0,str(root))
 import telegram_luna as t
 assert pathlib.Path(t.__file__).parent==root
-assert hashlib.sha256(pathlib.Path(t.__file__).read_bytes()).hexdigest()=='2f93c4fcdfd239d588bad661ed267f9606d947dda69eb1622df53109e3658780'
+assert hashlib.sha256(pathlib.Path(t.__file__).read_bytes()).hexdigest()=='99c78ad0830a112b25f236a36b2101349c1c95e7420ff978ed12df7ae83886a9'
 assert t.OFFSET_FILE.read_text()=='501'
 token='1:QA_SYNTHETIC';owner=10001
 t.cargar_env=lambda:{'TELEGRAM_TOKEN':token}
@@ -55,4 +55,4 @@ assert b.comprobar_diario(root,slot)==state
 good,errors,missing=b.ensayar(root)
 assert good==state["confirmadas"] and errors==missing==0,(good,errors,missing,state)
 print('ACTUAL_DAILY_BACKUP_AFTER_NORMAL_ENTRY',state,flush=True)
-print('NEW204_ACTUAL_PROCESS_ENTRY_FROM_SWITCHED_ROOT_CALC20_MEMORY_DISTINCT_CURSOR506_PASS')
+print('NEW205_ACTUAL_PROCESS_ENTRY_FROM_SWITCHED_ROOT_CALC20_MEMORY_DISTINCT_CURSOR506_PASS')

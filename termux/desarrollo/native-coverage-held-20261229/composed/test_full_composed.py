@@ -8,7 +8,7 @@ import triple_fence_held_qa as f
 g=m.g
 ALL_LOCKS=(*f.NAMES,'.luna_auditoria.lock')
 o=m.code_map(old);n=m.code_map(new)
-assert len(o)==112 and len(n)==204 and m.sha(m.canon(o))==m.OLD_MAP_PIN and m.sha(m.canon(n))==m.NEW_MAP_PIN
+assert len(o)==112 and len(n)==205 and m.sha(m.canon(o))==m.OLD_MAP_PIN and m.sha(m.canon(n))==m.NEW_MAP_PIN
 assert m.sha(old42.read_bytes())=='b62da4952801c0d47422ecef8ad194cbd394a9415c966b022fcb53d5acf0a124'
 KEY=os.urandom(32)
 def lab_child_env(r):
@@ -30,6 +30,9 @@ def child(r,script,*args):
     env=lab_child_env(r)
     z=subprocess.run([sys.executable,'-I','-S','-B',str(private/script),*map(str,args)],env=env,capture_output=True,text=True,timeout=90 if "LUNA_QA_APP_PREFIX" in os.environ else 40)
     assert z.returncode==0,(script,z.stdout,z.stderr)
+    if script=="channel_worker.py" and "8.0.44" in args:
+        assert z.stdout.count("AUTHENTICATED_CHANNEL_OBSERVER_MANAGED_IMPORT_PASS")==1
+        print("AUTHENTICATED_CHANNEL_OBSERVER_MANAGED_IMPORT_PASS",flush=True)
     if script=="test_new_normal.py":
         matches=[line for line in z.stdout.splitlines() if line.startswith("ACTUAL_DAILY_BACKUP_AFTER_NORMAL_ENTRY")]
         assert len(matches)==1
@@ -346,6 +349,12 @@ for phase in ('new','old'):
     assert (r/m.CURSOR).read_text()==('506' if phase=='new' else '503')
     assert (r/'estado_capacidades.json').read_bytes()==audit_before
     assert (r/'estado_actualizaciones.json').read_bytes()==channel_before
-    child(r,'channel_worker.py','resume','8.0.44' if phase=='new' else '8.0.43')
-    assert json.loads((r/'estado_actualizaciones.json').read_bytes())['version']==('8.0.44' if phase=='new' else '8.0.43')
-    print('FULL_MANAGED_WRITER_CLOSURE_112_TO_204_COMPOSED',phase,'PASS actual child exit and actual normal service entry; synthetic transport/health/idle',flush=True)
+    if phase=='new':
+        pin=code.read_plan(r/code.TXN)['policy_pin']
+        child(r,'channel_worker.py','resume','8.0.44',pin)
+    else:
+        child(r,'channel_worker.py','resume','8.0.43')
+    state=json.loads((r/'estado_actualizaciones.json').read_bytes())
+    assert state['version']==('8.0.44' if phase=='new' else '8.0.43')
+    assert state['estado']==('disponible_sin_verificar' if phase=='new' else 'actual')
+    print('FULL_MANAGED_WRITER_CLOSURE_112_TO_205_COMPOSED',phase,'PASS actual child exit and actual normal service entry; synthetic transport/health/idle',flush=True)

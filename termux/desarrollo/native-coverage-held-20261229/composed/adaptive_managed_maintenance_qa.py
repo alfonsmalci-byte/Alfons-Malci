@@ -22,7 +22,7 @@ import adaptive_lifecycle_seal_qa as g
 
 JOURNALS=(g.JOURNAL,".luna_transaccion_actualizacion.json",".luna_manual_lifecycle_qa.json")
 ACTIVE,PREVIOUS=g.SEALS
-AUTO_SHA="73bfe0d22877e9ec4e0525925c9df5767eb8388a9903a19640b6c97c4bd35dee"
+AUTO_SHA="1bf508b86798886679cdca0d81d63ad9d4ac4c4fe6b685e3cc164299267c09e8"
 HELD="Política de código gestionado no comprobable; no se ejecutó ni se modificó código."
 class PolicyHeld(g.Held):pass
 
@@ -258,7 +258,7 @@ def verified_imports(policy):
         if finder in sys.meta_path:sys.meta_path.remove(finder)
 
 def adapted_system(module,policy):
-    """Exact 73bfe... source class, installer-local adapter only.
+    """Exact 1bf508... source class, installer-local adapter only.
     Preserve original private diagnostics/actions after verified steady state;
     original full verifier executes only in curated managed temp.
     """
