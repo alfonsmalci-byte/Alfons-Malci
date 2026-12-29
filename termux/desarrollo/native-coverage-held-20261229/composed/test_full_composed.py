@@ -319,19 +319,32 @@ for phase in ('new','old'):
     raw=m.canon({'schema':1,'snapshot':snap,'bot':42,'closed':True,'empty_cursor':501,'old_pin':m.OLD_PIN,'new_pin':m.NEW_PIN,'new_map_pin':m.NEW_MAP_PIN,'old_map_pin':m.OLD_MAP_PIN,'code_mode':'composed'})
     tag=hmac.digest(KEY,raw,'sha256')
     initial_seals={name:g.tree_snapshot(r/name) for name in g.SEALS}
+    from transition_admission_qa import TransitionAdmission
+    env=lab_child_env(r)
+    admission=TransitionAdmission(r,private,closure.verify,env,pathlib.Path(env['PREFIX'])/'bin/sh',KEY)
+    admission.held_attempt('before_prepare')
+
     with joined(r) as (token,lock_verify):
-        def verify():lock_verify();return closure.verify()
+        def verify():lock_verify();return admission.verify()
         def checkpoint(_):verify()
         verify()
         backup,restored,tag_data,original_data=protected_backup(r,verify)
         m.begin(r,raw,tag,KEY,verify);code.prepare(r,new,descriptor,token,checkpoint)
+        pin=code.read_plan(r/code.TXN)['policy_pin']
+        admission.stage(pin)
+        admission.held_attempt('after_prepare_before_code')
+
         code.apply_code(r,descriptor,token,verify,checkpoint)
         m.apply(r,raw,tag,KEY,verify)
-        if phase=='old':code.rollback(r,descriptor,token,verify,checkpoint)
+        admission.held_attempt('after_code_and_identity_apply')
+        if phase=='old':
+            code.rollback(r,descriptor,token,verify,checkpoint)
+            admission.rollback_wrapper()
         def policy_check(*_):verify();return True
-        def idle_ready(_):verify();return True # synthetic no runit
+        def idle_ready(_):verify();return admission.server.poll() is None and 'down:' in admission.control('status')
         code.release(r,descriptor,token,phase,policy_check,idle_ready,checkpoint)
         assert (r/m.JOURNAL).exists() and not (r/g.JOURNAL).exists()
+        admission.held_attempt('after_code_release_before_identity_finish')
         m.finish(r,raw,tag,KEY,verify,'commit' if phase=='new' else 'rollback')
         assert snapshot_data(r)==before and m.snapshot(r)==snap
         assert data_read(r,verify)==original_data
@@ -339,10 +352,11 @@ for phase in ('new','old'):
             assert all(g.read_at(fd,n,8*1024*1024)[0]==b for n,b in original_data.items())
         if phase=='old':assert {name:g.tree_snapshot(r/name) for name in g.SEALS}==initial_seals
         else:assert g.tree_snapshot(r/g.SEALS[1])==initial_seals[g.SEALS[1]]
+        admission.held_attempt('after_both_journals_before_unlock')
     assert closure.verify()
+    assert admission.verify()
     audit_before=(r/'estado_capacidades.json').read_bytes()
     channel_before=(r/'estado_actualizaciones.json').read_bytes()
-    os.close(closure.audit_fd);closure.audit_fd=None;os.close(closure.channel_fd);closure.channel_fd=None
     assert m.code_map(r)==(n if phase=='new' else o)
     if phase=='new':child(r,'test_new_normal.py')
     else:child(r,'test_old_normal.py',r,'resume')
@@ -351,11 +365,11 @@ for phase in ('new','old'):
     assert (r/'estado_actualizaciones.json').read_bytes()==channel_before
     if phase=='new':
         pin=code.read_plan(r/code.TXN)['policy_pin']
-        child(r,'channel_worker.py','resume','8.0.44',pin)
-        from test_channel_admission import prove
-        prove(r,pin,private,lab_child_env(r))
+        admission.reopen_new()
     else:
+        admission.restore_old()
         child(r,'channel_worker.py','resume','8.0.43')
+    os.close(closure.audit_fd);closure.audit_fd=None;os.close(closure.channel_fd);closure.channel_fd=None
     state=json.loads((r/'estado_actualizaciones.json').read_bytes())
     assert state['version']==('8.0.44' if phase=='new' else '8.0.43')
     assert state['estado']==('disponible_sin_verificar' if phase=='new' else 'actual')

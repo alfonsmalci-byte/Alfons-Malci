@@ -1,4 +1,4 @@
-name: Luna Termux native runit admitted observer QA
+name: Luna Termux native transaction admission QA
 on:
   push:
     branches: [luna-termux-native-coverage-held-20261229]
@@ -240,7 +240,7 @@ jobs:
           print("NATIVE_EXACT_SAVED_STAGE_FULL_317_PY_MAP_PASS",flush=True)
           PY
           composition="$GITHUB_WORKSPACE/termux/desarrollo/native-coverage-held-20261229/composed"
-          echo "9e482d72f8f8d2af0752c2f67a798c780da98c481b207cb9cd7fd5cf2b2e08f0  $composition/manifest.json" | sha256sum -c -
+          echo "9d35840f37cbf66dc51df04bc1c049714e130bb0c11869f42e19d13a2a9f5927  $composition/manifest.json" | sha256sum -c -
           mkdir -m 700 "$lab/composed"
           /usr/bin/python3 -I -S -B - "$composition" "$lab/composed" <<'PY'
           import hashlib,json,sys
@@ -248,7 +248,7 @@ jobs:
           import shutil
           src,dst=map(Path,sys.argv[1:])
           pins=json.loads((src/"manifest.json").read_text())
-          assert len(pins)==12 and set(pins)=={"channel_admission_qa.py","test_channel_admission.py","channel_worker.py","adaptive_code_transaction_qa.py","adaptive_lifecycle_seal_qa.py","adaptive_managed_maintenance_qa.py","audit_worker.py","identity_migration_held.py","test_full_composed.py","test_new_normal.py","test_old_normal.py","triple_fence_held_qa.py"}
+          assert len(pins)==14 and set(pins)=={"transition_admission_qa.py","wrapper_exchange_child.py","channel_admission_qa.py","test_channel_admission.py","channel_worker.py","adaptive_code_transaction_qa.py","adaptive_lifecycle_seal_qa.py","adaptive_managed_maintenance_qa.py","audit_worker.py","identity_migration_held.py","test_full_composed.py","test_new_normal.py","test_old_normal.py","triple_fence_held_qa.py"}
           assert set(p.name for p in src.iterdir())==set(pins)|{"manifest.json"}
           for name,expected in pins.items():
               p=src/name
@@ -299,7 +299,7 @@ jobs:
           print("NATIVE_HELD_ALL_27_DISTINCT_PASS",flush=True)
           PY
           (cd "$lab" && { find qa-src exact43 composed -maxdepth 1 -type f -print0 | sort -z | xargs -0 sha256sum; sha256sum old42.tgz native_age_runner.py expected-tests.json; } > native-map.sha256)
-          test "$(wc -l < "$lab/native-map.sha256")" = 333
+          test "$(wc -l < "$lab/native-map.sha256")" = 335
           echo NATIVE_COMPOSED_HOST_MAP_READY
           # The old official bootstrap's APT failed in Android 15 fdsan.
           # Do not suppress fdsan or force dpkg. Stage authenticated package
@@ -493,7 +493,6 @@ jobs:
               grep -Fq ACTIVE_ACTUAL_AUDIT_FOURTH_LOCK_CONTENDED_NO_TRANSACTION <<<"$log"
               grep -Fq ALL_FOUR_LOCKS_FREE_ACTUAL_PREADMITTED_CHANNEL_BLOCKS_TRANSACTION <<<"$log"
               grep -Fq ACTIVE_ACTUAL_CHANNEL_ONLY_LOCK_CONTENDED_NO_TRANSACTION <<<"$log"
-              grep -Fq 'ACTUAL_CHANNEL_AVAILABLE_NO_PAYLOAD_OR_INSTALL resume 8.0.44 PASS' <<<"$log"
               grep -Fq 'ACTUAL_CHANNEL_REVIEW_NO_RELEASE resume 8.0.43 PASS' <<<"$log"
               test "$(grep -Fc PROTECTED_KNOWN_9_DATA_FILES_RESTORE_TWO_SQLITE_OK_TAMPER_NO_WRITES <<<"$log")" = 2
               grep -Fq 'FULL_MANAGED_WRITER_CLOSURE_112_TO_205_COMPOSED new PASS' <<<"$log"
@@ -501,15 +500,14 @@ jobs:
               grep -Fq NEW205_ACTUAL_PROCESS_ENTRY_FROM_SWITCHED_ROOT_CALC20_MEMORY_DISTINCT_CURSOR506_PASS <<<"$log"
               grep -Fq OLD112_ACTUAL_NORMAL_ENTRY_CALC20_EMPTY_CURSOR503_HEALTH_SILENT_FAILURE_NOTICE_JOINED_PASS <<<"$log"
               grep -Fq ACTUAL_DAILY_BACKUP_AFTER_NORMAL_ENTRY <<<"$log"
-              grep -Fq AUTHENTICATED_CHANNEL_OBSERVER_MANAGED_IMPORT_PASS <<<"$log"
-              grep -Fq LEGACY_SERVICE_GENERATOR_EXACT_DIRECT_AUTO_CHANNEL_NO_ADMISSION <<<"$log"
-              grep -Fq ACTUAL_SHELL_ENTRY_EXCLUSIVE_AND_DURABLE_CLOSURE_AFTER_SIGKILL_HOLD <<<"$log"
-              grep -Fq WRONG_POLICY_AND_UNRESOLVED_JOURNAL_PREVENT_OBSERVER_CALLBACK <<<"$log"
-              grep -Fq ACTUAL_ADMITTED_OBSERVER_BLOCKS_EXCLUSIVE_UNTIL_EXIT <<<"$log"
-              grep -Fq NATIVE_RUNSV_ONCE_DURABLE_CLOSED_REFUSES_NO_STATE_WRITE <<<"$log"
-              grep -Fq NATIVE_RUNSV_AUTHENTICATED_OBSERVER_FENCED_UNTIL_EXIT_NO_RESTART <<<"$log"
-              grep -Fq NATIVE_RUNSV_ISOLATED_EXIT_AND_WRAPPER_PINS_PASS <<<"$log"
-              grep -Fq REPLACED_GATE_AND_WRAPPER_REFUSED_ORIGINAL_LEGACY_PRESERVED <<<"$log"
+              for stage in before_prepare after_prepare_before_code after_code_and_identity_apply after_code_release_before_identity_finish after_both_journals_before_unlock; do
+                test "$(grep -Fc "TRANSITION_RUN_REFUSED $stage" <<<"$log")" = 2
+              done
+              test "$(grep -Fc TRANSITION_HELPER_SIGKILL_EXACT_WRAPPER_PAIR_RECOVERED <<<"$log")" = 2
+              test "$(grep -Fc TRANSITION_ALTERED_RECEIPT_REJECTED <<<"$log")" = 2
+              test "$(grep -Fc TRANSITION_RUNSV_REAPED_DOWN <<<"$log")" = 2
+              grep -Fq TRANSITION_FINAL_POLICY_RELEASE_ACTUAL_GUARDED_RUN_PASS <<<"$log"
+              grep -Fq TRANSITION_ROLLBACK_OLD_WRAPPER_EXACT_DOWN_NO_ACTIVATION_PASS <<<"$log"
               echo "TERMUX_HOST_VERIFIED_COMPOSED_BOTH_PHASES_PASS"
               exit 0
             fi
