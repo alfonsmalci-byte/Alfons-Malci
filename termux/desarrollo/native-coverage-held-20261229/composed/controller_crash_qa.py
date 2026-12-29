@@ -8,6 +8,7 @@ private=Path(__file__).parent
 sys.path.insert(0,str(private))
 import fixture_helpers as q
 import crash_transition_admission_qa as ta
+import supervisor_survival_qa as sup
 from adaptive_managed_maintenance_qa import ManagedPolicy
 g=q.g; m=q.m; code=q.code
 descriptor={'managed_actual_old':q.o,'managed_new':q.n,'preserved_top':{}}
@@ -57,8 +58,8 @@ def controller(bundle,key,stage):
     tag=hmac.digest(key,raw,'sha256')
     env=environment(r)
     a=ta.TransitionAdmission(r,private,closure.verify,env,shell(env),key)
-    # This bank intentionally keeps the synthetic old supervisors drained,
-    # and has no separate runsv process. Native runsv is tested elsewhere.
+    # Old known writers are drained. The independent orchestrator starts
+    # a real isolated runsv while this controller is still alive and CLOSED.
     seals={name:g.tree_snapshot(r/name) for name in g.SEALS}
     with q.joined(r) as (token,lock_verify):
         def verify():lock_verify();return a.verify()
@@ -111,6 +112,11 @@ def recover(bundle,key,stage):
     death=load(bundle/"death.json",key)
     if ctl['stage']!=stage or death!={'schema':1,'pid':ctl['pid'],'status':-9,'stage':stage} or ctl['known_writers_reaped'] is not True:raise ta.Held("controller death/closure")
     r=Path(ctl['root']);base=Path(ctl['admission']);env=environment(r)
+    survivor=load(bundle/"supervisor.json",key)
+    if survivor.get("controller")!=ctl["pid"] or survivor.get("stage")!=stage or survivor.get("wrapper")!=ctl["admission"]:raise ta.Held("supervisor binding")
+    receipt_supervisor=survivor["process"]
+    if sup.process(receipt_supervisor["pid"],base,env)!=receipt_supervisor:raise ta.Held("supervisor receipt mismatch")
+    sup.down(base,env)
     # The fixture orchestrator independently waited for the exact controller
     # child. Old writer reaping was observed and authenticated before kill.
     # No proof of other external processes; this is not physical closure.
@@ -139,6 +145,10 @@ def recover(bundle,key,stage):
         g.verify_phase(r,rec,ns,'new',token)
         code.verify_archived(tx,rec);code.verify_slots(tx,rec,cand)
         code.check_policy_receipt(r,tx,rec,ns,cand,a.pin)
+        # All code, data, identity and external admission preflights passed.
+        # Close only the exact independently authenticated still-live supervisor.
+        sup.reclaim(base,env,receipt_supervisor)
+        store(bundle/"supervisor-exit.json",{"pid":receipt_supervisor["pid"],"controller":ctl["pid"],"stage":stage,"pidfd_exit":True},key)
         if stage==stages[0]:
             assert private_read(r/g.JOURNAL,g.MAX_MANIFEST)==receipt
             code.rollback(r,descriptor,token,verify,checkpoint)
@@ -160,7 +170,13 @@ def recover(bundle,key,stage):
     else:
         q.child(r,'test_new_normal.py')
         assert (r/m.CURSOR).read_text()=='506'
-        a.reopen_new()
+        # Reopen only after both journals and exclusive locks are gone;
+        # use actual new runsv, not a direct stand-in for admission.
+        a.verify();pol=ManagedPolicy.load(r,r/code.TXN/code.POLICY,a.pin,code.PACKAGE_PIN)
+        assert pol.ready() is True and a.current==a.new
+        os.pwrite(a.fd,b"OPEN\n",0);os.ftruncate(a.fd,5);os.fsync(a.fd)
+        fcntl.flock(a.fd,fcntl.LOCK_UN);os.close(a.fd)
+        sup.new_once(base,env)
         print("WHOLE_CONTROLLER_DEATH_RESUME_COMMIT_NEW_NORMAL_PASS",flush=True)
 def orchestrate():
     for stage in stages:
@@ -183,58 +199,89 @@ def orchestrate():
         base=[sys.executable,'-I','-S','-B',str(Path(__file__)),str(q.old),str(q.new),str(q.old42)]
         env=environment(bundle);args=[str(bundle),pin,stage]
         p=subprocess.Popen([*base,'controller',*args],env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True)
+        server=None;fd=None
         try:
-            until=time.monotonic()+120
-            while True:
-                assert p.poll() is None and time.monotonic()<until
-                line=p.stdout.readline()
-                print(line,end='',flush=True)
-                if line.strip()=="WHOLE_CONTROLLER_READY_FOR_KILL "+stage:break
-            ctl=load(bundle/"controller.json",key)
-            assert ctl['pid']==p.pid
-            p.kill();p.communicate(timeout=10);assert p.returncode==-9
-            store(bundle/"death.json",{'schema':1,'pid':p.pid,'status':-9,'stage':stage},key)
-            print("WHOLE_CONTROLLER_SIGKILL_REAPED",stage,flush=True)
-        finally:
-            if p.poll() is None:p.kill();p.communicate(timeout=10)
-        # No controller holds locks now; the durable marker by itself
-        # must still refuse the exact guarded run without any state change.
-        r=Path(ctl['root']);gate=Path(ctl['admission'])
-        run=gate/"prefix/var/service/luna-actualizaciones/run"
-        ap=load(gate/"candidate-receipt.json",key);assert ta.entry(run)==ap['new']
-        state=r/"estado_actualizaciones.json";before=state.read_bytes()
-        z=subprocess.run([str(run)],env=environment(r),capture_output=True,text=True,timeout=40)
-        assert z.returncode==2 and "ADMISSION_HELD" in z.stdout and "ADMISSION_SHARED_LEASE_ACQUIRED" not in z.stdout and state.read_bytes()==before
-        print("DURABLE_GATE_REFUSES_WITH_NO_CONTROLLER_PROCESS",stage,flush=True)
-        # New process with an intentionally wrong pinned key must refuse
-        # before any recovery action. Key contents never emitted.
-        z=subprocess.run([*base,'recover',str(bundle),'0'*64,stage],env=env,capture_output=True,text=True,timeout=60)
-        assert z.returncode!=0 and 'independent key pin' in z.stderr
-        print("RECOVERY_WRONG_INDEPENDENT_KEY_PIN_HELD",stage,flush=True)
-        if stage==stages[0]:
-            encrypted=bundle/"synthetic-recovery.age"
-            good_cipher=encrypted.read_bytes()
-            encrypted.write_bytes(good_cipher[:-1]+bytes([good_cipher[-1]^1]))
-            z=subprocess.run([*base,'recover',*args],env=env,capture_output=True,text=True,timeout=60)
-            assert z.returncode!=0 and 'synthetic encrypted key authentication' in z.stderr
-            assert state.read_bytes()==before and private_read(gate/"admission",8)==b"CLOSED\n"
-            encrypted.write_bytes(good_cipher)
-            print("RECOVERY_TAMPERED_AGE_CIPHERTEXT_HELD",flush=True)
-            # Test unknown live code on the synthetic copy only. A complete
-            # new recovery controller must refuse without altering active
-            # code, journals, identity or channel state.
-            f=r/"telegram_luna.py";good=f.read_bytes();f.write_bytes(good+b"\n# corrupt synthetic fixture\n")
-            captured=(m.code_map(r),private_read(r/g.JOURNAL,g.MAX_MANIFEST),private_read(r/m.JOURNAL,8192),q.snapshot_data(r))
+            try:
+                until=time.monotonic()+120
+                while True:
+                    assert p.poll() is None and time.monotonic()<until
+                    line=p.stdout.readline()
+                    print(line,end='',flush=True)
+                    if line.strip()=="WHOLE_CONTROLLER_READY_FOR_KILL "+stage:break
+                ctl=load(bundle/"controller.json",key)
+                assert ctl['pid']==p.pid
+                r=Path(ctl["root"]);gate=Path(ctl["admission"]);senvenv=environment(r)
+                ap=load(gate/"candidate-receipt.json",key)
+                assert ta.entry(gate/"prefix/var/service/luna-actualizaciones/run")==ap["new"]
+                server,superlog,sreceipt=sup.start(gate,senvenv,"surviving-runsv")
+                fd=q.verified_pidfd(server.pid)
+                assert p.poll() is None and not sup.ready(fd)
+                store(bundle/"supervisor.json",{"controller":p.pid,"stage":stage,"wrapper":str(gate),"process":sreceipt},key)
+                print("INDEPENDENT_RUNSV_LIVE_BEFORE_CONTROLLER_KILL",stage,flush=True)
+                p.kill();p.communicate(timeout=10);assert p.returncode==-9
+                store(bundle/"death.json",{'schema':1,'pid':p.pid,'status':-9,'stage':stage},key)
+                print("WHOLE_CONTROLLER_SIGKILL_REAPED",stage,flush=True)
+            finally:
+                if p.poll() is None:p.kill();p.communicate(timeout=10)
+            # Real runsv independently remains live after controller death.
+            # Durable closure alone blocks a genuine once command during the gap.
+            r=Path(ctl['root']);gate=Path(ctl['admission'])
+            run=gate/"prefix/var/service/luna-actualizaciones/run"
+            ap=load(gate/"candidate-receipt.json",key);assert ta.entry(run)==ap['new']
+            state=r/"estado_actualizaciones.json";before=state.read_bytes()
+            assert server.poll() is None and not sup.ready(fd) and sup.process(server.pid,gate,senvenv)==sreceipt
+            delta=sup.once(gate,senvenv,superlog,sreceipt,fd,"ADMISSION_HELD")
+            assert "ADMISSION_SHARED_LEASE_ACQUIRED" not in delta and state.read_bytes()==before
+            print("DURABLE_GATE_REFUSES_WITH_NO_CONTROLLER_PROCESS",stage,flush=True)
+            print("SURVIVING_RUNSV_ACTUAL_ONCE_REFUSED",stage,flush=True)
+            # New process with an intentionally wrong pinned key must refuse
+            # before any recovery action. Key contents never emitted.
+            z=subprocess.run([*base,'recover',str(bundle),'0'*64,stage],env=env,capture_output=True,text=True,timeout=60)
+            assert z.returncode!=0 and 'independent key pin' in z.stderr
+            print("RECOVERY_WRONG_INDEPENDENT_KEY_PIN_HELD",stage,flush=True)
+            assert server.poll() is None and not sup.ready(fd)
+            if stage==stages[0]:
+                # Authentic receipt with wrong start identity, valid MAC: must reject.
+                sfile=bundle/"supervisor.json";stag=sfile.with_suffix(".tag")
+                goodraw=sfile.read_bytes();goodtag=stag.read_bytes();val=load(sfile,key)
+                val["process"]["start"]+=1;bad=g.json_bytes(val)
+                sfile.write_bytes(bad);stag.write_bytes(hmac.digest(key,bad,"sha256"))
+                z=subprocess.run([*base,'recover',*args],env=env,capture_output=True,text=True,timeout=60)
+                assert z.returncode!=0 and "supervisor receipt mismatch" in z.stderr
+                assert server.poll() is None and not sup.ready(fd) and state.read_bytes()==before
+                sfile.write_bytes(goodraw);stag.write_bytes(goodtag)
+                print("RECOVERY_WRONG_SUPERVISOR_IDENTITY_HELD",flush=True)
+                encrypted=bundle/"synthetic-recovery.age"
+                good_cipher=encrypted.read_bytes()
+                encrypted.write_bytes(good_cipher[:-1]+bytes([good_cipher[-1]^1]))
+                z=subprocess.run([*base,'recover',*args],env=env,capture_output=True,text=True,timeout=60)
+                assert z.returncode!=0 and 'synthetic encrypted key authentication' in z.stderr
+                assert state.read_bytes()==before and private_read(gate/"admission",8)==b"CLOSED\n"
+                encrypted.write_bytes(good_cipher)
+                print("RECOVERY_TAMPERED_AGE_CIPHERTEXT_HELD",flush=True)
+                # Test unknown live code on the synthetic copy only. A complete
+                # new recovery controller must refuse without altering active
+                # code, journals, identity or channel state.
+                f=r/"telegram_luna.py";good=f.read_bytes();f.write_bytes(good+b"\n# corrupt synthetic fixture\n")
+                captured=(m.code_map(r),private_read(r/g.JOURNAL,g.MAX_MANIFEST),private_read(r/m.JOURNAL,8192),q.snapshot_data(r))
+                z=subprocess.run([*base,'recover',*args],env=env,capture_output=True,text=True,timeout=120)
+                assert z.returncode!=0 and ('unknown live source' in z.stderr or 'unknown' in z.stderr or 'changed' in z.stderr),(z.stdout,z.stderr)
+                assert captured==(m.code_map(r),private_read(r/g.JOURNAL,g.MAX_MANIFEST),private_read(r/m.JOURNAL,8192),q.snapshot_data(r))
+                assert state.read_bytes()==before and private_read(gate/"admission",8)==b"CLOSED\n"
+                assert server.poll() is None and not sup.ready(fd)
+                f.write_bytes(good) # restore exact synthetic fixture before positive case
+                assert m.code_map(r)==q.n
+                print("RECOVERY_UNKNOWN_CODE_HELD_ACTIVE_UNCHANGED",flush=True)
             z=subprocess.run([*base,'recover',*args],env=env,capture_output=True,text=True,timeout=120)
-            assert z.returncode!=0 and ('unknown live source' in z.stderr or 'unknown' in z.stderr or 'changed' in z.stderr),(z.stdout,z.stderr)
-            assert captured==(m.code_map(r),private_read(r/g.JOURNAL,g.MAX_MANIFEST),private_read(r/m.JOURNAL,8192),q.snapshot_data(r))
-            assert state.read_bytes()==before and private_read(gate/"admission",8)==b"CLOSED\n"
-            f.write_bytes(good) # restore exact synthetic fixture before positive case
-            assert m.code_map(r)==q.n
-            print("RECOVERY_UNKNOWN_CODE_HELD_ACTIVE_UNCHANGED",flush=True)
-        z=subprocess.run([*base,'recover',*args],env=env,capture_output=True,text=True,timeout=120)
-        print(z.stdout,end='',flush=True)
-        assert z.returncode==0,(z.stdout,z.stderr)
+            print(z.stdout,end='',flush=True)
+            assert z.returncode==0,(z.stdout,z.stderr)
+            assert load(bundle/"supervisor-exit.json",key)=={"pid":server.pid,"controller":ctl["pid"],"stage":stage,"pidfd_exit":True}
+            assert sup.ready(fd,15000);server.wait(timeout=15);assert server.returncode==0
+            print("INDEPENDENT_SURVIVING_RUNSV_REAPED_BY_ORCHESTRATOR",stage,flush=True)
+        finally:
+            if server is not None and server.poll() is None:
+                server.terminate();server.wait(timeout=10)
+            if fd is not None:os.close(fd)
 if __name__=="__main__":
     if len(sys.argv)==4:orchestrate()
     else:

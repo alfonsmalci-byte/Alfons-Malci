@@ -60,7 +60,7 @@ def sink(url,*,metodo,cuerpo,timeout):
     if op=='getUpdates':
         polls+=1
         if polls==1:
-            assert cuerpo['offset']==initial
+            assert cuerpo['offset']==initial and not messages
             return {'ok':True,'result':[{'update_id':update,'message':{'chat':{'id':owner,'type':'private'},'from':{'id':owner,'is_bot':False},'message_id':72,'date':int(time.time()),'text':'/calcular '+calc}}]}
         if polls==2:
             assert cuerpo['offset']==final and t.OFFSET_FILE.read_text()==str(final)
