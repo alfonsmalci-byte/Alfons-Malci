@@ -132,7 +132,16 @@ def reader(data,package,entry,work,*,budget=6.0,runtime_env=None):
      remain=end-time.monotonic()
      if remain<=0:reason='deadline';break
      rss_guard();time.sleep(min(remain,.025))
-    if not reason and p.returncode:reason='exit'
+    if not reason and p.returncode:
+     # Diagnose actual child exit without including stderr or PDF content.
+     # POSIX signal is encoded as a negative return code by Popen.
+     rc=p.returncode
+     if rc<0:reason='exit signal '+str(-rc)
+     else:reason='exit status '+str(rc)
+     # Only a coarse marker, no raw error or data.
+     if err:
+      marker='fatal-runtime' if b'Fatal Python error' in err else 'traceback' if b'Traceback (most recent call last)' in err else 'nonempty'
+      reason+=' stderr '+marker
     if time.monotonic()>end:reason='deadline'
    if reason:raise Held(reason)
    if err:raise Held('stderr')

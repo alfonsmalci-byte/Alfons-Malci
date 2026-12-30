@@ -37,7 +37,9 @@ with tempfile.TemporaryDirectory(prefix='luna-pdf-qa.',dir=base.parent if native
    # raw child exceptions. The product still returns its generic refusal.
    reason=str(e)
    allowed={'deadline','live memory unmeasurable','RSS cap','response shape','input','output','exit','stderr','PDF refused','incoming package metadata','incoming package pin','incoming package closure','incoming path','incoming source pin','incoming package changed','runtime identity','runtime path','entry identity','partial not reported'}
-   category=reason if reason in allowed else ('child refused' if reason.startswith('PDF refused/') else 'other')
+   import re
+   exit_category=re.fullmatch(r'exit (?:signal|status) [0-9]{1,3}(?: stderr (?:fatal-runtime|traceback|nonempty))?',reason)
+   category=reason if reason in allowed or exit_category else ('child refused' if reason.startswith('PDF refused/') else 'other')
    print('ACTUAL_INTEGRATION_PDF_HELD',category,flush=True)
    raise
  one=make_pdf([content(b'PRICE 87 EUR')],False);multi=make_pdf([content(b'PRIMER DOCUMENTO 87'),content(b'SEGUNDO DOCUMENTO 20')]);blank=make_pdf([b'q Q']);many=make_pdf([content(f'PAGINA {i:03d}'.encode()) for i in range(1,62)])
