@@ -85,7 +85,12 @@ def bounded(binary,binary_sha,models,mode,data,entry,work,env,budget):
   if p.returncode!=0:
    categorias={90:'flags',91:'argumentos',92:'identidad',93:'modo',94:'entorno',95:'arquitectura',96:'barrera',97:'socket',98:'exec descriptor',99:'permiso descriptor'}
    if p.returncode in categorias:raise Held('Aislamiento OCR no comprobable: '+categorias[p.returncode]+'.')
-   if p.returncode<0:raise Held('OCR detenido por límite o fallo del motor.')
+   if p.returncode<0:
+    # Only the disposable lab synthetic fixture: classify failure, never dump OCR text.
+    low=bytes(err).lower()
+    categories={'scudo':b'scudo','allocation':b'allocate','ENOMEM':b'out of memory','thread':b'thread','linker':b'linker','operation_not_permitted':b'operation not permitted','permission_denied':b'permission denied','abort':b'abort','bad_syscall':b'bad system call'}
+    print('QA_SYNTHETIC_OCR_ENGINE_SIGNAL',mode,p.returncode,'stderr_bytes',len(err),'classes',','.join(k for k,v in categories.items() if v.lower() in low) or 'none',flush=True)
+    raise Held('OCR detenido por límite o fallo del motor.')
    raise Held('Tesseract no pudo leer la imagen; formato o imagen no válidos.')
   if time.monotonic()>end or not samples:raise Held('Ejecución OCR no comprobable.')
   # stderr may contain engine diagnostics/image-derived content: never reveal it.
