@@ -74,7 +74,20 @@ def normal(r,bundle,ctl,profile,phase,plan,key,release_verify):
         finally:rp.write_bytes(original)
         assert q.snapshot_data(r)==before and proof()
         p,s,log,sf,quiet=primary;startlog=log.read_text();b.sv(env,s,'once')
-        b.poll_until(lambda:'NORMAL_MAINTENANCE_ACTUAL_QA_HOLDS_LEASE '+source in log.read_text()[len(startlog):],45)
+        def entered():
+            delta=log.read_text()[len(startlog):]
+            lines=[line for line in delta.splitlines() if line.startswith('NORMAL_MAINTENANCE_HELD ')]
+            if lines:
+                stage='bound' if 'NORMAL_MAINTENANCE_PDF_BINDING_READY' in delta else ('admitted' if 'NORMAL_MAINTENANCE_ADMISSION_VERIFIED_BEFORE_PRODUCT' in delta else 'before-admission')
+                words=lines[-1].split()
+                allowed={'ReaderHeld','PolicyHeld','Held','AssertionError','ModuleNotFoundError','ImportError','OSError','ValueError','TypeError','RuntimeError','PermissionError','FileNotFoundError'}
+                category=words[1] if len(words)>1 and words[1] in allowed else 'other'
+                reason=lines[-1].split(' ',2)[-1]
+                known={'product authority mismatch','product authority scope','product variant not equivalent','policy receipt mismatch','reader authority mismatch','isolated scope','policy scope','launcher flags','managed PDF extraction refused'}
+                print('NORMAL_MAINTENANCE_BINDING_FAILURE',stage,category,reason if reason in known else 'other',flush=True)
+                raise AssertionError('normal maintenance worker held')
+            return 'NORMAL_MAINTENANCE_ACTUAL_QA_HOLDS_LEASE '+source in delta
+        b.poll_until(entered,45)
         status=b.sv(env,s,'status');mat=re.search(r'run: .*?\(pid (\d+)\)',status);assert mat,status
         child=int(mat.group(1));wf=b.pidfd(child);wr=b.proc_receipt(child,Path(sys.executable),args,p.pid)
         assert not b.ready(wf) and os.path.samefile(Path('/proc')/str(child)/'cwd',s)
@@ -99,7 +112,7 @@ def normal(r,bundle,ctl,profile,phase,plan,key,release_verify):
         seal_marker='NATIVE_MANAGED_SEAL_PRE_READ_PIN_5_PASS'
         assert delta.count(marker)==1 and delta.count(seal_marker)==1 and (r/m.CURSOR).read_text()==cursor
         for line in delta.splitlines():
-            if line.startswith(('NORMAL_MAINTENANCE_ACTUAL_VERIFIER',marker,seal_marker)):print(line,flush=True)
+            if line.startswith(('NORMAL_MAINTENANCE_ACTUAL_VERIFIER','NORMAL_MAINTENANCE_PDF_BINDING_READY',marker,seal_marker)):print(line,flush=True)
         assert proof() and receipt() is None
         for p,s,lg,sf,quiet in (primary,rival):
             assert quiet();b.sv(env,s,'exit');assert b.ready(sf,15000);p.wait(timeout=15);assert p.returncode==0

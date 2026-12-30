@@ -26,6 +26,7 @@ runtime_env={'PREFIX':str(here.parent/'runtime'),'LUNA_QA_APP_PREFIX':os.environ
 entry=known(authority/'pdf_child_qa.py',CHILD_PIN,16384).decode('utf-8')
 pdf_calls=[];calls=[];approved=None
 reader=bind(policy,root/code.TXN/code.POLICY,sys.argv[1],authority,package,reader_work,runtime_env=runtime_env)
+print('NORMAL_MAINTENANCE_PDF_BINDING_READY',flush=True)
 def audit(event,args):
  if event=='subprocess.Popen':
   exe,argv,cwd,env=args
