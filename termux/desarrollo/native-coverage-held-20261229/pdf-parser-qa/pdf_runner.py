@@ -30,7 +30,16 @@ with tempfile.TemporaryDirectory(prefix='luna-pdf-qa.',dir=base.parent if native
  work=Path(d).resolve();samples=[]
  def real(data,*,budget=6):
   t=time.monotonic();doc=reader(data,package,entry,work,budget=budget,runtime_env=runtime_env);samples.append((time.monotonic()-t,doc['rss_kib']));return doc
- def extract(data):return real(data)['texto']
+ def extract(data):
+  try:return real(data)['texto']
+  except Held as e:
+   # Only fixed categories are emitted, never PDF text, private paths or
+   # raw child exceptions. The product still returns its generic refusal.
+   reason=str(e)
+   allowed={'deadline','live memory unmeasurable','RSS cap','response shape','input','output','exit','stderr','PDF refused','incoming package metadata','incoming package pin','incoming package closure','incoming path','incoming source pin','incoming package changed','runtime identity','runtime path','entry identity','partial not reported'}
+   category=reason if reason in allowed else ('child refused' if reason.startswith('PDF refused/') else 'other')
+   print('ACTUAL_INTEGRATION_PDF_HELD',category,flush=True)
+   raise
  one=make_pdf([content(b'PRICE 87 EUR')],False);multi=make_pdf([content(b'PRIMER DOCUMENTO 87'),content(b'SEGUNDO DOCUMENTO 20')]);blank=make_pdf([b'q Q']);many=make_pdf([content(f'PAGINA {i:03d}'.encode()) for i in range(1,62)])
  for label,pdf,expected in [('one',one,'PRICE 87 EUR'),('multi',multi,'SEGUNDO DOCUMENTO 20')]:
   d=real(pdf);assert expected in d['texto'] and not d['parcial'];print('ACTUAL_PDF',label,d,flush=True)

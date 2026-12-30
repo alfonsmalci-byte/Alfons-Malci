@@ -80,9 +80,17 @@ def reader(data,package,entry,work,*,budget=6.0,runtime_env=None):
   p=subprocess.Popen([str(exe),'-I','-S','-B','-c',entry,str(staged)],cwd=tmp,env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,close_fds=True)
   max_rss=192*1024
   samples=[]
+  def exit_transition():
+   # Android/Linux may have destroyed mm before waitpid reports exit.
+   # Do not transfer more bytes or accept a result while measurement is
+   # absent. Only a bounded, observable exit can resolve this transition.
+   remain=end-time.monotonic()
+   if remain<=0:raise Held('deadline')
+   try:p.wait(timeout=min(remain,.025))
+   except subprocess.TimeoutExpired:raise Held('live memory unmeasurable') from None
   def rss_guard():
-   # Unreaped direct child PID cannot be reused. Poll detects exit before any
-   # further sampling. Missing or unparseable live memory is a hard refusal.
+   # Unreaped direct child PID cannot be reused. Missing memory on a
+   # genuinely live process remains a hard refusal, not a bypass.
    if p.poll() is not None:return
    try:
     rows=Path(f'/proc/{p.pid}/status').read_text().splitlines();values={}
@@ -90,14 +98,11 @@ def reader(data,package,entry,work,*,budget=6.0,runtime_env=None):
      k,sep,v=row.partition(':')
      if k in ('VmRSS','VmHWM') and sep:
       n,unit=v.split();assert unit=='kB';values[k]=int(n)
-    if set(values)!={'VmRSS','VmHWM'}:
-     if p.poll() is not None:return
-     raise Held('live memory unmeasurable')
-    peak=max(values.values());samples.append(peak)
-    if peak>max_rss:raise Held('RSS cap')
-   except (OSError,ValueError,AssertionError) as err:
-    if isinstance(err,Held):raise
-    if p.poll() is None:raise Held('live memory unmeasurable') from None
+   except (OSError,ValueError,AssertionError):
+    exit_transition();return
+   if set(values)!={'VmRSS','VmHWM'}:exit_transition();return
+   peak=max(values.values());samples.append(peak)
+   if peak>max_rss:raise Held('RSS cap')
   try:
    with selectors.DefaultSelector() as sel:
     for f,b,kind in ((p.stdout,out,'out'),(p.stderr,err,'err')):
