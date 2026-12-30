@@ -20,8 +20,8 @@ HISTORY='memoria_telegram.json'
 RESERVE=hist.RESERVE_NAME
 NAMES=(OWNER,CURSOR,HISTORY,RESERVE)
 OLD_PIN='b5e40334be8faae3162792cc6f72abf04d43d3869f125844f0ba2afac54ca808'
-NEW_PIN='4d685b74a7bfe3a69878d6da55e422dcae47f53cc8455b7ac9cd77e52c4f6416'
-NEW_MAP_PIN='a09ee8a2533f28f1799adaee076fad7629a38e7f93311d71562675d380adc0f2'
+NEW_PIN='1a6c138bae69371cb35859ee44323f43f2194dd3bbead76e2e3944a767fca684'
+NEW_MAP_PIN='b4186904c5cb9796253b75995dc2cf8bd5ab64624734a17422de4833d8207368'
 OLD_MAP_PIN='81cbfa9eec073cac1e77ce515b116974d760ade234bea1b3e735ef491c570614'
 class Held(RuntimeError):pass
 def canon(d):return json.dumps(d,sort_keys=True,separators=(',',':'),ensure_ascii=True).encode('ascii')

@@ -8,7 +8,7 @@ import triple_fence_held_qa as f
 g=m.g
 ALL_LOCKS=(*f.NAMES,'.luna_auditoria.lock')
 o=m.code_map(old);n=m.code_map(new)
-assert len(o)==112 and len(n)==205 and m.sha(m.canon(o))==m.OLD_MAP_PIN and m.sha(m.canon(n))==m.NEW_MAP_PIN
+assert len(o)==112 and len(n)==206 and m.sha(m.canon(o))==m.OLD_MAP_PIN and m.sha(m.canon(n))==m.NEW_MAP_PIN
 assert m.sha(old42.read_bytes())=='b62da4952801c0d47422ecef8ad194cbd394a9415c966b022fcb53d5acf0a124'
 KEY=os.urandom(32)
 def lab_child_env(r):

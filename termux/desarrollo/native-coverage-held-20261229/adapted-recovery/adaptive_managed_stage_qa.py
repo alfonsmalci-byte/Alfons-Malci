@@ -13,8 +13,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 
 OLD_PIN="81cbfa9eec073cac1e77ce515b116974d760ade234bea1b3e735ef491c570614"
-NEW_PIN_MAP="19657b87701e20b34522f713ca0ccdc002a3135321d2b3390f4bbe1d25135ba5"
-DELTA_PIN="55bedcc91b490a9e58d5ea56cd67accb25fd18ac4b023ac9bcb5acb2b07f0ce3"
+NEW_PIN_MAP="722e0b0d49c7a99e4ca802e0b8a9d80215710a0da9e7b4a6dcf35029dd750422"
+DELTA_PIN="dbacb7ff84c52e45a3c478e2fd9feee29417867f539ef96afadd5c6c5a1ae26f"
 PY=re.compile(r"[A-Za-z][A-Za-z0-9_]*\.py\Z")
 CODE=re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\.(?:py|sh)\Z")
 HEX=re.compile(r"[0-9a-f]{64}\Z")
@@ -86,7 +86,7 @@ def maps_and_delta(raw_maps,raw_delta):
     m=json.loads(raw_maps,object_pairs_hook=unique)
     if set(m)!={"old","new"} or not valid_map(m["old"],PY) or not valid_map(m["new"],PY):raise Held("MAPA_INVALIDO")
     old,new=m["old"],m["new"]
-    if len(old)!=112 or len(new)!=205 or not set(old)<=set(new) or digest(old)!=OLD_PIN:raise Held("MAPA_INESPERADO")
+    if len(old)!=112 or len(new)!=206 or not set(old)<=set(new) or digest(old)!=OLD_PIN:raise Held("MAPA_INESPERADO")
     tree=ast.parse(raw_delta.decode("utf8"))
     if len(tree.body)!=1 or not isinstance(tree.body[0],ast.Assign) or len(tree.body[0].targets)!=1 or not isinstance(tree.body[0].targets[0],ast.Name) or tree.body[0].targets[0].id!="BASES":raise Held("DELTA_NO_LITERAL")
     for node in ast.walk(tree):
@@ -116,7 +116,7 @@ def collect_under_lock(rootfd,old,new,accepted_variants,supported_extras):
     catalog possibilities. Unknown extras, even syntactically valid, HOLD.
     """
     if not owned_dir(os.fstat(rootfd)):raise Held("DIRECTORIO_NO_VALIDO")
-    if len(old)!=112 or len(new)!=205 or not set(old)<=set(new) or not valid_map(old,PY) or not valid_map(new,PY) or digest(old)!=OLD_PIN:raise Held("MAPA_INVALIDO")
+    if len(old)!=112 or len(new)!=206 or not set(old)<=set(new) or not valid_map(old,PY) or not valid_map(new,PY) or digest(old)!=OLD_PIN:raise Held("MAPA_INVALIDO")
     if not isinstance(accepted_variants,dict) or not set(accepted_variants)<=VARIANT_NAMES:raise Held("VARIANTES_INVALIDAS")
     if not all(isinstance(hset,(set,frozenset,tuple,list)) and hset and all(isinstance(h,str) and HEX.fullmatch(h) for h in hset) for hset in accepted_variants.values()):raise Held("VARIANTES_INVALIDAS")
     if not isinstance(supported_extras,dict) or not all(isinstance(n,str) and safe_extra(n) and isinstance(h,str) and HEX.fullmatch(h) for n,h in supported_extras.items()):raise Held("EXTRAS_NO_APROBADOS")

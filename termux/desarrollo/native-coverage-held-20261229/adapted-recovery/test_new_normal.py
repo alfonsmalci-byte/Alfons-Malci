@@ -13,7 +13,7 @@ assert ap.verify_managed_policy(policy)
 with mp.verified_imports(policy) as finder:
     import telegram_luna as t
     assert pathlib.Path(t.__file__).parent==root
-    assert hashlib.sha256(pathlib.Path(t.__file__).read_bytes()).hexdigest()=='4d685b74a7bfe3a69878d6da55e422dcae47f53cc8455b7ac9cd77e52c4f6416'
+    assert hashlib.sha256(pathlib.Path(t.__file__).read_bytes()).hexdigest()=='1a6c138bae69371cb35859ee44323f43f2194dd3bbead76e2e3944a767fca684'
     assert t.OFFSET_FILE.read_text()=='501'
     token='1:QA_SYNTHETIC';owner=10001
     t.cargar_env=lambda:{'TELEGRAM_TOKEN':token}
@@ -75,4 +75,4 @@ with mp.verified_imports(policy) as finder:
     print('ACTUAL_DAILY_BACKUP_AFTER_NORMAL_ENTRY',state,flush=True)
     assert 'telegram_luna.py' in finder.loaded and not set(finder.loaded)&set(policy.preserved)
     assert ap.verify_managed_policy(policy)
-    print('NEW205_ACTUAL_PROCESS_ENTRY_FROM_SWITCHED_ROOT_CALC20_MEMORY_DISTINCT_CURSOR506_PASS')
+    print('NEW206_ACTUAL_PROCESS_ENTRY_FROM_SWITCHED_ROOT_CALC20_MEMORY_DISTINCT_CURSOR506_PASS')

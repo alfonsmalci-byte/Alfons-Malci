@@ -18,7 +18,7 @@ if version=='8.0.44':
     import adaptive_managed_maintenance_qa as mp
     import adaptive_code_transaction_qa as code
     policy=mp.ManagedPolicy.load(root,root/code.TXN/code.POLICY,sys.argv[3],code.PACKAGE_PIN)
-    assert len(policy.managed)==205
+    assert len(policy.managed)==206
     import adaptive_identity_profile_qa as ap
     assert ap.verify_managed_policy(policy)
     assert policy.managed['luna_canal_entrega.py']=='000730f9b7a8ffe000b5add5a1fe154e9fdd26aed523ee1cfa38161c7e4a2b31'

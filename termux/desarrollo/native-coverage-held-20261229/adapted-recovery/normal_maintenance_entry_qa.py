@@ -27,7 +27,7 @@ def run(args,**kw):
  global approved
  assert args==[sys.executable,'-c',prog],args
  stage=Path(kw['cwd']).resolve();assert stage.parent==tmp and stage.name.startswith('luna-pruebas-')
- assert {f.name:sha(f.read_bytes()) for f in stage.glob('*.py')}==policy.managed and len(list(stage.iterdir()))==205
+ assert {f.name:sha(f.read_bytes()) for f in stage.glob('*.py')}==policy.managed and len(list(stage.iterdir()))==206
  argv=[sys.executable,'-I','-S','-B','-c','import sys;sys.path.insert(0,'+repr(str(stage))+');'+prog]
  assert kw['env']['HOME']==str(stage) and kw['env']['TMPDIR']==str(stage) and not set(kw['env'])-{'HOME','TMPDIR','PYTHONDONTWRITEBYTECODE','LANG','LC_ALL','PATH','PREFIX'}
  kw['env']['LD_LIBRARY_PATH']=libs;kw['env']['PATH']=labpath # original verified runtime available only to disposable QA child

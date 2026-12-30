@@ -95,7 +95,7 @@ def normal(r,bundle,ctl,profile,phase,plan,key,release_verify):
         keys.original_gone(wr);assert quiet()
         delta=log.read_text()[len(startlog):]
         assert delta.count('NORMAL_TELEGRAM_EXACT_WORKER_FINISHED '+source)==1 and delta.count('NORMAL_TELEGRAM_ADMISSION_VERIFIED_BEFORE_PRODUCT '+source)==1 and 'NORMAL_TELEGRAM_HELD' not in delta,delta
-        marker='OLD112_ACTUAL_NORMAL_ENTRY_CALC20_EMPTY_CURSOR503_HEALTH_SILENT_FAILURE_NOTICE_JOINED_PASS' if source=='old' else 'NEW205_ACTUAL_PROCESS_ENTRY_FROM_SWITCHED_ROOT_CALC20_MEMORY_DISTINCT_CURSOR506_PASS'
+        marker='OLD112_ACTUAL_NORMAL_ENTRY_CALC20_EMPTY_CURSOR503_HEALTH_SILENT_FAILURE_NOTICE_JOINED_PASS' if source=='old' else 'NEW206_ACTUAL_PROCESS_ENTRY_FROM_SWITCHED_ROOT_CALC20_MEMORY_DISTINCT_CURSOR506_PASS'
         assert delta.count(marker)==1 and (r/m.CURSOR).read_text()==cursor
         for line in delta.splitlines():
             if line.startswith(('ACTUAL_DAILY_BACKUP_AFTER_NORMAL_ENTRY',marker)):print(line,flush=True)

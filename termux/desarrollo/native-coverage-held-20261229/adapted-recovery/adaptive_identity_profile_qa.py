@@ -15,7 +15,7 @@ def catalog():
     with g.directory(Path(__file__).parent) as fd:raw,_,_=g.read_at(fd,'map.json',g.MAX_MANIFEST)
     if s.sha(raw)!=s.NEW_PIN_MAP:raise Held('adaptive map pin')
     value=json.loads(raw,object_pairs_hook=g.unique_pairs)
-    if set(value)!={'old','new'} or len(value['old'])!=112 or len(value['new'])!=205:raise Held('adaptive map shape')
+    if set(value)!={'old','new'} or len(value['old'])!=112 or len(value['new'])!=206:raise Held('adaptive map shape')
     return value['old'],value['new']
 
 def validate(p):

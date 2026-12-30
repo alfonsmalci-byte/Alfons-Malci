@@ -1,4 +1,4 @@
-name: Luna Termux canonical library verification QA
+name: Luna Termux strict API web chunk integration QA
 on:
   push:
     branches: [luna-termux-native-coverage-held-20261229]
@@ -430,6 +430,39 @@ jobs:
           assert actual()==after
           print("CANONICAL_MAINTENANCE_EXACT_205_QA_DELTA_1_PROTECTED_UNCHANGED_PASS",flush=True)
           PYCODE
+      - name: Apply exact strict API and web chunk overlay and verify every source
+        shell: bash
+        run: |
+          set -euo pipefail
+          overlay="$GITHUB_WORKSPACE/termux/desarrollo/native-coverage-held-20261229"
+          echo "b4186904c5cb9796253b75995dc2cf8bd5ab64624734a17422de4833d8207368  $overlay/api-chunk-strict/source-map.json" | sha256sum -c -
+          /usr/bin/python3 -I -S -B - "$LUNA_RUNIT_LAB/quietQA" "$overlay" <<'PYCODE'
+          import hashlib,json,pathlib,sys,base64,zlib
+          root,overlay=map(pathlib.Path,sys.argv[1:])
+          def sha(p):return hashlib.sha256(p.read_bytes()).hexdigest()
+          def actual():
+              fs=list(root.glob("*.py"))
+              assert all(f.is_file() and not f.is_symlink() for f in fs)
+              return {f.name:sha(f) for f in fs}
+          before=json.loads((overlay/"canonical-maintenance/source-map.json").read_text())
+          candidate=overlay/"api-chunk-strict"
+          after=json.loads((candidate/"source-map.json").read_text())
+          changed={n for n in after if after[n]!=before.get(n)}
+          assert set(before)<set(after) and len(after)==206
+          assert changed=={'luna_navegacion.py', 'telegram_luna.py', 'test_luna_api_json_framing_qa.py', 'test_luna_arranque_sin_proveedor_qa.py', 'test_luna_coste_transporte_844_qa.py', 'test_luna_entrega_epoca_qa.py', 'test_luna_entrega_telegram_qa.py', 'test_luna_navegacion_807.py', 'test_luna_redireccion_malformada_qa.py', 'test_luna_sonda_cerrada_qa.py', 'test_luna_transporte_844_qa.py'}
+          for name in ("luna_actualizador_motor.py","luna_canal_entrega.py"):
+              assert before[name]==after[name]
+          assert actual()==before
+          assert {p.name for p in candidate.glob("*.py.b64")}=={n+".b64" for n in changed}
+          for n in changed:
+              p=candidate/(n+".b64")
+              assert p.is_file() and not p.is_symlink()
+              dec=zlib.decompressobj(); raw=dec.decompress(base64.b64decode(p.read_bytes(),validate=True),300000)
+              assert dec.eof and not dec.unused_data and not dec.unconsumed_tail and hashlib.sha256(raw).hexdigest()==after[n]
+              (root/n).write_bytes(raw)
+          assert actual()==after
+          print("API_CHUNK_EXACT_206_DELTA_11_PROTECTED_UNCHANGED_PASS",flush=True)
+          PYCODE
       - name: Locate Android SDK
         shell: bash
         run: |
@@ -489,9 +522,9 @@ jobs:
           source,lab,manifest=map(Path,sys.argv[1:])
           m=json.loads(manifest.read_text())
           assert m["schema"]=="luna-p1-qa-source-stage-v1"
-          for entry,src,dst,count in (("before","exact43","exact43",112),("after","quietQA","qa-src",205)):
+          for entry,src,dst,count in (("before","exact43","exact43",112),("after","quietQA","qa-src",206)):
               expected={**m[entry]["product"],**m[entry]["test_fixture"]}
-              if entry=="after": expected=json.loads((Path("termux/desarrollo/native-coverage-held-20261229/canonical-maintenance")/"source-map.json").read_text())
+              if entry=="after": expected=json.loads((Path("termux/desarrollo/native-coverage-held-20261229/api-chunk-strict")/"source-map.json").read_text())
               files=list((source/src).glob("*.py"))
               assert len(files)==len(expected)==count
               assert all(f.is_file() and not f.is_symlink() and re.fullmatch(r"[A-Za-z0-9_]+[.]py",f.name) for f in files)
@@ -499,10 +532,10 @@ jobs:
               assert actual==expected
               (lab/dst).mkdir(mode=0o700)
               for f in files:shutil.copyfile(f,lab/dst/f.name)
-          print("NATIVE_EXACT_SAVED_STAGE_FULL_317_PY_MAP_PASS",flush=True)
+          print("NATIVE_EXACT_SAVED_STAGE_FULL_318_PY_MAP_PASS",flush=True)
           PY
           composition="$GITHUB_WORKSPACE/termux/desarrollo/native-coverage-held-20261229/adapted-recovery"
-          echo "4e7221b31ec1b80017585327fc7914fcbe19ade1140ea099c00eab566fb48978  $composition/manifest.json" | sha256sum -c -
+          echo "0236d0254c0c68058565e448e6fb9713ebd1c0addc22631a1ce4a125e5793589  $composition/manifest.json" | sha256sum -c -
           mkdir -m 700 "$lab/composed"
           /usr/bin/python3 -I -S -B - "$composition" "$lab/composed" <<'PYCODE'
           import hashlib,json,sys,base64,zlib,shutil
@@ -522,9 +555,9 @@ jobs:
           assert chunks==[f"delta-{i:02}.b64" for i in range(7)]
           compressed=base64.b64decode(b"".join((src/n).read_bytes() for n in chunks),validate=True)
           dec=zlib.decompressobj()
-          raw=dec.decompress(compressed,1101279)
-          assert dec.eof and not dec.unused_data and not dec.unconsumed_tail and len(raw)==1101278
-          assert sha(raw)=="55bedcc91b490a9e58d5ea56cd67accb25fd18ac4b023ac9bcb5acb2b07f0ce3"
+          raw=dec.decompress(compressed,1113060)
+          assert dec.eof and not dec.unused_data and not dec.unconsumed_tail and len(raw)==1113059
+          assert sha(raw)=="dbacb7ff84c52e45a3c478e2fd9feee29417867f539ef96afadd5c6c5a1ae26f"
           (dst/"delta.literal").write_bytes(raw)
           print("NATIVE_ADAPTED_DELTA_EXACT_PASS")
           PYCODE
@@ -583,7 +616,7 @@ jobs:
           echo "b0b79e236841a89540f808ebf2c528afae4eab3db8f8ac5d18b07cc8643be40d  $stats/stats_runner.py" | sha256sum -c -
           cp "$stats/stats_runner.py" "$lab/"
           (cd "$lab" && { find qa-src exact43 composed -type f -print0 | sort -z | xargs -0 sha256sum; sha256sum old42.tgz native_age_runner.py expected-tests.json schema_runner.py atomic_runner.py docx_runner.py fixture-real-format.docx stats_runner.py; } > native-map.sha256)
-          test "$(wc -l < "$lab/native-map.sha256")" = 364
+          test "$(wc -l < "$lab/native-map.sha256")" = 365
           echo NATIVE_ADAPTED_RECOVERY_MAP_READY
           # The old official bootstrap's APT failed in Android 15 fdsan.
           # Do not suppress fdsan or force dpkg. Stage authenticated package
@@ -676,7 +709,7 @@ jobs:
           while IFS= read -r line; do logqa "$line"; done < age.log
           test "$rc" = 0
           rc=0
-          "$PREFIX/bin/python" -I -S -B -c 'import sys,unittest,os; from pathlib import Path; p=Path.cwd()/"qa-src"; sys.path.insert(0,str(p)); os.chdir(p); s=unittest.defaultTestLoader.loadTestsFromName("test_luna_navegacion_807.FramingHTTPTests"); r=unittest.TextTestRunner(verbosity=2).run(s); assert r.wasSuccessful() and r.testsRun==3 and not r.skipped; print("NATIVE_HTTP_FRAMING_REAL_PARSER_3_PASS",flush=True)' > http.log 2>&1 || rc=$?
+          "$PREFIX/bin/python" -I -S -B -c 'import sys,unittest,os; from pathlib import Path; p=Path.cwd()/"qa-src"; sys.path.insert(0,str(p)); os.chdir(p); s=unittest.defaultTestLoader.loadTestsFromName("test_luna_navegacion_807.FramingHTTPTests"); r=unittest.TextTestRunner(verbosity=2).run(s); assert r.wasSuccessful() and r.testsRun==4 and not r.skipped; print("NATIVE_HTTP_FRAMING_REAL_PARSER_4_PASS",flush=True)' > http.log 2>&1 || rc=$?
           logqa "TERMUX_HTTP_FRAMING_NATIVE_EXIT=$rc"
           while IFS= read -r line; do logqa "${line:0:300}"; done < http.log
           test "$rc" = 0
@@ -689,6 +722,11 @@ jobs:
           "$PREFIX/bin/python" -I -S -B -c 'import sys,unittest,os; from pathlib import Path; p=Path.cwd()/"qa-src"; sys.path.insert(0,str(p)); os.chdir(p); s=unittest.defaultTestLoader.loadTestsFromName("test_automejora_luna.AgentesTests.test_pdf_ausente_sigue_pendiente_sin_reparacion_ni_repetir_suite"); r=unittest.TextTestRunner(verbosity=2).run(s); assert r.wasSuccessful() and r.testsRun==1 and not r.skipped; print("NATIVE_MAINTENANCE_PDF_PENDING_PASS",flush=True)' > maintenance-pdf.log 2>&1 || rc=$?
           logqa "TERMUX_MAINTENANCE_PDF_NATIVE_EXIT=$rc"
           while IFS= read -r line; do logqa "${line:0:300}"; done < maintenance-pdf.log
+          test "$rc" = 0
+          rc=0
+          "$PREFIX/bin/python" -I -S -B -c 'import sys,unittest,os; from pathlib import Path; p=Path.cwd()/"qa-src"; sys.path.insert(0,str(p)); os.chdir(p); s=unittest.defaultTestLoader.loadTestsFromName("test_luna_api_json_framing_qa.ApiJsonFramingTests"); r=unittest.TextTestRunner(verbosity=2).run(s); assert r.wasSuccessful() and r.testsRun==4 and not r.skipped; print("NATIVE_API_JSON_REAL_PARSER_4_PASS",flush=True)' > api-json.log 2>&1 || rc=$?
+          logqa "TERMUX_API_JSON_NATIVE_EXIT=$rc"
+          while IFS= read -r line; do logqa "${line:0:300}"; done < api-json.log
           test "$rc" = 0
           rc=0
           "$PREFIX/bin/python" -I -S -B "$PWD/composed/recovery_scope_qa.py" "$PWD/exact43" "$PWD/qa-src" "$PWD/old42.tgz" > qa.log 2>&1 || rc=$?
@@ -831,7 +869,9 @@ jobs:
               grep -Fq NATIVE_HELD_ALL_27_DISTINCT_PASS <<<"$log"
               test "$(grep -Fc 'NATIVE_HELD_CASE PASS ' <<<"$log")" = 27
               grep -Fq TERMUX_HTTP_FRAMING_NATIVE_EXIT=0 <<<"$log"
-              grep -Fq NATIVE_HTTP_FRAMING_REAL_PARSER_3_PASS <<<"$log"
+              grep -Fq NATIVE_HTTP_FRAMING_REAL_PARSER_4_PASS <<<"$log"
+              grep -Fq TERMUX_API_JSON_NATIVE_EXIT=0 <<<"$log"
+              grep -Fq NATIVE_API_JSON_REAL_PARSER_4_PASS <<<"$log"
               grep -Fq TERMUX_AUDIT_ADMISSION_NATIVE_EXIT=0 <<<"$log"
               grep -Fq NATIVE_AUDIT_ADMISSION_ACTUAL_CHILD_3_PASS <<<"$log"
               grep -Fq TERMUX_MAINTENANCE_PDF_NATIVE_EXIT=0 <<<"$log"
@@ -853,7 +893,7 @@ jobs:
               test "$(grep -Fc INTEGRATED_KEY_RUNSV_WORKER_EXIT_REAP_GATE_CLOSED <<<"$log")" = 2
               grep -Fq RECOVERY_NEW_RUNSV_EXPLICIT_ONCE_AND_REAP_PASS <<<"$log"
               grep -Fq OLD112_ACTUAL_NORMAL_ENTRY_CALC20_EMPTY_CURSOR503_HEALTH_SILENT_FAILURE_NOTICE_JOINED_PASS <<<"$log"
-              grep -Fq NEW205_ACTUAL_PROCESS_ENTRY_FROM_SWITCHED_ROOT_CALC20_MEMORY_DISTINCT_CURSOR506_PASS <<<"$log"
+              grep -Fq NEW206_ACTUAL_PROCESS_ENTRY_FROM_SWITCHED_ROOT_CALC20_MEMORY_DISTINCT_CURSOR506_PASS <<<"$log"
               echo TERMUX_HOST_ADAPTED_SCOPE_SUPERVISOR_RECOVERY_PASS
               exit 0
             fi
