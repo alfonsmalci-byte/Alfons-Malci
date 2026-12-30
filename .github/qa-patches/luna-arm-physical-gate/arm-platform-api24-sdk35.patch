@@ -1,0 +1,42 @@
+--- a/arm-probe.py
++++ b/arm-probe.py
+@@ -53,7 +53,7 @@
+  print('LUNA_ARM_RUNSV_REAL_PASS',flush=True)
+ try:
+  if not(sys.flags.isolated and sys.flags.no_site and sys.dont_write_bytecode and hasattr(sys,'getandroidapilevel')):fail()
+- if os.uname().machine!='aarch64' or sys.getandroidapilevel()!=35 or not 10000<=os.getuid()<1000000 or os.sysconf('SC_PAGE_SIZE')!=4096:fail()
++ if os.uname().machine!='aarch64' or sys.getandroidapilevel()!=24 or prop('ro.build.version.sdk')!='35' or not 10000<=os.getuid()<1000000 or os.sysconf('SC_PAGE_SIZE')!=4096:fail()
+  if prop('ro.kernel.qemu') not in ('','0') or prop('ro.boot.qemu') not in ('','0'):fail()
+  if os.environ.get('PREFIX')!=str(rt) or os.environ.get('HOME')!=str(work) or os.environ.get('LD_LIBRARY_PATH')!=str(rt/'lib'):fail()
+  if pathlib.Path(sys.executable).resolve(strict=True)!=rt/'bin/python3.14' or pathlib.Path(sys.prefix).resolve(strict=True)!=rt:fail()
+--- a/role-probe-private.py
++++ b/role-probe-private.py
+@@ -1,5 +1,5 @@
+ """Owner-local source-role classification. Requires explicit consent; never executes or displays source."""
+-import ast,json,os,pathlib,re,resource,stat,sys
++import ast,json,os,pathlib,re,resource,stat,sys,subprocess
+ # Fixed owner-provided names, not an inventory. Indexes are the only identifiers reported.
+ NAMES=('auto_setup_master.py','centinela.sh','gestor_proveedores.py','prompt_config.py','verificar_proveedores.py','conectar_servidor.py','web_gratis.py','web_real.py')
+ MODULES=tuple(n.rsplit('.',1)[0] for n in NAMES)
+@@ -89,7 +89,7 @@
+  try:
+   if sys.argv!=[sys.argv[0],'--roles-local-owner-approved'] or not(sys.flags.isolated and sys.flags.no_site and sys.dont_write_bytecode and hasattr(sys,'getandroidapilevel')):raise Hold()
+   home='/data/data/com.termux/files/home';prefix='/data/data/com.termux/files/usr'
+-  if os.environ.get('HOME')!=home or os.environ.get('PREFIX')!=prefix or os.uname().machine!='aarch64' or sys.getandroidapilevel()!=35 or not 10000<=os.getuid()<1000000:raise Hold()
++  if os.environ.get('HOME')!=home or os.environ.get('PREFIX')!=prefix or os.uname().machine!='aarch64' or sys.getandroidapilevel()!=24 or subprocess.check_output(['/system/bin/getprop','ro.build.version.sdk'],text=True,timeout=3,env={'PATH':'/system/bin'}).strip()!='35' or not 10000<=os.getuid()<1000000:raise Hold()
+   root=pathlib.Path(home)/'luna';services=pathlib.Path(prefix)/'var/service'
+   if root.exists() and root.resolve(strict=True)!=pathlib.Path(home).resolve(strict=True)/'luna':raise Hold()
+   if services.exists() and services.resolve(strict=True)!=pathlib.Path(prefix).resolve(strict=True)/'var/service':raise Hold()
+--- a/arm-run.sh
++++ b/arm-run.sh
+@@ -14,8 +14,8 @@
+ # Pins inside the independently verified archive; never execute an altered helper.
+ printf '%s  %s\n' \
+  49ab0726290dd851a54f27ba8b6dc57ee5a442c7f410c0f47c2d7021fd73b744 "$root/arm-verify.py" \
+- 1a7f745da9a6bed44f5e8663eca5030e283385cd93e5eb3140f024e6af0d4c0e "$root/arm-probe.py" \
+- e8a79745276079d78c5a3902a7d02fe739ed1e273bbaff3f1c6917df1993a76b "$root/role-probe-private.py" | "$PREFIX/bin/sha256sum" -c --status || held
++ f6654b4404c19d2eb611f67e86bd9cb95f5cf5319183708ca65a61dd71524f25 "$root/arm-probe.py" \
++ 532b7f168d25fbf2210847c3f50005e0bd9c9663f03a5cfb210e8db23be8e7a3 "$root/role-probe-private.py" | "$PREFIX/bin/sha256sum" -c --status || held
+ [ ! -e "$root/work" ] && [ ! -L "$root/work" ] || held
+ "$PREFIX/bin/mkdir" -m 700 "$root/work" || held
+ # The installed Python verifies the entire staged public map before any staged code runs.
