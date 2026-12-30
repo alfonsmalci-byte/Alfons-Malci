@@ -1,4 +1,4 @@
-name: Luna Termux exact HTTP framing map native QA
+name: Luna Termux audit admission native QA
 on:
   push:
     branches: [luna-termux-native-coverage-held-20261229]
@@ -331,6 +331,39 @@ jobs:
           assert actual()==after
           print("HTTP_FRAMING_EXACT_205_DELTA_2_PROTECTED_UNCHANGED_PASS",flush=True)
           PYCODE
+      - name: Apply exact audit admission overlay and verify every source
+        shell: bash
+        run: |
+          set -euo pipefail
+          overlay="$GITHUB_WORKSPACE/termux/desarrollo/native-coverage-held-20261229"
+          echo "ac07681ca8ac88c9d667bf1b020acf68a9bb82e59bfb6bb26387c5e6b5d6ace4  $overlay/audit-admission/source-map.json" | sha256sum -c -
+          /usr/bin/python3 -I -S -B - "$LUNA_RUNIT_LAB/quietQA" "$overlay" <<'PYCODE'
+          import hashlib,json,pathlib,sys,base64,zlib
+          root,overlay=map(pathlib.Path,sys.argv[1:])
+          def sha(p):return hashlib.sha256(p.read_bytes()).hexdigest()
+          def actual():
+              fs=list(root.glob("*.py"))
+              assert all(f.is_file() and not f.is_symlink() for f in fs)
+              return {f.name:sha(f) for f in fs}
+          before=json.loads((overlay/"http-framing/source-map.json").read_text())
+          candidate=overlay/"audit-admission"
+          after=json.loads((candidate/"source-map.json").read_text())
+          changed={n for n in after if after[n]!=before.get(n)}
+          assert set(before)==set(after) and len(after)==205
+          assert changed=={"luna_auditoria_capacidades.py","test_luna_auditoria_838.py"}
+          for name in ("luna_actualizador_motor.py","luna_canal_entrega.py"):
+              assert before[name]==after[name]
+          assert actual()==before
+          assert {p.name for p in candidate.glob("*.py.b64")}=={n+".b64" for n in changed}
+          for n in changed:
+              p=candidate/(n+".b64")
+              assert p.is_file() and not p.is_symlink()
+              dec=zlib.decompressobj(); raw=dec.decompress(base64.b64decode(p.read_bytes(),validate=True),300000)
+              assert dec.eof and not dec.unused_data and not dec.unconsumed_tail and hashlib.sha256(raw).hexdigest()==after[n]
+              (root/n).write_bytes(raw)
+          assert actual()==after
+          print("AUDIT_ADMISSION_EXACT_205_DELTA_2_PROTECTED_UNCHANGED_PASS",flush=True)
+          PYCODE
       - name: Locate Android SDK
         shell: bash
         run: |
@@ -392,7 +425,7 @@ jobs:
           assert m["schema"]=="luna-p1-qa-source-stage-v1"
           for entry,src,dst,count in (("before","exact43","exact43",112),("after","quietQA","qa-src",205)):
               expected={**m[entry]["product"],**m[entry]["test_fixture"]}
-              if entry=="after": expected=json.loads((Path("termux/desarrollo/native-coverage-held-20261229/http-framing")/"source-map.json").read_text())
+              if entry=="after": expected=json.loads((Path("termux/desarrollo/native-coverage-held-20261229/audit-admission")/"source-map.json").read_text())
               files=list((source/src).glob("*.py"))
               assert len(files)==len(expected)==count
               assert all(f.is_file() and not f.is_symlink() and re.fullmatch(r"[A-Za-z0-9_]+[.]py",f.name) for f in files)
@@ -403,7 +436,7 @@ jobs:
           print("NATIVE_EXACT_SAVED_STAGE_FULL_317_PY_MAP_PASS",flush=True)
           PY
           composition="$GITHUB_WORKSPACE/termux/desarrollo/native-coverage-held-20261229/adapted-recovery"
-          echo "5cbafaf7a99c4002560a7f4d71b0fbcd75102c0663056143ea82e2ef9e1caca6  $composition/manifest.json" | sha256sum -c -
+          echo "7850d5089589b37fa1804dafab3a74de2572c6078ca3ab57f5835986849b7d1b  $composition/manifest.json" | sha256sum -c -
           mkdir -m 700 "$lab/composed"
           /usr/bin/python3 -I -S -B - "$composition" "$lab/composed" <<'PYCODE'
           import hashlib,json,sys,base64,zlib,shutil
@@ -412,7 +445,7 @@ jobs:
           def sha(b):return hashlib.sha256(b).hexdigest()
           pins=json.loads((src/"manifest.json").read_text())
           assert set(pins)=={str(p.relative_to(src)) for p in src.rglob("*") if p.is_file() and p.name!="manifest.json"}
-          assert len(pins)==41
+          assert len(pins)==42
           for n,h in pins.items():
               p=src/n
               assert p.is_file() and not p.is_symlink() and sha(p.read_bytes())==h
@@ -420,12 +453,12 @@ jobs:
                   (dst/n).parent.mkdir(mode=0o700,parents=True,exist_ok=True)
                   shutil.copyfile(p,dst/n)
           chunks=sorted(n for n in pins if n.endswith(".b64"))
-          assert chunks==[f"delta-{i:02}.b64" for i in range(6)]
+          assert chunks==[f"delta-{i:02}.b64" for i in range(7)]
           compressed=base64.b64decode(b"".join((src/n).read_bytes() for n in chunks),validate=True)
           dec=zlib.decompressobj()
-          raw=dec.decompress(compressed,1089497)
-          assert dec.eof and not dec.unused_data and not dec.unconsumed_tail and len(raw)==1089496
-          assert sha(raw)=="f2c0dcefb9542c14bbcdceaa7e7f494999898266977d05e2d160ac2fd9e3cdb6"
+          raw=dec.decompress(compressed,1098502)
+          assert dec.eof and not dec.unused_data and not dec.unconsumed_tail and len(raw)==1098501
+          assert sha(raw)=="2e25aedd3fa9fa087c9a24059da6810d19daad75dbf613e175a660047f5d9ee5"
           (dst/"delta.literal").write_bytes(raw)
           print("NATIVE_ADAPTED_DELTA_EXACT_PASS")
           PYCODE
@@ -543,6 +576,11 @@ jobs:
           "$PREFIX/bin/python" -I -S -B -c 'import sys,unittest,os; from pathlib import Path; p=Path.cwd()/"qa-src"; sys.path.insert(0,str(p)); os.chdir(p); s=unittest.defaultTestLoader.loadTestsFromName("test_luna_navegacion_807.FramingHTTPTests"); r=unittest.TextTestRunner(verbosity=2).run(s); assert r.wasSuccessful() and r.testsRun==3 and not r.skipped; print("NATIVE_HTTP_FRAMING_REAL_PARSER_3_PASS",flush=True)' > http.log 2>&1 || rc=$?
           logqa "TERMUX_HTTP_FRAMING_NATIVE_EXIT=$rc"
           while IFS= read -r line; do logqa "${line:0:300}"; done < http.log
+          test "$rc" = 0
+          rc=0
+          "$PREFIX/bin/python" -I -S -B -c 'import sys,unittest,os; from pathlib import Path; p=Path.cwd()/"qa-src"; sys.path.insert(0,str(p)); os.chdir(p); s=unittest.defaultTestLoader.loadTestsFromName("test_luna_auditoria_838.AdmissionProcessQA"); r=unittest.TextTestRunner(verbosity=2).run(s); assert r.wasSuccessful() and r.testsRun==3 and not r.skipped; print("NATIVE_AUDIT_ADMISSION_ACTUAL_CHILD_3_PASS",flush=True)' > audit-admission.log 2>&1 || rc=$?
+          logqa "TERMUX_AUDIT_ADMISSION_NATIVE_EXIT=$rc"
+          while IFS= read -r line; do logqa "${line:0:300}"; done < audit-admission.log
           test "$rc" = 0
           rc=0
           "$PREFIX/bin/python" -I -S -B "$PWD/composed/recovery_scope_qa.py" "$PWD/exact43" "$PWD/qa-src" "$PWD/old42.tgz" > qa.log 2>&1 || rc=$?
@@ -686,6 +724,8 @@ jobs:
               test "$(grep -Fc 'NATIVE_HELD_CASE PASS ' <<<"$log")" = 27
               grep -Fq TERMUX_HTTP_FRAMING_NATIVE_EXIT=0 <<<"$log"
               grep -Fq NATIVE_HTTP_FRAMING_REAL_PARSER_3_PASS <<<"$log"
+              grep -Fq TERMUX_AUDIT_ADMISSION_NATIVE_EXIT=0 <<<"$log"
+              grep -Fq NATIVE_AUDIT_ADMISSION_ACTUAL_CHILD_3_PASS <<<"$log"
               grep -Eq 'TERMUX_STAGE_REAL_UID=[1-9][0-9]{4,}' <<<"$log"
               grep -Fq TERMUX_STAGE_GUEST_MAP_PASS <<<"$log"
               grep -Fq TERMUX_STAGE_GUEST_MAP_AFTER_PASS <<<"$log"
