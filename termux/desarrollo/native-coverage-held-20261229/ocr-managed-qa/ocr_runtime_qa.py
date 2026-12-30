@@ -60,7 +60,7 @@ def bounded(binary,binary_sha,models,mode,data,entry,work,env,budget):
     os.set_blocking(stream.fileno(),False);sel.register(stream,selectors.EVENT_READ,buf)
    if data:os.set_blocking(p.stdin.fileno(),False);sel.register(p.stdin,selectors.EVENT_WRITE,None)
    else:p.stdin.close()
-   offset=0
+   offset=0;write_failed=False
    while sel.get_map():
     rem=end-time.monotonic()
     if rem<=0:raise Held('Plazo OCR agotado.')
@@ -77,21 +77,25 @@ def bounded(binary,binary_sha,models,mode,data,entry,work,env,budget):
        elif len(b)>cap:raise Held('Salida OCR demasiado extensa.')
        else:buf.extend(b)
      except BlockingIOError:pass
-     except BrokenPipeError:raise Held('Tesseract no pudo leer la imagen; formato o imagen no válidos.') from None
+     except BrokenPipeError:
+      if buf is not None:raise
+      # Preserve the actual exit status after an early child exit. Drain both
+      # bounded output pipes; still reject a successful but incomplete input.
+      write_failed=True;sel.unregister(f);f.close()
   while p.poll() is None:
    rem=end-time.monotonic()
    if rem<=0:raise Held('Plazo OCR agotado.')
    rss();time.sleep(min(.025,rem))
   if p.returncode!=0:
+   # Only disposable synthetic input: report bounded classification, never OCR text.
+   low=bytes(err).lower()
+   diagnostic={'scudo':b'scudo','allocation':b'allocate','ENOMEM':b'out of memory','thread':b'thread','linker':b'linker','operation_not_permitted':b'operation not permitted','permission_denied':b'permission denied','abort':b'abort','bad_syscall':b'bad system call','cannot_link':b'cannot link','dlopen':b'dlopen','failed_to_map':b'failed to map','mmap':b'mmap','memory':b'memory','file':b'file'}
+   print('QA_SYNTHETIC_OCR_CHILD_STATUS',mode,p.returncode,'sent',offset,'of',len(data),'broken_pipe',write_failed,'stderr_bytes',len(err),'classes',','.join(k for k,v in diagnostic.items() if v.lower() in low) or 'none',flush=True)
    categorias={90:'flags',91:'argumentos',92:'identidad',93:'modo',94:'entorno',95:'arquitectura',96:'barrera',97:'socket',98:'exec descriptor',99:'permiso descriptor'}
    if p.returncode in categorias:raise Held('Aislamiento OCR no comprobable: '+categorias[p.returncode]+'.')
-   if p.returncode<0:
-    # Only the disposable lab synthetic fixture: classify failure, never dump OCR text.
-    low=bytes(err).lower()
-    categories={'scudo':b'scudo','allocation':b'allocate','ENOMEM':b'out of memory','thread':b'thread','linker':b'linker','operation_not_permitted':b'operation not permitted','permission_denied':b'permission denied','abort':b'abort','bad_syscall':b'bad system call'}
-    print('QA_SYNTHETIC_OCR_ENGINE_SIGNAL',mode,p.returncode,'stderr_bytes',len(err),'classes',','.join(k for k,v in categories.items() if v.lower() in low) or 'none',flush=True)
-    raise Held('OCR detenido por límite o fallo del motor.')
+   if p.returncode<0:raise Held('OCR detenido por límite o fallo del motor.')
    raise Held('Tesseract no pudo leer la imagen; formato o imagen no válidos.')
+  if write_failed or offset!=len(data):raise Held('Entrada OCR incompleta.')
   if time.monotonic()>end or not samples:raise Held('Ejecución OCR no comprobable.')
   # stderr may contain engine diagnostics/image-derived content: never reveal it.
   return out.decode('utf-8',errors='strict'),max(samples)
