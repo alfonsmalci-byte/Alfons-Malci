@@ -75,6 +75,51 @@ def reconstruct(base,r,key,closure,env):
     try:fcntl.flock(a.fd,fcntl.LOCK_EX|fcntl.LOCK_NB);a.verify()
     except BaseException:os.close(a.fd);raise
     return a
+def reap_binding(bundle,key,ctl,phase,recovery_pid,parent_pid):
+    a,araw=read_signed(bundle/'supervisor.json',key)
+    b,braw=read_signed(bundle/'key-start.json',key)
+    exits={}
+    for role,original,name,raw in (
+            ('channel',a['process'],'supervisor-exit.json',araw),
+            ('keys',b['supervisor']['process'],'key-supervisor-exit.json',braw)):
+        result,exitraw=read_signed(bundle/name,key)
+        if result!={'pid':original['pid'],'controller':ctl['pid'],'phase':phase,'pidfd_exit':True}:raise ta.Held('exit binding')
+        exits[role]={'pid':original['pid'],'start':original['start'],'start_receipt_sha':m.sha(raw),'exit_receipt_sha':m.sha(exitraw)}
+    return {'schema':1,'controller':ctl['pid'],'phase':phase,'recovery_pid':recovery_pid,'parent_pid':parent_pid,'roles':exits}
+def verify_parent_reap(path,key,req,request_raw):
+    doc,_=read_signed(path,key)
+    want={'schema':1,'request':req,'request_sha':m.sha(request_raw),'wait_status':{'channel':0,'keys':0}}
+    if doc!=want:raise ta.Held('parent reap binding')
+    for role in req['roles'].values():
+        keys.original_gone(role)
+    return True
+def await_parent_reap(bundle,key,ctl,phase,verify,admission):
+    req=reap_binding(bundle,key,ctl,phase,os.getpid(),os.getppid())
+    store(bundle/'parent-reap-request.json',req,key)
+    _,request_raw=read_signed(bundle/'parent-reap-request.json',key)
+    valid=bundle/'parent-reap.json'
+    try:verify_parent_reap(valid,key,req,request_raw)
+    except FileNotFoundError:pass
+    else:raise AssertionError('preexisting parent reap admitted')
+    assert verify() and os.pread(admission.fd,8,0)==b'CLOSED\n'
+    # The receipt is absent, so no normal route can start. Wait for the
+    # actual parent, never treat a PIDFD exit alone as parent reap.
+    print('PARENT_REAP_ABSENT_HELD',phase,flush=True)
+    end=time.monotonic()+35
+    while not (bundle/'parent-reap-ready').exists():
+        if time.monotonic()>=end:raise ta.Held('parent reap timeout')
+        time.sleep(.025)
+    assert read_private(bundle/'parent-reap-ready',0)==b''
+    for name,error in (('parent-reap-bad-mac.json','receipt MAC'),('parent-reap-wrong-pid.json','parent reap binding'),('parent-reap-incomplete.json','parent reap binding')):
+        try:verify_parent_reap(bundle/name,key,req,request_raw)
+        except ta.Held as err:assert error in str(err),(name,str(err))
+        else:raise AssertionError('invalid parent reap admitted')
+        assert verify() and os.pread(admission.fd,8,0)==b'CLOSED\n'
+    print('PARENT_REAP_MAC_PID_MISSING_ROLE_HELD',phase,flush=True)
+    assert verify_parent_reap(valid,key,req,request_raw)
+    assert read_signed(bundle/'parent-reap-request.json',key)==(req,request_raw)
+    assert verify() and os.pread(admission.fd,8,0)==b'CLOSED\n'
+    print('PARENT_REAP_BOTH_EXACT_VERIFIED_BEFORE_NORMAL',phase,flush=True)
 def recovered(bundle,key,phase):
     q.KEY=key
     ctl,_=read_signed(bundle/'controller.json',key)
@@ -139,6 +184,7 @@ def recovered(bundle,key,phase):
             assert m.code_map(r)=={**new,**extra}
         assert q.data_read(r,verify)==data and verify()
         a.held_attempt('fresh_adapted_recovery_both_closed')
+        await_parent_reap(bundle,key,ctl,phase,verify,a)
     if phase=='rollback':
         a.restore_old();q.child(r,'test_old_normal.py',r,'resume')
         assert (r/m.CURSOR).read_text()=='503'
@@ -238,19 +284,43 @@ def orchestrate():
             try:reject(b'backup bytes')
             finally:ext.write_bytes(good)
             print('ADAPTED_TAMPERED_EXTERNAL_COPY_REFUSED',phase,flush=True)
-            z=subprocess.run(cmd,input=pin.encode('ascii'),env=env,capture_output=True,timeout=120)
-            print(z.stdout.decode(),end='',flush=True)
-            if z.returncode!=0:
-                for line in z.stderr.decode().splitlines()[-12:]:print('NATIVE_RECOVERY_DIAGNOSTIC',line[:400],flush=True)
-                raise AssertionError('native recovery failed')
-            out,_=read_signed(bundle/'supervisor-exit.json',key)
-            assert out=={'pid':server.pid,'controller':p.pid,'phase':phase,'pidfd_exit':True}
-            assert sup.ready(fd,15000);server.wait(timeout=15);assert server.returncode==0
-            print('ADAPTED_SURVIVING_RUNSV_REAPED',phase,flush=True)
-            kout,_=read_signed(bundle/'key-supervisor-exit.json',key)
-            assert kout=={'pid':ks.pid,'controller':p.pid,'phase':phase,'pidfd_exit':True}
-            assert keys.b.ready(kfd,15000);ks.wait(timeout=15);assert ks.returncode==0
-            print('INTEGRATED_KEY_RUNSV_PARENT_REAPED',phase,flush=True)
+            recovery_log=bundle/'recovery.log'
+            with recovery_log.open('xb') as log:
+                z=subprocess.Popen(cmd,stdin=subprocess.PIPE,stdout=log,stderr=subprocess.STDOUT,env=env)
+                z.stdin.write(pin.encode('ascii'));z.stdin.close()
+                try:
+                    until=time.monotonic()+100
+                    while b'PARENT_REAP_ABSENT_HELD' not in recovery_log.read_bytes():
+                        if z.poll() is not None or time.monotonic()>until:raise RuntimeError('recovery did not request parent reap: '+recovery_log.read_text()[-3000:])
+                        time.sleep(.05)
+                    req,reqraw=read_signed(bundle/'parent-reap-request.json',key)
+                    assert req==reap_binding(bundle,key,ctl,phase,z.pid,os.getpid())
+                    before_receipt=recovery_log.read_bytes()
+                    assert b'NORMAL_KEY_ADMISSION_VERIFIED' not in before_receipt and b'CALC20_' not in before_receipt and b'RECOVERY_NEW_RUNSV' not in before_receipt
+                    assert read_private(gate/'admission',8)==b'CLOSED\n'
+                    assert sup.ready(fd,15000) and keys.b.ready(kfd,15000)
+                    server.wait(timeout=15);ks.wait(timeout=15)
+                    assert server.returncode==ks.returncode==0
+                    assert req['roles']['channel']['pid']==server.pid and req['roles']['keys']['pid']==ks.pid
+                    for role in req['roles'].values():keys.original_gone(role)
+                    print('ADAPTED_SURVIVING_RUNSV_REAPED',phase,flush=True)
+                    print('INTEGRATED_KEY_RUNSV_PARENT_REAPED',phase,flush=True)
+                    assert read_private(gate/'admission',8)==b'CLOSED\n' and recovery_log.read_bytes()==before_receipt
+                    want={'schema':1,'request':req,'request_sha':m.sha(reqraw),'wait_status':{'channel':0,'keys':0}}
+                    raw=g.json_bytes(want)
+                    put(bundle/'parent-reap-bad-mac.json',raw);put(bundle/'parent-reap-bad-mac.tag',b'X'*32)
+                    wrong=json.loads(raw);wrong['request']['roles']['keys']['pid']+=1
+                    store(bundle/'parent-reap-wrong-pid.json',wrong,key)
+                    incomplete=json.loads(raw);del incomplete['wait_status']['channel']
+                    store(bundle/'parent-reap-incomplete.json',incomplete,key)
+                    store(bundle/'parent-reap.json',want,key)
+                    put(bundle/'parent-reap-ready',b'')
+                    z.wait(timeout=90)
+                    output=recovery_log.read_text();print(output,end='',flush=True)
+                    assert z.returncode==0,'native recovery failed'
+                    assert output.index('PARENT_REAP_BOTH_EXACT_VERIFIED_BEFORE_NORMAL')<output.index('NORMAL_KEY_CLOSED_PIN_BOTH_JOURNALS_LOCK_POLICY_HELD')
+                finally:
+                    if z.poll() is None:z.kill();z.wait(timeout=10)
         finally:
             if server is not None and server.poll() is None:server.terminate();server.wait(timeout=10)
             if fd is not None:os.close(fd)
