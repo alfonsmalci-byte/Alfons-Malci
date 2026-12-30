@@ -185,13 +185,14 @@ def recovered(bundle,key,phase):
         assert q.data_read(r,verify)==data and verify()
         a.held_attempt('fresh_adapted_recovery_both_closed')
         await_parent_reap(bundle,key,ctl,phase,verify,a)
+    from normal_telegram_supervisor_qa import normal as normal_telegram
+    normal_telegram(r,bundle,ctl,profile,phase,plan,key,lambda:keyrole.verify() and a.verify())
     if phase=='rollback':
-        a.restore_old();q.child(r,'test_old_normal.py',r,'resume')
+        a.restore_old()
         assert (r/m.CURSOR).read_text()=='503'
         q.child(r,'channel_worker.py','resume','8.0.43')
         source='old';worker_pin=old['gestor_keys_luna.py']
     else:
-        q.child(r,'test_new_normal.py',plan['policy_pin'])
         assert (r/m.CURSOR).read_text()=='506'
         from adaptive_managed_maintenance_qa import ManagedPolicy
         a.verify();pol=ManagedPolicy.load(r,r/code.TXN/code.POLICY,a.pin,code.PACKAGE_PIN)

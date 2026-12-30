@@ -66,7 +66,7 @@ def sink(url,*,metodo,cuerpo,timeout):
             assert cuerpo['offset']==final and t.OFFSET_FILE.read_text()==str(final)
             empty_proof.append({'offset':final,'result':[]});empty.set();return {'ok':True,'result':[]}
         assert cuerpo['offset']==final
-        if not stop.wait(20):raise AssertionError('not stopped')
+        if not stop.wait(35 if 'QA_PAUSE' in globals() else 20):raise AssertionError('not stopped')
         raise KeyboardInterrupt
     raise AssertionError('unexpected transport '+op)
 bot_init=t.TelegramBot.__init__
@@ -86,9 +86,10 @@ def held():
     finally:os.close(fd)
 service=threading.Thread(target=run,daemon=True);service.start()
 try:
-    assert empty.wait(5),(errors,calls,messages)
+    assert empty.wait(35 if 'QA_PAUSE' in globals() else 5),(errors,calls,messages)
     assert held() and empty_proof==[{'offset':final,'result':[]}]
     assert len(messages)==1 and answer in messages[0],(messages,errors)
+    if mode=='resume' and 'QA_PAUSE' in globals():QA_PAUSE()
     assert health_entered.wait(12)
     if mode in ('normal','resume'):
         limit=time.monotonic()+3
