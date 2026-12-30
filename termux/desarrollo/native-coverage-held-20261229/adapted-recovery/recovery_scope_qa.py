@@ -153,9 +153,8 @@ def recovered(bundle,key,phase):
         os.pwrite(a.fd,b'OPEN\n',0);os.ftruncate(a.fd,5);os.fsync(a.fd)
         fcntl.flock(a.fd,fcntl.LOCK_UN);os.close(a.fd)
         sup.new_once(base,env);source='new';worker_pin=plan['policy_pin']
-    worker_env=q.lab_child_env(r);worker_env.update(HOME=str(home),TMPDIR=str(home))
-    z=subprocess.run([sys.executable,'-I','-S','-B',str(here/'key_watcher_worker.py'),str(r),'resume',source,worker_pin],env=worker_env,capture_output=True,text=True,timeout=30)
-    assert z.returncode==0 and 'ACTUAL_WATCHER_CYCLE_CLOSED_NO_KEYS_NO_NETWORK '+source+' resume' in z.stdout,(z.returncode,z.stderr[-500:])
+    from normal_key_supervisor_qa import normal
+    normal(keyrole,profile,phase,plan,extdata,key)
     assert ex.snapshot(home,closed)[1]==extdata
     print('FRESH_ADAPTED_CONTROLLER_DEATH_RECOVERED_NORMAL_WATCHER',phase,flush=True)
     keyrole.close()

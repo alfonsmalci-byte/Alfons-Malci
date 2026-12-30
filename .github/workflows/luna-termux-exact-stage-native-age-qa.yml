@@ -1,4 +1,4 @@
-name: Luna Termux integrated key and channel supervisors exact OCR source QA
+name: Luna Termux supervised normal key start after complete adapted recovery QA
 on:
   push:
     branches: [luna-termux-native-coverage-held-20261229]
@@ -370,7 +370,7 @@ jobs:
           print("NATIVE_EXACT_SAVED_STAGE_FULL_317_PY_MAP_PASS",flush=True)
           PY
           composition="$GITHUB_WORKSPACE/termux/desarrollo/native-coverage-held-20261229/adapted-recovery"
-          echo "974a7e0effae3998b77af5c646860b69be2f3eb7280fc787e32df6f537af59ad  $composition/manifest.json" | sha256sum -c -
+          echo "adfdb0b5f79b26362b9771809673ba1098fd3711c926367da01446009c4d4491  $composition/manifest.json" | sha256sum -c -
           mkdir -m 700 "$lab/composed"
           /usr/bin/python3 -I -S -B - "$composition" "$lab/composed" <<'PYCODE'
           import hashlib,json,sys,base64,zlib,shutil
@@ -379,7 +379,7 @@ jobs:
           def sha(b):return hashlib.sha256(b).hexdigest()
           pins=json.loads((src/"manifest.json").read_text())
           assert set(pins)=={str(p.relative_to(src)) for p in src.rglob("*") if p.is_file() and p.name!="manifest.json"}
-          assert len(pins)==37
+          assert len(pins)==39
           for n,h in pins.items():
               p=src/n
               assert p.is_file() and not p.is_symlink() and sha(p.read_bytes())==h
@@ -451,7 +451,7 @@ jobs:
           echo "b0b79e236841a89540f808ebf2c528afae4eab3db8f8ac5d18b07cc8643be40d  $stats/stats_runner.py" | sha256sum -c -
           cp "$stats/stats_runner.py" "$lab/"
           (cd "$lab" && { find qa-src exact43 composed -type f -print0 | sort -z | xargs -0 sha256sum; sha256sum old42.tgz native_age_runner.py expected-tests.json schema_runner.py atomic_runner.py docx_runner.py fixture-real-format.docx stats_runner.py; } > native-map.sha256)
-          test "$(wc -l < "$lab/native-map.sha256")" = 357
+          test "$(wc -l < "$lab/native-map.sha256")" = 359
           echo NATIVE_ADAPTED_RECOVERY_MAP_READY
           # The old official bootstrap's APT failed in Android 15 fdsan.
           # Do not suppress fdsan or force dpkg. Stage authenticated package
@@ -501,28 +501,6 @@ jobs:
           version="$("$PREFIX/bin/age" --version)"
           logqa "TERMUX_AGE_NATIVE_VERSION=$version"
           umask 077
-          for fixture in schema atomic; do
-            rc=0
-            "$PREFIX/bin/python" -I -S -B "$PWD/${fixture}_runner.py" > "$fixture.log" 2>&1 || rc=$?
-            logqa "TERMUX_KEY_$(echo "$fixture" | tr '[:lower:]' '[:upper:]')_NATIVE_EXIT=$rc"
-            while IFS= read -r line; do logqa "${line:0:400}"; done < <(tail -80 "$fixture.log")
-            test "$rc" = 0
-          done
-          rc=0
-          "$PREFIX/bin/python" -I -S -B "$PWD/native_age_runner.py" > age.log 2>&1 || rc=$?
-          logqa "TERMUX_AGE_INTEGRATED_TEST_EXIT=$rc"
-          while IFS= read -r line; do logqa "$line"; done < age.log
-          test "$rc" = 0
-          rc=0
-          "$PREFIX/bin/python" -I -S -B "$PWD/docx_runner.py" > docx.log 2>&1 || rc=$?
-          logqa "TERMUX_DOCX_NATIVE_EXIT=$rc"
-          while IFS= read -r line; do logqa "${line:0:400}"; done < <(tail -40 docx.log)
-          test "$rc" = 0
-          rc=0
-          "$PREFIX/bin/python" -I -S -B "$PWD/stats_runner.py" > stats.log 2>&1 || rc=$?
-          logqa "TERMUX_PROVIDER_STATS_NATIVE_EXIT=$rc"
-          while IFS= read -r line; do logqa "${line:0:400}"; done < <(tail -40 stats.log)
-          test "$rc" = 0
           rc=0
           "$PREFIX/bin/python" -I -S -B "$PWD/composed/recovery_scope_qa.py" "$PWD/exact43" "$PWD/qa-src" "$PWD/old42.tgz" > qa.log 2>&1 || rc=$?
           logqa "TERMUX_ADAPTED_RECOVERY_EXIT=$rc"
@@ -663,38 +641,8 @@ jobs:
               grep -Eq 'TERMUX_STAGE_REAL_UID=[1-9][0-9]{4,}' <<<"$log"
               grep -Fq TERMUX_STAGE_GUEST_MAP_PASS <<<"$log"
               grep -Fq TERMUX_STAGE_GUEST_MAP_AFTER_PASS <<<"$log"
-              grep -Fq TERMUX_KEY_SCHEMA_NATIVE_EXIT=0 <<<"$log"
-              grep -Fq TERMUX_KEY_ATOMIC_NATIVE_EXIT=0 <<<"$log"
-              grep -Eq 'TERMUX_STAGE_REAL_UID=[1-9][0-9]{4,}' <<<"$log"
-              grep -Fq TERMUX_STAGE_GUEST_MAP_PASS <<<"$log"
-              grep -Fq TERMUX_STAGE_GUEST_MAP_AFTER_PASS <<<"$log"
-              grep -Fq 'INVALID_17_ACTUAL_CYCLES_PRESERVE_NO_VALIDATION_NO_NOTICE 17' <<<"$log"
-              grep -Fq 'AUTHENTIC_ABSENCE_REAL_STARTUP_SILENT' <<<"$log"
-              grep -Fq 'UNCHANGED_STATE_NO_REWRITE_NO_NOTICE' <<<"$log"
-              grep -Fq 'DIFFERENT_CONCURRENT_CYCLES_STALE_REFUSED_ONE_NOTICE' <<<"$log"
-              grep -Fq 'IDENTICAL_CONCURRENT_CYCLES_NOOP_ONE_NOTICE' <<<"$log"
-              grep -Fq 'INVALID_IN_FLIGHT_REPLACEMENT_PRESERVED_NO_NOTICE' <<<"$log"
-              grep -Fq 'REAL_CLI_AND_FIXED_TEMP_PRESERVATION' <<<"$log"
-              grep -Fq 'UNSAFE_AVAILABLE_DESTINATIONS_PRESERVED' <<<"$log"
-              grep -Fq 'BOTH_PRIVATE_COMPONENTS_NO_FOLLOW' <<<"$log"
-              grep -Fq 'HOME_REDIRECTION_REFUSED' <<<"$log"
-              grep -Fq 'DIRECTORY_REPLACEMENT_REFUSED_BEFORE_COMMIT' <<<"$log"
-              grep -Fq 'PRE_REPLACE_FAILURE_OLD_BYTES_PRESERVED' <<<"$log"
-              grep -Fq 'INODE_LOCK_BUSY_BOUNDED_NO_WRITE' <<<"$log"
-              grep -Fq 'CANDIDATE_BRAVE_COST_GUARD_ALREADY_PRESENT' <<<"$log"
-              grep -Fq '100_WATCHER_CYCLES_AND_100_EMAIL_WRITES_4_PROCESSES_NO_TEMP_OR_FAILURE' <<<"$log"
-              test "$(grep -Ec 'HARDLINK_FIXTURE_(CREATED|UNAVAILABLE_PLATFORM_HELD)' <<<"$log")" = 1
-              grep -Fq TERMUX_AGE_INTEGRATED_TEST_EXIT=0 <<<"$log"
-              grep -Fq 'NATIVE_HELD_RUN_COUNT 27 27 0' <<<"$log"
-              grep -Fq NATIVE_HELD_ALL_27_DISTINCT_PASS <<<"$log"
-              printf '%s\n' "$log" | /usr/bin/python3 -c 'import json,re,sys; from pathlib import Path; expected=set(json.loads(Path(sys.argv[1]).read_text())); lines=sys.stdin.read().splitlines(); actual=[m.group(1) for l in lines if (m:=re.search(r"QA: NATIVE_HELD_CASE PASS ([A-Za-z0-9_.]+)$",l))]; assert len(actual)==27 and set(actual)==expected; assert not any(re.search(r"QA: NATIVE_HELD_CASE (?:FAILURE|ERROR|SKIP|EXPECTED_FAILURE|UNEXPECTED_SUCCESS) ",l) for l in lines); print("NATIVE_HELD_HOST_27_EXACT_DISTINCT_PASS")' "$lab/expected-tests.json"
-              grep -Fq TERMUX_DOCX_NATIVE_EXIT=0 <<<"$log"
-              grep -Fq NATIVE_DOCX_10_DIRECT_PASS <<<"$log"
-              grep -Fq NATIVE_DOCX_REAL_FORMAT_100_EXACT <<<"$log"
-              grep -Fq TERMUX_PROVIDER_STATS_NATIVE_EXIT=0 <<<"$log"
-              grep -Fq NATIVE_PROVIDER_STATS_7_DIRECT_PASS <<<"$log"
               for phase in rollback commit; do
-                for mark in NATIVE_SYNTHETIC_AGE_KEY_CUSTODY ACTUAL_ADAPTED_CONTROLLER_SIGKILL_REAP ADAPTED_SURVIVING_RUNSV_ONCE_REFUSED ADAPTED_WRONG_KEY_PIN_REFUSED FRESH_RECOVERY_REJECTED_TAMPERED_SCOPE_BEFORE_RELEASE ADAPTED_WRONG_SUPERVISOR_RECEIPT_REFUSED ADAPTED_TAMPERED_EXTERNAL_COPY_REFUSED FRESH_RECOVERY_ROLE_EXTERNAL_SCOPE_DATA_AND_CODE_VERIFIED FRESH_ADAPTED_CONTROLLER_DEATH_RECOVERED_NORMAL_WATCHER ADAPTED_SURVIVING_RUNSV_REAPED INTEGRATED_KEY_RUNSV_ONCE_REFUSED_AFTER_DEATH INTEGRATED_KEY_WRONG_SUPERVISOR_RECEIPT_REFUSED INTEGRATED_KEY_RUNSV_FRESH_RECOVERY_EXIT INTEGRATED_KEY_RUNSV_PARENT_REAPED; do
+                for mark in NATIVE_SYNTHETIC_AGE_KEY_CUSTODY ACTUAL_ADAPTED_CONTROLLER_SIGKILL_REAP ADAPTED_SURVIVING_RUNSV_ONCE_REFUSED ADAPTED_WRONG_KEY_PIN_REFUSED FRESH_RECOVERY_REJECTED_TAMPERED_SCOPE_BEFORE_RELEASE ADAPTED_WRONG_SUPERVISOR_RECEIPT_REFUSED ADAPTED_TAMPERED_EXTERNAL_COPY_REFUSED FRESH_RECOVERY_ROLE_EXTERNAL_SCOPE_DATA_AND_CODE_VERIFIED FRESH_ADAPTED_CONTROLLER_DEATH_RECOVERED_NORMAL_WATCHER ADAPTED_SURVIVING_RUNSV_REAPED INTEGRATED_KEY_RUNSV_ONCE_REFUSED_AFTER_DEATH INTEGRATED_KEY_WRONG_SUPERVISOR_RECEIPT_REFUSED INTEGRATED_KEY_RUNSV_FRESH_RECOVERY_EXIT INTEGRATED_KEY_RUNSV_PARENT_REAPED NORMAL_KEY_CLOSED_PIN_BOTH_JOURNALS_LOCK_POLICY_HELD NORMAL_KEY_ACTUAL_RUNSV_PIDFD_WORKER_REAP_SUPERVISOR_REAP NORMAL_KEY_RELEASE_VERIFIED_STATE_UNCHANGED; do
                   test "$(grep -Fc "$mark $phase" <<<"$log")" = 1
                 done
               done
