@@ -54,6 +54,10 @@ if len(sys.argv)>1:
             if kind=='symlink':t.symlink_to(sentinel)
             elif kind=='dangling':t.symlink_to(home/'absent')
             elif kind=='hardlink':
+                if not hasattr(os,'link'):
+                    assert not t.exists()
+                    print('HARDLINK_FIXTURE_UNAVAILABLE_PLATFORM_HELD PYTHON_NO_LINK')
+                    continue
                 try:os.link(sentinel,t)
                 except OSError as e:
                     import errno
