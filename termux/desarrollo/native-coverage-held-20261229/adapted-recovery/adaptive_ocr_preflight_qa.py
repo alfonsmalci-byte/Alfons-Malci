@@ -7,9 +7,9 @@ in a sanitized isolated subprocess before any live mutation. No private photos.
 from __future__ import annotations
 import ast,hashlib,importlib.util,os,re,stat,subprocess,sys,tempfile
 from pathlib import Path
-OCR_SHA="bb039e68fd7a1ff63738b9eecbee54e3e3e74a129a3fbfa30ec0c2022c9a7c85"
+OCR_SHA="322182dfaf8411d949a57874477b5a95cc42994ec77795801b9220228f68bd36"
 RESOURCES_SHA="f20425977b247c98640a545cc8cd313df1679dbbbe05ff6c503ced3301792fe9"
-AUDIT_SHA="c8649d0bf24f1f225dbb126b21d175c71789314c63f69b1b4fd6609cdf33cc98"
+AUDIT_SHA="bf9e98237b17d7485f1a4b9741d2ab7e2847fcd1150610396438613dd5e0a77e"
 ENG_SHA="7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2"
 ENG_SIZE=4113088
 class Held(RuntimeError):pass

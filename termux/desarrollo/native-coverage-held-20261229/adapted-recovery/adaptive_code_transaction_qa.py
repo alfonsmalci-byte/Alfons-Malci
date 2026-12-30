@@ -15,7 +15,7 @@ PLAN="plan.json"
 POLICY="managed-policy-pending.json"
 LAB_MARK=".luna_synthetic_fixture_ONLY"
 LAB_MARK_RAW=b"LUNA_ADAPTIVE_QA_SYNTHETIC_20261228\n"
-PACKAGE_PIN="7aeed05622583093831b3e52004132b99c4141db1ad63810add83f2aed5f8146"
+PACKAGE_PIN="bda0b3ec1f1193cbfd697124a0d448893ab8aab0a4f6030ba6af80223e2759c3"
 class Held(RuntimeError):pass
 
 def gate(root,token):

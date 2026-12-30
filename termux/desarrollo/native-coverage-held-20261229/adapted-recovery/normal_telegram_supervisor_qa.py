@@ -86,7 +86,7 @@ def normal(r,bundle,ctl,profile,phase,plan,key,release_verify):
                 else:raise AssertionError('missing lease '+name.name)
             finally:os.close(testfd)
         cursor=(r/m.CURSOR).read_text()
-        assert cursor==('503' if source=='old' else '509')
+        assert cursor==('503' if source=='old' else '511')
         negative(rival,'consumer busy')
         assert (r/m.CURSOR).read_text()==cursor and b.proc_receipt(child,Path(sys.executable),args,p.pid)==wr and not b.ready(wf)
         print('NORMAL_TELEGRAM_SECOND_RUNSV_REFUSED_DURING_ACTUAL_POLL',phase,flush=True)
@@ -95,10 +95,10 @@ def normal(r,bundle,ctl,profile,phase,plan,key,release_verify):
         keys.original_gone(wr);assert quiet()
         delta=log.read_text()[len(startlog):]
         assert delta.count('NORMAL_TELEGRAM_EXACT_WORKER_FINISHED '+source)==1 and delta.count('NORMAL_TELEGRAM_ADMISSION_VERIFIED_BEFORE_PRODUCT '+source)==1 and 'NORMAL_TELEGRAM_HELD' not in delta,delta
-        marker='OLD112_ACTUAL_NORMAL_ENTRY_CALC20_EMPTY_CURSOR503_HEALTH_SILENT_FAILURE_NOTICE_JOINED_PASS' if source=='old' else 'NEW206_ACTUAL_SUPERVISED_WEB_PDF_MEMORY_CALC20_CURSOR509_PASS'
+        marker='OLD112_ACTUAL_NORMAL_ENTRY_CALC20_EMPTY_CURSOR503_HEALTH_SILENT_FAILURE_NOTICE_JOINED_PASS' if source=='old' else 'NEW206_ACTUAL_SUPERVISED_WEB_PDF_OCR_MEMORY_CALC20_CURSOR511_PASS'
         assert delta.count(marker)==1 and (r/m.CURSOR).read_text()==cursor
         for line in delta.splitlines():
-            if line.startswith(('ACTUAL_DAILY_BACKUP_AFTER_NORMAL_ENTRY',marker)):print(line,flush=True)
+            if line.startswith(('ACTUAL_DAILY_BACKUP_AFTER_NORMAL_ENTRY','NORMAL_TELEGRAM_ACTUAL_OCR_REFERENCE_7_CHILDREN',marker)):print(line,flush=True)
         assert proof() and receipt() is None
         for p,s,lg,sf,quiet in (primary,rival):
             assert quiet();b.sv(env,s,'exit');assert b.ready(sf,15000);p.wait(timeout=15);assert p.returncode==0

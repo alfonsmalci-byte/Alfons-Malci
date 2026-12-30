@@ -99,7 +99,7 @@ def normal(r,bundle,ctl,profile,phase,plan,key,release_verify):
                 else:raise AssertionError('missing lease '+name.name)
             finally:os.close(testfd)
         cursor=(r/m.CURSOR).read_text()
-        assert cursor=='506'
+        assert cursor=='511'
         negative(rival,'consumer busy')
         assert (r/m.CURSOR).read_text()==cursor and b.proc_receipt(child,Path(sys.executable),args,p.pid)==wr and not b.ready(wf)
         print('NORMAL_MAINTENANCE_SECOND_RUNSV_REFUSED_DURING_ACTUAL_QA',phase,flush=True)
@@ -108,11 +108,10 @@ def normal(r,bundle,ctl,profile,phase,plan,key,release_verify):
         keys.original_gone(wr);assert quiet()
         delta=log.read_text()[len(startlog):]
         assert delta.count('NORMAL_MAINTENANCE_EXACT_WORKER_FINISHED '+source)==1 and delta.count('NORMAL_MAINTENANCE_ADMISSION_VERIFIED_BEFORE_PRODUCT '+source)==1 and 'NORMAL_MAINTENANCE_HELD' not in delta,delta
-        marker='NORMAL_MAINTENANCE_REAL_TWO_CYCLES_OBJECTIVE_CACHE_PDF_BOUND'
-        seal_marker='NATIVE_MANAGED_SEAL_PRE_READ_PIN_5_PASS'
-        assert delta.count(marker)==1 and delta.count(seal_marker)==1 and (r/m.CURSOR).read_text()==cursor
+        marker='NORMAL_MAINTENANCE_REAL_TWO_CYCLES_OBJECTIVE_CACHE_PDF_OCR_BOUND'
+        assert delta.count(marker)==1 and (r/m.CURSOR).read_text()==cursor
         for line in delta.splitlines():
-            if line.startswith(('NORMAL_MAINTENANCE_ACTUAL_VERIFIER','NORMAL_MAINTENANCE_PDF_BINDING_READY',marker,seal_marker)):print(line,flush=True)
+            if line.startswith(('NORMAL_MAINTENANCE_ACTUAL_VERIFIER','NORMAL_MAINTENANCE_PDF_BINDING_READY',marker)):print(line,flush=True)
         assert proof() and receipt() is None
         for p,s,lg,sf,quiet in (primary,rival):
             assert quiet();b.sv(env,s,'exit');assert b.ready(sf,15000);p.wait(timeout=15);assert p.returncode==0

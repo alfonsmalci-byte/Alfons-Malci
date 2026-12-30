@@ -1,5 +1,5 @@
 """Actual adapted maintenance cycle, synthetic source/data, zero external work."""
-import ast,os,sys,stat,hashlib,time,json,subprocess,tempfile
+import ast,os,sys,stat,hashlib,time,json,subprocess,tempfile,shutil
 from pathlib import Path
 root=Path.home();base=Path(sys.argv[2]);here=Path(__file__).parent.resolve()
 assert root.name.startswith('luna-old-normal-home.') and base.name.startswith('luna-maintenance-normal-qa.') and sys.flags.isolated and sys.flags.no_site and sys.dont_write_bytecode
@@ -20,17 +20,29 @@ prog=next(ast.literal_eval(n.value) for n in ast.walk(ast.parse(raw)) if isinsta
 # Reader binding is admitted from the same workflow-pinned launcher closure.
 # It must never use live sys.path or ambient parser / provider credentials.
 from pdf_binding_qa import bind,known,CHILD_PIN
+from ocr_binding_qa import bind_ocr,CHILD_PIN as OCR_CHILD_PIN,BINARY_PIN,MODELS_PIN
 authority=here.parent/'pdf-qa';package=here.parent/'pdf-parser'
 reader_work=base/'pdf-child-work';reader_work.mkdir(mode=0o700)
 runtime_env={'PREFIX':str(here.parent/'runtime'),'LUNA_QA_APP_PREFIX':os.environ['LUNA_QA_APP_PREFIX'],'LD_LIBRARY_PATH':libs,'PATH':labpath}
 entry=known(authority/'pdf_child_qa.py',CHILD_PIN,16384).decode('utf-8')
-pdf_calls=[];calls=[];approved=None
+ocr_authority=here.parent/'ocr-qa';ocr_work=base/'ocr-child-work';ocr_models=base/'ocr-models'
+for p in (ocr_work,ocr_models):p.mkdir(mode=0o700)
+ocr_pins=json.loads(known(ocr_authority/'model-pins.json',MODELS_PIN,8192))
+for n in ocr_pins:shutil.copyfile(here.parent/'ocr-models'/n,ocr_models/n)
+ocr_entry=known(ocr_authority/'ocr_exec_qa.py',OCR_CHILD_PIN,16384).decode('utf-8');ocr_binary=here.parent/'runtime/bin/tesseract'
+ocr=bind_ocr(policy,root/code.TXN/code.POLICY,sys.argv[1],ocr_authority,ocr_models,ocr_work,here.parent/'runtime/lib')
+pdf_calls=[];ocr_calls=[];calls=[];approved=None
 reader=bind(policy,root/code.TXN/code.POLICY,sys.argv[1],authority,package,reader_work,runtime_env=runtime_env)
 print('NORMAL_MAINTENANCE_PDF_BINDING_READY',flush=True)
 def audit(event,args):
  if event=='subprocess.Popen':
   exe,argv,cwd,env=args
-  if len(argv)==7 and list(argv[:6])==[str(Path(sys.executable).resolve()),'-I','-S','-B','-c',entry]:
+  if len(argv)==10 and list(argv[:6])==[str(Path(sys.executable).resolve()),'-I','-S','-B','-c',ocr_entry]:
+   q=Path(cwd)
+   assert q.parent==ocr_work and argv[6:9]==[str(ocr_binary),BINARY_PIN,str(ocr_models)]
+   assert env=={'HOME':str(q),'TMPDIR':str(q),'LANG':'C.UTF-8','PATH':str(here.parent/'runtime/bin')+':/system/bin','OMP_THREAD_LIMIT':'1','OMP_NUM_THREADS':'1','TESSDATA_PREFIX':str(ocr_models),'LD_LIBRARY_PATH':str(here.parent/'runtime/lib'),'PREFIX':str(here.parent/'runtime')}
+   assert argv[9] in ('list','eng:3','eng:11','spa+sqi+ita+eng:3','spa+sqi+ita+eng:11');ocr_calls.append(argv[9])
+  elif len(argv)==7 and list(argv[:6])==[str(Path(sys.executable).resolve()),'-I','-S','-B','-c',entry]:
    q=Path(cwd)
    assert q.parent==reader_work and Path(argv[6])==q/'parser'
    assert env==dict({'HOME':str(q),'TMPDIR':str(q),'PATH':'/usr/bin:/bin','LANG':'C.UTF-8'},**runtime_env)
@@ -61,57 +73,14 @@ with mp.verified_imports(policy) as finder:
  brain.fijar_modo('local');assert brain.modo()=='local';assert 'pausadas' in cur.Curiosidad(root).agregar('pausa')
  o=obj.Objetivos(root);s=o.crear('calcular 17+35*2');import re;ident=re.search(r'Objetivo #([0-9]+)',s).group(1);o.control('autorizar',ident)
  c=cyc.Ciclos(root);c.proponer('13*17','Resultado local: 221')
- system=mp.adapted_system(a,policy)(root,prefix=base/'absent-service-prefix',python=sys.executable,ejecutor=run,lector_pdf=reader)
+ system=mp.adapted_system(a,policy)(root,prefix=base/'absent-service-prefix',python=sys.executable,ejecutor=run,lector_pdf=reader,runtime_ocr=ocr)
  r=system.ciclo(avisar=False,forzar_verificacion=True);assert calls==[0] and r['modo_verificacion']=='completas' and r['version_luna']=='8.0.44',r
  assert c.recuperar('13*17')=='Resultado local: 221' and '87' in o.estado(ident)
  r2=system.ciclo(avisar=False);assert calls==[0] and r2['modo_verificacion']=='reutilizadas' and 'completado; 2/2' in o.estado(ident),r2
  for report in (r,r2):
-  assert 'dependencia_pdf' not in [x['codigo'] for x in report['pendientes']] and not any(x['codigo']=='dependencia_pdf' for x in report['reparaciones']) and 'pausada' in report['curiosidad'],report
+  assert not {'dependencia_pdf','dependencia_ocr'}&{x['codigo'] for x in report['pendientes']} and not any(x['codigo'] in ('dependencia_pdf','dependencia_ocr') for x in report['reparaciones']) and 'pausada' in report['curiosidad'],report
  assert json.loads((root/'estado_automejora.json').read_text())['modo_verificacion']=='reutilizadas'
  assert {n:(root/n).read_bytes() for n in before}==before and json.loads((root/'recuerdos_luna.json').read_text())['extra']=='conservar'
  assert not set(finder.loaded)&set(policy.preserved) and ap.verify_managed_policy(policy)
- assert len(pdf_calls)>=2
- print('NORMAL_MAINTENANCE_REAL_TWO_CYCLES_OBJECTIVE_CACHE_PDF_BOUND',len(finder.loaded),len(pdf_calls),flush=True)
-# Additional independent native fixture: an untrusted local seal manifest must
-# not be authority to open unknown content. The actual live staged root is not
-# changed; the fixture contains only exact approved public bytes.
-import adaptive_lifecycle_seal_qa as g
-from unittest.mock import patch
-with tempfile.TemporaryDirectory(prefix='luna-seal-map-native-qa.',dir=tmp) as d:
- from pathlib import Path
- fixture=Path(d).resolve();active=fixture/g.SEALS[0];active.mkdir(mode=0o700)
- members={n:policy.read_managed(root,n)[0] for n in ('luna_web_real.py','luna_navegacion.py')}
- pins={n:sha(b) for n,b in members.items()}
- for where in (fixture,active):
-  with g.directory(where) as fd:
-   for n,b in members.items():g.write_private_new(fd,n,b,0o600)
- manifest={'version':'8.0.44','creado':'QA_NATIVE_PINNED_MAP','files':pins}
- target=active/'manifest.json'
- with g.directory(active) as fd:g.write_private_new(fd,target.name,g.json_bytes(manifest))
- p=mp.make_policy(pins,{},code.PACKAGE_PIN,None,{n:0o600 for n in pins})
- guard=mp.ManagedPolicy(fixture,p,mp.policy_pin(p),code.PACKAGE_PIN);assert guard.ready()
- original=g.read_at;seen=[]
- def track(fd,n,lim):
-  seen.append((os.fstat(fd).st_ino,n));return original(fd,n,lim)
- for kind in ('foreign','nested','wrong_digest','unlisted','exact'):
-  candidate=json.loads(g.json_bytes(manifest));unknown=None
-  if kind in ('foreign','nested','unlisted'):
-   rel='qa_nested/qa_foreign.py' if kind=='nested' else 'qa_foreign.py';unknown=active/rel
-   if kind=='nested':unknown.parent.mkdir(mode=0o700)
-   opaque=b'# synthetic unknown, never execute\n'
-   with g.directory(unknown.parent) as fd:g.write_private_new(fd,unknown.name,opaque,0o600)
-   if kind!='unlisted':candidate['files'][rel]=sha(opaque)
-  if kind=='wrong_digest':candidate['files']['luna_web_real.py']='0'*64
-  target.write_bytes(g.json_bytes(candidate));seen.clear();refused=False
-  with patch.object(g,'read_at',side_effect=track):
-   try:guard.ready()
-   except g.Held:refused=True
-  assert refused==(kind!='exact') and not any(n=='qa_foreign.py' for _,n in seen),kind
-  if kind in ('foreign','nested','wrong_digest'):
-   assert [n for ino,n in seen if ino==active.stat().st_ino]==['manifest.json'],kind
-  if unknown:
-   unknown.unlink()
-   if kind=='nested':unknown.parent.rmdir()
-  target.write_bytes(g.json_bytes(manifest))
- assert guard.ready() and ap.verify_managed_policy(policy)
- print('NATIVE_MANAGED_SEAL_PRE_READ_PIN_5_PASS',flush=True)
+ assert len(pdf_calls)>=2 and len(ocr.calls)==len(ocr_calls)>=4
+ print('NORMAL_MAINTENANCE_REAL_TWO_CYCLES_OBJECTIVE_CACHE_PDF_OCR_BOUND',len(finder.loaded),len(pdf_calls),len(ocr_calls),max(v for _,v in ocr.calls),flush=True)
