@@ -3,7 +3,7 @@ Host/native laboratory runtime provenance is not a certificate of a physical Red
 """
 import hashlib,json,os,selectors,subprocess,sys,tempfile,time
 from pathlib import Path
-PIN='9c76e5a64007ac05362ccdef2712d02d3954609e2110f2cfc5198e9861905e48';MAX_INPUT=12*1024*1024;MAX_OUTPUT=256*1024
+PIN='50c4b0088c31dfa2bec9f6f4d5000ffbb8c8eed9839c7df4e972a24f849eda83';MAX_INPUT=12*1024*1024;MAX_OUTPUT=256*1024
 sha=lambda b:hashlib.sha256(b).hexdigest()
 class Held(ValueError):pass
 
@@ -30,6 +30,7 @@ def reader(data,package,entry,work,*,budget=6.0,runtime_env=None):
    if set(runtime_env)!=allowed:raise Held('runtime fields')
    prefix=Path(runtime_env['PREFIX']).resolve(strict=True);app=Path(runtime_env['LUNA_QA_APP_PREFIX'])
    if app!=Path('/data/data/com.termux/files/usr') or exe.parent!=(prefix/'bin').resolve() or runtime_env['LD_LIBRARY_PATH']!=str(prefix/'lib')+':'+str(app/'lib') or runtime_env['PATH']!=str(prefix/'bin')+':'+str(app/'bin')+':/system/bin':raise Held('runtime path')
+   if any(os.path.lexists(p/'lib'/'python314.zip') for p in (prefix,app)):raise Held('unexpected Python zip')
    env.update(runtime_env)
   end=time.monotonic()+budget;out=bytearray();err=bytearray();reason=None
   p=subprocess.Popen([str(exe),'-I','-S','-B','-c',entry,str(package)],cwd=tmp,env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,close_fds=True)
@@ -66,6 +67,7 @@ def reader(data,package,entry,work,*,budget=6.0,runtime_env=None):
    if reason:raise Held(reason)
    if err:raise Held('stderr')
    doc=json.loads(out,object_pairs_hook=unique)
+   if isinstance(doc,dict) and set(doc)=={'error','stage'} and doc['error']=='PDF_HELD' and doc['stage'] in ('entry','limits','source','import','input','parse'):raise Held('PDF refused/'+doc['stage'])
    if not isinstance(doc,dict) or set(doc)!={'texto','paginas','total','parcial','rss_kib'}:raise Held('PDF refused')
    if not isinstance(doc['texto'],str) or not doc['texto'].strip() or len(doc['texto'])>45100 or type(doc['paginas']) is not int or type(doc['total']) is not int or type(doc['parcial']) is not bool or not 1<=doc['paginas']<=min(60,doc['total']) or type(doc['rss_kib']) is not int or not 0<doc['rss_kib']<=384*1024:raise Held('response shape')
    if doc['paginas']<doc['total'] and not doc['parcial']:raise Held('partial not reported')

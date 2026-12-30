@@ -2,7 +2,7 @@
 import hashlib,importlib.abc,importlib.util,io,json,os,resource,stat,sys,time
 from pathlib import Path
 PIN='9a320f001f7c4220bdd8d73a1a5aac5075dfaf39051a3fd3582ba9e0a32ab9c1'
-MAX=12*1024*1024;CHARS=45000
+MAX=12*1024*1024;CHARS=45000;STAGE='entry'
 sha=lambda b:hashlib.sha256(b).hexdigest()
 class Held(ValueError):pass
 
@@ -34,13 +34,16 @@ def capped(limit,soft,hard):
  if s==resource.RLIM_INFINITY or h==resource.RLIM_INFINITY or s>soft or h>hard:raise Held('rlimit ineffective')
 
 def run():
+ global STAGE
  if not (sys.flags.isolated and sys.flags.no_site and sys.dont_write_bytecode):raise Held('entry flags')
  # Pinned code does not execute PDF JavaScript. Independent process bounds
  # address/CPU exposure; a hostile same-UID runtime must still be held.
+ STAGE='limits'
  capped(resource.RLIMIT_AS,384*1024*1024,384*1024*1024)
  capped(resource.RLIMIT_CPU,2,3)
  capped(resource.RLIMIT_CORE,0,0)
  capped(resource.RLIMIT_FSIZE,0,0)
+ STAGE='source'
  root=Path(sys.argv[1]);st=root.lstat()
  if root.resolve(strict=True)!=root or stat.S_IMODE(st.st_mode)!=0o700 or st.st_uid!=os.getuid():raise Held('package root')
  raw=read_local(root/'manifest.json',16384)
@@ -77,19 +80,26 @@ def run():
    b,origin,pkg=modules[mod.__name__];mod.__file__=origin
    exec(compile(b,origin,'exec'),mod.__dict__)
  sys.meta_path.insert(0,Finder())
- prefix=Path(sys.base_prefix).resolve(strict=True)
+ prefix=Path(sys.base_prefix).resolve(strict=True);allowed={prefix}
+ if 'LUNA_QA_APP_PREFIX' in os.environ:
+  app=Path(os.environ['LUNA_QA_APP_PREFIX']);staged=Path(os.environ['PREFIX']).resolve(strict=True)
+  if app!=Path('/data/data/com.termux/files/usr') or Path(sys.executable).resolve().parent!=(staged/'bin').resolve():raise Held('native runtime paths')
+  allowed.update((app,staged))
+ STAGE='import'
  def fence(event,args):
   if event.startswith(('socket.','subprocess.','os.exec','os.spawn','os.posix_spawn','os.system')):raise OSError('external operation denied')
   if event=='open':
    path,mode,flags=args
    if isinstance(path,int):return
    q=Path(os.fsdecode(path))
-   if not q.is_absolute() or not q.resolve().is_relative_to(prefix) or flags & (os.O_WRONLY|os.O_RDWR|os.O_CREAT|os.O_TRUNC|os.O_APPEND):raise OSError('file access denied')
+   if not q.is_absolute() or not any(q.resolve().is_relative_to(r) for r in allowed) or flags & (os.O_WRONLY|os.O_RDWR|os.O_CREAT|os.O_TRUNC|os.O_APPEND):raise OSError('file access denied')
  sys.addaudithook(fence)
  import pypdf
  if Path(pypdf.__file__).parent!=root/'pypdf':raise Held('wrong parser')
+ STAGE='input'
  data=sys.stdin.buffer.read(MAX+1)
  if not 8<=len(data)<=MAX or not data.startswith(b'%PDF-'):raise Held('PDF input')
+ STAGE='parse'
  reader=pypdf.PdfReader(io.BytesIO(data),strict=True)
  if reader.is_encrypted:raise Held('encrypted PDF')
  count=len(reader.pages);parts=[];used=0;page_count=0;truncated=False
@@ -113,4 +123,4 @@ def run():
 try:run()
 except Exception:
  # No raw user content or parser error messages leave the child.
- sys.stdout.buffer.write(b'{"error":"PDF_HELD"}')
+ sys.stdout.buffer.write(json.dumps({'error':'PDF_HELD','stage':STAGE},separators=(',',':')).encode())

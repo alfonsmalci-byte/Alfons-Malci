@@ -10,8 +10,10 @@ if native:
     lab=base.parent;prefix=lab/'runtime';app=Path('/data/data/com.termux/files/usr')
     assert platform.machine()=='x86_64' and os.getuid()>=10000 and sys.flags.isolated and sys.flags.no_site and sys.dont_write_bytecode
     assert Path(os.environ['PREFIX'])==prefix and Path(os.environ['LUNA_QA_APP_PREFIX'])==app
-    runtime_env={k:os.environ[k] for k in ('PREFIX','LUNA_QA_APP_PREFIX','LD_LIBRARY_PATH','PATH')}
-    assert runtime_env['LD_LIBRARY_PATH']==str(prefix/'lib')+':'+str(app/'lib') and runtime_env['PATH']==str(prefix/'bin')+':'+str(app/'bin')+':/system/bin'
+    libs=str(prefix/'lib')+':'+str(app/'lib');assert os.environ['LD_LIBRARY_PATH']==libs
+    # Construct the exact signed-runtime path; the app's original PATH can
+    # legitimately contain duplicate canonical entries. Never forward it.
+    runtime_env={'PREFIX':str(prefix),'LUNA_QA_APP_PREFIX':str(app),'LD_LIBRARY_PATH':libs,'PATH':str(prefix/'bin')+':'+str(app/'bin')+':/system/bin'}
     package=lab/'pdf-parser';candidate=lab/'qa-src';map_path=base/'product-map.json'
 else:
     assert os.readlink('/proc/self/ns/net')!=os.environ['OUTSIDE_NET_NS'] and set(x.strip().split(':')[0] for x in open('/proc/net/dev').read().splitlines()[2:])=={'lo'}
