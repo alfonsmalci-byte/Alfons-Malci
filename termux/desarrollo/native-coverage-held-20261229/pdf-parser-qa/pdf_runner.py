@@ -17,8 +17,8 @@ if native:
     package=lab/'pdf-parser';candidate=lab/'qa-src';map_path=base/'product-map.json'
 else:
     assert os.readlink('/proc/self/ns/net')!=os.environ['OUTSIDE_NET_NS'] and set(x.strip().split(':')[0] for x in open('/proc/net/dev').read().splitlines()[2:])=={'lo'}
-    package=base.parent/'upstream/exact';candidate=base.parent/'source';map_path=candidate.parent/'source-map.json'
-entry=(base/'pdf_child_qa.py').read_text();pin='6e77d2e7bbba82b11bd6e9d1aa4dc482b8e42556f78369d7014649b6321f495a';raw=map_path.read_bytes();assert hashlib.sha256(raw).hexdigest()==pin
+    package=base.parent.parent/'pdf-admission-held'/'upstream/exact';candidate=base.parent/'source';map_path=candidate.parent/'source-map.json'
+entry=(base/'pdf_child_qa.py').read_text();pin='9ccca4428622219baaf9e21731516478a1e083dfca4806dfb785f3a0b541e0d7';raw=map_path.read_bytes();assert hashlib.sha256(raw).hexdigest()==pin
 m=json.loads(raw);assert {n:hashlib.sha256((candidate/n).read_bytes()).hexdigest() for n in m}==m
 sys.path.insert(0,str(candidate))
 from telegram_luna import extraer_texto_documento,Aplicacion,LunaError

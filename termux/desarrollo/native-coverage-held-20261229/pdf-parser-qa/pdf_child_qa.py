@@ -2,7 +2,7 @@
 import hashlib,importlib.abc,importlib.util,io,json,os,resource,stat,sys,time
 from pathlib import Path
 PIN='9a320f001f7c4220bdd8d73a1a5aac5075dfaf39051a3fd3582ba9e0a32ab9c1'
-MAX=12*1024*1024;CHARS=45000;STAGE='entry'
+MAX=12*1024*1024;CHARS=45000;STAGE='entry';VM_BEFORE=0
 sha=lambda b:hashlib.sha256(b).hexdigest()
 class Held(ValueError):pass
 
@@ -34,7 +34,11 @@ def capped(limit,soft,hard):
  if s==resource.RLIM_INFINITY or h==resource.RLIM_INFINITY or s>soft or h>hard:raise Held('rlimit ineffective')
 
 def run():
- global STAGE
+ global STAGE,VM_BEFORE
+ try:
+  for line in Path("/proc/self/status").read_text().splitlines():
+   if line.startswith("VmSize:"):VM_BEFORE=int(line.split()[1]);break
+ except (OSError,ValueError):pass
  if not (sys.flags.isolated and sys.flags.no_site and sys.dont_write_bytecode):raise Held('entry flags')
  # Pinned code does not execute PDF JavaScript. Independent process bounds
  # address/CPU exposure; a hostile same-UID runtime must still be held.
@@ -121,6 +125,8 @@ def run():
  sys.stdout.buffer.write(json.dumps(result,ensure_ascii=False,allow_nan=False).encode())
 
 try:run()
-except Exception:
- # No raw user content or parser error messages leave the child.
- sys.stdout.buffer.write(json.dumps({'error':'PDF_HELD','stage':STAGE},separators=(',',':')).encode())
+except Exception as exc:
+ # Only a fixed categorical reason, no raw source/data/parser message.
+ known={"entry flags","rlimit ineffective","package root","file metadata","file changed","source changed","package pin","package names","directory metadata","directory link","package closure","source path","source pin","module closure","package path","native runtime paths","wrong parser","PDF input","encrypted PDF","no pages","no text layer","text bound","duplicate"}
+ reason=str(exc) if isinstance(exc,Held) and str(exc) in known else ("memory" if isinstance(exc,MemoryError) else "os error" if isinstance(exc,OSError) else "parser or unexpected error")
+ sys.stdout.buffer.write(json.dumps({'error':'PDF_HELD','stage':STAGE,'reason':reason,'vm_before_kib':VM_BEFORE},separators=(',',':')).encode())
