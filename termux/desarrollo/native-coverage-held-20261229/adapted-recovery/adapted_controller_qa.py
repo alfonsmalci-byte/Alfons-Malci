@@ -12,7 +12,7 @@ import adaptive_actual_descriptor_qa as d
 import adaptive_identity_profile_qa as ap
 import adaptive_managed_stage_qa as stage
 import crash_transition_admission_qa as ta
-import key_watcher_admission_qa as kw
+import integrated_key_role_qa as kw
 import external_key_state_qa as ex
 m=q.m; g=q.g; code=q.code
 assert len(sys.argv)==6
@@ -36,7 +36,7 @@ q.put(r/g.SEALS[0]/'manifest.json',g.json_bytes({'version':'8.0.43','creado':'QA
 q.o={**actual,**extras} # exact fixture runtime receipt for already-known writers
 before_seals={n:g.tree_snapshot(r/n) for n in g.SEALS}
 closure=q.actual_closure(r,'late' if phase=='rollback' else 'active')
-watcher=kw.Watcher(r,'late' if phase=='rollback' else 'sleep',actual['gestor_keys_luna.py'])
+watcher=kw.Watcher(r,'late' if phase=='rollback' else 'sleep',actual['gestor_keys_luna.py'],bundle,phase)
 try:
  assert closure.verify() and m.code_map(r)==q.o
  before=m.snapshot(r)
@@ -135,7 +135,7 @@ try:
       'code_receipt_sha':m.sha(code_receipt),'plan_sha':m.sha(recover.read_private(r/code.TXN/code.PLAN,g.MAX_MANIFEST)),
       'data_backup':str(backup),'data_tag':data_tag.hex(),'data_map_sha':m.sha(q.manifest(data)),
       'watcher_home':str(watcher.home),'watcher_role':str(watcher.receipt_dir),'role_pin':watcher.pin,
-      'role_observed':{'pidfd_exit':watcher.exited(),'parent_reap':watcher.proc.returncode},
+      'role_observed':{'pidfd_exit':watcher.exited(),'runsv_reap':True},
       'external_backup':str(extbackup),'scope_dir':str(scope_dir),'scope_pin':m.sha(scope_anchor)}
    recover.store(bundle/'controller.json',checkpoint,q.KEY)
    if phase=='commit':

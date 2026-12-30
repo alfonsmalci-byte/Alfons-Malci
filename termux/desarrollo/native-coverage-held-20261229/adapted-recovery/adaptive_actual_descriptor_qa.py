@@ -265,7 +265,7 @@ def stage_exact(stage,receipt):
 # existing verified controller may already have loaded managed modules without
 # sharing their mutable import state or subprocess hooks with this test.
 OCR_ENTRY_SHA="839999edaee0389d2bffea9b4f92fd296753c66edde93417268ed00a3e7a2a13"
-OCR_HELPER_SHA="0f30f5d538438ea1b30e416aa1a76d258b7cb70af129eff24541629fc16383b4"
+OCR_HELPER_SHA="da9dc478f33c9cb3ce9b619a0803014a46e76094ad91a1479a7706d0d431923a"
 def isolated_ocr(stage,model,binary,expected):
     if (expected.get("luna_ocr.py"),expected.get("luna_recursos.py"),expected.get("luna_auditoria_capacidades.py"))!=(o.OCR_SHA,o.RESOURCES_SHA,o.AUDIT_SHA):stop("HELD_OCR_RUNTIME")
     here=Path(__file__).parent.resolve(strict=True)

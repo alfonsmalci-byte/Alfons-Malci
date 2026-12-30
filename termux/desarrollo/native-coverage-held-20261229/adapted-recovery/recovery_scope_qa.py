@@ -11,6 +11,7 @@ import crash_transition_admission_qa as ta
 import external_key_state_qa as ex
 import adaptive_identity_profile_qa as ap
 import supervisor_survival_qa as sup
+import integrated_key_role_qa as keys
 g=q.g;m=q.m;code=q.code
 def read_private(path,limit):
     with g.directory(path.parent) as fd:raw,mode,_=g.read_at(fd,path.name,limit)
@@ -90,8 +91,8 @@ def recovered(bundle,key,phase):
     receipt_sup=survivor['process']
     if sup.process(receipt_sup['pid'],base,env)!=receipt_sup:raise ta.Held('supervisor receipt mismatch')
     sup.down(base,env)
-    home=role_check(ctl,key,profile,r)
-    def closed():return role_check(ctl,key,profile,r)==home
+    keyrole=keys.Recovery(ctl,key,profile,r,bundle);home=keyrole.home
+    def closed():return keyrole.verify()
     a=reconstruct(base,r,key,closed,env)
     code_raw=read_private(bundle/'code-receipt.json',g.MAX_MANIFEST)
     if m.sha(code_raw)!=ctl['code_receipt_sha']:raise ta.Held('code receipt custody')
@@ -123,6 +124,7 @@ def recovered(bundle,key,phase):
         code.verify_archived(tx,rec);code.verify_slots(tx,rec,cand);code.check_policy_receipt(r,tx,rec,ns,cand,a.pin)
         a.held_attempt('fresh_adapted_recovery')
         print('FRESH_RECOVERY_ROLE_EXTERNAL_SCOPE_DATA_AND_CODE_VERIFIED',phase,flush=True)
+        keyrole.reclaim()
         sup.reclaim(base,env,receipt_sup)
         store(bundle/'supervisor-exit.json',{'pid':receipt_sup['pid'],'controller':ctl['pid'],'phase':phase,'pidfd_exit':True},key)
         if phase=='rollback':
@@ -156,6 +158,7 @@ def recovered(bundle,key,phase):
     assert z.returncode==0 and 'ACTUAL_WATCHER_CYCLE_CLOSED_NO_KEYS_NO_NETWORK '+source+' resume' in z.stdout,(z.returncode,z.stderr[-500:])
     assert ex.snapshot(home,closed)[1]==extdata
     print('FRESH_ADAPTED_CONTROLLER_DEATH_RECOVERED_NORMAL_WATCHER',phase,flush=True)
+    keyrole.close()
 def orchestrate():
     assert os.environ.get('LUNA_QA_APP_PREFIX')=='/data/data/com.termux/files/usr' and os.getuid()>=10000
     prefix=Path(os.environ['PREFIX']);age=prefix/'bin/age';keygen=prefix/'bin/age-keygen'
@@ -173,7 +176,7 @@ def orchestrate():
         assert key_read(bundle,pin)==key
         print('NATIVE_SYNTHETIC_AGE_KEY_CUSTODY',phase,flush=True)
         common=[sys.executable,'-I','-S','-B'];args=list(map(str,(q.old,q.new,q.old42,phase,bundle)))
-        server=None;fd=None
+        server=None;fd=None;ks=None;kfd=None
         try:
             with (bundle/'controller.log').open('wb') as log:
                 p=subprocess.Popen(common+[str(here/'adapted_controller_qa.py')]+args,stdin=subprocess.PIPE,stdout=log,stderr=subprocess.STDOUT,env=env)
@@ -182,6 +185,7 @@ def orchestrate():
                     until=time.monotonic()+120
                     while b'ADAPTED_CONTROLLER_READY_FOR_KILL' not in (bundle/'controller.log').read_bytes():
                         if p.poll() is not None or time.monotonic()>until:raise RuntimeError((bundle/'controller.log').read_text()[-4000:])
+                        if ks is None and (bundle/'key-request.tag').exists():ks,kfd,kreq,kreceipt=keys.parent_start(bundle,key,p.pid,phase)
                         time.sleep(.1)
                     ctl,_=read_signed(bundle/'controller.json',key);assert ctl['pid']==p.pid
                     r=Path(ctl['root']);gate=Path(ctl['admission']);senvenv=q.lab_child_env(r)
@@ -200,6 +204,8 @@ def orchestrate():
             delta=sup.once(gate,senvenv,superlog,sreceipt,fd,'ADMISSION_HELD')
             assert 'ADMISSION_SHARED_LEASE_ACQUIRED' not in delta and state.read_bytes()==before
             print('ADAPTED_SURVIVING_RUNSV_ONCE_REFUSED',phase,flush=True)
+            assert ks is not None and ks.poll() is None
+            keys.parent_refusal(kreq,kreceipt,kfd)
             cmd=common+[str(Path(__file__))]+args+['recover']
             def journal_snapshot():
                 return (m.code_map(r),tuple((n,read_private(r/n,g.MAX_MANIFEST) if (r/n).exists() else None) for n in (g.JOURNAL,m.JOURNAL)),q.snapshot_data(r))
@@ -208,7 +214,7 @@ def orchestrate():
                 bad=subprocess.run(cmd,input=pinarg.encode('ascii'),env=env,capture_output=True,timeout=60)
                 assert bad.returncode!=0 and expected in bad.stderr and b'FRESH_RECOVERY_ROLE_EXTERNAL_SCOPE' not in bad.stdout,(bad.stdout[-800:],bad.stderr[-800:])
                 assert server.poll() is None and not sup.ready(fd) and state.read_bytes()==before and read_private(gate/'admission',8)==b'CLOSED\n'
-                assert journal_snapshot()==captured
+                assert journal_snapshot()==captured and ks.poll() is None and not keys.b.ready(kfd)
             reject(b'independent key pin','0'*64)
             print('ADAPTED_WRONG_KEY_PIN_REFUSED',phase,flush=True)
             scope=Path(ctl['scope_dir'])/'scope.tag';original=scope.read_bytes()
@@ -223,6 +229,12 @@ def orchestrate():
             try:reject(b'supervisor receipt mismatch')
             finally:sfile.write_bytes(goodraw);stag.write_bytes(goodtag)
             print('ADAPTED_WRONG_SUPERVISOR_RECEIPT_REFUSED',phase,flush=True)
+            sf=bundle/'key-start.json';st=sf.with_suffix('.tag');goodraw=sf.read_bytes();goodtag=st.read_bytes()
+            val,_=read_signed(sf,key);val['supervisor']['process']['start']+=1;bad=g.json_bytes(val)
+            sf.write_bytes(bad);st.write_bytes(hmac.digest(key,bad,'sha256'))
+            try:reject(b'key supervisor receipt mismatch')
+            finally:sf.write_bytes(goodraw);st.write_bytes(goodtag)
+            print('INTEGRATED_KEY_WRONG_SUPERVISOR_RECEIPT_REFUSED',phase,flush=True)
             ext=Path(ctl['external_backup'])/'estado_keys.json';good=ext.read_bytes();ext.write_bytes(good+b' ')
             try:reject(b'backup bytes')
             finally:ext.write_bytes(good)
@@ -236,9 +248,15 @@ def orchestrate():
             assert out=={'pid':server.pid,'controller':p.pid,'phase':phase,'pidfd_exit':True}
             assert sup.ready(fd,15000);server.wait(timeout=15);assert server.returncode==0
             print('ADAPTED_SURVIVING_RUNSV_REAPED',phase,flush=True)
+            kout,_=read_signed(bundle/'key-supervisor-exit.json',key)
+            assert kout=={'pid':ks.pid,'controller':p.pid,'phase':phase,'pidfd_exit':True}
+            assert keys.b.ready(kfd,15000);ks.wait(timeout=15);assert ks.returncode==0
+            print('INTEGRATED_KEY_RUNSV_PARENT_REAPED',phase,flush=True)
         finally:
             if server is not None and server.poll() is None:server.terminate();server.wait(timeout=10)
             if fd is not None:os.close(fd)
+            if ks is not None and ks.poll() is None:ks.terminate();ks.wait(timeout=10)
+            if kfd is not None:os.close(kfd)
 if __name__=='__main__':
     if len(sys.argv)==7 and sys.argv[6]=='recover':
         bundle=Path(sys.argv[5]);key=key_read(bundle,sys.stdin.buffer.read(64).decode('ascii'))
