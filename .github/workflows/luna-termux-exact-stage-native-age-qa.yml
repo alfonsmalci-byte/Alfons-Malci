@@ -1,4 +1,4 @@
-name: Luna Termux authenticated seal admission QA
+name: Luna Termux managed direct reader entry QA
 on:
   push:
     branches: [luna-termux-native-coverage-held-20261229]
@@ -463,6 +463,39 @@ jobs:
           assert actual()==after
           print("API_CHUNK_EXACT_206_DELTA_11_PROTECTED_UNCHANGED_PASS",flush=True)
           PYCODE
+      - name: Apply exact managed direct reader entry overlay and verify every source
+        shell: bash
+        run: |
+          set -euo pipefail
+          overlay="$GITHUB_WORKSPACE/termux/desarrollo/native-coverage-held-20261229"
+          echo "d4ea3cb3be6f3239ae4c7c291291441241409cfb867a5e06243b6838f7f4d45c  $overlay/web-direct-injection/source-map.json" | sha256sum -c -
+          /usr/bin/python3 -I -S -B - "$LUNA_RUNIT_LAB/quietQA" "$overlay" <<'PYCODE'
+          import hashlib,json,pathlib,sys,base64,zlib
+          root,overlay=map(pathlib.Path,sys.argv[1:])
+          def sha(p):return hashlib.sha256(p.read_bytes()).hexdigest()
+          def actual():
+              fs=list(root.glob("*.py"))
+              assert all(f.is_file() and not f.is_symlink() for f in fs)
+              return {f.name:sha(f) for f in fs}
+          before=json.loads((overlay/"api-chunk-strict/source-map.json").read_text())
+          candidate=overlay/"web-direct-injection"
+          after=json.loads((candidate/"source-map.json").read_text())
+          changed={n for n in after if after[n]!=before.get(n)}
+          assert set(before)==set(after) and len(after)==206
+          assert changed=={'test_luna_navigator_qa.py', 'telegram_luna.py'}
+          for name in ("luna_actualizador_motor.py","luna_canal_entrega.py"):
+              assert before[name]==after[name]
+          assert actual()==before
+          assert {p.name for p in candidate.glob("*.py.b64")}=={n+".b64" for n in changed}
+          for n in changed:
+              p=candidate/(n+".b64")
+              assert p.is_file() and not p.is_symlink()
+              dec=zlib.decompressobj(); raw=dec.decompress(base64.b64decode(p.read_bytes(),validate=True),300000)
+              assert dec.eof and not dec.unused_data and not dec.unconsumed_tail and hashlib.sha256(raw).hexdigest()==after[n]
+              (root/n).write_bytes(raw)
+          assert actual()==after
+          print("WEB_DIRECT_INJECTION_206_DELTA_2_PROTECTED_UNCHANGED_PASS",flush=True)
+          PYCODE
       - name: Locate Android SDK
         shell: bash
         run: |
@@ -524,7 +557,7 @@ jobs:
           assert m["schema"]=="luna-p1-qa-source-stage-v1"
           for entry,src,dst,count in (("before","exact43","exact43",112),("after","quietQA","qa-src",206)):
               expected={**m[entry]["product"],**m[entry]["test_fixture"]}
-              if entry=="after": expected=json.loads((Path("termux/desarrollo/native-coverage-held-20261229/api-chunk-strict")/"source-map.json").read_text())
+              if entry=="after": expected=json.loads((Path("termux/desarrollo/native-coverage-held-20261229/web-direct-injection")/"source-map.json").read_text())
               files=list((source/src).glob("*.py"))
               assert len(files)==len(expected)==count
               assert all(f.is_file() and not f.is_symlink() and re.fullmatch(r"[A-Za-z0-9_]+[.]py",f.name) for f in files)
@@ -535,7 +568,7 @@ jobs:
           print("NATIVE_EXACT_SAVED_STAGE_FULL_318_PY_MAP_PASS",flush=True)
           PY
           composition="$GITHUB_WORKSPACE/termux/desarrollo/native-coverage-held-20261229/adapted-recovery"
-          echo "731f88f462d492b81fbaf093ae1cd71496d91d765f37d96e615e1523b66d171e  $composition/manifest.json" | sha256sum -c -
+          echo "b602df6459407d7e1f2fcdfe95b6678decbf23c0f51ccc9c3bcc762afdb255fe  $composition/manifest.json" | sha256sum -c -
           mkdir -m 700 "$lab/composed"
           /usr/bin/python3 -I -S -B - "$composition" "$lab/composed" <<'PYCODE'
           import hashlib,json,sys,base64,zlib,shutil
@@ -555,9 +588,9 @@ jobs:
           assert chunks==[f"delta-{i:02}.b64" for i in range(7)]
           compressed=base64.b64decode(b"".join((src/n).read_bytes() for n in chunks),validate=True)
           dec=zlib.decompressobj()
-          raw=dec.decompress(compressed,1113060)
-          assert dec.eof and not dec.unused_data and not dec.unconsumed_tail and len(raw)==1113059
-          assert sha(raw)=="dbacb7ff84c52e45a3c478e2fd9feee29417867f539ef96afadd5c6c5a1ae26f"
+          raw=dec.decompress(compressed,1116169)
+          assert dec.eof and not dec.unused_data and not dec.unconsumed_tail and len(raw)==1116168
+          assert sha(raw)=="89e2da9c264e71eb6a763b5eb8fd61c9e6a71daec53fc7ff1f4c082d507e3ece"
           (dst/"delta.literal").write_bytes(raw)
           print("NATIVE_ADAPTED_DELTA_EXACT_PASS")
           PYCODE

@@ -96,9 +96,10 @@ def normal(r,bundle,ctl,profile,phase,plan,key,release_verify):
         delta=log.read_text()[len(startlog):]
         assert delta.count('NORMAL_MAINTENANCE_EXACT_WORKER_FINISHED '+source)==1 and delta.count('NORMAL_MAINTENANCE_ADMISSION_VERIFIED_BEFORE_PRODUCT '+source)==1 and 'NORMAL_MAINTENANCE_HELD' not in delta,delta
         marker='NORMAL_MAINTENANCE_REAL_TWO_CYCLES_OBJECTIVE_CACHE_PDF_HELD'
-        assert delta.count(marker)==1 and (r/m.CURSOR).read_text()==cursor
+        seal_marker='NATIVE_MANAGED_SEAL_PRE_READ_PIN_5_PASS'
+        assert delta.count(marker)==1 and delta.count(seal_marker)==1 and (r/m.CURSOR).read_text()==cursor
         for line in delta.splitlines():
-            if line.startswith(('NORMAL_MAINTENANCE_ACTUAL_VERIFIER',marker)):print(line,flush=True)
+            if line.startswith(('NORMAL_MAINTENANCE_ACTUAL_VERIFIER',marker,seal_marker)):print(line,flush=True)
         assert proof() and receipt() is None
         for p,s,lg,sf,quiet in (primary,rival):
             assert quiet();b.sv(env,s,'exit');assert b.ready(sf,15000);p.wait(timeout=15);assert p.returncode==0
