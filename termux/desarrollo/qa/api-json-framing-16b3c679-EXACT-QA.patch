@@ -1,0 +1,109 @@
+--- a/telegram_luna.py
++++ b/telegram_luna.py
+@@ -192,10 +192,38 @@
+ 
+ 
+ def _leer_json_api(respuesta):
+-    bruto = respuesta.read(_MAX_JSON_API + 1)
++    import http.client
++    invalida = "No pude verificar que la respuesta JSON esté completa."
++    limite = "La respuesta JSON supera el límite de seguridad."
++    headers = respuesta.headers
++    if headers.get_all("Content-Range"):
++        raise LunaError(invalida)
++    largos = headers.get_all("Content-Length", [])
++    transferencias = headers.get_all("Transfer-Encoding", [])
++    codificaciones = headers.get_all("Content-Encoding", [])
++    if codificaciones and (len(codificaciones) != 1 or codificaciones[0].strip(" \t").lower() != "identity"):
++        raise LunaError(invalida)
++    esperado = None
++    if largos:
++        if len(largos) != 1 or transferencias or not re.fullmatch(r"[0-9]{1,19}", largos[0].strip(" \t")):
++            raise LunaError(invalida)
++        esperado = int(largos[0])
++        if esperado > _MAX_JSON_API:
++            raise LunaError(limite)
++    elif len(transferencias) != 1 or transferencias[0].strip(" \t").lower() != "chunked":
++        raise LunaError(invalida)
++    try:
++        bruto = respuesta.read(_MAX_JSON_API + 1)
++    except http.client.HTTPException:
++        raise LunaError(invalida) from None
+     if len(bruto) > _MAX_JSON_API:
+-        raise LunaError("La respuesta JSON supera el límite de seguridad.")
+-    return bruto.decode("utf-8", errors="replace")
++        raise LunaError(limite)
++    if esperado is not None and len(bruto) != esperado:
++        raise LunaError(invalida)
++    try:
++        return bruto.decode("utf-8", errors="strict")
++    except UnicodeDecodeError:
++        raise LunaError("La respuesta JSON no tiene codificación UTF-8 válida.") from None
+ 
+ 
+ def _error_http_api(error):
+--- /dev/null
++++ b/test_luna_api_json_framing_qa.py
+@@ -0,0 +1,62 @@
++"""Offline regression for API JSON framing, using the product reader and HTTPResponse."""
++import http.client
++import io
++import json
++import unittest
++from telegram_luna import _leer_json_api, LunaError
++
++class _Socket:
++    def __init__(self, raw):
++        self.stream = io.BytesIO(raw)
++    def makefile(self, *args, **kwargs):
++        return self.stream
++
++def _response(headers, body):
++    socket = _Socket(b"HTTP/1.1 200 OK\r\n" + headers + b"\r\n\r\n" + body)
++    response = http.client.HTTPResponse(socket)
++    response.begin()
++    return response
++
++class ApiJsonFramingTests(unittest.TestCase):
++    def test_valid(self):
++        body = b'{"ok":true}'
++        for headers, data in (
++            (b"Content-Length: 11", body),
++            (b"Content-Length: 11\r\nContent-Encoding: identity", body),
++            (b"Transfer-Encoding: chunked", b"B\r\n"+body+b"\r\n0\r\n\r\n"),
++            (b"Transfer-Encoding: Chunked", b"B\r\n"+body+b"\r\n0\r\nX-Test: ok\r\n\r\n"),
++        ):
++            with self.subTest(headers=headers), _response(headers, data) as response:
++                self.assertEqual(json.loads(_leer_json_api(response)), {"ok": True})
++
++    def test_invalid_framing(self):
++        body = b'{"ok":true}'
++        for label, headers, data in (
++            ("short", b"Content-Length: 20", body),
++            ("duplicate", b"Content-Length: 11\r\nContent-Length: 20", body),
++            ("duplicate_same", b"Content-Length: 11\r\nContent-Length: 11", body),
++            ("ambiguous", b"Content-Length: 11\r\nTransfer-Encoding: chunked", b"B\r\n"+body+b"\r\n0\r\n\r\n"),
++            ("no_framing", b"Connection: close", body),
++            ("invalid_length", b"Content-Length: -1", body),
++            ("too_large", b"Content-Length: 16777217", body),
++            ("invalid_te", b"Transfer-Encoding: identity", body),
++            ("partial", b"Content-Length: 11\r\nContent-Range: bytes 0-10/20", body),
++            ("encoding", b"Content-Length: 11\r\nContent-Encoding: gzip", body),
++            ("invalid_utf8", b"Content-Length: 9", b'{"x":"\xff"}'),
++            ("chunk_truncated", b"Transfer-Encoding: chunked", b"B\r\n"+body+b"\r\n"),
++        ):
++            with self.subTest(case=label), _response(headers, data) as response:
++                with self.assertRaises(LunaError):
++                    _leer_json_api(response)
++
++    def test_multilingual_and_short(self):
++        for i in range(1000):
++            body = json.dumps({"id":i, "text":"Përshëndetje ñ €"}, ensure_ascii=False).encode()
++            with self.subTest(i=i), _response(f"Content-Length: {len(body)}".encode(), body) as response:
++                self.assertEqual(json.loads(_leer_json_api(response))["id"], i)
++            with self.subTest(short=i), _response(f"Content-Length: {len(body)+1}".encode(), body) as response:
++                with self.assertRaises(LunaError):
++                    _leer_json_api(response)
++
++if __name__ == "__main__":
++    unittest.main()
