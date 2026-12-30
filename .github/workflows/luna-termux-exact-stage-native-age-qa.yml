@@ -1,4 +1,4 @@
-name: Luna Termux supervised joint web PDF normal entry QA
+name: Luna Termux five-language real OCR QA
 on:
   push:
     branches: [luna-termux-native-coverage-held-20261229]
@@ -574,133 +574,57 @@ jobs:
           test -n "$sdk_bin"
           printf 'ANDROID_HOME=%s\nANDROID_SDK_ROOT=%s\nLUNA_SDK_BIN=%s\n' "$sdk_root" "$sdk_root" "$sdk_bin" >> "$GITHUB_ENV"
           printf '%s\n' "$sdk_bin" "$sdk_root/platform-tools" "$sdk_root/emulator" >> "$GITHUB_PATH"
-      - name: Verify public APK, signed package index and exact Luna source
+      - name: Stage signed OCR runtime and immutable synthetic images
         shell: bash
         run: |
           set -euo pipefail
+          qa="$GITHUB_WORKSPACE/termux/desarrollo/native-coverage-held-20261229/ocr-runtime-qa"
+          echo "98fe172e104a3fe16f6046f5fb5be7582b7bedce0f3a3e081f108b9bf7fc8402  $qa/fetch_runtime_qa.py" | sha256sum -c -
+          echo "36118a31cee56064f21b8aa2457aceb41f245b19c56052d79637e6be774f6164  $qa/runtime-pins.json" | sha256sum -c -
+          echo "612de26449435a97b7a220b66eeadc1f946a38e25093aab91b4f4dd605279d34  $qa/ocr-native-qa.py" | sha256sum -c -
+          echo "9811bfd97273a0071d4fff0681ed1fa42b38cc68fd94860d5d1cfa542ef01e6e  $qa/fixture-pins.json" | sha256sum -c -
+          echo "a9eab791c90f9305739ebda20985e995305c4869616dc9c2621d2768d2fa8380  $qa/model-pins.json" | sha256sum -c -
+          lab="$RUNNER_TEMP/luna-termux-official"
           "$LUNA_SDK_BIN/sdkmanager" --sdk_root="$ANDROID_HOME" 'build-tools;35.0.0'
           bt="$ANDROID_HOME/build-tools/35.0.0"
-          src="$RUNNER_TEMP/age-pinned-inputs"
-          mkdir -m 700 "$src"
-          base="https://raw.githubusercontent.com/alfonsmalci-byte/Alfons-Malci/52aed5e0154a0572ee39cb307146c2db1a5ff561/termux/desarrollo/qa"
-          for name in termux_age_runtime_pins_qa.json fetch_termux_python_runtime_qa.py; do
-            curl -q --proto '=https' --proto-redir '=https' -fLsS --max-time 60 "$base/$name" > "$src/$name"
-          done
-          echo "48b4ff4665e663e914a306be698f7cee0555f2f28ca97548518fd9ae6535447e  $src/termux_age_runtime_pins_qa.json" | sha256sum -c -
-          echo "903700c38194d2b9d8b3b7781f06214878631dd385d7b0de0a3292ecd6df1b94  $src/fetch_termux_python_runtime_qa.py" | sha256sum -c -
-          # Signed repository index dated 2026-12-29 10:26:36 UTC changed only two x86_64 curses payloads.
-          # Preserve all other pins and the original fetcher's signature, size, hash and APK checks.
-          /usr/bin/python3 -I - "$src/termux_age_runtime_pins_qa.json" "$src/refreshed-pins.json" <<'PY'
-          import json,sys
-          from pathlib import Path
-          orig,dest=map(Path,sys.argv[1:])
-          pins=json.loads(orig.read_text())
-          replacements=json.loads('{"ncurses":{"Architecture":"x86_64","Filename":"pool/main/n/ncurses/ncurses_6.6.20260307+really6.5.20250830-1_x86_64.deb","Package":"ncurses","SHA256":"2e7c0d535c343f235eac5a6df627fba7907525018def0af76354716f6f25d0ba","Size":"569860","Version":"6.6.20260307+really6.5.20250830-1"},"ncurses-ui-libs":{"Architecture":"x86_64","Filename":"pool/main/n/ncurses-ui-libs/ncurses-ui-libs_6.6.20260307+really6.5.20250830-1_x86_64.deb","Package":"ncurses-ui-libs","SHA256":"48de83366cdd9338b26f672e57407e65cb96e374d1cc5da8b3428fb3e3d9443e","Size":"35520","Version":"6.6.20260307+really6.5.20250830-1"}}')
-          assert set(replacements)=={"ncurses","ncurses-ui-libs"}
-          for name,entry in replacements.items():
-              assert pins["x86_64"][name]["Version"]=="6.6.20260307+really6.5.20250830"
-              assert entry["Package"]==name and entry["Architecture"]=="x86_64"
-              pins["x86_64"][name]=entry
-          dest.write_text(json.dumps(pins,indent=2,sort_keys=True)+"\n")
-          PY
-          echo "c70fa725e103b0daedae1e2eeb19ab17406b84146210a233b4ecd1ac941053eb  $src/refreshed-pins.json" | sha256sum -c -
-          lab="$RUNNER_TEMP/luna-termux-official"
-          /usr/bin/python3 -I "$src/fetch_termux_python_runtime_qa.py" "$lab" "$src/refreshed-pins.json"
+          /usr/bin/python3 -I -S -B "$qa/fetch_runtime_qa.py" "$lab" "$qa/runtime-pins.json"
           "$bt/apksigner" verify --print-certs "$lab/termux.apk" | tee "$lab/apk-cert.log"
           grep -Fx 'Signer #1 certificate SHA-256 digest: b6da01480eefd5fbf2cd3771b8d1021ec791304bdd6c4bf41d3faabad48ee5e1' "$lab/apk-cert.log"
-          echo TERMUX_APK_EXACT_SIGNER_PASS
-          "$bt/aapt" dump badging "$lab/termux.apk" | grep -E "package:|targetSdkVersion:"
           "$bt/aapt" dump badging "$lab/termux.apk" | grep -F "package: name='com.termux'"
-          mkdir -m 700 "$lab/serve"
-          # Compare complete saved exact source QA manifest before staging; transport only pinned Python files.
-          manifest="$GITHUB_WORKSPACE/termux/desarrollo/manifiesto-8.0.44-contexto-QA.json"
-          echo "bd665c4e8956a8fdf1a8d7c9cf10585b5f5a10de8f5e9cc38610d08cde3b6ef0  $manifest" | sha256sum -c -
-          /usr/bin/python3 -I - "$LUNA_RUNIT_LAB" "$lab" "$manifest" <<'PY'
-          import hashlib,json,re,shutil,sys
+          mkdir -m 700 "$lab/serve" "$lab/payload" "$lab/qa-src" "$lab/ocr-fixtures" "$lab/tessdata-fast-pinned"
+          cp "$GITHUB_WORKSPACE/termux/desarrollo/native-coverage-held-20261229/capability-evidence/source-map.json" "$lab/source-map.json"
+          echo "9ccca4428622219baaf9e21731516478a1e083dfca4806dfb785f3a0b541e0d7  $lab/source-map.json" | sha256sum -c -
+          cp "$qa/ocr-native-qa.py" "$lab/"
+          cp "$qa/model-pins.json" "$lab/tessdata-fast-pinned/"
+          /usr/bin/python3 -I -S -B - "$LUNA_RUNIT_LAB/quietQA" "$qa" "$lab" <<'PYCODE'
+          import json,hashlib,sys,shutil,zlib,base64,subprocess,concurrent.futures
           from pathlib import Path
-          source,lab,manifest=map(Path,sys.argv[1:])
-          m=json.loads(manifest.read_text())
-          assert m["schema"]=="luna-p1-qa-source-stage-v1"
-          for entry,src,dst,count in (("before","exact43","exact43",112),("after","quietQA","qa-src",206)):
-              expected={**m[entry]["product"],**m[entry]["test_fixture"]}
-              if entry=="after": expected=json.loads((Path("termux/desarrollo/native-coverage-held-20261229/capability-evidence")/"source-map.json").read_text())
-              files=list((source/src).glob("*.py"))
-              assert len(files)==len(expected)==count
-              assert all(f.is_file() and not f.is_symlink() and re.fullmatch(r"[A-Za-z0-9_]+[.]py",f.name) for f in files)
-              actual={f.name:hashlib.sha256(f.read_bytes()).hexdigest() for f in files}
-              assert actual==expected
-              (lab/dst).mkdir(mode=0o700)
-              for f in files:shutil.copyfile(f,lab/dst/f.name)
-          print("NATIVE_EXACT_SAVED_STAGE_FULL_318_PY_MAP_PASS",flush=True)
-          PY
-          composition="$GITHUB_WORKSPACE/termux/desarrollo/native-coverage-held-20261229/adapted-recovery"
-          echo "60ca3ae367e5fb357e0b741b21190dfbc368f6eced82aca33bcdf30eda5f54c1  $composition/manifest.json" | sha256sum -c -
-          mkdir -m 700 "$lab/composed"
-          /usr/bin/python3 -I -S -B - "$composition" "$lab/composed" <<'PYCODE'
-          import hashlib,json,sys,base64,zlib,shutil
-          from pathlib import Path
-          src,dst=map(Path,sys.argv[1:])
-          def sha(b):return hashlib.sha256(b).hexdigest()
-          pins=json.loads((src/"manifest.json").read_text())
-          assert set(pins)=={str(p.relative_to(src)) for p in src.rglob("*") if p.is_file() and p.name!="manifest.json"}
-          assert len(pins)==46
-          for n,h in pins.items():
-              p=src/n
-              assert p.is_file() and not p.is_symlink() and sha(p.read_bytes())==h
-              if not n.endswith(".b64"):
-                  (dst/n).parent.mkdir(mode=0o700,parents=True,exist_ok=True)
-                  shutil.copyfile(p,dst/n)
-          chunks=sorted(n for n in pins if n.endswith(".b64"))
-          assert chunks==[f"delta-{i:02}.b64" for i in range(7)]
-          compressed=base64.b64decode(b"".join((src/n).read_bytes() for n in chunks),validate=True)
-          dec=zlib.decompressobj()
-          raw=dec.decompress(compressed,1133839)
-          assert dec.eof and not dec.unused_data and not dec.unconsumed_tail and len(raw)==1133838
-          assert sha(raw)=="7aeed05622583093831b3e52004132b99c4141db1ad63810add83f2aed5f8146"
-          (dst/"delta.literal").write_bytes(raw)
-          print("NATIVE_ADAPTED_DELTA_EXACT_PASS")
+          src,qa,lab=map(Path,sys.argv[1:]); sha=lambda b:hashlib.sha256(b).hexdigest()
+          expected=json.loads((lab/'source-map.json').read_text()); assert len(expected)==206 and {p.name:sha(p.read_bytes()) for p in src.glob('*.py')}==expected
+          for n,h in expected.items():
+              p=src/n;assert p.is_file() and not p.is_symlink();shutil.copyfile(p,lab/'qa-src'/n)
+          fixtures=json.loads((qa/'fixture-pins.json').read_text()); assert set(fixtures['fixtures'])=={'eng','spa','ita','sqi','ron'}==set(fixtures['pgm_zlib'])
+          for n,r in fixtures['fixtures'].items():
+              z=zlib.decompressobj(); data=z.decompress(base64.b64decode(fixtures['pgm_zlib'][n],validate=True),192017)
+              assert z.eof and not z.unused_data and not z.unconsumed_tail and len(data)==r['bytes']==192016 and sha(data)==r['sha256'];(lab/'ocr-fixtures'/(n+'.pgm')).write_bytes(data)
+          (lab/'ocr-fixtures/manifest.json').write_text(json.dumps(fixtures['fixtures'],ensure_ascii=False,sort_keys=True))
+          models=json.loads((qa/'model-pins.json').read_text()); assert set(models)=={'LICENSE','eng.traineddata','spa.traineddata','ita.traineddata','sqi.traineddata','ron.traineddata','osd.traineddata'}
+          def get(n):
+              p=lab/'tessdata-fast-pinned'/n; m=models[n]; assert 0<m['bytes']<12000000
+              subprocess.run(['curl','-q','--proto','=https','--proto-redir','=https','-fLsS','--max-time','90','--max-filesize',str(m['bytes']),'https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/65727574dfcd264acbb0c3e07860e4e9e9b22185/'+n,'-o',str(p)],check=True)
+              b=p.read_bytes(); assert len(b)==m['bytes'] and sha(b)==m['sha256'] and hashlib.sha1(b'blob '+str(len(b)).encode()+b'\0'+b).hexdigest()==m['git_blob']
+          with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex: list(ex.map(get,models))
+          print('EXACT_206_AND_5_LANGUAGE_MODELS_PINNED',flush=True)
           PYCODE
-          cp "$LUNA_RUNIT_LAB/42.tgz" "$lab/old42.tgz"
-          echo "b62da4952801c0d47422ecef8ad194cbd394a9415c966b022fcb53d5acf0a124  $lab/old42.tgz" | sha256sum -c -
-          web="$GITHUB_WORKSPACE/termux/desarrollo/native-coverage-held-20261229/web-direct-qa"
-          mkdir -m 700 "$lab/web-qa"
-          echo "543d97622ea4355e4dbbe90bc222e854b5426dd8554738d50ab7ac02fd43b996  $web/web_direct_binding_qa.py" | sha256sum -c -
-          cp "$web/web_direct_binding_qa.py" "$lab/web-qa/"
-          echo "ad8c88dffc822262c19bc90d7ab80765a254a31a22a5a8dd663d062e14c0e690  $web/web_direct_parent_qa.py" | sha256sum -c -
-          cp "$web/web_direct_parent_qa.py" "$lab/web-qa/"
-          echo "9faefaefbe21b6cffb061786883808dc12302a52b0cf35492d3448796350397a  $web/web_direct_child_qa.py" | sha256sum -c -
-          cp "$web/web_direct_child_qa.py" "$lab/web-qa/"
-          cp "$GITHUB_WORKSPACE/termux/desarrollo/native-coverage-held-20261229/capability-evidence/source-map.json" "$lab/web-qa/product-map.json"
-          echo "9ccca4428622219baaf9e21731516478a1e083dfca4806dfb785f3a0b541e0d7  $lab/web-qa/product-map.json" | sha256sum -c -
-          pdfqa="$GITHUB_WORKSPACE/termux/desarrollo/native-coverage-held-20261229/pdf-parser-qa"
-          mkdir -m 700 "$lab/pdf-qa"
-          echo "dca9337365b70f1960a8028638690ece5b3f577af143668e5e20bbb24173c6e6  $pdfqa/extract_pdf_source_qa.py" | sha256sum -c -
-          echo "521a4a9620da902fb061b8e4e9baa3caf7382c6985efbd5c5be483424dcc87d5  $pdfqa/pdf_child_qa.py" | sha256sum -c -
-          echo "3ec61dd4e63748b21e5cd0eba31e0d8c7ec51207374d4f9a092e35b5a61588e0  $pdfqa/pdf_parent_qa.py" | sha256sum -c -
-          echo "88e656345ec5723550604fe1ac3a0f0946022ff937ca04eca0f1c2dc0a37d669  $pdfqa/pdf_fixture_qa.py" | sha256sum -c -
-          curl -q --proto '=https' --proto-redir '=https' -fLsS --max-time 120 --max-filesize 12000000 'https://codeload.github.com/py-pdf/pypdf/tar.gz/6493d403ae9dd12acd2b45b794346c5f29123aa0' -o "$lab/pypdf-exact-source.tar.gz"
-          /usr/bin/python3 -I -S -B "$pdfqa/extract_pdf_source_qa.py" "$lab/pypdf-exact-source.tar.gz" "$lab/pdf-parser"
-          cp "$pdfqa/pdf_child_qa.py" "$pdfqa/pdf_parent_qa.py" "$pdfqa/pdf_fixture_qa.py" "$lab/pdf-qa/"
-          cp "$lab/web-qa/product-map.json" "$lab/pdf-qa/product-map.json"
-          chmod -R go-rwx "$lab/pdf-parser" "$lab/pdf-qa"
-          # The old official bootstrap's APT failed in Android 15 fdsan.
-          # Do not suppress fdsan or force dpkg. Stage authenticated package
-          # payloads under a new lab HOME, no package scripts or bootstrap changes.
-          mkdir -m 700 "$lab/payload"
+          # No maintainer scripts and no app installation outside the disposable emulator.
           for deb in "$lab"/debs/*.deb; do dpkg-deb -x "$deb" "$lab/payload"; done
           mv "$lab/payload/data/data/com.termux/files/usr" "$lab/runtime"
-          test -f "$lab/runtime/bin/python3.14"
-          test -f "$lab/runtime/bin/runsv"
-          readelf -h "$lab/runtime/bin/python3.14" | grep -E 'Machine:.*X86-64'
-          readelf -h "$lab/runtime/bin/age" | grep -E 'Machine:.*X86-64'
-          # Use the exact CA from the previously signature- and hash-checked package.
-          echo "e356a5219f234da64b8589947e3a6f1ed9fc0906358c8d354d804bf3c0ff2f12  $lab/runtime/etc/tls/cert.pem" | sha256sum -c -
-          cp "$lab/runtime/etc/tls/cert.pem" "$lab/web-qa/trusted-ca.pem"
-          chmod -R go-rwx "$lab/web-qa"
-          (cd "$lab" && { find qa-src exact43 composed web-qa pdf-parser pdf-qa -type f -print0 | sort -z | xargs -0 sha256sum; sha256sum old42.tgz; } > native-map.sha256)
-          test "$(wc -l < "$lab/native-map.sha256")" = 431
-          echo NATIVE_WEB_EXACT_STAGE_READY
-          tar -czf "$lab/serve/luna-qa.tar.gz" -C "$lab" runtime qa-src exact43 composed web-qa pdf-parser pdf-qa native-map.sha256 old42.tgz
+          test -x "$lab/runtime/bin/python3.14"
+          test -x "$lab/runtime/bin/tesseract"
+          readelf -h "$lab/runtime/bin/tesseract" | grep -E 'Machine:.*X86-64'
+          (cd "$lab" && { find runtime qa-src ocr-fixtures tessdata-fast-pinned -type f -print0 | sort -z | xargs -0 sha256sum; sha256sum source-map.json ocr-native-qa.py; } > native-map.sha256)
+          test "$(wc -l < "$lab/native-map.sha256")" -gt 8000
+          tar -czf "$lab/serve/luna-qa.tar.gz" -C "$lab" runtime qa-src ocr-fixtures tessdata-fast-pinned source-map.json ocr-native-qa.py native-map.sha256
           bundle_sha="$(sha256sum "$lab/serve/luna-qa.tar.gz" | cut -d' ' -f1)"
           printf 'EXPECTED=%s\n' "$bundle_sha" > "$lab/serve/qa-run.sh"
           cat >>"$lab/serve/qa-run.sh" <<'SH'
@@ -711,76 +635,27 @@ jobs:
           test "$(id -u)" = "$(stat -c %u "$HOME")"
           logqa "TERMUX_STAGE_REAL_UID=$(id -u)"
           test "$PREFIX" = /data/data/com.termux/files/usr
-          cd "$HOME"
-          mkdir -m 700 luna-qa
-          cd luna-qa
-          curl -q -fsS --max-time 60 http://127.0.0.1:8765/luna-qa.tar.gz -o bundle.tar.gz
+          cd "$HOME"; mkdir -m 700 luna-qa; cd luna-qa
+          curl -q -fsS --max-time 120 http://127.0.0.1:8765/luna-qa.tar.gz -o bundle.tar.gz
           printf '%s  %s\n' "$EXPECTED" bundle.tar.gz | sha256sum -c -
           tar -xzf bundle.tar.gz
           sha256sum -c native-map.sha256 >/dev/null
           logqa TERMUX_STAGE_GUEST_MAP_PASS
-          logqa TERMUX_LAB_SIGNED_PAYLOAD_STAGED
           export LUNA_QA_APP_PREFIX="$PREFIX"
           export PREFIX="$PWD/runtime"
-          test -x "$PREFIX/bin/python3.14"
-          test -x "$PREFIX/bin/runsv"
-          test ! -e "$PREFIX/bin/sh"
-          ln -s "$LUNA_QA_APP_PREFIX/bin/sh" "$PREFIX/bin/sh"
-          export LD_LIBRARY_PATH="$PREFIX/lib:$LUNA_QA_APP_PREFIX/lib"
-          export PATH="$PREFIX/bin:$LUNA_QA_APP_PREFIX/bin:$PATH"
-          # Exact binary and libraries, still actual app UID, normal
-          # bootstrap unchanged. Verify isolated invocation discovers stdlib.
-          if ! "$PREFIX/bin/python" -I -c 'import sys,ctypes,fcntl,sqlite3; assert sys.version_info[:3]==(3,14,11); print(sys.prefix)' > runtime.log 2>&1; then
-              cat runtime.log | while IFS= read -r line; do logqa "$line"; done
-              exit 1
-          fi
+          export LD_LIBRARY_PATH="$PREFIX/lib"
+          export PATH="$PREFIX/bin:$LUNA_QA_APP_PREFIX/bin:/system/bin"
+          "$PREFIX/bin/python3.14" -I -S -B -c 'import sys,ctypes,sqlite3;assert sys.version_info[:3]==(3,14,11);print(sys.prefix)' > runtime.log 2>&1 || { cat runtime.log | while IFS= read -r line;do logqa "$line";done;exit 1; }
           logqa TERMUX_LAB_SIGNED_PAYLOAD_PYTHON_PASS
-          # Install missing authenticated runtime libraries in the fresh disposable
-          # Termux application prefix. The product normally uses this location;
-          # nested QA processes intentionally strip LD_LIBRARY_PATH. Never replace
-          # an existing bootstrap file. Reject a different libpython identity.
-          "$PREFIX/bin/python" -I -S -B - <<'PY'
-          import os,stat,re,hashlib,subprocess
-          from pathlib import Path
-          root=Path.cwd().resolve();app=Path(os.environ['LUNA_QA_APP_PREFIX']);stage=Path(os.environ['PREFIX'])
-          assert root==Path('/data/data/com.termux/files/home/luna-qa') and app==Path('/data/data/com.termux/files/usr') and stage==root/'runtime' and os.getuid()>=10000
-          assert subprocess.check_output(['/system/bin/getprop','ro.kernel.qemu'],text=True).strip()=='1' and subprocess.check_output(['/system/bin/getprop','ro.build.version.sdk'],text=True).strip()=='35'
-          src=stage/'lib';dest=app/'lib';assert src.resolve()==src and dest.resolve()==dest and src.stat().st_uid==dest.stat().st_uid==os.getuid()
-          entries={}
-          for p in src.iterdir():
-              if not re.fullmatch(r'lib[A-Za-z0-9_.+-]+[.]so(?:[.][0-9]+)*',p.name):continue
-              q=p.resolve(strict=True);assert q.parent==src and q.is_file() and q.stat().st_uid==os.getuid() and q.stat().st_size<=64*1024*1024
-              b=q.read_bytes()
-              if not b.startswith(b'\x7fELF'):continue
-              assert len(b)>=20 and b[4]==2 and b[5]==1 and int.from_bytes(b[18:20],'little')==62
-              entries[p.name]=(q,b)
-          assert 'libpython3.14.so' in entries and len(entries)<=256
-          installed=[]
-          for name,(q,b) in sorted(entries.items()):
-              target=dest/name
-              if os.path.lexists(target):
-                  if name=='libpython3.14.so':
-                      assert target.is_file() and target.resolve().parent==dest and hashlib.sha256(target.read_bytes()).digest()==hashlib.sha256(b).digest()
-                  continue
-              fd=os.open(target,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW|os.O_CLOEXEC,0o600)
-              with os.fdopen(fd,'wb') as f:f.write(b);f.flush();os.fchmod(f.fileno(),0o700);os.fsync(f.fileno())
-              assert not target.is_symlink() and target.read_bytes()==b
-              installed.append(name)
-          fd=os.open(dest,os.O_DIRECTORY|os.O_RDONLY|os.O_NOFOLLOW);os.fsync(fd);os.close(fd)
-          print('CANONICAL_MISSING_SIGNED_ELF_LIBRARIES_INSTALLED',len(installed),'LIBPYTHON',hashlib.sha256(entries['libpython3.14.so'][1]).hexdigest())
-          PY
-          mkdir -m 700 "$PWD/canonical-probe-home"
-          env -i HOME="$PWD/canonical-probe-home" TMPDIR="$PWD/canonical-probe-home" PATH="$PATH" LANG=C.UTF-8 "$PREFIX/bin/python" -I -S -B -c 'import sys,ctypes,sqlite3,ssl,lzma,zlib,hashlib,os; from pathlib import Path; assert sys.version_info[:3]==(3,14,11); p=Path("/data/data/com.termux/files/usr/lib/libpython3.14.so"); assert p.is_file() and str(p) in Path("/proc/self/maps").read_text(); assert hashlib.sha256(p.read_bytes()).digest()==hashlib.sha256((Path(sys.executable).parent.parent/"lib/libpython3.14.so").read_bytes()).digest(); print("CANONICAL_STRIPPED_ENV_PYTHON_IMPORTS_PASS",sqlite3.sqlite_version)'
-          logqa TERMUX_CANONICAL_MISSING_LIB_INSTALL_AND_CLEAN_PYTHON_PASS
           umask 077
           rc=0
-          "$PREFIX/bin/python" -I -S -B "$PWD/composed/recovery_scope_qa.py" "$PWD/exact43" "$PWD/qa-src" "$PWD/old42.tgz" > joint.log 2>&1 || rc=$?
-          logqa "TERMUX_JOINT_SUPERVISED_NATIVE_EXIT=$rc"
-          while IFS= read -r line; do logqa "${line:0:400}"; done < <(tail -220 joint.log)
+          "$PREFIX/bin/python3.14" -I -S -B "$PWD/ocr-native-qa.py" "$PWD" "$PWD/qa-src" > ocr.log 2>&1 || rc=$?
+          logqa "TERMUX_ACTUAL_OCR_NATIVE_EXIT=$rc"
+          while IFS= read -r line;do logqa "${line:0:400}";done < <(tail -80 ocr.log)
           test "$rc" = 0
           sha256sum -c native-map.sha256 >/dev/null
           logqa TERMUX_STAGE_GUEST_MAP_AFTER_PASS
-          logqa TERMUX_JOINT_SUPERVISED_NATIVE_PASS
+          logqa TERMUX_ACTUAL_OCR_NATIVE_PASS
           trap - EXIT
           SH
       - name: Boot a clean Android 15 emulator
@@ -798,88 +673,15 @@ jobs:
           printf 'no\n' | "$LUNA_SDK_BIN/avdmanager" create avd --name luna-qa --package "$IMAGE" --path "$ANDROID_AVD_HOME/luna-qa.avd" --force
           test -f "$ANDROID_AVD_HOME/luna-qa.ini"
           "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx luna-qa
-          # Dedicated fresh hosted runner only: no user device, no credentials,
-          # no ordinary Internet access for the disposable emulator.
-          test "${RUNNER_ENVIRONMENT:-}" = github-hosted
+          # Download tooling before isolation; no physical, veth, or bridge interface
+          # is added to the namespace where emulator and its adb server run.
           sudo ip netns add luna-qa
           sudo ip -n luna-qa link set lo up
+          sudo ip -n luna-qa -brief link show
           test "$(sudo ip -n luna-qa -o link show | wc -l)" = 1
-          # Actual public DNS lookup in runner, validate all returned IPv4
-          # addresses; guest DNS answers only this exact previously resolved name.
-          /usr/bin/python3 -I -S -B - <<'PY' > "$RUNNER_TEMP/luna-web-ips"
-          import socket,ipaddress
-          rows=socket.getaddrinfo("example.com",443,socket.AF_INET,socket.SOCK_STREAM)
-          ips=sorted({ipaddress.IPv4Address(x[4][0]) for x in rows})
-          assert 1<=len(ips)<=8 and all(x.is_global and not x.is_reserved and not x.is_multicast for x in ips)
-          for x in ips:print(x)
-          PY
-          test -s "$RUNNER_TEMP/luna-web-ips"
-          # Constrain the veth before it is brought up. Only example.com's real
-          # resolved IPv4 endpoints TCP/443, established replies; no host services.
-          sudo ip link add luna-web-h type veth peer name luna-web-n
-          sudo ip link set luna-web-n netns luna-qa
-          sudo ip addr add 10.77.66.1/30 dev luna-web-h
-          sudo ip -n luna-qa addr add 10.77.66.2/30 dev luna-web-n
-          sudo iptables -N LUNA_WEB_OUT
-          sudo iptables -N LUNA_WEB_IN
-          while IFS= read -r ip; do
-            sudo iptables -A LUNA_WEB_OUT -s 10.77.66.2 -d "$ip" -p tcp --dport 443 -m conntrack --ctstate NEW,ESTABLISHED -j ACCEPT
-            sudo iptables -A LUNA_WEB_IN -s "$ip" -d 10.77.66.2 -p tcp --sport 443 -m conntrack --ctstate ESTABLISHED -j ACCEPT
-            sudo iptables -t nat -A POSTROUTING -s 10.77.66.2 -d "$ip" -p tcp --dport 443 -j MASQUERADE
-          done < "$RUNNER_TEMP/luna-web-ips"
-          sudo iptables -A LUNA_WEB_OUT -j DROP
-          sudo iptables -A LUNA_WEB_IN -j DROP
-          sudo iptables -I FORWARD 1 -i luna-web-h -j LUNA_WEB_OUT
-          sudo iptables -I FORWARD 1 -o luna-web-h -j LUNA_WEB_IN
-          sudo iptables -I INPUT 1 -i luna-web-h -j DROP
-          sudo ip netns exec luna-qa ip6tables -P OUTPUT DROP
-          sudo ip netns exec luna-qa iptables -P OUTPUT DROP
-          sudo ip netns exec luna-qa iptables -A OUTPUT -o lo -j ACCEPT
-          while IFS= read -r ip; do
-            sudo ip netns exec luna-qa iptables -A OUTPUT -o luna-web-n -d "$ip" -p tcp --dport 443 -j ACCEPT
-          done < "$RUNNER_TEMP/luna-web-ips"
-          sysctl -n net.ipv4.ip_forward > "$RUNNER_TEMP/luna-web-ipforward"
-          sudo sysctl -w net.ipv4.ip_forward=1
-          sudo ip link set luna-web-h up
-          sudo ip -n luna-qa link set luna-web-n up
-          # No default route. Add exact destination routes only.
-          while IFS= read -r ip; do sudo ip -n luna-qa route add "$ip/32" via 10.77.66.1 dev luna-web-n; done < "$RUNNER_TEMP/luna-web-ips"
           if sudo ip -n luna-qa route get 192.0.2.1; then exit 1; fi
           if sudo ip -n luna-qa -6 route get 2001:db8::1; then exit 1; fi
-          if sudo ip -n luna-qa route get 8.8.8.8; then exit 1; fi
-          # DNS stub is deliberately not general Internet proof; serves only
-          # authentic runner-resolved A records and refuses all other names.
-          cat >"$RUNNER_TEMP/luna-web-dns.py" <<'PY'
-          import socket,struct,sys,ipaddress
-          from pathlib import Path
-          ips=[ipaddress.IPv4Address(x).packed for x in Path(sys.argv[1]).read_text().splitlines()]
-          with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as s:
-              s.bind(("10.77.66.2",53));print("LUNA_DNS_READY",flush=True)
-              while True:
-                  b,peer=s.recvfrom(1024)
-                  try:
-                      if len(b)<17:continue
-                      ident,flags,qd,an,ns,ar=struct.unpack("!6H",b[:12])
-                      if flags&0x8000 or qd!=1:continue
-                      i=12;labels=[]
-                      while b[i]:
-                          n=b[i];i+=1
-                          if n>63 or i+n>=len(b):raise ValueError()
-                          labels.append(b[i:i+n].lower());i+=n
-                      i+=1;qtype,qclass=struct.unpack("!HH",b[i:i+4]);i+=4
-                      exact=labels==[b"example",b"com"] and qclass==1
-                      records=ips if exact and qtype==1 else []
-                      # NXDOMAIN for every unrelated name, no recursion/forwarding.
-                      reply=struct.pack("!6H",ident,0x8180 if exact else 0x8183,1,len(records),0,0)+b[12:i]
-                      for addr in records:reply+=b"\xc0\x0c"+struct.pack("!HHIH",1,1,30,4)+addr
-                      s.sendto(reply,peer)
-                      if records:print("LUNA_DNS_EXACT_A_RESPONSE",flush=True)
-                  except (IndexError,ValueError,struct.error,OSError):pass
-          PY
-          nohup sudo ip netns exec luna-qa /usr/bin/python3 -I -S -B "$RUNNER_TEMP/luna-web-dns.py" "$RUNNER_TEMP/luna-web-ips" >"$RUNNER_TEMP/luna-web-dns.log" 2>&1 < /dev/null &
-          for i in $(seq 1 10); do if grep -Fq LUNA_DNS_READY "$RUNNER_TEMP/luna-web-dns.log"; then break; fi; sleep 1; done
-          grep -Fq LUNA_DNS_READY "$RUNNER_TEMP/luna-web-dns.log"
-          echo TERMUX_HOST_PUBLIC_WEB_EGRESS_ONLY_PINNED_IP443
+          echo 'luna_host_netns_no_egress=PASS'
           mkdir -p "$RUNNER_TEMP/luna-netns-bin"
           cat >"$RUNNER_TEMP/luna-netns-bin/adb" <<'SH'
           #!/usr/bin/env bash
@@ -892,7 +694,7 @@ jobs:
           export PATH="$RUNNER_TEMP/luna-netns-bin:$PATH"
           nohup sudo nsenter --net=/run/netns/luna-qa --setgid "$(id -g)" --setuid "$(id -u)" -- \
             /usr/bin/env HOME="$HOME" ANDROID_USER_HOME="$ANDROID_USER_HOME" ANDROID_EMULATOR_HOME="$ANDROID_EMULATOR_HOME" ANDROID_AVD_HOME="$ANDROID_AVD_HOME" \
-            "$ANDROID_HOME/emulator/emulator" -avd luna-qa -dns-server 10.77.66.2 -partition-size 4096 -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -memory 4096 > "$RUNNER_TEMP/emulator.log" 2>&1 < /dev/null &
+            "$ANDROID_HOME/emulator/emulator" -avd luna-qa -partition-size 4096 -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -memory 4096 > "$RUNNER_TEMP/emulator.log" 2>&1 < /dev/null &
           timeout 240 adb wait-for-device || { tail -80 "$RUNNER_TEMP/emulator.log"; exit 1; }
           for i in $(seq 1 90); do
             if [[ $(adb shell getprop sys.boot_completed | tr -d '\r') == 1 ]]; then
@@ -912,11 +714,10 @@ jobs:
           test "$(adb shell -n getprop ro.kernel.qemu | tr -d '\r')" = 1
           test "$(adb shell -n getprop ro.build.version.sdk | tr -d '\r')" = 35
           test "$(adb shell -n getprop ro.product.cpu.abi | tr -d '\r')" = x86_64
-          test "$(sudo ip -n luna-qa -o link show | wc -l)" = 2
-          if sudo ip -n luna-qa route get 8.8.8.8; then exit 1; fi
-          adb shell -n cmd connectivity airplane-mode disable
-          adb shell -n settings put global private_dns_mode off
-          adb shell -n svc wifi enable
+          test "$(sudo ip -n luna-qa -o link show | wc -l)" = 1
+          adb shell -n cmd connectivity airplane-mode enable
+          adb shell -n svc wifi disable
+          adb shell -n svc data disable
           nohup sudo nsenter --net=/run/netns/luna-qa --setgid "$(id -g)" --setuid "$(id -u)" -- \
             /usr/bin/python3 -m http.server 8765 --bind 127.0.0.1 --directory "$lab/serve" > "$lab/server.log" 2>&1 < /dev/null &
           # Confirm the loopback server and exact script before opening the app.
@@ -980,24 +781,17 @@ jobs:
           if ! marker TERMUX_SCRIPT_SHA_PASS 20; then echo TERMUX_SCRIPT_SHA_NOT_CONFIRMED; diagnose; exit 1; fi
           for i in $(seq 1 480); do
             log="$(adb logcat -d -s 'LunaTermuxQA:I' '*:S')"
-            if grep -Fq TERMUX_JOINT_SUPERVISED_NATIVE_PASS <<<"$log"; then
+            if grep -Fq TERMUX_ACTUAL_OCR_NATIVE_PASS <<<"$log"; then
               printf '%s\n' "$log"
               grep -Fq TERMUX_LAB_SIGNED_PAYLOAD_PYTHON_PASS <<<"$log"
-              grep -Fq TERMUX_CANONICAL_MISSING_LIB_INSTALL_AND_CLEAN_PYTHON_PASS <<<"$log"
-              grep -Fq TERMUX_JOINT_SUPERVISED_NATIVE_EXIT=0 <<<"$log"
+              grep -Fq TERMUX_ACTUAL_OCR_NATIVE_EXIT=0 <<<"$log"
               grep -Eq 'TERMUX_STAGE_REAL_UID=[1-9][0-9]{4,}' <<<"$log"
               grep -Fq TERMUX_STAGE_GUEST_MAP_PASS <<<"$log"
               grep -Fq TERMUX_STAGE_GUEST_MAP_AFTER_PASS <<<"$log"
-              grep -Fq NEW206_ACTUAL_SUPERVISED_WEB_PDF_MEMORY_CALC20_CURSOR509_PASS <<<"$log"
-              grep -Fq 'NORMAL_TELEGRAM_SECOND_RUNSV_REFUSED_DURING_ACTUAL_POLL commit' <<<"$log"
-              grep -Fq 'NORMAL_TELEGRAM_ACTUAL_RUNSV_PIDFD_WORKER_REAP_BOTH_SUPERVISORS_REAP commit' <<<"$log"
-              grep -Fq ACTUAL_DAILY_BACKUP_AFTER_NORMAL_ENTRY <<<"$log"
-              grep -Fq 'FRESH_ADAPTED_CONTROLLER_DEATH_RECOVERED_NORMAL_WATCHER commit' <<<"$log"
-              grep -Fq RECOVERY_NEW_RUNSV_EXPLICIT_ONCE_AND_REAP_PASS <<<"$log"
-              grep -Fq LUNA_DNS_EXACT_A_RESPONSE "$RUNNER_TEMP/luna-web-dns.log"
-              # Actual target forwarding observed. Do not log addresses beyond public pin.
-              sudo iptables -nvx -L LUNA_WEB_OUT | awk '$1+0>0 && $3=="ACCEPT" {found=1} END{exit !found}'
-              echo TERMUX_HOST_JOINT_SUPERVISED_WEB_PDF_LIMITED_EGRESS_PASS
+              test "$(grep -Fc REAL_OCR_HANDLER_AND_REFERENCE_PASS <<<"$log")" = 5
+              grep -Fq REAL_MISSING_ROMANIAN_REFUSAL_NO_MODEL_PASS <<<"$log"
+              grep -Fq EXACT_206_OCR_LANGUAGES_REAL_NATIVE_10_TURNS_NO_MODEL_PASS <<<"$log"
+              echo TERMUX_HOST_NATIVE_REAL_FIVE_LANGUAGE_OCR_PASS
               exit 0
             fi
             if grep -Fq TERMUX_PYTHON_GUARD_QA_FAIL <<<"$log"; then printf '%s\n' "$log"; exit 1; fi
@@ -1006,23 +800,8 @@ jobs:
           diagnose
           exit 1
       - name: Stop disposable emulator
-        if: always() && runner.environment == 'github-hosted'
+        if: always()
         shell: bash
         run: |
           adb emu kill || true
-          if sudo ip netns list | grep -q '^luna-qa'; then
-            for pid in $(sudo ip netns pids luna-qa); do sudo kill "$pid" || true; done
-          fi
-          sudo iptables -D FORWARD -i luna-web-h -j LUNA_WEB_OUT || true
-          sudo iptables -D FORWARD -o luna-web-h -j LUNA_WEB_IN || true
-          sudo iptables -D INPUT -i luna-web-h -j DROP || true
-          if [[ -f "$RUNNER_TEMP/luna-web-ips" ]]; then
-            while IFS= read -r ip; do sudo iptables -t nat -D POSTROUTING -s 10.77.66.2 -d "$ip" -p tcp --dport 443 -j MASQUERADE || true; done < "$RUNNER_TEMP/luna-web-ips"
-          fi
-          sudo iptables -F LUNA_WEB_OUT || true
-          sudo iptables -F LUNA_WEB_IN || true
-          sudo iptables -X LUNA_WEB_OUT || true
-          sudo iptables -X LUNA_WEB_IN || true
-          sudo ip link del luna-web-h || true
           sudo ip netns del luna-qa || true
-          if [[ -f "$RUNNER_TEMP/luna-web-ipforward" ]]; then sudo sysctl -w "net.ipv4.ip_forward=$(cat "$RUNNER_TEMP/luna-web-ipforward")" || true; fi
