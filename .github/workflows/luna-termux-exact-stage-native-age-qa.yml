@@ -1,4 +1,4 @@
-name: Luna Termux audit admission native QA
+name: Luna Termux exact maintenance PDF native QA
 on:
   push:
     branches: [luna-termux-native-coverage-held-20261229]
@@ -364,6 +364,39 @@ jobs:
           assert actual()==after
           print("AUDIT_ADMISSION_EXACT_205_DELTA_2_PROTECTED_UNCHANGED_PASS",flush=True)
           PYCODE
+      - name: Apply exact maintenance PDF overlay and verify every source
+        shell: bash
+        run: |
+          set -euo pipefail
+          overlay="$GITHUB_WORKSPACE/termux/desarrollo/native-coverage-held-20261229"
+          echo "16b3c67983e1a695e266b0d4c58acfe7c13d832ea5156aea5de41d9e9db42c08  $overlay/maintenance-pdf/source-map.json" | sha256sum -c -
+          /usr/bin/python3 -I -S -B - "$LUNA_RUNIT_LAB/quietQA" "$overlay" <<'PYCODE'
+          import hashlib,json,pathlib,sys,base64,zlib
+          root,overlay=map(pathlib.Path,sys.argv[1:])
+          def sha(p):return hashlib.sha256(p.read_bytes()).hexdigest()
+          def actual():
+              fs=list(root.glob("*.py"))
+              assert all(f.is_file() and not f.is_symlink() for f in fs)
+              return {f.name:sha(f) for f in fs}
+          before=json.loads((overlay/"audit-admission/source-map.json").read_text())
+          candidate=overlay/"maintenance-pdf"
+          after=json.loads((candidate/"source-map.json").read_text())
+          changed={n for n in after if after[n]!=before.get(n)}
+          assert set(before)==set(after) and len(after)==205
+          assert changed=={"automejora_luna.py","test_automejora_luna.py"}
+          for name in ("luna_actualizador_motor.py","luna_canal_entrega.py"):
+              assert before[name]==after[name]
+          assert actual()==before
+          assert {p.name for p in candidate.glob("*.py.b64")}=={n+".b64" for n in changed}
+          for n in changed:
+              p=candidate/(n+".b64")
+              assert p.is_file() and not p.is_symlink()
+              dec=zlib.decompressobj(); raw=dec.decompress(base64.b64decode(p.read_bytes(),validate=True),300000)
+              assert dec.eof and not dec.unused_data and not dec.unconsumed_tail and hashlib.sha256(raw).hexdigest()==after[n]
+              (root/n).write_bytes(raw)
+          assert actual()==after
+          print("MAINTENANCE_PDF_EXACT_205_DELTA_2_PROTECTED_UNCHANGED_PASS",flush=True)
+          PYCODE
       - name: Locate Android SDK
         shell: bash
         run: |
@@ -425,7 +458,7 @@ jobs:
           assert m["schema"]=="luna-p1-qa-source-stage-v1"
           for entry,src,dst,count in (("before","exact43","exact43",112),("after","quietQA","qa-src",205)):
               expected={**m[entry]["product"],**m[entry]["test_fixture"]}
-              if entry=="after": expected=json.loads((Path("termux/desarrollo/native-coverage-held-20261229/audit-admission")/"source-map.json").read_text())
+              if entry=="after": expected=json.loads((Path("termux/desarrollo/native-coverage-held-20261229/maintenance-pdf")/"source-map.json").read_text())
               files=list((source/src).glob("*.py"))
               assert len(files)==len(expected)==count
               assert all(f.is_file() and not f.is_symlink() and re.fullmatch(r"[A-Za-z0-9_]+[.]py",f.name) for f in files)
@@ -436,7 +469,7 @@ jobs:
           print("NATIVE_EXACT_SAVED_STAGE_FULL_317_PY_MAP_PASS",flush=True)
           PY
           composition="$GITHUB_WORKSPACE/termux/desarrollo/native-coverage-held-20261229/adapted-recovery"
-          echo "7850d5089589b37fa1804dafab3a74de2572c6078ca3ab57f5835986849b7d1b  $composition/manifest.json" | sha256sum -c -
+          echo "d0b86ab2181563addcb93a488156a97af5f686929148f2832a3a931c52c99eb7  $composition/manifest.json" | sha256sum -c -
           mkdir -m 700 "$lab/composed"
           /usr/bin/python3 -I -S -B - "$composition" "$lab/composed" <<'PYCODE'
           import hashlib,json,sys,base64,zlib,shutil
@@ -445,7 +478,7 @@ jobs:
           def sha(b):return hashlib.sha256(b).hexdigest()
           pins=json.loads((src/"manifest.json").read_text())
           assert set(pins)=={str(p.relative_to(src)) for p in src.rglob("*") if p.is_file() and p.name!="manifest.json"}
-          assert len(pins)==42
+          assert len(pins)==45
           for n,h in pins.items():
               p=src/n
               assert p.is_file() and not p.is_symlink() and sha(p.read_bytes())==h
@@ -456,9 +489,9 @@ jobs:
           assert chunks==[f"delta-{i:02}.b64" for i in range(7)]
           compressed=base64.b64decode(b"".join((src/n).read_bytes() for n in chunks),validate=True)
           dec=zlib.decompressobj()
-          raw=dec.decompress(compressed,1098502)
-          assert dec.eof and not dec.unused_data and not dec.unconsumed_tail and len(raw)==1098501
-          assert sha(raw)=="2e25aedd3fa9fa087c9a24059da6810d19daad75dbf613e175a660047f5d9ee5"
+          raw=dec.decompress(compressed,1100655)
+          assert dec.eof and not dec.unused_data and not dec.unconsumed_tail and len(raw)==1100654
+          assert sha(raw)=="aed0a949192bb23a16d9ed306149567ba673a53773afd659461201f52acb2803"
           (dst/"delta.literal").write_bytes(raw)
           print("NATIVE_ADAPTED_DELTA_EXACT_PASS")
           PYCODE
@@ -517,7 +550,7 @@ jobs:
           echo "b0b79e236841a89540f808ebf2c528afae4eab3db8f8ac5d18b07cc8643be40d  $stats/stats_runner.py" | sha256sum -c -
           cp "$stats/stats_runner.py" "$lab/"
           (cd "$lab" && { find qa-src exact43 composed -type f -print0 | sort -z | xargs -0 sha256sum; sha256sum old42.tgz native_age_runner.py expected-tests.json schema_runner.py atomic_runner.py docx_runner.py fixture-real-format.docx stats_runner.py; } > native-map.sha256)
-          test "$(wc -l < "$lab/native-map.sha256")" = 361
+          test "$(wc -l < "$lab/native-map.sha256")" = 364
           echo NATIVE_ADAPTED_RECOVERY_MAP_READY
           # The old official bootstrap's APT failed in Android 15 fdsan.
           # Do not suppress fdsan or force dpkg. Stage authenticated package
@@ -581,6 +614,11 @@ jobs:
           "$PREFIX/bin/python" -I -S -B -c 'import sys,unittest,os; from pathlib import Path; p=Path.cwd()/"qa-src"; sys.path.insert(0,str(p)); os.chdir(p); s=unittest.defaultTestLoader.loadTestsFromName("test_luna_auditoria_838.AdmissionProcessQA"); r=unittest.TextTestRunner(verbosity=2).run(s); assert r.wasSuccessful() and r.testsRun==3 and not r.skipped; print("NATIVE_AUDIT_ADMISSION_ACTUAL_CHILD_3_PASS",flush=True)' > audit-admission.log 2>&1 || rc=$?
           logqa "TERMUX_AUDIT_ADMISSION_NATIVE_EXIT=$rc"
           while IFS= read -r line; do logqa "${line:0:300}"; done < audit-admission.log
+          test "$rc" = 0
+          rc=0
+          "$PREFIX/bin/python" -I -S -B -c 'import sys,unittest,os; from pathlib import Path; p=Path.cwd()/"qa-src"; sys.path.insert(0,str(p)); os.chdir(p); s=unittest.defaultTestLoader.loadTestsFromName("test_automejora_luna.AgentesTests.test_pdf_ausente_sigue_pendiente_sin_reparacion_ni_repetir_suite"); r=unittest.TextTestRunner(verbosity=2).run(s); assert r.wasSuccessful() and r.testsRun==1 and not r.skipped; print("NATIVE_MAINTENANCE_PDF_PENDING_PASS",flush=True)' > maintenance-pdf.log 2>&1 || rc=$?
+          logqa "TERMUX_MAINTENANCE_PDF_NATIVE_EXIT=$rc"
+          while IFS= read -r line; do logqa "${line:0:300}"; done < maintenance-pdf.log
           test "$rc" = 0
           rc=0
           "$PREFIX/bin/python" -I -S -B "$PWD/composed/recovery_scope_qa.py" "$PWD/exact43" "$PWD/qa-src" "$PWD/old42.tgz" > qa.log 2>&1 || rc=$?
@@ -726,6 +764,8 @@ jobs:
               grep -Fq NATIVE_HTTP_FRAMING_REAL_PARSER_3_PASS <<<"$log"
               grep -Fq TERMUX_AUDIT_ADMISSION_NATIVE_EXIT=0 <<<"$log"
               grep -Fq NATIVE_AUDIT_ADMISSION_ACTUAL_CHILD_3_PASS <<<"$log"
+              grep -Fq TERMUX_MAINTENANCE_PDF_NATIVE_EXIT=0 <<<"$log"
+              grep -Fq NATIVE_MAINTENANCE_PDF_PENDING_PASS <<<"$log"
               grep -Eq 'TERMUX_STAGE_REAL_UID=[1-9][0-9]{4,}' <<<"$log"
               grep -Fq TERMUX_STAGE_GUEST_MAP_PASS <<<"$log"
               grep -Fq TERMUX_STAGE_GUEST_MAP_AFTER_PASS <<<"$log"
@@ -734,6 +774,9 @@ jobs:
                   test "$(grep -Fc "$mark $phase" <<<"$log")" = 1
                 done
               done
+              grep -Fq NORMAL_MAINTENANCE_SECOND_RUNSV_REFUSED_DURING_ACTUAL_QA\ commit <<<"$log"
+              grep -Fq NORMAL_MAINTENANCE_ACTUAL_RUNSV_PIDFD_WORKER_REAP_BOTH_SUPERVISORS_REAP\ commit <<<"$log"
+              grep -Fq NORMAL_MAINTENANCE_REAL_TWO_CYCLES_OBJECTIVE_CACHE_PDF_HELD <<<"$log"
               test "$(grep -Fc NATIVE_ADAPTED_STAGE_EXACT_FIVE_VARIANTS_THREE_EXTRAS_OCR_ARM_HELD <<<"$log")" = 2
               test "$(grep -Fc RECOVERY_EXACT_RUNSV_PIDFD_EXIT_OBSERVED <<<"$log")" = 2
               test "$(grep -Fc INTEGRATED_KEY_RUNSV_WORKER_EXIT_REAP_GATE_CLOSED <<<"$log")" = 2

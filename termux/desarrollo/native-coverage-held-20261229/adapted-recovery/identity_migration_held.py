@@ -21,7 +21,7 @@ RESERVE=hist.RESERVE_NAME
 NAMES=(OWNER,CURSOR,HISTORY,RESERVE)
 OLD_PIN='b5e40334be8faae3162792cc6f72abf04d43d3869f125844f0ba2afac54ca808'
 NEW_PIN='4d685b74a7bfe3a69878d6da55e422dcae47f53cc8455b7ac9cd77e52c4f6416'
-NEW_MAP_PIN='ac07681ca8ac88c9d667bf1b020acf68a9bb82e59bfb6bb26387c5e6b5d6ace4'
+NEW_MAP_PIN='16b3c67983e1a695e266b0d4c58acfe7c13d832ea5156aea5de41d9e9db42c08'
 OLD_MAP_PIN='81cbfa9eec073cac1e77ce515b116974d760ade234bea1b3e735ef491c570614'
 class Held(RuntimeError):pass
 def canon(d):return json.dumps(d,sort_keys=True,separators=(',',':'),ensure_ascii=True).encode('ascii')

@@ -187,6 +187,9 @@ def recovered(bundle,key,phase):
         await_parent_reap(bundle,key,ctl,phase,verify,a)
     from normal_telegram_supervisor_qa import normal as normal_telegram
     normal_telegram(r,bundle,ctl,profile,phase,plan,key,lambda:keyrole.verify() and a.verify())
+    if phase=='commit':
+        from normal_maintenance_supervisor_qa import normal as normal_maintenance
+        normal_maintenance(r,bundle,ctl,profile,phase,plan,key,lambda:keyrole.verify() and a.verify())
     if phase=='rollback':
         a.restore_old()
         assert (r/m.CURSOR).read_text()=='503'
