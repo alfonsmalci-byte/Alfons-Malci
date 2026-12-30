@@ -319,7 +319,16 @@ def orchestrate():
                     store(bundle/'parent-reap-incomplete.json',incomplete,key)
                     store(bundle/'parent-reap.json',want,key)
                     put(bundle/'parent-reap-ready',b'')
-                    z.wait(timeout=90)
+                    # This composition adds the already bounded normal maintenance
+                    # worker (110 s) to the normal Telegram worker (45+25 s),
+                    # recovery/admission and key watcher. Bound the orchestration
+                    # separately; never change product process deadlines.
+                    try:z.wait(timeout=300)
+                    except subprocess.TimeoutExpired:
+                        with recovery_log.open('rb') as late:
+                            late.seek(max(0,recovery_log.stat().st_size-32768))
+                            print('RECOVERY_PARENT_DEADLINE_BOUNDED_LOG',late.read(32768).decode('utf-8','replace'),flush=True)
+                        raise
                     output=recovery_log.read_text();print(output,end='',flush=True)
                     assert z.returncode==0,'native recovery failed'
                     assert output.index('PARENT_REAP_BOTH_EXACT_VERIFIED_BEFORE_NORMAL')<output.index('NORMAL_KEY_CLOSED_PIN_BOTH_JOURNALS_LOCK_POLICY_HELD')
