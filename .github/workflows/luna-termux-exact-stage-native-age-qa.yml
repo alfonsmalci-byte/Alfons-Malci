@@ -1,4 +1,4 @@
-name: Luna Termux native public HTTPS limited egress QA
+name: Luna Termux supervised joint web PDF normal entry QA
 on:
   push:
     branches: [luna-termux-native-coverage-held-20261229]
@@ -634,7 +634,7 @@ jobs:
           print("NATIVE_EXACT_SAVED_STAGE_FULL_318_PY_MAP_PASS",flush=True)
           PY
           composition="$GITHUB_WORKSPACE/termux/desarrollo/native-coverage-held-20261229/adapted-recovery"
-          echo "e4afb2829e469146fe5e4cd721589d48f752a13bec803d0564aab68e16287071  $composition/manifest.json" | sha256sum -c -
+          echo "60ca3ae367e5fb357e0b741b21190dfbc368f6eced82aca33bcdf30eda5f54c1  $composition/manifest.json" | sha256sum -c -
           mkdir -m 700 "$lab/composed"
           /usr/bin/python3 -I -S -B - "$composition" "$lab/composed" <<'PYCODE'
           import hashlib,json,sys,base64,zlib,shutil
@@ -664,8 +664,6 @@ jobs:
           echo "b62da4952801c0d47422ecef8ad194cbd394a9415c966b022fcb53d5acf0a124  $lab/old42.tgz" | sha256sum -c -
           web="$GITHUB_WORKSPACE/termux/desarrollo/native-coverage-held-20261229/web-direct-qa"
           mkdir -m 700 "$lab/web-qa"
-          echo "ccd1c4a3ebc6f73bde4e784cd1e91e1a91f1b4d43e48c5e79feeb25eecedffbb  $web/native_public_web_runner.py" | sha256sum -c -
-          cp "$web/native_public_web_runner.py" "$lab/web-qa/"
           echo "543d97622ea4355e4dbbe90bc222e854b5426dd8554738d50ab7ac02fd43b996  $web/web_direct_binding_qa.py" | sha256sum -c -
           cp "$web/web_direct_binding_qa.py" "$lab/web-qa/"
           echo "ad8c88dffc822262c19bc90d7ab80765a254a31a22a5a8dd663d062e14c0e690  $web/web_direct_parent_qa.py" | sha256sum -c -
@@ -674,6 +672,17 @@ jobs:
           cp "$web/web_direct_child_qa.py" "$lab/web-qa/"
           cp "$GITHUB_WORKSPACE/termux/desarrollo/native-coverage-held-20261229/capability-evidence/source-map.json" "$lab/web-qa/product-map.json"
           echo "9ccca4428622219baaf9e21731516478a1e083dfca4806dfb785f3a0b541e0d7  $lab/web-qa/product-map.json" | sha256sum -c -
+          pdfqa="$GITHUB_WORKSPACE/termux/desarrollo/native-coverage-held-20261229/pdf-parser-qa"
+          mkdir -m 700 "$lab/pdf-qa"
+          echo "dca9337365b70f1960a8028638690ece5b3f577af143668e5e20bbb24173c6e6  $pdfqa/extract_pdf_source_qa.py" | sha256sum -c -
+          echo "521a4a9620da902fb061b8e4e9baa3caf7382c6985efbd5c5be483424dcc87d5  $pdfqa/pdf_child_qa.py" | sha256sum -c -
+          echo "3ec61dd4e63748b21e5cd0eba31e0d8c7ec51207374d4f9a092e35b5a61588e0  $pdfqa/pdf_parent_qa.py" | sha256sum -c -
+          echo "88e656345ec5723550604fe1ac3a0f0946022ff937ca04eca0f1c2dc0a37d669  $pdfqa/pdf_fixture_qa.py" | sha256sum -c -
+          curl -q --proto '=https' --proto-redir '=https' -fLsS --max-time 120 --max-filesize 12000000 'https://codeload.github.com/py-pdf/pypdf/tar.gz/6493d403ae9dd12acd2b45b794346c5f29123aa0' -o "$lab/pypdf-exact-source.tar.gz"
+          /usr/bin/python3 -I -S -B "$pdfqa/extract_pdf_source_qa.py" "$lab/pypdf-exact-source.tar.gz" "$lab/pdf-parser"
+          cp "$pdfqa/pdf_child_qa.py" "$pdfqa/pdf_parent_qa.py" "$pdfqa/pdf_fixture_qa.py" "$lab/pdf-qa/"
+          cp "$lab/web-qa/product-map.json" "$lab/pdf-qa/product-map.json"
+          chmod -R go-rwx "$lab/pdf-parser" "$lab/pdf-qa"
           # The old official bootstrap's APT failed in Android 15 fdsan.
           # Do not suppress fdsan or force dpkg. Stage authenticated package
           # payloads under a new lab HOME, no package scripts or bootstrap changes.
@@ -688,10 +697,10 @@ jobs:
           echo "e356a5219f234da64b8589947e3a6f1ed9fc0906358c8d354d804bf3c0ff2f12  $lab/runtime/etc/tls/cert.pem" | sha256sum -c -
           cp "$lab/runtime/etc/tls/cert.pem" "$lab/web-qa/trusted-ca.pem"
           chmod -R go-rwx "$lab/web-qa"
-          (cd "$lab" && { find qa-src exact43 composed web-qa -type f -print0 | sort -z | xargs -0 sha256sum; sha256sum old42.tgz; } > native-map.sha256)
-          test "$(wc -l < "$lab/native-map.sha256")" = 365
+          (cd "$lab" && { find qa-src exact43 composed web-qa pdf-parser pdf-qa -type f -print0 | sort -z | xargs -0 sha256sum; sha256sum old42.tgz; } > native-map.sha256)
+          test "$(wc -l < "$lab/native-map.sha256")" = 431
           echo NATIVE_WEB_EXACT_STAGE_READY
-          tar -czf "$lab/serve/luna-qa.tar.gz" -C "$lab" runtime qa-src exact43 composed web-qa native-map.sha256 old42.tgz
+          tar -czf "$lab/serve/luna-qa.tar.gz" -C "$lab" runtime qa-src exact43 composed web-qa pdf-parser pdf-qa native-map.sha256 old42.tgz
           bundle_sha="$(sha256sum "$lab/serve/luna-qa.tar.gz" | cut -d' ' -f1)"
           printf 'EXPECTED=%s\n' "$bundle_sha" > "$lab/serve/qa-run.sh"
           cat >>"$lab/serve/qa-run.sh" <<'SH'
@@ -765,13 +774,13 @@ jobs:
           logqa TERMUX_CANONICAL_MISSING_LIB_INSTALL_AND_CLEAN_PYTHON_PASS
           umask 077
           rc=0
-          "$PREFIX/bin/python" -I -S -B "$PWD/web-qa/native_public_web_runner.py" > web.log 2>&1 || rc=$?
-          logqa "TERMUX_DIRECT_WEB_NATIVE_EXIT=$rc"
-          while IFS= read -r line; do logqa "${line:0:300}"; done < web.log
+          "$PREFIX/bin/python" -I -S -B "$PWD/composed/recovery_scope_qa.py" "$PWD/exact43" "$PWD/qa-src" "$PWD/old42.tgz" > joint.log 2>&1 || rc=$?
+          logqa "TERMUX_JOINT_SUPERVISED_NATIVE_EXIT=$rc"
+          while IFS= read -r line; do logqa "${line:0:400}"; done < <(tail -220 joint.log)
           test "$rc" = 0
           sha256sum -c native-map.sha256 >/dev/null
           logqa TERMUX_STAGE_GUEST_MAP_AFTER_PASS
-          logqa TERMUX_DIRECT_WEB_NATIVE_PASS
+          logqa TERMUX_JOINT_SUPERVISED_NATIVE_PASS
           trap - EXIT
           SH
       - name: Boot a clean Android 15 emulator
@@ -971,19 +980,24 @@ jobs:
           if ! marker TERMUX_SCRIPT_SHA_PASS 20; then echo TERMUX_SCRIPT_SHA_NOT_CONFIRMED; diagnose; exit 1; fi
           for i in $(seq 1 480); do
             log="$(adb logcat -d -s 'LunaTermuxQA:I' '*:S')"
-            if grep -Fq TERMUX_DIRECT_WEB_NATIVE_PASS <<<"$log"; then
+            if grep -Fq TERMUX_JOINT_SUPERVISED_NATIVE_PASS <<<"$log"; then
               printf '%s\n' "$log"
               grep -Fq TERMUX_LAB_SIGNED_PAYLOAD_PYTHON_PASS <<<"$log"
               grep -Fq TERMUX_CANONICAL_MISSING_LIB_INSTALL_AND_CLEAN_PYTHON_PASS <<<"$log"
-              grep -Fq TERMUX_DIRECT_WEB_NATIVE_EXIT=0 <<<"$log"
+              grep -Fq TERMUX_JOINT_SUPERVISED_NATIVE_EXIT=0 <<<"$log"
               grep -Eq 'TERMUX_STAGE_REAL_UID=[1-9][0-9]{4,}' <<<"$log"
               grep -Fq TERMUX_STAGE_GUEST_MAP_PASS <<<"$log"
               grep -Fq TERMUX_STAGE_GUEST_MAP_AFTER_PASS <<<"$log"
-              grep -Fq NATIVE_REAL_PUBLIC_HTTPS_IANA_EXAMPLE_DOMAIN_CALC87_CURSOR504_PASS <<<"$log"
+              grep -Fq NEW206_ACTUAL_SUPERVISED_WEB_PDF_MEMORY_CALC20_CURSOR509_PASS <<<"$log"
+              grep -Fq 'NORMAL_TELEGRAM_SECOND_RUNSV_REFUSED_DURING_ACTUAL_POLL commit' <<<"$log"
+              grep -Fq 'NORMAL_TELEGRAM_ACTUAL_RUNSV_PIDFD_WORKER_REAP_BOTH_SUPERVISORS_REAP commit' <<<"$log"
+              grep -Fq ACTUAL_DAILY_BACKUP_AFTER_NORMAL_ENTRY <<<"$log"
+              grep -Fq 'FRESH_ADAPTED_CONTROLLER_DEATH_RECOVERED_NORMAL_WATCHER commit' <<<"$log"
+              grep -Fq RECOVERY_NEW_RUNSV_EXPLICIT_ONCE_AND_REAP_PASS <<<"$log"
               grep -Fq LUNA_DNS_EXACT_A_RESPONSE "$RUNNER_TEMP/luna-web-dns.log"
               # Actual target forwarding observed. Do not log addresses beyond public pin.
               sudo iptables -nvx -L LUNA_WEB_OUT | awk '$1+0>0 && $3=="ACCEPT" {found=1} END{exit !found}'
-              echo TERMUX_HOST_NATIVE_REAL_PUBLIC_HTTPS_LIMITED_EGRESS_PASS
+              echo TERMUX_HOST_JOINT_SUPERVISED_WEB_PDF_LIMITED_EGRESS_PASS
               exit 0
             fi
             if grep -Fq TERMUX_PYTHON_GUARD_QA_FAIL <<<"$log"; then printf '%s\n' "$log"; exit 1; fi

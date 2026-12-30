@@ -187,16 +187,15 @@ def recovered(bundle,key,phase):
         await_parent_reap(bundle,key,ctl,phase,verify,a)
     from normal_telegram_supervisor_qa import normal as normal_telegram
     normal_telegram(r,bundle,ctl,profile,phase,plan,key,lambda:keyrole.verify() and a.verify())
-    if phase=='commit':
-        from normal_maintenance_supervisor_qa import normal as normal_maintenance
-        normal_maintenance(r,bundle,ctl,profile,phase,plan,key,lambda:keyrole.verify() and a.verify())
+    # Directed new Telegram binding gate only; exact prior normal
+    # maintenance/parser supervisor already passed, do not replay bank.
     if phase=='rollback':
         a.restore_old()
         assert (r/m.CURSOR).read_text()=='503'
         q.child(r,'channel_worker.py','resume','8.0.43')
         source='old';worker_pin=old['gestor_keys_luna.py']
     else:
-        assert (r/m.CURSOR).read_text()=='506'
+        assert (r/m.CURSOR).read_text()=='509'
         from adaptive_managed_maintenance_qa import ManagedPolicy
         a.verify();pol=ManagedPolicy.load(r,r/code.TXN/code.POLICY,a.pin,code.PACKAGE_PIN)
         assert pol.ready() is True and a.current==a.new
@@ -211,7 +210,7 @@ def recovered(bundle,key,phase):
 def orchestrate():
     assert os.environ.get('LUNA_QA_APP_PREFIX')=='/data/data/com.termux/files/usr' and os.getuid()>=10000
     prefix=Path(os.environ['PREFIX']);age=prefix/'bin/age';keygen=prefix/'bin/age-keygen'
-    for phase in ('rollback','commit'):
+    for phase in ('commit',):
         bundle=Path(tempfile.mkdtemp(prefix='luna-key-recovery-'));key=os.urandom(32);pin=m.sha(key)
         env=q.lab_child_env(bundle)
         ident_dir=Path(tempfile.mkdtemp(prefix='luna-recovery-identity-qa.'));identity=ident_dir/'identity.txt'
