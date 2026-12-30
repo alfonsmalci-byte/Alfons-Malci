@@ -17,10 +17,24 @@ os.environ['TMPDIR']=str(tmp);os.environ['PATH']='/system/bin' # no sv, no servi
 sha=lambda x:hashlib.sha256(x).hexdigest()
 raw,_=policy.read_managed(root,'automejora_luna.py')
 prog=next(ast.literal_eval(n.value) for n in ast.walk(ast.parse(raw)) if isinstance(n,ast.Assign) and any(isinstance(x,ast.Name) and x.id=='programa' for x in n.targets) and isinstance(n.value,ast.Constant));assert 'socket.getaddrinfo=sin_red' in prog and 'unittest.defaultTestLoader.discover' in prog
-calls=[];approved=None
+# Reader binding is admitted from the same workflow-pinned launcher closure.
+# It must never use live sys.path or ambient parser / provider credentials.
+from pdf_binding_qa import bind,known,CHILD_PIN
+authority=here.parent/'pdf-qa';package=here.parent/'pdf-parser'
+reader_work=base/'pdf-child-work';reader_work.mkdir(mode=0o700)
+runtime_env={'PREFIX':str(here.parent/'runtime'),'LUNA_QA_APP_PREFIX':os.environ['LUNA_QA_APP_PREFIX'],'LD_LIBRARY_PATH':libs,'PATH':labpath}
+entry=known(authority/'pdf_child_qa.py',CHILD_PIN,16384).decode('utf-8')
+pdf_calls=[];calls=[];approved=None
+reader=bind(policy,root/code.TXN/code.POLICY,sys.argv[1],authority,package,reader_work,runtime_env=runtime_env)
 def audit(event,args):
  if event=='subprocess.Popen':
-  assert approved is not None and list(args[1])==approved[0] and str(args[2])==approved[1],event
+  exe,argv,cwd,env=args
+  if len(argv)==7 and list(argv[:6])==[str(Path(sys.executable).resolve()),'-I','-S','-B','-c',entry]:
+   q=Path(cwd)
+   assert q.parent==reader_work and Path(argv[6])==q/'parser'
+   assert env==dict({'HOME':str(q),'TMPDIR':str(q),'PATH':'/usr/bin:/bin','LANG':'C.UTF-8'},**runtime_env)
+   pdf_calls.append(1)
+  else:assert approved is not None and list(argv)==approved[0] and str(cwd)==approved[1],event
  elif event.startswith(('socket.','os.exec','os.spawn','os.posix_spawn','os.system')):raise AssertionError('external operation '+event)
 sys.addaudithook(audit)
 def run(args,**kw):
@@ -46,16 +60,17 @@ with mp.verified_imports(policy) as finder:
  brain.fijar_modo('local');assert brain.modo()=='local';assert 'pausadas' in cur.Curiosidad(root).agregar('pausa')
  o=obj.Objetivos(root);s=o.crear('calcular 17+35*2');import re;ident=re.search(r'Objetivo #([0-9]+)',s).group(1);o.control('autorizar',ident)
  c=cyc.Ciclos(root);c.proponer('13*17','Resultado local: 221')
- system=mp.adapted_system(a,policy)(root,prefix=base/'absent-service-prefix',python=sys.executable,ejecutor=run)
+ system=mp.adapted_system(a,policy)(root,prefix=base/'absent-service-prefix',python=sys.executable,ejecutor=run,lector_pdf=reader)
  r=system.ciclo(avisar=False,forzar_verificacion=True);assert calls==[0] and r['modo_verificacion']=='completas' and r['version_luna']=='8.0.44',r
  assert c.recuperar('13*17')=='Resultado local: 221' and '87' in o.estado(ident)
  r2=system.ciclo(avisar=False);assert calls==[0] and r2['modo_verificacion']=='reutilizadas' and 'completado; 2/2' in o.estado(ident),r2
  for report in (r,r2):
-  assert report['ok'] is False and 'dependencia_pdf' in [x['codigo'] for x in report['pendientes']] and not any(x['codigo']=='dependencia_pdf' for x in report['reparaciones']) and 'pausada' in report['curiosidad'],report
+  assert 'dependencia_pdf' not in [x['codigo'] for x in report['pendientes']] and not any(x['codigo']=='dependencia_pdf' for x in report['reparaciones']) and 'pausada' in report['curiosidad'],report
  assert json.loads((root/'estado_automejora.json').read_text())['modo_verificacion']=='reutilizadas'
  assert {n:(root/n).read_bytes() for n in before}==before and json.loads((root/'recuerdos_luna.json').read_text())['extra']=='conservar'
  assert not set(finder.loaded)&set(policy.preserved) and ap.verify_managed_policy(policy)
- print('NORMAL_MAINTENANCE_REAL_TWO_CYCLES_OBJECTIVE_CACHE_PDF_HELD',len(finder.loaded),flush=True)
+ assert len(pdf_calls)>=2
+ print('NORMAL_MAINTENANCE_REAL_TWO_CYCLES_OBJECTIVE_CACHE_PDF_BOUND',len(finder.loaded),len(pdf_calls),flush=True)
 # Additional independent native fixture: an untrusted local seal manifest must
 # not be authority to open unknown content. The actual live staged root is not
 # changed; the fixture contains only exact approved public bytes.
