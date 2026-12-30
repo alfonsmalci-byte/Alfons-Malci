@@ -1,4 +1,4 @@
-name: Luna Termux signed OCR list startup diagnosis
+name: Luna Termux managed OCR real native runtime QA
 on:
   push:
     branches: [luna-termux-native-coverage-held-20261229]
@@ -615,9 +615,9 @@ jobs:
           echo "98fe172e104a3fe16f6046f5fb5be7582b7bedce0f3a3e081f108b9bf7fc8402  $qa/fetch_runtime_qa.py" | sha256sum -c -
           echo "36118a31cee56064f21b8aa2457aceb41f245b19c56052d79637e6be774f6164  $qa/runtime-pins.json" | sha256sum -c -
           managed="$GITHUB_WORKSPACE/termux/desarrollo/native-coverage-held-20261229/ocr-managed-qa"
-          echo "f8a484b72596a1c9d8ee7e0806cd5cc8762729dc9854754e509f6e2c2c87fce3  $managed/ocr_exec_qa.py" | sha256sum -c -
-          echo "0e54acff7cd11f4f66b86c4f48a84f8df5c9fae8695a79962d0e5b525e79a631  $managed/ocr_runtime_qa.py" | sha256sum -c -
-          echo "08035638c2dac20258e9432f759ca8f9d849a4391bbda6c932f8b8d7489a02e9  $managed/list_startup_qa.py" | sha256sum -c -
+          echo "4c462b3d7b9f6a28f8d95a89dab18512cf206a3c6ca20089e2dad637467278be  $managed/ocr_exec_qa.py" | sha256sum -c -
+          echo "247d807066d8c9478d7bd7e9fc6e897ee8624296391f609654545a90abe5356d  $managed/ocr_runtime_qa.py" | sha256sum -c -
+          echo "e266473235453b2c217989fff467944e529fba59e08ab38f45d0c9d2d1dcd291  $managed/actual_managed_ocr_native_qa.py" | sha256sum -c -
           echo "9811bfd97273a0071d4fff0681ed1fa42b38cc68fd94860d5d1cfa542ef01e6e  $qa/fixture-pins.json" | sha256sum -c -
           echo "a9eab791c90f9305739ebda20985e995305c4869616dc9c2621d2768d2fa8380  $qa/model-pins.json" | sha256sum -c -
           lab="$RUNNER_TEMP/luna-termux-official"
@@ -631,7 +631,7 @@ jobs:
           cp "$GITHUB_WORKSPACE/termux/desarrollo/native-coverage-held-20261229/ocr-managed/source-map.json" "$lab/source-map.json"
           echo "85a10511768fbabe3511806c668463a962622ca935150e0057a3f2f46646883c  $lab/source-map.json" | sha256sum -c -
           mkdir -m700 "$lab/managed-ocr"
-          cp "$managed/ocr_exec_qa.py" "$managed/ocr_runtime_qa.py" "$managed/list_startup_qa.py" "$lab/managed-ocr/"
+          cp "$managed/ocr_exec_qa.py" "$managed/ocr_runtime_qa.py" "$managed/actual_managed_ocr_native_qa.py" "$lab/managed-ocr/"
           cp "$qa/model-pins.json" "$lab/"
           /usr/bin/python3 -I -S -B - "$LUNA_RUNIT_LAB/quietQA" "$qa" "$lab" <<'PYCODE'
           import json,hashlib,sys,shutil,zlib,base64,subprocess,concurrent.futures
@@ -692,13 +692,13 @@ jobs:
           logqa TERMUX_LAB_SIGNED_PAYLOAD_PYTHON_PASS
           umask 077
           rc=0
-          "$PREFIX/bin/python3.14" -I -S -B "$PWD/managed-ocr/list_startup_qa.py" "$PWD" > ocr.log 2>&1 || rc=$?
-          logqa "TERMUX_MANAGED_LIST_NATIVE_EXIT=$rc"
+          "$PREFIX/bin/python3.14" -I -S -B "$PWD/managed-ocr/actual_managed_ocr_native_qa.py" "$PWD" > ocr.log 2>&1 || rc=$?
+          logqa "TERMUX_MANAGED_OCR_NATIVE_EXIT=$rc"
           while IFS= read -r line;do logqa "${line:0:400}";done < <(tail -80 ocr.log)
           test "$rc" = 0
           sha256sum -c native-map.sha256 >/dev/null
           logqa TERMUX_STAGE_GUEST_MAP_AFTER_PASS
-          logqa TERMUX_MANAGED_LIST_NATIVE_PASS
+          logqa TERMUX_MANAGED_OCR_NATIVE_PASS
           trap - EXIT
           SH
       - name: Boot a clean Android 15 emulator
@@ -834,17 +834,22 @@ jobs:
           if ! marker TERMUX_SCRIPT_SHA_PASS 20; then echo TERMUX_SCRIPT_SHA_NOT_CONFIRMED; diagnose; exit 1; fi
           for i in $(seq 1 480); do
             log="$(adb logcat -d -s 'LunaTermuxQA:I' '*:S')"
-            if grep -Fq TERMUX_MANAGED_LIST_NATIVE_PASS <<<"$log"; then
+            if grep -Fq TERMUX_MANAGED_OCR_NATIVE_PASS <<<"$log"; then
               printf '%s\n' "$log"
               grep -Fq TERMUX_LAB_SIGNED_PAYLOAD_PYTHON_PASS <<<"$log"
-              grep -Fq TERMUX_MANAGED_LIST_NATIVE_EXIT=0 <<<"$log"
+              grep -Fq TERMUX_MANAGED_OCR_NATIVE_EXIT=0 <<<"$log"
               grep -Eq 'TERMUX_STAGE_REAL_UID=[1-9][0-9]{4,}' <<<"$log"
               grep -Fq TERMUX_STAGE_GUEST_MAP_PASS <<<"$log"
               grep -Fq TERMUX_STAGE_GUEST_MAP_AFTER_PASS <<<"$log"
-              grep -Fq NATIVE_MANAGED_LIST_ONLY_PASS <<<"$log"
-              test "$(grep -Fc NATIVE_MANAGED_LIST_TRIAL_PASS <<<"$log")" = 6
-            echo TERMUX_HOST_MANAGED_LIST_ONLY_PASS
-            exit 0
+              test "$(grep -Fc MANAGED_REAL_HANDLER_AND_REFERENCE_PASS <<<"$log")" = 5
+              grep -Fq MANAGED_MISSING_LANGUAGE_REFUSED_BEFORE_CHILD <<<"$log"
+              grep -Fq MANAGED_MODEL_TAMPER_REFUSED_BEFORE_CHILD <<<"$log"
+              grep -Fq MANAGED_REAL_UNREADABLE_DISTINCT_FROM_MISSING <<<"$log"
+              grep -Fq OCR_REAL_MAINTENANCE_ADMISSION_PASS <<<"$log"
+              grep -Fq "MANAGED_ACTUAL_OCR_CHILDREN 29" <<<"$log"
+              grep -Fq MANAGED_OCR_NATIVE_ACTUAL_10_TURNS_AUDIT_MAINTENANCE_PASS <<<"$log"
+              echo TERMUX_HOST_MANAGED_OCR_NATIVE_ACTUAL_PASS
+              exit 0
             fi
             if grep -Fq TERMUX_PYTHON_GUARD_QA_FAIL <<<"$log"; then
               printf '%s\n' "$log"

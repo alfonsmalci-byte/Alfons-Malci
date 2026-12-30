@@ -2,7 +2,7 @@
 This QA binds host or actual disposable Termux runtime. No production trust authority."""
 import hashlib,json,os,selectors,stat,subprocess,sys,tempfile,time
 from pathlib import Path
-ENTRY_SHA='f8a484b72596a1c9d8ee7e0806cd5cc8762729dc9854754e509f6e2c2c87fce3'
+ENTRY_SHA='4c462b3d7b9f6a28f8d95a89dab18512cf206a3c6ca20089e2dad637467278be'
 PINS_SHA='a9eab791c90f9305739ebda20985e995305c4869616dc9c2621d2768d2fa8380'
 MAX_OUTPUT=131072; MAX_RSS_KIB=192*1024;MAX_IMAGE=12*1024*1024
 sha=lambda b:hashlib.sha256(b).hexdigest()
@@ -95,10 +95,20 @@ def bounded(binary,binary_sha,models,mode,data,entry,work,env,budget,diag_list=F
     # Explicit disposable, no-image diagnostic. Only exact signed tool startup stderr.
     for i,line in enumerate(bytes(err[:1200]).decode('utf-8','replace').splitlines()[:12]):
      print('QA_SYNTHETIC_LIST_STARTUP_STDERR',i,ascii(line[:280]),flush=True)
-   categorias={90:'flags',91:'argumentos',92:'identidad',93:'modo',94:'entorno',95:'arquitectura',96:'barrera',97:'socket',98:'exec descriptor',99:'permiso descriptor'}
+   categorias={90:'flags',91:'argumentos',92:'identidad',93:'modo',94:'entorno',95:'arquitectura',96:'barrera',97:'socket',98:'exec descriptor',99:'permiso descriptor',100:'presupuesto virtual CFI'}
    if p.returncode in categorias:raise Held('Aislamiento OCR no comprobable: '+categorias[p.returncode]+'.')
    if p.returncode<0:raise Held('OCR detenido por límite o fallo del motor.')
    raise Held('Tesseract no pudo leer la imagen; formato o imagen no válidos.')
+  if hasattr(sys,'getandroidapilevel'):
+   # The admitted child must prove its exact effective kernel budgets.
+   rows=bytes(err).splitlines()
+   receipts=[x for x in rows if x.startswith(b'LUNA_OCR_CFI_BUDGET_V1 ')]
+   try:
+    tag,sv,sc,sd=receipts[0].split()
+    if len(receipts)!=1 or rows[0]!=receipts[0]:raise ValueError()
+    v,cap,dat=map(int,(sv,sc,sd))
+    if v<=0 or cap!=v+2*1024**3+256*1024**2 or dat!=256*1024**2:raise ValueError()
+   except (ValueError,IndexError):raise Held('Presupuesto virtual CFI no comprobable.') from None
   if write_failed or offset!=len(data):raise Held('Entrada OCR incompleta.')
   if time.monotonic()>end or not samples:raise Held('Ejecución OCR no comprobable.')
   # stderr may contain engine diagnostics/image-derived content: never reveal it.

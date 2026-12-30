@@ -31,9 +31,23 @@ allowed={'HOME','TMPDIR','LANG','LC_ALL','PATH','OMP_THREAD_LIMIT','OMP_NUM_THRE
 if set(os.environ)-allowed or os.environ.get('TESSDATA_PREFIX')!=data or os.environ.get('OMP_THREAD_LIMIT')!='1' or os.environ.get('OMP_NUM_THREADS')!='1':raise SystemExit(94)
 resource.setrlimit(resource.RLIMIT_CORE,(0,0)); resource.setrlimit(resource.RLIMIT_FSIZE,(0,0));resource.setrlimit(resource.RLIMIT_CPU,(3,4))
 if hasattr(sys,'getandroidapilevel'):
- lines=Path('/proc/self/status').read_text().splitlines();vm=next(int(s.split()[1])*1024 for s in lines if s.startswith('VmSize:'));ceiling=vm+256*1024*1024
-else:ceiling=384*1024*1024
-resource.setrlimit(resource.RLIMIT_AS,(ceiling,ceiling))
+ # Android 15 linker_cfi.cpp MapShadow reserves a sparse 64-bit shadow.
+ # CFIShadow.h: (0xffffffffffff >> 17), rounded to page = 2 GiB.
+ # A fresh exec can need that reservation even if the Python baseline did
+ # not; allocate exactly one additional virtual shadow, NOT extra RAM.
+ if sys.maxsize<=2**32 or os.uname().machine not in ('x86_64','aarch64','arm64'):raise SystemExit(100)
+ lines=Path('/proc/self/status').read_text().splitlines()
+ v=next(s.split()[1:] for s in lines if s.startswith('VmSize:'))
+ if len(v)!=2 or v[1]!='kB' or int(v[0])<=0:raise SystemExit(100)
+ vm=int(v[0])*1024;headroom=256*1024*1024;shadow=2*1024*1024*1024
+ ceiling=vm+headroom+shadow
+ # Bound writable data independently of sparse virtual reservations.
+ resource.setrlimit(resource.RLIMIT_DATA,(headroom,headroom))
+ resource.setrlimit(resource.RLIMIT_AS,(ceiling,ceiling))
+ if resource.getrlimit(resource.RLIMIT_DATA)!=(headroom,headroom) or resource.getrlimit(resource.RLIMIT_AS)!=(ceiling,ceiling):raise SystemExit(100)
+ os.write(2,f'LUNA_OCR_CFI_BUDGET_V1 {vm} {ceiling} {headroom}\n'.encode('ascii'))
+else:
+ ceiling=384*1024*1024;resource.setrlimit(resource.RLIMIT_AS,(ceiling,ceiling))
 class F(c.Structure):_fields_=[('code',c.c_ushort),('jt',c.c_ubyte),('jf',c.c_ubyte),('k',c.c_uint32)]
 class Prog(c.Structure):_fields_=[('len',c.c_ushort),('filter',c.POINTER(F))]
 arch=os.uname().machine
