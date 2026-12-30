@@ -13,7 +13,7 @@ assert ap.verify_managed_policy(policy)
 with mp.verified_imports(policy) as finder:
     import telegram_luna as t
     assert pathlib.Path(t.__file__).parent==root
-    assert hashlib.sha256(pathlib.Path(t.__file__).read_bytes()).hexdigest()=='5f9ae7d6985259ad008dac0286b84dbcb73fb069be177c77846cd67b54494983'
+    assert hashlib.sha256(pathlib.Path(t.__file__).read_bytes()).hexdigest()=='710194d3c0f71f30b47d5bfb511b28124bf547bfe63f597e14834fd2a7475613'
     assert t.OFFSET_FILE.read_text()=='501'
     token='1:QA_SYNTHETIC';owner=10001
     t.cargar_env=lambda:{'TELEGRAM_TOKEN':token}
