@@ -43,7 +43,15 @@ def run():
  # Pinned code does not execute PDF JavaScript. Independent process bounds
  # address/CPU exposure; a hostile same-UID runtime must still be held.
  STAGE='limits'
- capped(resource.RLIMIT_AS,384*1024*1024,384*1024*1024)
+ # Bionic may reserve >10 GiB of virtual address space before this code runs.
+ # Bound incremental VA, not pretend virtual bytes equal physical RAM. Parent
+ # separately samples exact child VmRSS/VmHWM and kills above 192 MiB.
+ if 'LUNA_QA_APP_PREFIX' in os.environ:
+  app=Path(os.environ['LUNA_QA_APP_PREFIX']);staged=Path(os.environ['PREFIX']).resolve(strict=True)
+  if app!=Path('/data/data/com.termux/files/usr') or Path(sys.executable).resolve().parent!=(staged/'bin').resolve() or not 1<=VM_BEFORE<=64*1024*1024:raise Held('native baseline')
+  cap_as=(VM_BEFORE+256*1024)*1024
+ else:cap_as=384*1024*1024
+ capped(resource.RLIMIT_AS,cap_as,cap_as)
  capped(resource.RLIMIT_CPU,2,3)
  capped(resource.RLIMIT_CORE,0,0)
  capped(resource.RLIMIT_FSIZE,0,0)
@@ -127,6 +135,6 @@ def run():
 try:run()
 except Exception as exc:
  # Only a fixed categorical reason, no raw source/data/parser message.
- known={"entry flags","rlimit ineffective","package root","file metadata","file changed","source changed","package pin","package names","directory metadata","directory link","package closure","source path","source pin","module closure","package path","native runtime paths","wrong parser","PDF input","encrypted PDF","no pages","no text layer","text bound","duplicate"}
+ known={"entry flags","rlimit ineffective","native baseline","package root","file metadata","file changed","source changed","package pin","package names","directory metadata","directory link","package closure","source path","source pin","module closure","package path","native runtime paths","wrong parser","PDF input","encrypted PDF","no pages","no text layer","text bound","duplicate"}
  reason=str(exc) if isinstance(exc,Held) and str(exc) in known else ("memory" if isinstance(exc,MemoryError) else "os error" if isinstance(exc,OSError) else "parser or unexpected error")
  sys.stdout.buffer.write(json.dumps({'error':'PDF_HELD','stage':STAGE,'reason':reason,'vm_before_kib':VM_BEFORE},separators=(',',':')).encode())

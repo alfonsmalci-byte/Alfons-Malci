@@ -3,7 +3,7 @@ Host/native laboratory runtime provenance is not a certificate of a physical Red
 """
 import hashlib,json,os,selectors,subprocess,sys,tempfile,time,stat
 from pathlib import Path
-PIN='24545664de27f0924a31fe9be7e2cd0cb6aacb3847727c2ff36e2de37593ccf0';MAX_INPUT=12*1024*1024;MAX_OUTPUT=256*1024
+PIN='521a4a9620da902fb061b8e4e9baa3caf7382c6985efbd5c5be483424dcc87d5';MAX_INPUT=12*1024*1024;MAX_OUTPUT=256*1024
 sha=lambda b:hashlib.sha256(b).hexdigest()
 class Held(ValueError):pass
 
@@ -78,6 +78,26 @@ def reader(data,package,entry,work,*,budget=6.0,runtime_env=None):
   staged=stage_package(package,Path(tmp)/'parser')
   end=time.monotonic()+budget;out=bytearray();err=bytearray();reason=None
   p=subprocess.Popen([str(exe),'-I','-S','-B','-c',entry,str(staged)],cwd=tmp,env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,close_fds=True)
+  max_rss=192*1024
+  samples=[]
+  def rss_guard():
+   # Unreaped direct child PID cannot be reused. Poll detects exit before any
+   # further sampling. Missing or unparseable live memory is a hard refusal.
+   if p.poll() is not None:return
+   try:
+    rows=Path(f'/proc/{p.pid}/status').read_text().splitlines();values={}
+    for row in rows:
+     k,sep,v=row.partition(':')
+     if k in ('VmRSS','VmHWM') and sep:
+      n,unit=v.split();assert unit=='kB';values[k]=int(n)
+    if set(values)!={'VmRSS','VmHWM'}:
+     if p.poll() is not None:return
+     raise Held('live memory unmeasurable')
+    peak=max(values.values());samples.append(peak)
+    if peak>max_rss:raise Held('RSS cap')
+   except (OSError,ValueError,AssertionError) as err:
+    if isinstance(err,Held):raise
+    if p.poll() is None:raise Held('live memory unmeasurable') from None
   try:
    with selectors.DefaultSelector() as sel:
     for f,b,kind in ((p.stdout,out,'out'),(p.stderr,err,'err')):
@@ -86,7 +106,8 @@ def reader(data,package,entry,work,*,budget=6.0,runtime_env=None):
     while sel.get_map():
      remain=end-time.monotonic()
      if remain<=0:reason='deadline';break
-     for k,_ in sel.select(remain):
+     rss_guard()
+     for k,_ in sel.select(min(remain,.025)):
       if time.monotonic()>=end:reason='deadline';break
       f=k.fileobj;kind,b=k.data
       try:
@@ -102,18 +123,18 @@ def reader(data,package,entry,work,*,budget=6.0,runtime_env=None):
       except BrokenPipeError:reason='input';break
      if reason:break
    if not reason:
-    remain=end-time.monotonic()
-    if remain<=0:reason='deadline'
-    else:
-     try:reason='exit' if p.wait(timeout=remain) else None
-     except subprocess.TimeoutExpired:reason='deadline'
+    while p.poll() is None:
+     remain=end-time.monotonic()
+     if remain<=0:reason='deadline';break
+     rss_guard();time.sleep(min(remain,.025))
+    if not reason and p.returncode:reason='exit'
     if time.monotonic()>end:reason='deadline'
    if reason:raise Held(reason)
    if err:raise Held('stderr')
    doc=json.loads(out,object_pairs_hook=unique)
    if isinstance(doc,dict) and set(doc)=={'error','stage','reason','vm_before_kib'} and doc['error']=='PDF_HELD' and doc['stage'] in ('entry','limits','source','import','input','parse') and isinstance(doc['reason'],str) and len(doc['reason'])<64 and type(doc['vm_before_kib']) is int:raise Held('PDF refused/'+doc['stage']+'/'+doc['reason']+'/VmKiB='+str(doc['vm_before_kib']))
    if not isinstance(doc,dict) or set(doc)!={'texto','paginas','total','parcial','rss_kib'}:raise Held('PDF refused')
-   if not isinstance(doc['texto'],str) or not doc['texto'].strip() or len(doc['texto'])>45100 or type(doc['paginas']) is not int or type(doc['total']) is not int or type(doc['parcial']) is not bool or not 1<=doc['paginas']<=min(60,doc['total']) or type(doc['rss_kib']) is not int or not 0<doc['rss_kib']<=384*1024:raise Held('response shape')
+   if not isinstance(doc['texto'],str) or not doc['texto'].strip() or len(doc['texto'])>45100 or type(doc['paginas']) is not int or type(doc['total']) is not int or type(doc['parcial']) is not bool or not 1<=doc['paginas']<=min(60,doc['total']) or type(doc['rss_kib']) is not int or not 0<doc['rss_kib']<=max_rss or not samples or max(samples)>max_rss:raise Held('response shape')
    if doc['paginas']<doc['total'] and not doc['parcial']:raise Held('partial not reported')
    return doc
   finally:
