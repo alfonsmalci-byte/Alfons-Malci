@@ -6,7 +6,6 @@ if len(sys.argv)!=5:raise SystemExit(91)
 # The parent validates the actual executable and data path before this child.
 binary,binary_sha,data,mode=map(str,sys.argv[1:]);p=Path(binary);d=Path(data)
 if p.resolve(strict=True)!=p or d.resolve(strict=True)!=d or not p.is_file() or not d.is_dir():raise SystemExit(92)
-if os.execve not in os.supports_fd:raise SystemExit(98)
 fd=os.open(p,os.O_RDONLY|os.O_NOFOLLOW|os.O_CLOEXEC|os.O_NONBLOCK)
 st=os.fstat(fd);h=hashlib.sha256();n=0
 if not stat.S_ISREG(st.st_mode) or st.st_size<=0 or st.st_size>4*1024*1024 or st.st_mode&0o022:raise SystemExit(92)
@@ -56,5 +55,14 @@ s_nr=41 if arch=='x86_64' else 198;clone_nr=56 if arch=='x86_64' else 220
 c.set_errno(0)
 if lib.syscall(s_nr,2,1,0)!=-1 or c.get_errno()!=errno.EPERM:raise SystemExit(97)
 # No live fork test: the installed filter explicitly denies clone/fork/vfork.
-try:os.execve(fd,args,dict(os.environ))
-except OSError:raise SystemExit(98) from None
+# Android Python does not expose/complete fexecve in this lab. The kernel's
+# self fd path resolves the already-open checked inode, not the mutable name.
+# CLOEXEC closes the descriptor only after the kernel has resolved/executed it.
+procfd='/proc/self/fd/'+str(fd)
+try:
+ resolved=os.stat(procfd)
+ if ident(resolved)!=ident(st):raise SystemExit(92)
+ os.execve(procfd,args,dict(os.environ))
+except OSError as exc:
+ # Neutral exit categories; never retry the original pathname.
+ raise SystemExit(99 if exc.errno in (errno.EACCES,errno.EPERM) else 98) from None

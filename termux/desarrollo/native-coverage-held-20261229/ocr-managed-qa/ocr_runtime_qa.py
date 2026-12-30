@@ -2,7 +2,7 @@
 This QA binds host or actual disposable Termux runtime. No production trust authority."""
 import hashlib,json,os,selectors,stat,subprocess,sys,tempfile,time
 from pathlib import Path
-ENTRY_SHA='0a80b7cfc76056d91b96916741ce9b2c791066c10976bc7f556d460d2f978611'
+ENTRY_SHA='f8a484b72596a1c9d8ee7e0806cd5cc8762729dc9854754e509f6e2c2c87fce3'
 PINS_SHA='a9eab791c90f9305739ebda20985e995305c4869616dc9c2621d2768d2fa8380'
 MAX_OUTPUT=131072; MAX_RSS_KIB=192*1024;MAX_IMAGE=12*1024*1024
 sha=lambda b:hashlib.sha256(b).hexdigest()
@@ -83,7 +83,7 @@ def bounded(binary,binary_sha,models,mode,data,entry,work,env,budget):
    if rem<=0:raise Held('Plazo OCR agotado.')
    rss();time.sleep(min(.025,rem))
   if p.returncode!=0:
-   categorias={90:'flags',91:'argumentos',92:'identidad',93:'modo',94:'entorno',95:'arquitectura',96:'barrera',97:'socket',98:'exec descriptor'}
+   categorias={90:'flags',91:'argumentos',92:'identidad',93:'modo',94:'entorno',95:'arquitectura',96:'barrera',97:'socket',98:'exec descriptor',99:'permiso descriptor'}
    if p.returncode in categorias:raise Held('Aislamiento OCR no comprobable: '+categorias[p.returncode]+'.')
    if p.returncode<0:raise Held('OCR detenido por límite o fallo del motor.')
    raise Held('Tesseract no pudo leer la imagen; formato o imagen no válidos.')
