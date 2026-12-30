@@ -13,8 +13,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 
 OLD_PIN="81cbfa9eec073cac1e77ce515b116974d760ade234bea1b3e735ef491c570614"
-NEW_PIN_MAP="ae7e8bfbf439301b30a1320b9742185ae788563630d2fdb931a6a8f98c2d5bde"
-DELTA_PIN="aed0a949192bb23a16d9ed306149567ba673a53773afd659461201f52acb2803"
+NEW_PIN_MAP="19657b87701e20b34522f713ca0ccdc002a3135321d2b3390f4bbe1d25135ba5"
+DELTA_PIN="55bedcc91b490a9e58d5ea56cd67accb25fd18ac4b023ac9bcb5acb2b07f0ce3"
 PY=re.compile(r"[A-Za-z][A-Za-z0-9_]*\.py\Z")
 CODE=re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\.(?:py|sh)\Z")
 HEX=re.compile(r"[0-9a-f]{64}\Z")

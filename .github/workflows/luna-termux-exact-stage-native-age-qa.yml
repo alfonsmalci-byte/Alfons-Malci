@@ -1,4 +1,4 @@
-name: Luna Termux exact maintenance PDF native QA
+name: Luna Termux canonical library verification QA
 on:
   push:
     branches: [luna-termux-native-coverage-held-20261229]
@@ -397,6 +397,39 @@ jobs:
           assert actual()==after
           print("MAINTENANCE_PDF_EXACT_205_DELTA_2_PROTECTED_UNCHANGED_PASS",flush=True)
           PYCODE
+      - name: Apply exact canonical maintenance QA overlay and verify every source
+        shell: bash
+        run: |
+          set -euo pipefail
+          overlay="$GITHUB_WORKSPACE/termux/desarrollo/native-coverage-held-20261229"
+          echo "a09ee8a2533f28f1799adaee076fad7629a38e7f93311d71562675d380adc0f2  $overlay/canonical-maintenance/source-map.json" | sha256sum -c -
+          /usr/bin/python3 -I -S -B - "$LUNA_RUNIT_LAB/quietQA" "$overlay" <<'PYCODE'
+          import hashlib,json,pathlib,sys,base64,zlib
+          root,overlay=map(pathlib.Path,sys.argv[1:])
+          def sha(p):return hashlib.sha256(p.read_bytes()).hexdigest()
+          def actual():
+              fs=list(root.glob("*.py"))
+              assert all(f.is_file() and not f.is_symlink() for f in fs)
+              return {f.name:sha(f) for f in fs}
+          before=json.loads((overlay/"maintenance-pdf/source-map.json").read_text())
+          candidate=overlay/"canonical-maintenance"
+          after=json.loads((candidate/"source-map.json").read_text())
+          changed={n for n in after if after[n]!=before.get(n)}
+          assert set(before)==set(after) and len(after)==205
+          assert changed=={"test_luna_canal_836.py"}
+          for name in ("luna_actualizador_motor.py","luna_canal_entrega.py"):
+              assert before[name]==after[name]
+          assert actual()==before
+          assert {p.name for p in candidate.glob("*.py.b64")}=={n+".b64" for n in changed}
+          for n in changed:
+              p=candidate/(n+".b64")
+              assert p.is_file() and not p.is_symlink()
+              dec=zlib.decompressobj(); raw=dec.decompress(base64.b64decode(p.read_bytes(),validate=True),300000)
+              assert dec.eof and not dec.unused_data and not dec.unconsumed_tail and hashlib.sha256(raw).hexdigest()==after[n]
+              (root/n).write_bytes(raw)
+          assert actual()==after
+          print("CANONICAL_MAINTENANCE_EXACT_205_QA_DELTA_1_PROTECTED_UNCHANGED_PASS",flush=True)
+          PYCODE
       - name: Locate Android SDK
         shell: bash
         run: |
@@ -458,7 +491,7 @@ jobs:
           assert m["schema"]=="luna-p1-qa-source-stage-v1"
           for entry,src,dst,count in (("before","exact43","exact43",112),("after","quietQA","qa-src",205)):
               expected={**m[entry]["product"],**m[entry]["test_fixture"]}
-              if entry=="after": expected=json.loads((Path("termux/desarrollo/native-coverage-held-20261229/maintenance-pdf")/"source-map.json").read_text())
+              if entry=="after": expected=json.loads((Path("termux/desarrollo/native-coverage-held-20261229/canonical-maintenance")/"source-map.json").read_text())
               files=list((source/src).glob("*.py"))
               assert len(files)==len(expected)==count
               assert all(f.is_file() and not f.is_symlink() and re.fullmatch(r"[A-Za-z0-9_]+[.]py",f.name) for f in files)
@@ -469,7 +502,7 @@ jobs:
           print("NATIVE_EXACT_SAVED_STAGE_FULL_317_PY_MAP_PASS",flush=True)
           PY
           composition="$GITHUB_WORKSPACE/termux/desarrollo/native-coverage-held-20261229/adapted-recovery"
-          echo "66534723356f414ac5f03cb87491f974d82db194f0f251fe730355ed5bcbb7fd  $composition/manifest.json" | sha256sum -c -
+          echo "4e7221b31ec1b80017585327fc7914fcbe19ade1140ea099c00eab566fb48978  $composition/manifest.json" | sha256sum -c -
           mkdir -m 700 "$lab/composed"
           /usr/bin/python3 -I -S -B - "$composition" "$lab/composed" <<'PYCODE'
           import hashlib,json,sys,base64,zlib,shutil
@@ -489,9 +522,9 @@ jobs:
           assert chunks==[f"delta-{i:02}.b64" for i in range(7)]
           compressed=base64.b64decode(b"".join((src/n).read_bytes() for n in chunks),validate=True)
           dec=zlib.decompressobj()
-          raw=dec.decompress(compressed,1100655)
-          assert dec.eof and not dec.unused_data and not dec.unconsumed_tail and len(raw)==1100654
-          assert sha(raw)=="aed0a949192bb23a16d9ed306149567ba673a53773afd659461201f52acb2803"
+          raw=dec.decompress(compressed,1101279)
+          assert dec.eof and not dec.unused_data and not dec.unconsumed_tail and len(raw)==1101278
+          assert sha(raw)=="55bedcc91b490a9e58d5ea56cd67accb25fd18ac4b023ac9bcb5acb2b07f0ce3"
           (dst/"delta.literal").write_bytes(raw)
           print("NATIVE_ADAPTED_DELTA_EXACT_PASS")
           PYCODE
@@ -597,6 +630,43 @@ jobs:
               exit 1
           fi
           logqa TERMUX_LAB_SIGNED_PAYLOAD_PYTHON_PASS
+          # Install missing authenticated runtime libraries in the fresh disposable
+          # Termux application prefix. The product normally uses this location;
+          # nested QA processes intentionally strip LD_LIBRARY_PATH. Never replace
+          # an existing bootstrap file. Reject a different libpython identity.
+          "$PREFIX/bin/python" -I -S -B - <<'PY'
+          import os,stat,re,hashlib,subprocess
+          from pathlib import Path
+          root=Path.cwd().resolve();app=Path(os.environ['LUNA_QA_APP_PREFIX']);stage=Path(os.environ['PREFIX'])
+          assert root==Path('/data/data/com.termux/files/home/luna-qa') and app==Path('/data/data/com.termux/files/usr') and stage==root/'runtime' and os.getuid()>=10000
+          assert subprocess.check_output(['/system/bin/getprop','ro.kernel.qemu'],text=True).strip()=='1' and subprocess.check_output(['/system/bin/getprop','ro.build.version.sdk'],text=True).strip()=='35'
+          src=stage/'lib';dest=app/'lib';assert src.resolve()==src and dest.resolve()==dest and src.stat().st_uid==dest.stat().st_uid==os.getuid()
+          entries={}
+          for p in src.iterdir():
+              if not re.fullmatch(r'lib[A-Za-z0-9_.+-]+[.]so(?:[.][0-9]+)*',p.name):continue
+              q=p.resolve(strict=True);assert q.parent==src and q.is_file() and q.stat().st_uid==os.getuid() and q.stat().st_size<=64*1024*1024
+              b=q.read_bytes()
+              if not b.startswith(b'\x7fELF'):continue
+              assert len(b)>=20 and b[4]==2 and b[5]==1 and int.from_bytes(b[18:20],'little')==62
+              entries[p.name]=(q,b)
+          assert 'libpython3.14.so' in entries and len(entries)<=256
+          installed=[]
+          for name,(q,b) in sorted(entries.items()):
+              target=dest/name
+              if os.path.lexists(target):
+                  if name=='libpython3.14.so':
+                      assert target.is_file() and target.resolve().parent==dest and hashlib.sha256(target.read_bytes()).digest()==hashlib.sha256(b).digest()
+                  continue
+              fd=os.open(target,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW|os.O_CLOEXEC,0o600)
+              with os.fdopen(fd,'wb') as f:f.write(b);f.flush();os.fchmod(f.fileno(),0o700);os.fsync(f.fileno())
+              assert not target.is_symlink() and target.read_bytes()==b
+              installed.append(name)
+          fd=os.open(dest,os.O_DIRECTORY|os.O_RDONLY|os.O_NOFOLLOW);os.fsync(fd);os.close(fd)
+          print('CANONICAL_MISSING_SIGNED_ELF_LIBRARIES_INSTALLED',len(installed),'LIBPYTHON',hashlib.sha256(entries['libpython3.14.so'][1]).hexdigest())
+          PY
+          mkdir -m 700 "$PWD/canonical-probe-home"
+          env -i HOME="$PWD/canonical-probe-home" TMPDIR="$PWD/canonical-probe-home" PATH="$PATH" LANG=C.UTF-8 "$PREFIX/bin/python" -I -S -B -c 'import sys,ctypes,sqlite3,ssl,lzma,zlib,hashlib,os; from pathlib import Path; assert sys.version_info[:3]==(3,14,11); p=Path("/data/data/com.termux/files/usr/lib/libpython3.14.so"); assert p.is_file() and str(p) in Path("/proc/self/maps").read_text(); assert hashlib.sha256(p.read_bytes()).digest()==hashlib.sha256((Path(sys.executable).parent.parent/"lib/libpython3.14.so").read_bytes()).digest(); print("CANONICAL_STRIPPED_ENV_PYTHON_IMPORTS_PASS",sqlite3.sqlite_version)'
+          logqa TERMUX_CANONICAL_MISSING_LIB_INSTALL_AND_CLEAN_PYTHON_PASS
           version="$("$PREFIX/bin/age" --version)"
           logqa "TERMUX_AGE_NATIVE_VERSION=$version"
           umask 077
@@ -768,6 +838,7 @@ jobs:
               grep -Fq NATIVE_MAINTENANCE_PDF_PENDING_PASS <<<"$log"
               grep -Eq 'TERMUX_STAGE_REAL_UID=[1-9][0-9]{4,}' <<<"$log"
               grep -Fq TERMUX_STAGE_GUEST_MAP_PASS <<<"$log"
+              grep -Fq TERMUX_CANONICAL_MISSING_LIB_INSTALL_AND_CLEAN_PYTHON_PASS <<<"$log"
               grep -Fq TERMUX_STAGE_GUEST_MAP_AFTER_PASS <<<"$log"
               for phase in rollback commit; do
                 for mark in NATIVE_SYNTHETIC_AGE_KEY_CUSTODY ACTUAL_ADAPTED_CONTROLLER_SIGKILL_REAP ADAPTED_SURVIVING_RUNSV_ONCE_REFUSED ADAPTED_WRONG_KEY_PIN_REFUSED FRESH_RECOVERY_REJECTED_TAMPERED_SCOPE_BEFORE_RELEASE ADAPTED_WRONG_SUPERVISOR_RECEIPT_REFUSED ADAPTED_TAMPERED_EXTERNAL_COPY_REFUSED FRESH_RECOVERY_ROLE_EXTERNAL_SCOPE_DATA_AND_CODE_VERIFIED FRESH_ADAPTED_CONTROLLER_DEATH_RECOVERED_NORMAL_WATCHER ADAPTED_SURVIVING_RUNSV_REAPED INTEGRATED_KEY_RUNSV_ONCE_REFUSED_AFTER_DEATH INTEGRATED_KEY_WRONG_SUPERVISOR_RECEIPT_REFUSED INTEGRATED_KEY_RUNSV_FRESH_RECOVERY_EXIT INTEGRATED_KEY_RUNSV_PARENT_REAPED NORMAL_KEY_CLOSED_PIN_BOTH_JOURNALS_LOCK_POLICY_HELD NORMAL_KEY_ACTUAL_RUNSV_PIDFD_WORKER_REAP_SUPERVISOR_REAP NORMAL_KEY_RELEASE_VERIFIED_STATE_UNCHANGED PARENT_REAP_ABSENT_HELD PARENT_REAP_MAC_PID_MISSING_ROLE_HELD PARENT_REAP_BOTH_EXACT_VERIFIED_BEFORE_NORMAL NORMAL_TELEGRAM_SECOND_RUNSV_REFUSED_DURING_ACTUAL_POLL NORMAL_TELEGRAM_ACTUAL_RUNSV_PIDFD_WORKER_REAP_BOTH_SUPERVISORS_REAP; do
