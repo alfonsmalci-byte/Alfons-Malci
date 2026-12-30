@@ -1,4 +1,4 @@
-name: Luna Termux authenticated PDF maintenance entry QA
+name: Luna Termux authenticated direct web runtime QA
 on:
   push:
     branches: [luna-termux-native-coverage-held-20261229]
@@ -662,76 +662,18 @@ jobs:
           PYCODE
           cp "$LUNA_RUNIT_LAB/42.tgz" "$lab/old42.tgz"
           echo "b62da4952801c0d47422ecef8ad194cbd394a9415c966b022fcb53d5acf0a124  $lab/old42.tgz" | sha256sum -c -
-          overlay="$GITHUB_WORKSPACE/termux/desarrollo/native-coverage-held-20261229/key-schema"
-          echo "f796106d2bcb6d3082d951a3d895bbd0b3e3754c05dbe174a81ca0a0bb88bf98  $overlay/atomic_runner.py" | sha256sum -c -
-          echo "c92e96dc44a54f39e19ebb4ea2626767c6a0168f55ff8e6ff0f952fde483eb72  $overlay/schema_runner.py" | sha256sum -c -
-          cp "$overlay/atomic_runner.py" "$overlay/schema_runner.py" "$lab/"
-          cat >"$lab/expected-tests.json" <<'JSON'
-          ["test_luna_ingreso_local_qa.NativeMenu.test_prepare_cancel_and_existing_copy_never_changes","test_luna_ingreso_local_qa.NativeMenu.test_recovery_preflights_existing_invalid_artifacts_before_any_write","test_luna_ingreso_local_qa.NativeMenu.test_separate_copy_and_activation_cancel_then_restore_both","test_luna_ingreso_local_qa.NativeMenu.test_wrong_identity_or_insecure_file_refuses_activation","test_luna_ingreso_privado_qa.Activated.test_actual_durable_delivery_no_replay_after_uncertain_send","test_luna_ingreso_privado_qa.Activated.test_alternate_valid_capsule_refuses_restore_and_no_overwrite","test_luna_ingreso_privado_qa.Activated.test_capacity_refuses_without_discarding_old_records","test_luna_ingreso_privado_qa.Activated.test_cipher_byte_bound_preserves_existing_records","test_luna_ingreso_privado_qa.Activated.test_corrupt_envelope_query_and_delivery_preserve_everything","test_luna_ingreso_privado_qa.Activated.test_corrupt_envelope_refuses_missing_key_or_capsule_recovery","test_luna_ingreso_privado_qa.Activated.test_deep_local_key_query_and_save_preserve_bytes","test_luna_ingreso_privado_qa.Activated.test_duplicate_conflict_secret_forward_and_invalid_owner","test_luna_ingreso_privado_qa.Activated.test_failed_query_forwarded_never_reproduces","test_luna_ingreso_privado_qa.Activated.test_failed_real_handler_and_read_after_reopen_no_model_history","test_luna_ingreso_privado_qa.Activated.test_failure_after_prior_success_does_not_pollute_next_prompt","test_luna_ingreso_privado_qa.Activated.test_missing_capsule_and_missing_key_fail_closed","test_luna_ingreso_privado_qa.Activated.test_old_writer_retains_activation_and_ciphertext","test_luna_ingreso_privado_qa.Activated.test_prepared_but_disabled_requires_copied_capsule","test_luna_ingreso_privado_qa.Activated.test_real_process_death_after_encrypted_save_before_failure_send","test_luna_ingreso_privado_qa.Activated.test_send_failure_still_durable_and_not_primary","test_luna_ingreso_privado_qa.Activated.test_wrong_recovery_identity_and_invalid_public_recipient","test_luna_cerebro_framing_qa.Actual.test_actual_peer_chunked_complete_truncated_and_close_all_refused","test_luna_cerebro_framing_qa.Actual.test_actual_peer_truncated_valid_json_and_exact_control","test_luna_cerebro_socket_qa.TestActualPeer.test_impostor_pid_receives_zero_bytes","test_luna_cerebro_socket_qa.TestActualPeer.test_parent_death_stops_actual_child","test_luna_cerebro_socket_qa.TestActualPeer.test_regular_file_symlink_and_insecure_parent_denied","test_luna_cerebro_socket_qa.TestActualPeer.test_verified_peer_receives_one_message"]
-          JSON
-          cat >"$lab/native_age_runner.py" <<'PY'
-          import contextlib,io,json,os,resource,sys,unittest
-          from pathlib import Path
-          root=Path(__file__).resolve().parent
-          sys.path.insert(0,str(root/"qa-src"))
-          expected=set(json.loads((root/"expected-tests.json").read_text()))
-          assert len(expected)==27 and sum(".NativeMenu." in k for k in expected)==4 and sum(".Activated." in k for k in expected)==17 and sum(".TestActualPeer." in k for k in expected)==4 and sum(".Actual." in k for k in expected)==2
-          os.chdir(root/"qa-src")
-          class Result(unittest.TextTestResult):
-              def __init__(self,*args,**kwargs):
-                  super().__init__(*args,**kwargs)
-                  self.passed=[]
-              def addSuccess(self,test):
-                  super().addSuccess(test)
-                  self.passed.append(test.id())
-          # Capture fixture diagnostic prints (some interleave with unittest status);
-          # only structured actual test result names/statuses and bounded metrics leave the guest.
-          with contextlib.redirect_stdout(io.StringIO()),contextlib.redirect_stderr(io.StringIO()):
-              suite=unittest.defaultTestLoader.loadTestsFromNames(sorted(expected))
-              def flatten(s):
-                  for t in s:
-                      if isinstance(t,unittest.TestSuite):yield from flatten(t)
-                      else:yield t.id()
-              loaded=list(flatten(suite))
-              assert len(loaded)==27 and set(loaded)==expected
-              result=unittest.TextTestRunner(stream=io.StringIO(),verbosity=2,resultclass=Result).run(suite)
-          for name in sorted(result.passed): print("NATIVE_HELD_CASE PASS",name,flush=True)
-          for seq,kind in ((result.failures,"FAILURE"),(result.errors,"ERROR"),(result.skipped,"SKIP"),(result.expectedFailures,"EXPECTED_FAILURE")):
-              for test,_ in seq: print("NATIVE_HELD_CASE",kind,test.id(),flush=True)
-          for test in result.unexpectedSuccesses:print("NATIVE_HELD_CASE UNEXPECTED_SUCCESS",test.id(),flush=True)
-          print("AGE_QA_PYTHON_PEAK_RSS_KIB",resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,flush=True)
-          print("AGE_QA_CHILD_PEAK_RSS_KIB",resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss,flush=True)
-          print("NATIVE_HELD_RUN_COUNT",result.testsRun,len(result.passed),len(result.skipped),flush=True)
-          assert result.wasSuccessful() and not result.skipped and not result.expectedFailures and not result.unexpectedSuccesses
-          assert result.testsRun==27 and len(result.passed)==27 and set(result.passed)==expected
-          print("NATIVE_HELD_ALL_27_DISTINCT_PASS",flush=True)
-          PY
-          docx="$GITHUB_WORKSPACE/termux/desarrollo/native-coverage-held-20261229/docx-fidelity"
-          echo "83c5c8ced1c510e6b512f53165b74f7f17cde48a58a8b91d77ae50432bd46e25  $docx/docx_runner.py" | sha256sum -c -
-          cp "$docx/docx_runner.py" "$lab/"
-          base64 -d "$docx/fixture.b64" > "$lab/fixture-real-format.docx"
-          echo "0c2f5c9b1da3b48f1666cf54422664f839ad4130b498d078eacb65732ae38a05  $lab/fixture-real-format.docx" | sha256sum -c -
-          stats="$GITHUB_WORKSPACE/termux/desarrollo/native-coverage-held-20261229/provider-stats"
-          echo "b0b79e236841a89540f808ebf2c528afae4eab3db8f8ac5d18b07cc8643be40d  $stats/stats_runner.py" | sha256sum -c -
-          cp "$stats/stats_runner.py" "$lab/"
-          pdfqa="$GITHUB_WORKSPACE/termux/desarrollo/native-coverage-held-20261229/pdf-parser-qa"
-          mkdir -m 700 "$lab/pdf-qa"
-          echo "dca9337365b70f1960a8028638690ece5b3f577af143668e5e20bbb24173c6e6  $pdfqa/extract_pdf_source_qa.py" | sha256sum -c -
-          echo "521a4a9620da902fb061b8e4e9baa3caf7382c6985efbd5c5be483424dcc87d5  $pdfqa/pdf_child_qa.py" | sha256sum -c -
-          echo "3ec61dd4e63748b21e5cd0eba31e0d8c7ec51207374d4f9a092e35b5a61588e0  $pdfqa/pdf_parent_qa.py" | sha256sum -c -
-          echo "88e656345ec5723550604fe1ac3a0f0946022ff937ca04eca0f1c2dc0a37d669  $pdfqa/pdf_fixture_qa.py" | sha256sum -c -
-          echo "8d2167c82e7e6270a6a44441d025edbd4a2774f6b815f5ff1f691cbcd8153ef2  $pdfqa/pdf_runner.py" | sha256sum -c -
-          echo "e83efe546e52d76767e7e767169f6b4675769ead45fbfe3a6a7e7fabf11a3d6a  $pdfqa/encrypted-fixture.b64" | sha256sum -c -
-          curl -q --proto '=https' --proto-redir '=https' -fLsS --max-time 120 --max-filesize 12000000 'https://codeload.github.com/py-pdf/pypdf/tar.gz/6493d403ae9dd12acd2b45b794346c5f29123aa0' -o "$lab/pypdf-exact-source.tar.gz"
-          /usr/bin/python3 -I -S -B "$pdfqa/extract_pdf_source_qa.py" "$lab/pypdf-exact-source.tar.gz" "$lab/pdf-parser"
-          cp "$pdfqa/pdf_child_qa.py" "$pdfqa/pdf_parent_qa.py" "$pdfqa/pdf_fixture_qa.py" "$pdfqa/pdf_runner.py" "$lab/pdf-qa/"
-          base64 -d "$pdfqa/encrypted-fixture.b64" > "$lab/pdf-qa/encrypted-fixture.pdf"
-          echo "054697a0e4ea42443ce40c349dbe00017ba3e72c3529739394e78d878cfb1ec2  $lab/pdf-qa/encrypted-fixture.pdf" | sha256sum -c -
-          cp "$GITHUB_WORKSPACE/termux/desarrollo/native-coverage-held-20261229/capability-evidence/source-map.json" "$lab/pdf-qa/product-map.json"
-          chmod -R go-rwx "$lab/pdf-parser" "$lab/pdf-qa"
-          (cd "$lab" && { find qa-src exact43 composed pdf-parser pdf-qa -type f -print0 | sort -z | xargs -0 sha256sum; sha256sum old42.tgz native_age_runner.py expected-tests.json schema_runner.py atomic_runner.py docx_runner.py fixture-real-format.docx stats_runner.py; } > native-map.sha256)
-          test "$(wc -l < "$lab/native-map.sha256")" = 435
-          echo NATIVE_ADAPTED_RECOVERY_MAP_READY
+          web="$GITHUB_WORKSPACE/termux/desarrollo/native-coverage-held-20261229/web-direct-qa"
+          mkdir -m 700 "$lab/web-qa"
+          echo "24c0a46f13d956c26f991913696eaa0df4b1e06dd5d3ab7197cb413781a68994  $web/native_web_runner.py" | sha256sum -c -
+          cp "$web/native_web_runner.py" "$lab/web-qa/"
+          echo "543d97622ea4355e4dbbe90bc222e854b5426dd8554738d50ab7ac02fd43b996  $web/web_direct_binding_qa.py" | sha256sum -c -
+          cp "$web/web_direct_binding_qa.py" "$lab/web-qa/"
+          echo "ad8c88dffc822262c19bc90d7ab80765a254a31a22a5a8dd663d062e14c0e690  $web/web_direct_parent_qa.py" | sha256sum -c -
+          cp "$web/web_direct_parent_qa.py" "$lab/web-qa/"
+          echo "9faefaefbe21b6cffb061786883808dc12302a52b0cf35492d3448796350397a  $web/web_direct_child_qa.py" | sha256sum -c -
+          cp "$web/web_direct_child_qa.py" "$lab/web-qa/"
+          cp "$GITHUB_WORKSPACE/termux/desarrollo/native-coverage-held-20261229/capability-evidence/source-map.json" "$lab/web-qa/product-map.json"
+          echo "9ccca4428622219baaf9e21731516478a1e083dfca4806dfb785f3a0b541e0d7  $lab/web-qa/product-map.json" | sha256sum -c -
           # The old official bootstrap's APT failed in Android 15 fdsan.
           # Do not suppress fdsan or force dpkg. Stage authenticated package
           # payloads under a new lab HOME, no package scripts or bootstrap changes.
@@ -742,7 +684,14 @@ jobs:
           test -f "$lab/runtime/bin/runsv"
           readelf -h "$lab/runtime/bin/python3.14" | grep -E 'Machine:.*X86-64'
           readelf -h "$lab/runtime/bin/age" | grep -E 'Machine:.*X86-64'
-          tar -czf "$lab/serve/luna-qa.tar.gz" -C "$lab" runtime qa-src exact43 composed pdf-parser pdf-qa native-map.sha256 old42.tgz native_age_runner.py expected-tests.json schema_runner.py atomic_runner.py docx_runner.py fixture-real-format.docx stats_runner.py
+          # Use the exact CA from the previously signature- and hash-checked package.
+          echo "e356a5219f234da64b8589947e3a6f1ed9fc0906358c8d354d804bf3c0ff2f12  $lab/runtime/etc/tls/cert.pem" | sha256sum -c -
+          cp "$lab/runtime/etc/tls/cert.pem" "$lab/web-qa/trusted-ca.pem"
+          chmod -R go-rwx "$lab/web-qa"
+          (cd "$lab" && { find qa-src exact43 composed web-qa -type f -print0 | sort -z | xargs -0 sha256sum; sha256sum old42.tgz; } > native-map.sha256)
+          test "$(wc -l < "$lab/native-map.sha256")" = 365
+          echo NATIVE_WEB_EXACT_STAGE_READY
+          tar -czf "$lab/serve/luna-qa.tar.gz" -C "$lab" runtime qa-src exact43 composed web-qa native-map.sha256 old42.tgz
           bundle_sha="$(sha256sum "$lab/serve/luna-qa.tar.gz" | cut -d' ' -f1)"
           printf 'EXPECTED=%s\n' "$bundle_sha" > "$lab/serve/qa-run.sh"
           cat >>"$lab/serve/qa-run.sh" <<'SH'
@@ -814,47 +763,15 @@ jobs:
           mkdir -m 700 "$PWD/canonical-probe-home"
           env -i HOME="$PWD/canonical-probe-home" TMPDIR="$PWD/canonical-probe-home" PATH="$PATH" LANG=C.UTF-8 "$PREFIX/bin/python" -I -S -B -c 'import sys,ctypes,sqlite3,ssl,lzma,zlib,hashlib,os; from pathlib import Path; assert sys.version_info[:3]==(3,14,11); p=Path("/data/data/com.termux/files/usr/lib/libpython3.14.so"); assert p.is_file() and str(p) in Path("/proc/self/maps").read_text(); assert hashlib.sha256(p.read_bytes()).digest()==hashlib.sha256((Path(sys.executable).parent.parent/"lib/libpython3.14.so").read_bytes()).digest(); print("CANONICAL_STRIPPED_ENV_PYTHON_IMPORTS_PASS",sqlite3.sqlite_version)'
           logqa TERMUX_CANONICAL_MISSING_LIB_INSTALL_AND_CLEAN_PYTHON_PASS
-          version="$("$PREFIX/bin/age" --version)"
-          logqa "TERMUX_AGE_NATIVE_VERSION=$version"
           umask 077
           rc=0
-          "$PREFIX/bin/python" -I -S -B "$PWD/native_age_runner.py" > age.log 2>&1 || rc=$?
-          logqa "TERMUX_AGE_INTEGRATED_TEST_EXIT=$rc"
-          while IFS= read -r line; do logqa "$line"; done < age.log
-          test "$rc" = 0
-          rc=0
-          "$PREFIX/bin/python" -I -S -B -c 'import sys,unittest,os; from pathlib import Path; p=Path.cwd()/"qa-src"; sys.path.insert(0,str(p)); os.chdir(p); s=unittest.defaultTestLoader.loadTestsFromName("test_luna_navegacion_807.FramingHTTPTests"); r=unittest.TextTestRunner(verbosity=2).run(s); assert r.wasSuccessful() and r.testsRun==4 and not r.skipped; print("NATIVE_HTTP_FRAMING_REAL_PARSER_4_PASS",flush=True)' > http.log 2>&1 || rc=$?
-          logqa "TERMUX_HTTP_FRAMING_NATIVE_EXIT=$rc"
-          while IFS= read -r line; do logqa "${line:0:300}"; done < http.log
-          test "$rc" = 0
-          rc=0
-          "$PREFIX/bin/python" -I -S -B -c 'import sys,unittest,os; from pathlib import Path; p=Path.cwd()/"qa-src"; sys.path.insert(0,str(p)); os.chdir(p); s=unittest.defaultTestLoader.loadTestsFromName("test_luna_auditoria_838.AdmissionProcessQA"); r=unittest.TextTestRunner(verbosity=2).run(s); assert r.wasSuccessful() and r.testsRun==3 and not r.skipped; print("NATIVE_AUDIT_ADMISSION_ACTUAL_CHILD_3_PASS",flush=True)' > audit-admission.log 2>&1 || rc=$?
-          logqa "TERMUX_AUDIT_ADMISSION_NATIVE_EXIT=$rc"
-          while IFS= read -r line; do logqa "${line:0:300}"; done < audit-admission.log
-          test "$rc" = 0
-          rc=0
-          "$PREFIX/bin/python" -I -S -B -c 'import sys,unittest,os; from pathlib import Path; p=Path.cwd()/"qa-src"; sys.path.insert(0,str(p)); os.chdir(p); s=unittest.defaultTestLoader.loadTestsFromName("test_automejora_luna.AgentesTests.test_pdf_ausente_sigue_pendiente_sin_reparacion_ni_repetir_suite"); r=unittest.TextTestRunner(verbosity=2).run(s); assert r.wasSuccessful() and r.testsRun==1 and not r.skipped; print("NATIVE_MAINTENANCE_PDF_PENDING_PASS",flush=True)' > maintenance-pdf.log 2>&1 || rc=$?
-          logqa "TERMUX_MAINTENANCE_PDF_NATIVE_EXIT=$rc"
-          while IFS= read -r line; do logqa "${line:0:300}"; done < maintenance-pdf.log
-          test "$rc" = 0
-          rc=0
-          "$PREFIX/bin/python" -I -S -B -c 'import sys,unittest,os; from pathlib import Path; p=Path.cwd()/"qa-src"; sys.path.insert(0,str(p)); os.chdir(p); s=unittest.defaultTestLoader.loadTestsFromName("test_luna_api_json_framing_qa.ApiJsonFramingTests"); r=unittest.TextTestRunner(verbosity=2).run(s); assert r.wasSuccessful() and r.testsRun==4 and not r.skipped; print("NATIVE_API_JSON_REAL_PARSER_4_PASS",flush=True)' > api-json.log 2>&1 || rc=$?
-          logqa "TERMUX_API_JSON_NATIVE_EXIT=$rc"
-          while IFS= read -r line; do logqa "${line:0:300}"; done < api-json.log
-          test "$rc" = 0
-          rc=0
-          "$PREFIX/bin/python" -I -S -B "$PWD/pdf-qa/pdf_runner.py" > pdf-reader.log 2>&1 || rc=$?
-          logqa "TERMUX_PDF_PARSER_NATIVE_EXIT=$rc"
-          while IFS= read -r line; do logqa "${line:0:300}"; done < pdf-reader.log
-          test "$rc" = 0
-          rc=0
-          "$PREFIX/bin/python" -I -S -B "$PWD/composed/recovery_scope_qa.py" "$PWD/exact43" "$PWD/qa-src" "$PWD/old42.tgz" > qa.log 2>&1 || rc=$?
-          logqa "TERMUX_ADAPTED_RECOVERY_EXIT=$rc"
-          while IFS= read -r line; do logqa "${line:0:400}"; done < <(tail -220 qa.log)
+          "$PREFIX/bin/python" -I -S -B "$PWD/web-qa/native_web_runner.py" > web.log 2>&1 || rc=$?
+          logqa "TERMUX_DIRECT_WEB_NATIVE_EXIT=$rc"
+          while IFS= read -r line; do logqa "${line:0:300}"; done < web.log
           test "$rc" = 0
           sha256sum -c native-map.sha256 >/dev/null
           logqa TERMUX_STAGE_GUEST_MAP_AFTER_PASS
-          logqa TERMUX_ADAPTED_RECOVERY_PASS
+          logqa TERMUX_DIRECT_WEB_NATIVE_PASS
           trap - EXIT
           SH
       - name: Boot a clean Android 15 emulator
@@ -980,44 +897,19 @@ jobs:
           if ! marker TERMUX_SCRIPT_SHA_PASS 20; then echo TERMUX_SCRIPT_SHA_NOT_CONFIRMED; diagnose; exit 1; fi
           for i in $(seq 1 480); do
             log="$(adb logcat -d -s 'LunaTermuxQA:I' '*:S')"
-            if grep -Fq TERMUX_ADAPTED_RECOVERY_PASS <<<"$log"; then
+            if grep -Fq TERMUX_DIRECT_WEB_NATIVE_PASS <<<"$log"; then
               printf '%s\n' "$log"
               grep -Fq TERMUX_LAB_SIGNED_PAYLOAD_PYTHON_PASS <<<"$log"
-              grep -Fq TERMUX_ADAPTED_RECOVERY_EXIT=0 <<<"$log"
-              grep -Fq TERMUX_AGE_INTEGRATED_TEST_EXIT=0 <<<"$log"
-              grep -Fq NATIVE_HELD_ALL_27_DISTINCT_PASS <<<"$log"
-              test "$(grep -Fc 'NATIVE_HELD_CASE PASS ' <<<"$log")" = 27
-              grep -Fq TERMUX_HTTP_FRAMING_NATIVE_EXIT=0 <<<"$log"
-              grep -Fq NATIVE_HTTP_FRAMING_REAL_PARSER_4_PASS <<<"$log"
-              grep -Fq TERMUX_API_JSON_NATIVE_EXIT=0 <<<"$log"
-              grep -Fq NATIVE_API_JSON_REAL_PARSER_4_PASS <<<"$log"
-              grep -Fq TERMUX_AUDIT_ADMISSION_NATIVE_EXIT=0 <<<"$log"
-              grep -Fq NATIVE_AUDIT_ADMISSION_ACTUAL_CHILD_3_PASS <<<"$log"
-              grep -Fq TERMUX_MAINTENANCE_PDF_NATIVE_EXIT=0 <<<"$log"
-              grep -Fq NATIVE_MAINTENANCE_PDF_PENDING_PASS <<<"$log"
+              grep -Fq TERMUX_CANONICAL_MISSING_LIB_INSTALL_AND_CLEAN_PYTHON_PASS <<<"$log"
+              grep -Fq TERMUX_DIRECT_WEB_NATIVE_EXIT=0 <<<"$log"
               grep -Eq 'TERMUX_STAGE_REAL_UID=[1-9][0-9]{4,}' <<<"$log"
               grep -Fq TERMUX_STAGE_GUEST_MAP_PASS <<<"$log"
-              grep -Fq TERMUX_CANONICAL_MISSING_LIB_INSTALL_AND_CLEAN_PYTHON_PASS <<<"$log"
               grep -Fq TERMUX_STAGE_GUEST_MAP_AFTER_PASS <<<"$log"
-              for phase in rollback commit; do
-                for mark in NATIVE_SYNTHETIC_AGE_KEY_CUSTODY ACTUAL_ADAPTED_CONTROLLER_SIGKILL_REAP ADAPTED_SURVIVING_RUNSV_ONCE_REFUSED ADAPTED_WRONG_KEY_PIN_REFUSED FRESH_RECOVERY_REJECTED_TAMPERED_SCOPE_BEFORE_RELEASE ADAPTED_WRONG_SUPERVISOR_RECEIPT_REFUSED ADAPTED_TAMPERED_EXTERNAL_COPY_REFUSED FRESH_RECOVERY_ROLE_EXTERNAL_SCOPE_DATA_AND_CODE_VERIFIED FRESH_ADAPTED_CONTROLLER_DEATH_RECOVERED_NORMAL_WATCHER ADAPTED_SURVIVING_RUNSV_REAPED INTEGRATED_KEY_RUNSV_ONCE_REFUSED_AFTER_DEATH INTEGRATED_KEY_WRONG_SUPERVISOR_RECEIPT_REFUSED INTEGRATED_KEY_RUNSV_FRESH_RECOVERY_EXIT INTEGRATED_KEY_RUNSV_PARENT_REAPED NORMAL_KEY_CLOSED_PIN_BOTH_JOURNALS_LOCK_POLICY_HELD NORMAL_KEY_ACTUAL_RUNSV_PIDFD_WORKER_REAP_SUPERVISOR_REAP NORMAL_KEY_RELEASE_VERIFIED_STATE_UNCHANGED PARENT_REAP_ABSENT_HELD PARENT_REAP_MAC_PID_MISSING_ROLE_HELD PARENT_REAP_BOTH_EXACT_VERIFIED_BEFORE_NORMAL NORMAL_TELEGRAM_SECOND_RUNSV_REFUSED_DURING_ACTUAL_POLL NORMAL_TELEGRAM_ACTUAL_RUNSV_PIDFD_WORKER_REAP_BOTH_SUPERVISORS_REAP; do
-                  test "$(grep -Fc "$mark $phase" <<<"$log")" = 1
-                done
-              done
-              grep -Fq NORMAL_MAINTENANCE_SECOND_RUNSV_REFUSED_DURING_ACTUAL_QA\ commit <<<"$log"
-              grep -Fq NORMAL_MAINTENANCE_ACTUAL_RUNSV_PIDFD_WORKER_REAP_BOTH_SUPERVISORS_REAP\ commit <<<"$log"
-              grep -Fq NORMAL_MAINTENANCE_PDF_BINDING_READY <<<"$log"
-              grep -Fq NORMAL_MAINTENANCE_REAL_TWO_CYCLES_OBJECTIVE_CACHE_PDF_BOUND <<<"$log"
-              grep -Fq NATIVE_MANAGED_SEAL_PRE_READ_PIN_5_PASS <<<"$log"
-              grep -Fq TERMUX_PDF_PARSER_NATIVE_EXIT=0 <<<"$log"
-              grep -Fq NATIVE_PINNED_PDF_PARSER_ACTUAL_PASS <<<"$log"
-              test "$(grep -Fc NATIVE_ADAPTED_STAGE_EXACT_FIVE_VARIANTS_THREE_EXTRAS_OCR_ARM_HELD <<<"$log")" = 2
-              test "$(grep -Fc RECOVERY_EXACT_RUNSV_PIDFD_EXIT_OBSERVED <<<"$log")" = 2
-              test "$(grep -Fc INTEGRATED_KEY_RUNSV_WORKER_EXIT_REAP_GATE_CLOSED <<<"$log")" = 2
-              grep -Fq RECOVERY_NEW_RUNSV_EXPLICIT_ONCE_AND_REAP_PASS <<<"$log"
-              grep -Fq OLD112_ACTUAL_NORMAL_ENTRY_CALC20_EMPTY_CURSOR503_HEALTH_SILENT_FAILURE_NOTICE_JOINED_PASS <<<"$log"
-              grep -Fq NEW206_ACTUAL_PROCESS_ENTRY_FROM_SWITCHED_ROOT_CALC20_MEMORY_DISTINCT_CURSOR506_PASS <<<"$log"
-              echo TERMUX_HOST_ADAPTED_SCOPE_SUPERVISOR_RECOVERY_PASS
+              test "$(grep -Fc DIRECT_WEB_AUTHORITY_REFUSED_BEFORE_CHILD <<<"$log")" = 5
+              grep -Fq DIRECT_WEB_ACTUAL_CHILD_STRUCTURED_REFUSAL_5_PASS <<<"$log"
+              grep -Fq DIRECT_WEB_SIGNED_NATIVE_CA_NO_FIXTURE_NO_FALLBACK_HELD_PASS <<<"$log"
+              grep -Fq DIRECT_WEB_NORMAL_POLL_ACTUAL_REFUSAL_TWICE_CALC87_CURSOR505_PASS <<<"$log"
+              echo TERMUX_HOST_DIRECT_WEB_RUNTIME_CA_HELD_PASS
               exit 0
             fi
             if grep -Fq TERMUX_PYTHON_GUARD_QA_FAIL <<<"$log"; then printf '%s\n' "$log"; exit 1; fi
