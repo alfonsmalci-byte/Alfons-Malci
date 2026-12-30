@@ -758,9 +758,19 @@ jobs:
           test "$(adb shell -n getprop ro.build.version.sdk | tr -d '\r')" = 35
           test "$(adb shell -n getprop ro.product.cpu.abi | tr -d '\r')" = x86_64
           test "$(sudo ip -n luna-qa -o link show | wc -l)" = 1
+          # sys.boot_completed can precede publication of the phone Binder service.
+          # Wait for the actual services; do not ignore failed radio-disable commands.
+          ready=0
+          for i in $(seq 1 60); do
+            if adb shell -n service check phone | grep -Fq 'Service phone: found' && adb shell -n service check wifi | grep -Fq 'Service wifi: found' && adb shell -n service check connectivity | grep -Fq 'Service connectivity: found'; then ready=1;break;fi
+            sleep 2
+          done
+          if [[ "$ready" != 1 ]]; then adb shell -n service list | grep -E 'phone|wifi|connectivity' || true; echo ANDROID_RADIO_SERVICES_NOT_READY;exit 1;fi
           adb shell -n cmd connectivity airplane-mode enable
           adb shell -n svc wifi disable
           adb shell -n svc data disable
+          test "$(adb shell -n settings get global airplane_mode_on | tr -d '\r')" = 1
+          echo ANDROID_RADIO_SERVICES_READY_AIRPLANE_CONFIRMED
           nohup sudo nsenter --net=/run/netns/luna-qa --setgid "$(id -g)" --setuid "$(id -u)" -- \
             /usr/bin/python3 -m http.server 8765 --bind 127.0.0.1 --directory "$lab/serve" > "$lab/server.log" 2>&1 < /dev/null &
           # Confirm the loopback server and exact script before opening the app.
