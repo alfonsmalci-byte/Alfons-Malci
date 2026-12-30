@@ -33,7 +33,7 @@ def unique(rows):
   out[k]=v
  return out
 
-def bounded(binary,binary_sha,models,mode,data,entry,work,env,budget):
+def bounded(binary,binary_sha,models,mode,data,entry,work,env,budget,diag_list=False):
  if not 0<budget<=10 or type(data) is not bytes or len(data)>MAX_IMAGE or (mode=='list' and data):raise Held('Límite OCR gestionado.')
  exe=Path(sys.executable).resolve(strict=True)
  if os.stat(exe).st_ino!=os.stat('/proc/self/exe').st_ino or os.stat(exe).st_dev!=os.stat('/proc/self/exe').st_dev:raise Held('Runtime OCR no comprobable.')
@@ -91,6 +91,10 @@ def bounded(binary,binary_sha,models,mode,data,entry,work,env,budget):
    low=bytes(err).lower()
    diagnostic={'scudo':b'scudo','allocation':b'allocate','ENOMEM':b'out of memory','thread':b'thread','linker':b'linker','operation_not_permitted':b'operation not permitted','permission_denied':b'permission denied','abort':b'abort','bad_syscall':b'bad system call','cannot_link':b'cannot link','dlopen':b'dlopen','failed_to_map':b'failed to map','mmap':b'mmap','memory':b'memory','file':b'file'}
    print('QA_SYNTHETIC_OCR_CHILD_STATUS',mode,p.returncode,'sent',offset,'of',len(data),'broken_pipe',write_failed,'stderr_bytes',len(err),'classes',','.join(k for k,v in diagnostic.items() if v.lower() in low) or 'none',flush=True)
+   if diag_list and mode=='list' and not data:
+    # Explicit disposable, no-image diagnostic. Only exact signed tool startup stderr.
+    for i,line in enumerate(bytes(err[:1200]).decode('utf-8','replace').splitlines()[:12]):
+     print('QA_SYNTHETIC_LIST_STARTUP_STDERR',i,ascii(line[:280]),flush=True)
    categorias={90:'flags',91:'argumentos',92:'identidad',93:'modo',94:'entorno',95:'arquitectura',96:'barrera',97:'socket',98:'exec descriptor',99:'permiso descriptor'}
    if p.returncode in categorias:raise Held('Aislamiento OCR no comprobable: '+categorias[p.returncode]+'.')
    if p.returncode<0:raise Held('OCR detenido por límite o fallo del motor.')
@@ -107,10 +111,10 @@ def bounded(binary,binary_sha,models,mode,data,entry,work,env,budget):
   else:raise AssertionError('OCR child not reaped')
 
 class Runtime:
- def __init__(self,binary,binary_sha,models,pins,entry,work,*,native_lib=None,admission=None):
+ def __init__(self,binary,binary_sha,models,pins,entry,work,*,native_lib=None,admission=None,diag_list=False):
   self.binary=Path(binary);self.binary_sha=binary_sha;self.models=Path(models);self.pins=Path(pins);self.entry_path=Path(entry);self.work=Path(work)
   if any(p.resolve(strict=True)!=p for p in (self.binary,self.models,self.pins,self.entry_path,self.work)):raise Held('Rutas OCR no comprobables.')
-  self.native_lib=Path(native_lib) if native_lib else None;self.admission=admission
+  self.native_lib=Path(native_lib) if native_lib else None;self.admission=admission;self.diag_list=diag_list
   if self.native_lib is not None and self.native_lib.resolve(strict=True)!=self.native_lib:raise Held('Runtime OCR no comprobable.')
   if hasattr(sys,'getandroidapilevel') and self.native_lib is None:raise Held('Runtime OCR nativo pendiente.')
   self.calls=[];self._check()
@@ -138,7 +142,7 @@ class Runtime:
   with tempfile.TemporaryDirectory(prefix='luna-ocr-child-qa.',dir=self.work) as tmp:
    env={'HOME':tmp,'TMPDIR':tmp,'LANG':'C.UTF-8','PATH':'/usr/bin:/bin','OMP_THREAD_LIMIT':'1','OMP_NUM_THREADS':'1','TESSDATA_PREFIX':str(self.models)}
    if self.native_lib is not None:env.update(LD_LIBRARY_PATH=str(self.native_lib),PREFIX=str(self.native_lib.parent),PATH=str(self.native_lib.parent/'bin')+':/system/bin')
-   text,peak=bounded(self.binary,self.binary_sha,self.models,mode,data,entry,tmp,env,budget)
+   text,peak=bounded(self.binary,self.binary_sha,self.models,mode,data,entry,tmp,env,budget,self.diag_list)
   if self._check()!=(proof,entry):raise Held('Autoridad OCR cambió durante lectura.')
   self.calls.append((mode,peak));return text
  def idiomas(self):
