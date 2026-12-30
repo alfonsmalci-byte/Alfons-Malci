@@ -12,6 +12,7 @@ policy=mp.ManagedPolicy.load(root,root/code.TXN/code.POLICY,sys.argv[1],code.PAC
 tmp=base/'maintenance-tmp';tmp.mkdir(mode=0o700);tempfile.tempdir=str(tmp)
 assert 'LUNA_QA_APP_PREFIX' in os.environ and Path(os.environ['PREFIX'])==here.parent/'runtime'
 libs=os.environ['LD_LIBRARY_PATH'];assert libs==str(here.parent/'runtime/lib')+':/data/data/com.termux/files/usr/lib'
+labpath=os.environ['PATH'];assert labpath==str(here.parent/'runtime/bin')+':/data/data/com.termux/files/usr/bin:/system/bin'
 os.environ['TMPDIR']=str(tmp);os.environ['PATH']='/system/bin' # no sv, no service status claim
 sha=lambda x:hashlib.sha256(x).hexdigest()
 raw,_=policy.read_managed(root,'automejora_luna.py')
@@ -29,10 +30,14 @@ def run(args,**kw):
  assert {f.name:sha(f.read_bytes()) for f in stage.glob('*.py')}==policy.managed and len(list(stage.iterdir()))==205
  argv=[sys.executable,'-I','-S','-B','-c','import sys;sys.path.insert(0,'+repr(str(stage))+');'+prog]
  assert kw['env']['HOME']==str(stage) and kw['env']['TMPDIR']==str(stage) and not set(kw['env'])-{'HOME','TMPDIR','PYTHONDONTWRITEBYTECODE','LANG','LC_ALL','PATH','PREFIX'}
- kw['env']['LD_LIBRARY_PATH']=libs
+ kw['env']['LD_LIBRARY_PATH']=libs;kw['env']['PATH']=labpath # original verified runtime available only to disposable QA child
  QA_PAUSE();approved=(argv,str(stage));t=time.monotonic()
  try:
-  r=subprocess.run(argv,**kw);calls.append(r.returncode);print('NORMAL_MAINTENANCE_ACTUAL_VERIFIER',r.returncode,round(time.monotonic()-t,3),r.stderr[-180:].replace('\n',' '),flush=True);return r
+  r=subprocess.run(argv,**kw);calls.append(r.returncode)
+  if r.returncode:
+   for line in r.stderr.splitlines():
+    if line.startswith(('FAIL: ','ERROR: ','AssertionError:','FileNotFoundError:','luna_ingreso_age.AgeError:','luna_ingreso_privado.ReceiptError:')):print('NORMAL_MAINTENANCE_VERIFIER_DIAG',line[:200],flush=True)
+  print('NORMAL_MAINTENANCE_ACTUAL_VERIFIER',r.returncode,round(time.monotonic()-t,3),r.stderr[-180:].replace('\n',' '),flush=True);return r
  finally:approved=None
 with mp.verified_imports(policy) as finder:
  import automejora_luna as a,luna_objetivos as obj,luna_ciclos as cyc,luna_curiosidad as cur,luna_cerebro_local as brain
