@@ -112,7 +112,7 @@ def parse_manifest(raw):
 def entry(raw,mode):
     return {"size":len(raw),"sha256":sha(raw),"mode":mode}
 
-def tree_snapshot(p,*,wanted=None,want_version=None,read_bytes=False):
+def tree_snapshot(p,*,wanted=None,want_version=None,read_bytes=False,expected_hashes=None):
     """Complete recursive seal, exact manifest bytes and tree modes, bounded.
     Unknown/special/excluded types cannot be silently ignored. Local bytes never
     leave the caller; receipt contains only paths, modes, sizes and digests.
@@ -123,6 +123,10 @@ def tree_snapshot(p,*,wanted=None,want_version=None,read_bytes=False):
         raw,mode,_=read_at(fd,"manifest.json",MAX_MANIFEST)
         m=parse_manifest(raw);contents["manifest.json"]=raw;files["manifest.json"]=entry(raw,mode)
         if want_version is not None and m["version"]!=want_version:raise Held("seal version")
+        # A managed map is independent of the local manifest. Reject a
+        # changed or foreign name/digest before opening any member.
+        if expected_hashes is not None and m["files"]!=bounded_map(expected_hashes):
+            raise Held("seal map differs from authenticated source")
         if wanted is not None:
             # Authenticated expected receipt before reading any listed member.
             # An opaque new file must not be opened merely because a changed

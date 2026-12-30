@@ -56,3 +56,46 @@ with mp.verified_imports(policy) as finder:
  assert {n:(root/n).read_bytes() for n in before}==before and json.loads((root/'recuerdos_luna.json').read_text())['extra']=='conservar'
  assert not set(finder.loaded)&set(policy.preserved) and ap.verify_managed_policy(policy)
  print('NORMAL_MAINTENANCE_REAL_TWO_CYCLES_OBJECTIVE_CACHE_PDF_HELD',len(finder.loaded),flush=True)
+# Additional independent native fixture: an untrusted local seal manifest must
+# not be authority to open unknown content. The actual live staged root is not
+# changed; the fixture contains only exact approved public bytes.
+import adaptive_lifecycle_seal_qa as g
+from unittest.mock import patch
+with tempfile.TemporaryDirectory(prefix='luna-seal-map-native-qa.',dir=tmp) as d:
+ from pathlib import Path
+ fixture=Path(d).resolve();active=fixture/g.SEALS[0];active.mkdir(mode=0o700)
+ members={n:policy.read_managed(root,n)[0] for n in ('luna_web_real.py','luna_navegacion.py')}
+ pins={n:sha(b) for n,b in members.items()}
+ for where in (fixture,active):
+  with g.directory(where) as fd:
+   for n,b in members.items():g.write_private_new(fd,n,b,0o600)
+ manifest={'version':'8.0.44','creado':'QA_NATIVE_PINNED_MAP','files':pins}
+ target=active/'manifest.json'
+ with g.directory(active) as fd:g.write_private_new(fd,target.name,g.json_bytes(manifest))
+ p=mp.make_policy(pins,{},code.PACKAGE_PIN,None,{n:0o600 for n in pins})
+ guard=mp.ManagedPolicy(fixture,p,mp.policy_pin(p),code.PACKAGE_PIN);assert guard.ready()
+ original=g.read_at;seen=[]
+ def track(fd,n,lim):
+  seen.append((os.fstat(fd).st_ino,n));return original(fd,n,lim)
+ for kind in ('foreign','nested','wrong_digest','unlisted','exact'):
+  candidate=json.loads(g.json_bytes(manifest));unknown=None
+  if kind in ('foreign','nested','unlisted'):
+   rel='qa_nested/qa_foreign.py' if kind=='nested' else 'qa_foreign.py';unknown=active/rel
+   if kind=='nested':unknown.parent.mkdir(mode=0o700)
+   opaque=b'# synthetic unknown, never execute\n'
+   with g.directory(unknown.parent) as fd:g.write_private_new(fd,unknown.name,opaque,0o600)
+   if kind!='unlisted':candidate['files'][rel]=sha(opaque)
+  if kind=='wrong_digest':candidate['files']['luna_web_real.py']='0'*64
+  target.write_bytes(g.json_bytes(candidate));seen.clear();refused=False
+  with patch.object(g,'read_at',side_effect=track):
+   try:guard.ready()
+   except g.Held:refused=True
+  assert refused==(kind!='exact') and not any(n=='qa_foreign.py' for _,n in seen),kind
+  if kind in ('foreign','nested','wrong_digest'):
+   assert [n for ino,n in seen if ino==active.stat().st_ino]==['manifest.json'],kind
+  if unknown:
+   unknown.unlink()
+   if kind=='nested':unknown.parent.rmdir()
+  target.write_bytes(g.json_bytes(manifest))
+ assert guard.ready() and ap.verify_managed_policy(policy)
+ print('NATIVE_MANAGED_SEAL_PRE_READ_PIN_5_PASS',flush=True)

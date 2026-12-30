@@ -98,7 +98,7 @@ class ManagedPolicy:
     def seal(self):
         path=self.root/ACTIVE
         if not os.path.lexists(path):raise PolicyHeld("managed seal missing")
-        receipt=g.tree_snapshot(path,want_version="8.0.44")
+        receipt=g.tree_snapshot(path,want_version="8.0.44",expected_hashes=self.managed)
         if receipt["dirs"] or set(receipt["files"])!=set(self.managed)|{"manifest.json"} or any(receipt["files"][n]["sha256"]!=h or receipt["files"][n]["mode"]!=self.modes[n] for n,h in self.managed.items()):
             raise PolicyHeld("managed seal not pinned")
         g.same_tree(self.root/PREVIOUS,self.previous)
@@ -160,7 +160,7 @@ class ManagedPolicy:
                         raw,mode=self.read_managed(stage,n);g.write_private_new(fd,n,raw,mode)
                     manifest={"version":"8.0.44","creado":datetime.datetime.now(datetime.timezone.utc).isoformat(),"files":self.managed}
                     g.write_private_new(fd,"manifest.json",g.json_bytes(manifest))
-                receipt=g.tree_snapshot(source,want_version="8.0.44")
+                receipt=g.tree_snapshot(source,want_version="8.0.44",expected_hashes=self.managed)
                 self.exact();g.same_tree(self.root/PREVIOUS,self.previous)
                 # Source and private staging are outside the live root; only
                 # no-replace atomic publication into the absent seal path.
