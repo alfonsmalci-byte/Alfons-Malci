@@ -3,7 +3,7 @@ import hashlib,json,types,sys
 from pathlib import Path
 import adaptive_lifecycle_seal_qa as g
 from pdf_binding_qa import known,MAP_PIN,PACKAGE_PIN,verify_product_map
-PARENT_PIN='599feb2152d95427bf19492c51ab35903b3cd1321445e14afbac54f195126b57'
+PARENT_PIN='e24d42152d94ea62fbe8efa7eaf1b7bc0b74d3fe97bb5b11aea5bc75570e3717'
 CHILD_PIN='9faefaefbe21b6cffb061786883808dc12302a52b0cf35492d3448796350397a'
 
 def bind_web(policy,policy_path,policy_pin,authority,work,web_error,*,runtime_env=None):

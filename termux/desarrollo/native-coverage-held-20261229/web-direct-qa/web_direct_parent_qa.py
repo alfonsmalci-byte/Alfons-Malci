@@ -3,7 +3,7 @@ import hashlib,json,os,stat,selectors,subprocess,sys,tempfile,time
 from pathlib import Path
 from contextlib import contextmanager
 MODULES=('luna_web_real.py','luna_navegacion.py','luna_recursos.py','luna_texto_web.py','luna_herramientas_v10.py','luna_evidencia_chat.py','luna_producto_jsonld.py')
-PIN='85a10511768fbabe3511806c668463a962622ca935150e0057a3f2f46646883c'
+PIN='227c80cf1f9057f9dc79df498e2c7261bec73018b084ea3e8bad11c646c5798f'
 MAX_OUTPUT=65536
 sha=lambda x:hashlib.sha256(x).hexdigest()
 class Held(ValueError):pass

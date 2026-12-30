@@ -5,10 +5,10 @@ import hashlib,json,types,sys
 from pathlib import Path
 import adaptive_lifecycle_seal_qa as g
 
-MAP_PIN='85a10511768fbabe3511806c668463a962622ca935150e0057a3f2f46646883c'
+MAP_PIN='227c80cf1f9057f9dc79df498e2c7261bec73018b084ea3e8bad11c646c5798f'
 PARENT_PIN='3ec61dd4e63748b21e5cd0eba31e0d8c7ec51207374d4f9a092e35b5a61588e0'
 CHILD_PIN='521a4a9620da902fb061b8e4e9baa3caf7382c6985efbd5c5be483424dcc87d5'
-PACKAGE_PIN='bda0b3ec1f1193cbfd697124a0d448893ab8aab0a4f6030ba6af80223e2759c3'
+PACKAGE_PIN='2e7b4b811e742d734ed08e8cce6df7527a9f389284f7d7161ba414f2a72e2fa9'
 sha=lambda b:hashlib.sha256(b).hexdigest()
 class ReaderHeld(ValueError):pass
 # Only these two unchanged members have the existing adaptive catalog's

@@ -22,7 +22,7 @@ import adaptive_lifecycle_seal_qa as g
 
 JOURNALS=(g.JOURNAL,".luna_transaccion_actualizacion.json",".luna_manual_lifecycle_qa.json")
 ACTIVE,PREVIOUS=g.SEALS
-AUTO_SHA="1f7688794ba230da754aab1b72c576d6b674e080c55f44c4cf547bfcc1ea2e67"
+AUTO_SHA="a3f375626eca21091d440086defcd7242118242e5a23b870fec74cff1676d3ca"
 HELD="Política de código gestionado no comprobable; no se ejecutó ni se modificó código."
 class PolicyHeld(g.Held):pass
 

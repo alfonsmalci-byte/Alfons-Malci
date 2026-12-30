@@ -73,10 +73,22 @@ with mp.verified_imports(policy) as finder:
  brain.fijar_modo('local');assert brain.modo()=='local';assert 'pausadas' in cur.Curiosidad(root).agregar('pausa')
  o=obj.Objetivos(root);s=o.crear('calcular 17+35*2');import re;ident=re.search(r'Objetivo #([0-9]+)',s).group(1);o.control('autorizar',ident)
  c=cyc.Ciclos(root);c.proponer('13*17','Resultado local: 221')
- system=mp.adapted_system(a,policy)(root,prefix=base/'absent-service-prefix',python=sys.executable,ejecutor=run,lector_pdf=reader,runtime_ocr=ocr)
- r=system.ciclo(avisar=False,forzar_verificacion=True);assert calls==[0] and r['modo_verificacion']=='completas' and r['version_luna']=='8.0.44',r
+ class RecordingTransport:
+  def __init__(self):self.messages=[]
+  def enviar(self,text):self.messages.append(text);return True
+ sender=RecordingTransport()
+ system=mp.adapted_system(a,policy)(root,prefix=base/'absent-service-prefix',python=sys.executable,ejecutor=run,lector_pdf=reader,runtime_ocr=ocr,notificador=sender)
+ def pending_codes(report):
+  return {(x['codigo'],x['nivel']) for x in report.get('pendientes',[]) if x['codigo'] not in ('error_en_registro','dependencia_ocr') and x['nivel'] in ('bajo','medio','alto','critico')}
+ previous=pending_codes(json.loads(system.state_file.read_text()) if system.state_file.exists() else {})
+ r=system.ciclo(avisar=True,forzar_verificacion=True);assert calls==[0] and r['modo_verificacion']=='completas' and r['version_luna']=='8.0.44',r
+ assert len(sender.messages)==int(bool(pending_codes(r)-previous)),sender.messages
+ first_count=len(sender.messages)
  assert c.recuperar('13*17')=='Resultado local: 221' and '87' in o.estado(ident)
- r2=system.ciclo(avisar=False);assert calls==[0] and r2['modo_verificacion']=='reutilizadas' and 'completado; 2/2' in o.estado(ident),r2
+ r2=system.ciclo(avisar=True);assert calls==[0] and r2['modo_verificacion']=='reutilizadas' and 'completado; 2/2' in o.estado(ident),r2
+ assert len(sender.messages)==first_count+int(bool(pending_codes(r2)-pending_codes(r))),sender.messages
+ assert all("/automejora" in v for v in sender.messages)
+ print('NORMAL_MAINTENANCE_QUIET_ACTUAL_SENDER',first_count,len(sender.messages),flush=True)
  for report in (r,r2):
   assert not {'dependencia_pdf','dependencia_ocr'}&{x['codigo'] for x in report['pendientes']} and not any(x['codigo'] in ('dependencia_pdf','dependencia_ocr') for x in report['reparaciones']) and 'pausada' in report['curiosidad'],report
  assert json.loads((root/'estado_automejora.json').read_text())['modo_verificacion']=='reutilizadas'

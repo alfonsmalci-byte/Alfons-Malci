@@ -16,7 +16,7 @@ runtime_env={'PREFIX':str(lab/'runtime'),'LUNA_QA_APP_PREFIX':os.environ['LUNA_Q
 assert runtime_env['LUNA_QA_APP_PREFIX']=='/data/data/com.termux/files/usr' and os.environ['PREFIX']==str(lab/'runtime') and os.getuid()>=10000
 # No ambient loader or fixture from product root. Workflow pins each byte and
 # independently bound stage authority is checked again by the launcher.
-web_pin='2f43593758a2516efffd0ecf3cfe7e3dea97343da7e20ce2f3ec29f5fc532264'
+web_pin='64c65ae95d1e4185f2982217ab29d221a55ae5c93e1c34963c242e9ca7feddd7'
 web_mod=types.ModuleType('_pinned_web_binding');exec(compile(known(web_authority/'web_direct_binding_qa.py',web_pin,16384),'<web binding>','exec'),web_mod.__dict__)
 pdf_entry=known(authority/'pdf_child_qa.py',CHILD_PIN,16384).decode('utf-8')
 web_entry=known(web_authority/'web_direct_child_qa.py',web_mod.CHILD_PIN,16384).decode('utf-8')
@@ -59,7 +59,7 @@ with mp.verified_imports(policy) as finder:
     ocr=bind_ocr(policy,policy_path,sys.argv[1],ocr_authority,ocr_models,ocr_work,lab/'runtime/lib')
     web_reader=web_mod.bind_web(policy,policy_path,sys.argv[1],web_authority,web_work,w.WebError,runtime_env=runtime_env)
     assert pathlib.Path(t.__file__).parent==root
-    assert hashlib.sha256(pathlib.Path(t.__file__).read_bytes()).hexdigest()=='e62d297aaf394fc36540cc465b9fabb2ce1e347af6622a8e68d8f60f457b62ed'
+    assert hashlib.sha256(pathlib.Path(t.__file__).read_bytes()).hexdigest()=='545b378a638f33219d0b302abbe916fe20123b0c51228e0315760400ee3a63ef'
     assert t.OFFSET_FILE.read_text()=='501'
     token='1:QA_SYNTHETIC';owner=10001
     t.cargar_env=lambda:{'TELEGRAM_TOKEN':token}
