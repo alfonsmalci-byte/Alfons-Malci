@@ -103,7 +103,10 @@ class TransitionAdmission:
         helper=Path(__file__).with_name("wrapper_exchange_child.py")
         z=subprocess.Popen([sys.executable,"-I","-S","-B",str(helper),str(self.run),str(self.new_slot),self.inert,self.new],env=self.env,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
         try:
-            assert z.stdout.readline().strip()=="EXCHANGE_DURABLE"
+            line=z.stdout.readline().strip()
+            if line!="EXCHANGE_DURABLE":
+                out,err=z.communicate(timeout=10)
+                raise Held("wrapper helper failed: "+err[-1800:])
             z.kill();z.communicate(timeout=10);assert z.returncode==-9
         finally:
             if z.poll() is None:z.kill();z.communicate(timeout=10)
