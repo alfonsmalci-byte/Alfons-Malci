@@ -16,5 +16,11 @@ with tempfile.TemporaryDirectory(prefix='actual-ocr-qa.',dir=c) as t:
  # environment is deliberately untrusted; child receives only pinned directory.
  os.environ['TESSDATA_PREFIX']=str(t/'not-the-model-dir');os.environ['LUNA_FIXTURE_SECRET']='do-not-forward'
  r=q.Runtime(binary,binary_pin,models,pins,c/'managed-ocr/ocr_exec_qa.py',work,native_lib=c/'runtime/lib',admission=check,diag_list=True)
- names=r.idiomas();assert set(names)=={'eng','ita','osd','ron','spa','sqi'}
+ for trial in range(6):
+  if trial==2:
+   # Match the product process imports without sending an image or executing any user operation.
+   import luna_ocr,telegram_luna,luna_auditoria_capacidades,automejora_luna
+  print('NATIVE_MANAGED_LIST_TRIAL',trial+1,flush=True)
+  names=r.idiomas();assert set(names)=={'eng','ita','osd','ron','spa','sqi'}
+  print('NATIVE_MANAGED_LIST_TRIAL_PASS',trial+1,flush=True)
  print('NATIVE_MANAGED_LIST_ONLY_PASS',flush=True)
