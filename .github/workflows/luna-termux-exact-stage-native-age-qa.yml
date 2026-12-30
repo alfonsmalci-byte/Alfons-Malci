@@ -1,4 +1,4 @@
-name: Luna Termux native DOCX and adapted recovery exact-source QA
+name: Luna Termux native provider statistics, DOCX and adapted recovery QA
 on:
   push:
     branches: [luna-termux-native-coverage-held-20261229]
@@ -232,6 +232,39 @@ jobs:
           assert actual()==after
           print("DOCX_EXACT_205_DELTA_2_PROTECTED_UNCHANGED_PASS",flush=True)
           PYCODE
+      - name: Apply exact provider stats overlay and verify every source
+        shell: bash
+        run: |
+          set -euo pipefail
+          overlay="$GITHUB_WORKSPACE/termux/desarrollo/native-coverage-held-20261229"
+          echo "1cf2af02aeb9e86c766cb6fa3b49fe67cdc8fa4a997340f445a187b3f3dd8a83  $overlay/provider-stats/source-map.json" | sha256sum -c -
+          /usr/bin/python3 -I -S -B - "$LUNA_RUNIT_LAB/quietQA" "$overlay" <<'PYCODE'
+          import hashlib,json,pathlib,sys,base64,zlib
+          root,overlay=map(pathlib.Path,sys.argv[1:])
+          def sha(p):return hashlib.sha256(p.read_bytes()).hexdigest()
+          def actual():
+              fs=list(root.glob("*.py"))
+              assert all(f.is_file() and not f.is_symlink() for f in fs)
+              return {f.name:sha(f) for f in fs}
+          before=json.loads((overlay/"docx-fidelity/source-map.json").read_text())
+          candidate=overlay/"provider-stats"
+          after=json.loads((candidate/"source-map.json").read_text())
+          changed={n for n in after if after[n]!=before.get(n)}
+          assert set(before)==set(after) and len(after)==205
+          assert changed=={"telegram_luna.py","test_automejora_luna.py"}
+          for name in ("luna_actualizador_motor.py","luna_canal_entrega.py"):
+              assert before[name]==after[name]
+          assert actual()==before
+          assert {p.name for p in candidate.glob("*.py.b64")}=={n+".b64" for n in changed}
+          for n in changed:
+              p=candidate/(n+".b64")
+              assert p.is_file() and not p.is_symlink()
+              dec=zlib.decompressobj(); raw=dec.decompress(base64.b64decode(p.read_bytes(),validate=True),300000)
+              assert dec.eof and not dec.unused_data and not dec.unconsumed_tail and hashlib.sha256(raw).hexdigest()==after[n]
+              (root/n).write_bytes(raw)
+          assert actual()==after
+          print("PROVIDER_STATS_EXACT_205_DELTA_2_PROTECTED_UNCHANGED_PASS",flush=True)
+          PYCODE
       - name: Locate Android SDK
         shell: bash
         run: |
@@ -293,7 +326,7 @@ jobs:
           assert m["schema"]=="luna-p1-qa-source-stage-v1"
           for entry,src,dst,count in (("before","exact43","exact43",112),("after","quietQA","qa-src",205)):
               expected={**m[entry]["product"],**m[entry]["test_fixture"]}
-              if entry=="after": expected=json.loads((Path("termux/desarrollo/native-coverage-held-20261229/docx-fidelity")/"source-map.json").read_text())
+              if entry=="after": expected=json.loads((Path("termux/desarrollo/native-coverage-held-20261229/provider-stats")/"source-map.json").read_text())
               files=list((source/src).glob("*.py"))
               assert len(files)==len(expected)==count
               assert all(f.is_file() and not f.is_symlink() and re.fullmatch(r"[A-Za-z0-9_]+[.]py",f.name) for f in files)
@@ -304,7 +337,7 @@ jobs:
           print("NATIVE_EXACT_SAVED_STAGE_FULL_317_PY_MAP_PASS",flush=True)
           PY
           composition="$GITHUB_WORKSPACE/termux/desarrollo/native-coverage-held-20261229/adapted-recovery"
-          echo "61e6d61796bcf0f8e81924656f9fb88fe8abb669c5482b7495a2fbea53af5e3f  $composition/manifest.json" | sha256sum -c -
+          echo "873d0efbcbb5cdf0f8e413468422c090b2593bb2ddbaf55e034be3dd530cc294  $composition/manifest.json" | sha256sum -c -
           mkdir -m 700 "$lab/composed"
           /usr/bin/python3 -I -S -B - "$composition" "$lab/composed" <<'PYCODE'
           import hashlib,json,sys,base64,zlib,shutil
@@ -324,9 +357,9 @@ jobs:
           assert chunks==[f"delta-{i:02}.b64" for i in range(6)]
           compressed=base64.b64decode(b"".join((src/n).read_bytes() for n in chunks),validate=True)
           dec=zlib.decompressobj()
-          raw=dec.decompress(compressed,1063200)
-          assert dec.eof and not dec.unused_data and not dec.unconsumed_tail and len(raw)==1063199
-          assert sha(raw)=="3915de6b164a70216f24fd24fba8d6b8dc2faf3de5090c26bd78b593bf1bf358"
+          raw=dec.decompress(compressed,1078860)
+          assert dec.eof and not dec.unused_data and not dec.unconsumed_tail and len(raw)==1078859
+          assert sha(raw)=="394f4e230edc2807408b6f6afc3a51d817c4c893e350519611c46e56b1b3c19b"
           (dst/"delta.literal").write_bytes(raw)
           print("NATIVE_ADAPTED_DELTA_EXACT_PASS")
           PYCODE
@@ -381,8 +414,11 @@ jobs:
           cp "$docx/docx_runner.py" "$lab/"
           base64 -d "$docx/fixture.b64" > "$lab/fixture-real-format.docx"
           echo "0c2f5c9b1da3b48f1666cf54422664f839ad4130b498d078eacb65732ae38a05  $lab/fixture-real-format.docx" | sha256sum -c -
-          (cd "$lab" && { find qa-src exact43 composed -type f -print0 | sort -z | xargs -0 sha256sum; sha256sum old42.tgz native_age_runner.py expected-tests.json schema_runner.py atomic_runner.py docx_runner.py fixture-real-format.docx; } > native-map.sha256)
-          test "$(wc -l < "$lab/native-map.sha256")" = 353
+          stats="$GITHUB_WORKSPACE/termux/desarrollo/native-coverage-held-20261229/provider-stats"
+          echo "b0b79e236841a89540f808ebf2c528afae4eab3db8f8ac5d18b07cc8643be40d  $stats/stats_runner.py" | sha256sum -c -
+          cp "$stats/stats_runner.py" "$lab/"
+          (cd "$lab" && { find qa-src exact43 composed -type f -print0 | sort -z | xargs -0 sha256sum; sha256sum old42.tgz native_age_runner.py expected-tests.json schema_runner.py atomic_runner.py docx_runner.py fixture-real-format.docx stats_runner.py; } > native-map.sha256)
+          test "$(wc -l < "$lab/native-map.sha256")" = 354
           echo NATIVE_ADAPTED_RECOVERY_MAP_READY
           # The old official bootstrap's APT failed in Android 15 fdsan.
           # Do not suppress fdsan or force dpkg. Stage authenticated package
@@ -394,7 +430,7 @@ jobs:
           test -f "$lab/runtime/bin/runsv"
           readelf -h "$lab/runtime/bin/python3.14" | grep -E 'Machine:.*X86-64'
           readelf -h "$lab/runtime/bin/age" | grep -E 'Machine:.*X86-64'
-          tar -czf "$lab/serve/luna-qa.tar.gz" -C "$lab" runtime qa-src exact43 composed native-map.sha256 old42.tgz native_age_runner.py expected-tests.json schema_runner.py atomic_runner.py docx_runner.py fixture-real-format.docx
+          tar -czf "$lab/serve/luna-qa.tar.gz" -C "$lab" runtime qa-src exact43 composed native-map.sha256 old42.tgz native_age_runner.py expected-tests.json schema_runner.py atomic_runner.py docx_runner.py fixture-real-format.docx stats_runner.py
           bundle_sha="$(sha256sum "$lab/serve/luna-qa.tar.gz" | cut -d' ' -f1)"
           printf 'EXPECTED=%s\n' "$bundle_sha" > "$lab/serve/qa-run.sh"
           cat >>"$lab/serve/qa-run.sh" <<'SH'
@@ -436,6 +472,11 @@ jobs:
           "$PREFIX/bin/python" -I -S -B "$PWD/docx_runner.py" > docx.log 2>&1 || rc=$?
           logqa "TERMUX_DOCX_NATIVE_EXIT=$rc"
           while IFS= read -r line; do logqa "${line:0:400}"; done < <(tail -40 docx.log)
+          test "$rc" = 0
+          rc=0
+          "$PREFIX/bin/python" -I -S -B "$PWD/stats_runner.py" > stats.log 2>&1 || rc=$?
+          logqa "TERMUX_PROVIDER_STATS_NATIVE_EXIT=$rc"
+          while IFS= read -r line; do logqa "${line:0:400}"; done < <(tail -40 stats.log)
           test "$rc" = 0
           rc=0
           "$PREFIX/bin/python" -I -S -B "$PWD/composed/recovery_scope_qa.py" "$PWD/exact43" "$PWD/qa-src" "$PWD/old42.tgz" > qa.log 2>&1 || rc=$?
@@ -568,7 +609,7 @@ jobs:
           encoded="echo%s\"$script_sha%s%sqa-run.sh\"%s|%ssha256sum%s-c%s-%s&&%s/system/bin/log%s-t%sLunaTermuxQA%sTERMUX_SCRIPT_SHA_PASS%s&&%sbash%sqa-run.sh"
           terminal_command "$encoded"
           if ! marker TERMUX_SCRIPT_SHA_PASS 20; then echo TERMUX_SCRIPT_SHA_NOT_CONFIRMED; diagnose; exit 1; fi
-          for i in $(seq 1 450); do
+          for i in $(seq 1 480); do
             log="$(adb logcat -d -s 'LunaTermuxQA:I' '*:S')"
             if grep -Fq TERMUX_ADAPTED_RECOVERY_PASS <<<"$log"; then
               printf '%s\n' "$log"
@@ -605,6 +646,8 @@ jobs:
               grep -Fq TERMUX_DOCX_NATIVE_EXIT=0 <<<"$log"
               grep -Fq NATIVE_DOCX_10_DIRECT_PASS <<<"$log"
               grep -Fq NATIVE_DOCX_REAL_FORMAT_100_EXACT <<<"$log"
+              grep -Fq TERMUX_PROVIDER_STATS_NATIVE_EXIT=0 <<<"$log"
+              grep -Fq NATIVE_PROVIDER_STATS_7_DIRECT_PASS <<<"$log"
               for phase in rollback commit; do
                 for mark in NATIVE_SYNTHETIC_AGE_KEY_CUSTODY ACTUAL_ADAPTED_CONTROLLER_SIGKILL_REAP ADAPTED_SURVIVING_RUNSV_ONCE_REFUSED ADAPTED_WRONG_KEY_PIN_REFUSED FRESH_RECOVERY_REJECTED_TAMPERED_SCOPE_BEFORE_RELEASE ADAPTED_WRONG_SUPERVISOR_RECEIPT_REFUSED ADAPTED_TAMPERED_EXTERNAL_COPY_REFUSED FRESH_RECOVERY_ROLE_EXTERNAL_SCOPE_DATA_AND_CODE_VERIFIED FRESH_ADAPTED_CONTROLLER_DEATH_RECOVERED_NORMAL_WATCHER ADAPTED_SURVIVING_RUNSV_REAPED; do
                   test "$(grep -Fc "$mark $phase" <<<"$log")" = 1
