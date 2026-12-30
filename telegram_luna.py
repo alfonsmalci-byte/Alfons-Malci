@@ -118,21 +118,14 @@ def cargar_env(ruta: Path = ENV_FILE) -> dict[str, str]:
 
 
 def _detalle_seguro(datos: bytes | str) -> str:
+    """No propaga texto remoto sin confiar; conserva sólo una señal de compatibilidad."""
     if isinstance(datos, bytes):
-        texto = datos.decode("utf-8", errors="replace")
+        texto = datos[:4096].decode("utf-8", errors="replace")
     else:
-        texto = str(datos)
-    try:
-        objeto = json.loads(texto)
-        texto = str(objeto.get("error", objeto))
-    except (json.JSONDecodeError, AttributeError):
-        pass
-    for nombre, secreto in os.environ.items():
-        if len(secreto) >= 8 and (nombre.endswith(("_API_KEY", "_TOKEN")) or nombre == "SERPAPI_KEY"):
-            texto = texto.replace(secreto, "***")
-    texto = re.sub(r"\b\d{5,}:[A-Za-z0-9_-]+", "***", texto)
-    texto = re.sub(r"(?i)(bearer|token|api[_ -]?key)\s*[:=]?\s*[^\s,}]+", r"\1=***", texto)
-    return " ".join(texto.split())[:500]
+        texto = str(datos)[:4096]
+    if re.search(r"(?<![A-Za-z0-9_])max_completion_tokens(?![A-Za-z0-9_])", texto):
+        return "Error remoto (max_completion_tokens)"
+    return "Error remoto; detalle omitido por privacidad"
 
 
 def pedir_json(
