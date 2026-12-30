@@ -1,0 +1,47 @@
+--- a/luna_navigator_js.py
++++ b/luna_navigator_js.py
+@@ -58,8 +58,21 @@
+     p.wait(timeout=3)
+ 
+ 
++def _exigir_plataforma_navegador():
++    # Termux/Android currently has no authenticated renderer isolation. In
++    # particular Termux Chromium packages may force --no-sandbox internally.
++    # A new network namespace and Browser.getVersion do not prove a sandbox
++    # separating the browser from the owner's files. Keep this explicit HOLD
++    # before DNS, download or execution; do not install or fall back.
++    if (sys.platform == "android" or callable(getattr(sys, "getandroidapilevel", None))
++            or str(sys.executable).startswith(("/data/data/com.termux/", "/data/user/0/com.termux/"))
++            or os.path.isfile("/system/bin/getprop")):
++        raise NavigatorJSError("JavaScript en Android: motor aislado no comprobado; no descargué la página.")
++
++
+ def _requisitos():
+     """Comprueba recursos y herramientas antes de pedir una página pública."""
++    _exigir_plataforma_navegador()
+     libre = memoria_kb().get("MemAvailable")
+     if libre is None or libre < RAM_MB * 1024:
+         raise NavigatorJSError("JavaScript aplazado: se requieren 1024 MB de RAM disponible comprobada.")
+@@ -238,12 +251,13 @@
+ 
+ 
+ def _worker(html, clic, namespace, chrome, home):
++    _exigir_plataforma_navegador()
+     _comprobar_red(namespace)
+     if os.getuid()==0:
+         raise NavigatorJSError("No ejecutar Chromium como root.")
+     cdp=_CDP(chrome,home)
+     try:
+-        # Se comprueba que es un navegador real y que no se deshabilitó su sandbox.
++        # Identifica el producto declarado, no demuestra el sandbox del renderer.
+         version=cdp.call("Browser.getVersion").get("product","")
+         if not version or "Chrome" not in version and "Chromium" not in version:
+             raise NavigatorJSError("Motor no identificado.")
+@@ -310,6 +324,7 @@
+ if __name__=="__main__":
+     if len(sys.argv)==3 and sys.argv[1]=="--preflight":
+         try:
++            _exigir_plataforma_navegador()
+             _comprobar_red(sys.argv[2])
+             if os.getuid()==0:
+                 raise NavigatorJSError("No ejecutar Chromium como root.")
