@@ -1,4 +1,4 @@
-name: Luna Termux native f334 committed steady admission HELD QA
+name: Luna Termux native f334 steady Telegram restart HELD QA
 on:
   push:
     branches: [luna-termux-native-coverage-held-20261229]
@@ -1029,11 +1029,11 @@ jobs:
           p.write_bytes(out)
           print('FINAL_F334_PHASE_SELECTOR_ONLY',phase)
           PYFINAL
-          sd=termux/desarrollo/release-curiosity-topic-gate-held-20261231/steady-transition-native-held
-          printf '%s  %s\n' 50dc0514d6fe0d227c7b4fd86cf1691d31f17c17eb5203ea97d665d568ea3990 "$sd/transition_steady_held.py" f759f7e658b31faa493646f99c2fc7a41fc3aa82605a2ec20f2daef942792928 "$sd/recovery-steady-tail.patch" | sha256sum --strict -c -
-          cp "$sd/transition_steady_held.py" "$final/transition_steady_held.py"
-          patch --batch --fuzz=0 --no-backup-if-mismatch -p1 -d "$final" < "$sd/recovery-steady-tail.patch"
-          printf '%s  %s\n' b15597755969588fb6c1079a9b3efdd6df1b5b73e26d84c949d2e32e13bd2df6 "$final/recovery_scope_qa.py" | sha256sum --strict -c -
+          sd=termux/desarrollo/release-curiosity-topic-gate-held-20261231/steady-normal-native-held
+          printf '%s  %s\n' 742c7d0ec5d58b264614422bb311760e41c30e45ba7f0edc156452ec822b5f15 "$sd/transition_steady_held.py" 577cca5e29a461af09a731200b822a319dfb53471c7fccba804b07e481637f27 "$sd/steady_normal_worker.py" dbe8e3d58ea190acdcb987a971b6b99cf66251627940e6e46e185bbec30db56d "$sd/steady_normal_supervisor.py" 240c0b37d44071725909f29b3cdbabd994760f717809bef73c961add5ead5b2e "$sd/recovery-steady-normal.patch" | sha256sum --strict -c -
+          cp "$sd/transition_steady_held.py" "$sd/steady_normal_worker.py" "$sd/steady_normal_supervisor.py" "$final/"
+          patch --batch --fuzz=0 --no-backup-if-mismatch -p1 -d "$final" < "$sd/recovery-steady-normal.patch"
+          printf '%s  %s\n' 2ed8078470b4f8cce94cb970535c4355303149ebf332ec6668f54207b427ebce "$final/recovery_scope_qa.py" | sha256sum --strict -c -
           find "$final" -type f -exec chmod 600 {} +
           find "$final" -type d -exec chmod 700 {} +
           echo NATIVE_F334_FINAL_CLOSURE_STAGED
@@ -1144,13 +1144,13 @@ jobs:
           rc=0
           # Exact committed transition, held steady issuance and fresh read-only probes only.
           "$PREFIX/bin/python" -I -S -B "$PWD/final-composed/recovery_scope_qa.py" "$PWD/exact43" "$PWD/p1-curiosity-private-gate-held/fixture-stage" "$PWD/old42.tgz" > joint.log 2>&1 || rc=$?
-          logqa "TERMUX_STEADY_F334_NATIVE_EXIT=$rc"
+          logqa "TERMUX_STEADY_NORMAL_F334_NATIVE_EXIT=$rc"
           while IFS= read -r line; do logqa "${line:0:400}"; done < <(tail -400 joint.log)
           test "$rc" = 0
           sha256sum -c native-map.sha256 >/dev/null
           logqa TERMUX_STAGE_GUEST_MAP_AFTER_PASS
           logqa TERMUX_SCRIPT_SHA_PASS
-          logqa TERMUX_STEADY_F334_NATIVE_PASS
+          logqa TERMUX_STEADY_NORMAL_F334_NATIVE_PASS
           trap - EXIT
           SH
       - name: Boot a clean Android 15 emulator
@@ -1358,11 +1358,11 @@ jobs:
           if ! marker TERMUX_SCRIPT_SHA_PASS 45; then echo TERMUX_SCRIPT_SHA_NOT_CONFIRMED; diagnose; exit 1; fi
           for i in $(seq 1 480); do
             log="$(adb logcat -d -s 'LunaTermuxQA:I' '*:S')"
-            if grep -Fq TERMUX_STEADY_F334_NATIVE_PASS <<<"$log"; then
+            if grep -Fq TERMUX_STEADY_NORMAL_F334_NATIVE_PASS <<<"$log"; then
               printf '%s\n' "$log"
               grep -Fq TERMUX_LAB_SIGNED_PAYLOAD_PYTHON_PASS <<<"$log"
               grep -Fq TERMUX_CANONICAL_MISSING_LIB_INSTALL_AND_CLEAN_PYTHON_PASS <<<"$log"
-              grep -Fq TERMUX_STEADY_F334_NATIVE_EXIT=0 <<<"$log"
+              grep -Fq TERMUX_STEADY_NORMAL_F334_NATIVE_EXIT=0 <<<"$log"
               grep -Fq TERMUX_AUTHENTICATED_PDF_CLOSURE_GUEST_PASS <<<"$log"
               grep -Fq TERMUX_FINAL_F334_THREE_READER_MAP_PINS_GUEST_PASS <<<"$log"
               grep -Fq TERMUX_CUMULATIVE_ADAPTER_GUEST_PIN_PASS <<<"$log"
@@ -1371,13 +1371,14 @@ jobs:
               grep -Fq TERMUX_STAGE_GUEST_MAP_AFTER_PASS <<<"$log"
               grep -Fq 'PARENT_REAP_BOTH_EXACT_VERIFIED_BEFORE_NORMAL commit' <<<"$log"
               grep -Eq 'STEADY_ISSUED_FROM_ACTUAL_CLOSED_RECOVERY [0-9a-f]{64}' <<<"$log"
-              test "$(grep -Fc 'STEADY_NATIVE_REAL_TRANSITION_FRESH_READONLY_PASS 206 3' <<<"$log")" = 2
-              grep -Fq STEADY_NATIVE_AFTER_ISSUER_EXIT_AND_MUTABLE_STATE_CHANGE_PASS <<<"$log"
-              grep -Fq STEADY_NATIVE_WRONG_KEY_OR_RECEIPT_PIN_REFUSED <<<"$log"
-              grep -Fq STEADY_NATIVE_CLOSED_GATE_REFUSED_FIXTURE_DATA_RESTORED_PASS <<<"$log"
+              grep -Fq 'STEADY_NORMAL_ACTUAL_POLL 501 504' <<<"$log"
+              grep -Fq 'STEADY_NORMAL_ACTUAL_POLL 504 507' <<<"$log"
+              test "$(grep -Fc STEADY_NORMAL_RIVAL_REFUSED_LEASES_REAP_PASS <<<"$log")" = 2
+              grep -Fq STEADY_NORMAL_TWO_RESTARTS_SAME_RECEIPT_ACTUAL_RUNSV_REAP_PASS <<<"$log"
+              grep -Fq STEADY_NORMAL_GATE_RECLOSED_CURSOR507_PASS <<<"$log"
               if grep -Fq 'NORMAL_MAINTENANCE_ACTUAL_VERIFIER' <<<"$log"; then exit 1; fi
               sudo iptables -nvx -L LUNA_WEB_OUT | awk '$1+0>0 && $3=="ACCEPT" {bad=1} END{exit bad?1:0}'
-              echo TERMUX_HOST_STEADY_F334_NATIVE_PASS
+              echo TERMUX_HOST_STEADY_NORMAL_F334_NATIVE_PASS
               exit 0
             fi
             if grep -Fq TERMUX_PYTHON_GUARD_QA_FAIL <<<"$log"; then printf '%s\n' "$log"; exit 1; fi
