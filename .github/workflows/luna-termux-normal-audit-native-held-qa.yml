@@ -916,7 +916,10 @@ jobs:
           a,b=map(Path,sys.argv[1:])
           def inventory(d):return {str(p.relative_to(d)):hashlib.sha256(p.read_bytes()).hexdigest() for p in d.rglob('*') if p.is_file()}
           old,new=inventory(a),inventory(b)
-          assert set(new)-set(old)=={'adaptive_managed_workers_qa.py','managed_audit_launch_qa.py','normal_helper_registry_qa.py','normal_audit_scope_qa.py','normal_audit_launcher_qa.py'}
+          expected_added={'adaptive_managed_workers_qa.py','managed_audit_launch_qa.py','normal_helper_registry_qa.py','normal_audit_scope_qa.py','normal_audit_launcher_qa.py','role-ledger.json'}
+          actual_added=set(new)-set(old)
+          assert actual_added==expected_added, ('added', sorted(actual_added-expected_added), sorted(expected_added-actual_added))
+          assert new['role-ledger.json']=='82a2edb66add8c27db448d9901718299df759218a892ab11e2bfb19fe1948d46', 'role ledger pin mismatch'
           assert set(old)<=set(new)
           assert {n for n in old if old[n]!=new[n]}=={'normal_maintenance_worker_qa.py','normal_maintenance_entry_qa.py','normal_maintenance_supervisor_qa.py','normal_telegram_worker_qa.py','normal_telegram_supervisor_qa.py'}
           for f in b.glob('*.py'):compile(f.read_bytes(),str(f),'exec')
