@@ -798,6 +798,8 @@ jobs:
             if ip route get 192.0.2.1; then exit 1; fi
             exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2" TMPDIR="$2" RUNNER_ENVIRONMENT=github-hosted RUNNER_TEMP="$3" PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 -I -S -B "$2/clock-compose.py" "$2" "$2/clock-product-map.json"
           ' _ "$(id -un)" "$lab" "$RUNNER_TEMP"
+          # Verify the derived binding before packaging; the guest independently checks the same exact pin.
+          echo "9447f0e1930fa5c6a75a78f37ea79791ce79d219d71513bf8e7d9f23e230fbe8  $lab/composed/pdf_binding_qa.py" | sha256sum --strict -c -
           chmod -R go-rwx "$lab/pdf-parser" "$lab/pdf-qa"
           # No maintainer scripts and no app installation outside the disposable emulator.
           for deb in "$lab"/debs/*.deb; do dpkg-deb -x "$deb" "$lab/payload"; done
@@ -845,7 +847,7 @@ jobs:
           printf '%s  %s\n' \
             0e712be56cdb6cd4f2b28db96cf4c961c9a60b387431f0ca34929b28f21879d7 pdf-qa/pdf_parent_qa.py \
             eefbe91b4bdc51490e0f716d9f9dc1d8fcf799a8336613bd5a3ef52cefddf873 pdf-qa/pdf_child_qa.py \
-            85cbc019b4ed791382a63499ca849c6bdbfb7d0398aa16b8297794281ec1ed7f composed/pdf_binding_qa.py | sha256sum -c -
+            9447f0e1930fa5c6a75a78f37ea79791ce79d219d71513bf8e7d9f23e230fbe8 composed/pdf_binding_qa.py | sha256sum --strict -c -
           logqa TERMUX_AUTHENTICATED_PDF_CLOSURE_GUEST_PASS
           logqa TERMUX_LAB_SIGNED_PAYLOAD_STAGED
           export LUNA_QA_APP_PREFIX="$PREFIX"
