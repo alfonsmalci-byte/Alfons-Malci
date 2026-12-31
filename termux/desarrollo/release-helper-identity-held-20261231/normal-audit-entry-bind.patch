@@ -1,0 +1,99 @@
+--- a/normal_maintenance_worker_qa.py
++++ b/normal_maintenance_worker_qa.py
+@@ -115,7 +115,7 @@
+     sys.argv=[str(entry),doc['policy_pin'],str(base)]
+     # Compile only the exact bytes admitted by the receipt, never reopen entry.
+     entry_main=types.ModuleType('__main__')
+-    entry_main.__dict__.update(__file__=str(entry),__package__='',__spec__=None,__cached__=None,__loader__=None,QA_PAUSE=pause,QA_POLICY=policy)
++    entry_main.__dict__.update(__file__=str(entry),__package__='',__spec__=None,__cached__=None,__loader__=None,QA_PAUSE=pause,QA_POLICY=policy,QA_NORMAL_RELEASE=(pin,fd,bundle))
+     original_main=sys.modules.get('__main__')
+     try:
+         sys.modules['__main__']=entry_main
+--- a/normal_maintenance_entry_qa.py
++++ b/normal_maintenance_entry_qa.py
+@@ -34,7 +34,7 @@
+ for n in ocr_pins:shutil.copyfile(here.parent/'ocr-models'/n,ocr_models/n)
+ ocr_entry=known(ocr_authority/'ocr_exec_qa.py',OCR_CHILD_PIN,16384).decode('utf-8');ocr_binary=here.parent/'runtime/bin/tesseract'
+ ocr=bind_ocr(policy,root/code.TXN/code.POLICY,sys.argv[1],ocr_authority,ocr_models,ocr_work,here.parent/'runtime/lib')
+-pdf_calls=[];ocr_calls=[];calls=[];approved=None
++pdf_calls=[];ocr_calls=[];calls=[];audit_launches=[];approved=None
+ reader=bind(policy,root/code.TXN/code.POLICY,sys.argv[1],authority,package,reader_work,runtime_env=runtime_env)
+ print('NORMAL_MAINTENANCE_PDF_BINDING_READY',flush=True)
+ def audit(event,args):
+@@ -50,6 +50,10 @@
+    assert q.parent==reader_work and Path(argv[6])==q/'parser'
+    assert env==dict({'HOME':str(q),'TMPDIR':str(q),'PATH':'/usr/bin:/bin','LANG':'C.UTF-8'},**runtime_env)
+    pdf_calls.append(1)
++  elif len(argv)==12 and list(argv[:6])==[str(Path(sys.executable).resolve()),'-I','-S','-B','-c',au.BOOTSTRAP]:
++   assert str(cwd)==str(root) and argv[7]==NORMAL_LAUNCHER_PIN and argv[8]==str(here/'normal_audit_launcher_qa.py')
++   assert env=={'HOME':str(root),'TMPDIR':str(base),'LANG':'C.UTF-8','PREFIX':str(here.parent/'runtime'),'PATH':str(here.parent/'runtime/bin')+':/system/bin','LD_LIBRARY_PATH':str(here.parent/'runtime/lib')}
++   audit_launches.append(1)
+   else:assert approved is not None and list(argv)==approved[0] and str(cwd)==approved[1],event
+  elif event.startswith(('socket.','os.exec','os.spawn','os.posix_spawn','os.system')):raise AssertionError('external operation '+event)
+ sys.addaudithook(audit)
+@@ -87,7 +91,16 @@
+  return ScopedNormalSystem
+ 
+ with mp.verified_imports(policy) as finder:
+- import adaptive_managed_workers_qa as wk
++ import adaptive_managed_workers_qa as wk,managed_audit_launch_qa as au
++ assert 'QA_NORMAL_RELEASE' in globals()
++ releasepin,gatefd,bundle=QA_NORMAL_RELEASE
++ NORMAL_LAUNCHER_PIN='9299d9b8cf434dbd0193a79afbbedde56fa41095b5a50ed0e7f097672881b2fe'
++ normal_helper=here/'normal_audit_launcher_qa.py'
++ normal_raw=au.pinned(normal_helper,NORMAL_LAUNCHER_PIN)
++ import types
++ normal_launcher=types.ModuleType('normal_audit_launcher_qa')
++ normal_launcher.__file__=str(normal_helper)
++ exec(compile(normal_raw,str(normal_helper),'exec',dont_inherit=True),normal_launcher.__dict__)
+  runtime_python=Path(sys.executable).resolve()
+  runtime_lib=runtime_python.parent.parent/'lib'
+  assert runtime_lib==here.parent/'runtime/lib'
+@@ -96,6 +109,8 @@
+  worker=wk.Worker(cfg,parent_policy=policy)
+  assert worker.policy is policy
+  worker.install()
++ normal=normal_launcher.NormalLauncher(policy,root/code.TXN/code.POLICY,base,bundle,gatefd,releasepin,normal_helper,NORMAL_LAUNCHER_PIN,au,worker.g,mp,native_lib=cfg['runtime_lib'])
++ audit=normal.install()
+  import automejora_luna as a,luna_objetivos as obj,luna_ciclos as cyc,luna_curiosidad as cur,luna_cerebro_local as brain
+  assert a.version_directorio(root)=='8.0.44' and a.shutil.which('sv') is None and a.importlib.util.find_spec('pypdf') is None
+  before={n:(root/n).read_bytes() for n in ('.telegram_owner','memoria_telegram_offset.json','memoria_telegram.json')};old=json.loads((root/'recuerdos_luna.json').read_text());assert old['extra']=='conservar'
+@@ -124,26 +139,20 @@
+   assert not {'dependencia_pdf','dependencia_ocr'}&{x['codigo'] for x in report['pendientes']} and not any(x['codigo'] in ('dependencia_pdf','dependencia_ocr') for x in report['reparaciones']) and 'pausada' in report['curiosidad'],report
+  assert json.loads((root/'estado_automejora.json').read_text())['modo_verificacion']=='reutilizadas'
+  assert json.loads((root/'estado_automejora.json').read_text())['verificacion_codigo_ok'] is True
+- # Use the actual verified report as coordinator input. A synthetic functional
+- # pending must not forbid audit; the only synthetic seam is the launcher,
+- # which executes the actual named clock case in a separate disposable root.
+- import luna_mejora_continua as mc,luna_auditoria_capacidades as audit
+- from unittest.mock import patch
++ # The actual verified maintenance result reaches the genuine coordinator
++ # in the same committed normal root and launches an authenticated child.
++ import luna_mejora_continua as mc
+  from datetime import datetime,timezone
+  import viajes_luna as travel
+- synthetic=base/'clock-autoaudit-synthetic';synthetic.mkdir(mode=0o700)
+- case=next(x for x in audit.CASOS if x[0]=='Fecha y hora local')
+- launches=[]
+- def launch(path,forzar=False):
+-  assert path==synthetic and not forzar
+-  launches.append(path)
+-  return audit.ejecutar(path,casos=[case],notificar=False)
+- report=dict(r,ok=False,pendientes=[{'codigo':'qa_operacional_pendiente'}])
+- assert report['verificacion_codigo_ok'] is True
+- with patch.object(mc,'lanzar',side_effect=launch):
+-  result=mc.ciclo(synthetic,report)
+- assert launches==[synthetic] and result['estado']=='terminada',result
+- ar=audit.estado(synthetic);assert ar['fuente']=='control aislado' and ar['casos'][0]['estado']=='ok',ar
++ assert mc.lanzar is audit.lanzar and r['verificacion_codigo_ok'] is True
++ try:
++  result=mc.ciclo(root,r)
++  assert 'iniciada en segundo plano' in result['estado'] and len(normal.children)==1,result
++  assert normal.finish()==0 and len(audit_launches)==1
++  ar=audit.estado(root);assert ar['fuente']=='control aislado' and ar['casos'][0]['estado']=='ok',ar
++  with audit._bloqueo_auditoria(root) as free:assert free is not None
++  print('NORMAL_MAINTENANCE_ACTUAL_COORDINATOR_SNAPSHOT_AUDIT_REAP_PASS',flush=True)
++ finally:normal.close()
+  # Direct check without any ambient zoneinfo data or provider. The library
+  # must load the pinned IANA fallback and label the calendar on date output.
+  import zoneinfo
