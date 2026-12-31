@@ -1,0 +1,194 @@
+--- a/android-autonoma/app/src/main/java/org/luna/autonoma/HybridProviders.java
++++ b/android-autonoma/app/src/main/java/org/luna/autonoma/HybridProviders.java
+@@ -18,6 +18,10 @@
+ import java.nio.charset.StandardCharsets;
+ import java.util.Locale;
+ import java.util.concurrent.Semaphore;
++import java.util.concurrent.FutureTask;
++import java.util.concurrent.ExecutionException;
++import java.util.concurrent.TimeoutException;
++import java.util.concurrent.atomic.AtomicBoolean;
+ import java.util.concurrent.TimeUnit;
+ import java.util.regex.Pattern;
+ import javax.net.ssl.HttpsURLConnection;
+@@ -36,6 +40,69 @@
+     private static final int MAX_REPLY_CHARS = 4096;
+     private static final int MAX_BODY_BYTES = 131_072;
+     private static final Semaphore SLOT = new Semaphore(1);
++    private static final long REQUEST_BUDGET = TimeUnit.SECONDS.toNanos(25);
++    private static final String TIMEOUT = "Tiempo agotado. No se repitió la consulta.";
++
++    interface DeadlineCall<T> { T run(RequestGuard guard) throws IOException; }
++
++    private static final class RequestGuard {
++        final long deadline = System.nanoTime() + REQUEST_BUDGET;
++        final AtomicBoolean cancelled = new AtomicBoolean();
++        void check() throws SocketTimeoutException {
++            if (cancelled.get() || Thread.currentThread().isInterrupted() || System.nanoTime() - deadline >= 0)
++                throw new SocketTimeoutException(TIMEOUT);
++        }
++        int ioTimeout() throws SocketTimeoutException {
++            check();
++            return (int) Math.max(1L, Math.min(8000L, TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime())));
++        }
++    }
++
++    private static <T> T bounded(DeadlineCall<T> call) throws IOException {
++        // A caller already cancelled must not schedule an external worker.
++        if (Thread.currentThread().isInterrupted())
++            throw new IOException("Consulta externa cancelada. No se repitió.");
++        if (!SLOT.tryAcquire()) throw new IOException("Ya hay una consulta externa en curso.");
++        final RequestGuard guard = new RequestGuard();
++        final AtomicBoolean released = new AtomicBoolean();
++        final Runnable release = () -> { if (released.compareAndSet(false, true)) SLOT.release(); };
++        final FutureTask<T> task = new FutureTask<>(() -> {
++            try { guard.check(); return call.run(guard); }
++            finally { release.run(); }
++        });
++        try {
++            if (Thread.currentThread().isInterrupted()) {
++                release.run();
++                throw new IOException("Consulta externa cancelada. No se repitió.");
++            }
++            Thread worker = new Thread(() -> {
++                // Covers cancellation before the callable starts. A running callable
++                // retains the slot until its connection cleanup has actually returned.
++                try { task.run(); } finally { release.run(); }
++            }, "luna-external-bounded");
++            worker.setDaemon(true);
++            worker.start();
++        } catch (RuntimeException | Error failure) { release.run(); throw failure; }
++        try {
++            long left = guard.deadline - System.nanoTime();
++            if (left <= 0) throw new TimeoutException();
++            T result = task.get(left, TimeUnit.NANOSECONDS);
++            guard.check();
++            return result;
++        } catch (TimeoutException ex) {
++            guard.cancelled.set(true);
++            task.cancel(true);
++            throw new IOException(TIMEOUT);
++        } catch (InterruptedException ex) {
++            guard.cancelled.set(true);
++            task.cancel(true);
++            Thread.currentThread().interrupt();
++            throw new IOException("Consulta externa cancelada. No se repitió.");
++        } catch (ExecutionException ex) {
++            if (ex.getCause() instanceof IOException) throw (IOException) ex.getCause();
++            throw new IOException("No se pudo completar la consulta externa.");
++        }
++    }
+ 
+     interface ConnectionFactory {
+         HttpsURLConnection open(URL url) throws IOException;
+@@ -48,9 +115,11 @@
+     /** Check only the current key. This sends no prompt and cannot enable inference. */
+     static void checkKeyEligibility(String key) throws IOException {
+         if (key == null || !KEY.matcher(key).matches()) throw new IOException("Clave OpenRouter no válida.");
+-        if (!SLOT.tryAcquire()) throw new IOException("Ya hay una comprobación en curso.");
+-        try { confirmKey(exchange(url -> (HttpsURLConnection) url.openConnection(Proxy.NO_PROXY), KEY_ENDPOINT, key, null)); }
+-        finally { SLOT.release(); }
++        bounded(guard -> {
++            confirmKey(exchange(url -> (HttpsURLConnection) url.openConnection(Proxy.NO_PROXY), KEY_ENDPOINT, key, null, guard));
++            guard.check();
++            return null;
++        });
+     }
+ 
+     /**
+@@ -72,27 +141,28 @@
+             throw new IOException("Envía texto de 1 a 2400 caracteres.");
+         }
+         byte[] body = requestBody(prompt);
+-        if (!SLOT.tryAcquire()) throw new IOException("Ya hay una consulta externa en curso.");
+-        try {
+-            // A fresh read-only key check precedes every remote prompt. A missing,
+-            // exhausted paid, unbounded, BYOK-unscoped or management key is rejected.
+-            confirmKey(exchange(factory, KEY_ENDPOINT, key, null));
+-            return parseReply(exchange(factory, ENDPOINT, key, body));
+-        } finally {
+-            SLOT.release();
+-        }
++        return bounded(guard -> {
++            // A fresh read-only key check precedes every remote prompt. The entire
++            // transaction shares one deadline; a late key check cannot start a POST.
++            confirmKey(exchange(factory, KEY_ENDPOINT, key, null, guard));
++            guard.check();
++            String result = parseReply(exchange(factory, ENDPOINT, key, body, guard));
++            guard.check();
++            return result;
++        });
+     }
+ 
+     private static String exchange(ConnectionFactory factory, String endpoint,
+-                                   String key, byte[] body) throws IOException {
++                                   String key, byte[] body, RequestGuard guard) throws IOException {
+         HttpsURLConnection conn = null;
+-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(25);
+         try {
++            guard.check();
+             conn = factory.open(new URL(endpoint));
++            guard.check();
+             conn.setInstanceFollowRedirects(false);
+             conn.setUseCaches(false);
+-            conn.setConnectTimeout(8_000);
+-            conn.setReadTimeout(8_000);
++            conn.setConnectTimeout(guard.ioTimeout());
++            conn.setReadTimeout(guard.ioTimeout());
+             conn.setRequestMethod(body == null ? "GET" : "POST");
+             conn.setRequestProperty("Authorization", "Bearer " + key);
+             conn.setRequestProperty("Accept", "application/json");
+@@ -101,9 +171,16 @@
+                 conn.setDoOutput(true);
+                 conn.setFixedLengthStreamingMode(body.length);
+                 conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+-                try (OutputStream out = conn.getOutputStream()) { out.write(body); }
++                guard.check();
++                try (OutputStream out = conn.getOutputStream()) {
++                    guard.check();
++                    out.write(body);
++                }
++                guard.check();
+             }
++            guard.check();
+             int status = conn.getResponseCode();
++            guard.check();
+             if (status != HttpURLConnection.HTTP_OK) throw httpError(status);
+             String type = conn.getContentType();
+             if (type == null || !"application/json".equals(type.split(";", 2)[0].trim().toLowerCase(Locale.ROOT))) {
+@@ -117,10 +194,10 @@
+                 throw new IOException("Respuesta externa demasiado grande.");
+             }
+             try (InputStream input = conn.getInputStream()) {
+-                return readBounded(input, deadline);
++                return readBounded(input, guard);
+             }
+         } catch (SocketTimeoutException ex) {
+-            throw new IOException("Tiempo agotado. No se repitió la consulta.");
++            throw new IOException(TIMEOUT);
+         } finally {
+             if (conn != null) conn.disconnect();
+         }
+@@ -184,11 +261,11 @@
+         return new IOException("No hay una respuesta gratuita disponible. No se repitió.");
+     }
+ 
+-    private static String readBounded(InputStream input, long deadline) throws IOException {
++    private static String readBounded(InputStream input, RequestGuard guard) throws IOException {
+         ByteArrayOutputStream out = new ByteArrayOutputStream();
+         byte[] buffer = new byte[4096];
+         for (;;) {
+-            if (System.nanoTime() - deadline >= 0) throw new SocketTimeoutException();
++            guard.check();
+             int len = input.read(buffer);
+             if (len < 0) break;
+             if (len == 0 || out.size() + len > MAX_BODY_BYTES) {
+@@ -196,7 +273,7 @@
+             }
+             out.write(buffer, 0, len);
+         }
+-        if (System.nanoTime() - deadline >= 0) throw new SocketTimeoutException();
++        guard.check();
+         return StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
+                 .onUnmappableCharacter(CodingErrorAction.REPORT)
+                 .decode(ByteBuffer.wrap(out.toByteArray())).toString();
