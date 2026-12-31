@@ -51,6 +51,7 @@ jobs:
             private String lastState="none";
             private boolean pageFinished;
             private String expectedDocumentUrl;
+            private final java.util.concurrent.atomic.AtomicInteger exactDenied=new java.util.concurrent.atomic.AtomicInteger();
             private final Handler h = new Handler(Looper.getMainLooper());
             private void fail(String category) {
               if (!done) { done=true; Log.e("LUNA_WEBVIEW_QA","HELD "+category); }
@@ -86,7 +87,7 @@ jobs:
                 // Admit only the exact, immutable, local main document for this fixture.
                 final String html = "<html><body><p id='answer'>0</p><p id='network'>pending</p><script>"+
                   "setTimeout(()=>{document.getElementById('answer').textContent=String(29*3)},100);"+
-                  "fetch('https://example.invalid/blocked',{mode:'no-cors',cache:'no-store'}).then(()=>document.getElementById('network').textContent='unexpected').catch(()=>document.getElementById('network').textContent='blocked');"+
+                  "fetch('https://example.invalid/blocked',{mode:'no-cors',cache:'no-store',credentials:'omit'}).then(r=>document.getElementById('network').textContent=(r.type==='opaque'&&r.status===0&&!r.ok&&r.body===null)?'opaque':'unexpected').catch(()=>document.getElementById('network').textContent='blocked');"+
                   "</script></body></html>";
                 final String documentUrl = "data:text/html;charset=utf-8;base64,"+
                   android.util.Base64.encodeToString(html.getBytes(StandardCharsets.UTF_8),android.util.Base64.NO_WRAP);
@@ -107,8 +108,13 @@ jobs:
                       return null;
                     }
                     Log.i("LUNA_WEBVIEW_QA","INTERCEPT_DENY main="+r.isForMainFrame()+" scheme="+r.getUrl().getScheme());
-                    return new WebResourceResponse("text/plain","UTF-8",403,"Blocked",
+                    WebResourceResponse denied=new WebResourceResponse("text/plain","UTF-8",403,"Blocked",
                       Collections.emptyMap(),new ByteArrayInputStream(new byte[0]));
+                    if(!r.isForMainFrame() && "GET".equals(r.getMethod()) && "https://example.invalid/blocked".equals(r.getUrl().toString())) {
+                      exactDenied.incrementAndGet();
+                      Log.i("LUNA_WEBVIEW_QA","EXACT_HTTPS_LOCAL_403");
+                    }
+                    return denied;
                   }
                   @Override public boolean onRenderProcessGone(WebView w,RenderProcessGoneDetail d) {
                     fail("renderer gone"); return true;
@@ -133,14 +139,17 @@ jobs:
                 try {
                   Object res=new JSONTokener(raw).nextValue();
                   String state=String.valueOf(res);
-                  if(!java.util.Arrays.asList("0|pending","0|blocked","87|pending","87|blocked","87|unexpected","0|unexpected","undefined|undefined","null").contains(state))state="other";
+                  if(!java.util.Arrays.asList("0|pending","0|blocked","0|opaque","87|pending","87|blocked","87|opaque","87|unexpected","0|unexpected","undefined|undefined","null").contains(state))state="other";
                   if(!state.equals(lastState)){lastState=state;Log.i("LUNA_WEBVIEW_QA","DOM_STATE "+state);}
-                  if("87|blocked".equals(res)) {
+                  // The WHATWG Fetch Standard permits no-cors to resolve a local 403 as opaque.
+                  // Neither opaque nor rejection alone proves a denial: require the actual native 403.
+                  if("87|blocked".equals(res) || "87|opaque".equals(res)) {
+                    if(exactDenied.get()!=1){fail("exact local 403 count");return;}
                     if(!documentUrlIsCurrent()){fail("document identity");return;}
                     if(view.getWebViewRenderProcess()==null){fail("no renderer");return;}
                     done=true;
                     Log.i("LUNA_WEBVIEW_QA","DOM_REAL_PASS NETWORK_ATTEMPT_BLOCKED RENDERER_PRESENT NO_APP_INTERNET");
-                  } else if("87|unexpected".equals(res) || "0|unexpected".equals(res)) fail("network fetch resolved");
+                  } else if("87|unexpected".equals(res) || "0|unexpected".equals(res)) fail("unexpected accessible network response");
                   else h.postDelayed(()->poll(attempt+1),500);
                 }catch(Exception e){fail("result parse");}
               });
@@ -255,6 +264,7 @@ jobs:
             adb logcat -d -s LUNA_WEBVIEW_QA:I '*:S' > "$LAB/result.log"
             if grep -F 'HELD ' "$LAB/result.log"; then exit 1; fi
             if grep -F 'DOM_REAL_PASS NETWORK_ATTEMPT_BLOCKED RENDERER_PRESENT NO_APP_INTERNET' "$LAB/result.log"; then
+              test "$(grep -c 'EXACT_HTTPS_LOCAL_403' "$LAB/result.log")" = 1
               adb shell dumpsys webviewupdate | sed -n '1,40p'
               adb shell ps -A -o USER,PID,NAME | grep -E 'webviewboundary|sandboxed_process' || true
               echo 'QA PASS: fixture only; no live navigation, no Luna APK, no ARM claim'
