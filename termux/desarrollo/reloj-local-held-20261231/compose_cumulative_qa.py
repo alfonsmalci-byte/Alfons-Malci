@@ -17,6 +17,8 @@ OLD_SOURCE='545b378a638f33219d0b302abbe916fe20123b0c51228e0315760400ee3a63ef'
 NEW_SOURCE='3ac6195cc8a6056a8288770b62b3a8fb5a858c32b57f2c2b658e8c8db584287d'
 OLD_MAP='6787c0b323d62994075e3099763913d6a1f898dd6c14eaaef3de99d7bbab9fbc'
 OLD_DELTA='2e7b4b811e742d734ed08e8cce6df7527a9f389284f7d7161ba414f2a72e2fa9'
+OLD_AUTO='a3f375626eca21091d440086defcd7242118242e5a23b870fec74cff1676d3ca'
+NEW_AUTO='1f889837a20d42dad5e2c800b2a14229023d5935d0e77cbf2c628e4f523f2107'
 OLD_MARK='NEW206_ACTUAL_SUPERVISED_WEB_PDF_OCR_MEMORY_CALC20_CURSOR511_PASS'
 NEW_MARK='NEW206_ACTUAL_SUPERVISED_WEB_PDF_OCR_MEMORY_CALC20_CLOCK_CURSOR513_PASS'
 
@@ -44,6 +46,7 @@ def main():
     changed_source={'telegram_luna.py','luna_auditoria_capacidades.py','test_telegram_luna.py','automejora_luna.py','luna_mejora_continua.py','test_luna_mejora_839.py','test_automejora_luna.py','viajes_luna.py','test_viajes_luna.py'}
     assert {n for n in old if old[n]!=new[n]}==changed_source
     assert old['telegram_luna.py']==OLD_SOURCE and new['telegram_luna.py']==NEW_SOURCE
+    assert old['automejora_luna.py']==OLD_AUTO and new['automejora_luna.py']==NEW_AUTO
     assert canon(old)==oldproduct and canon(new)==newproduct
     assert {p.name:sha(p.read_bytes()) for p in stage.glob('*.py')}==new
     oldmap=read(comp/'map.json',OLD_MAP)
@@ -83,18 +86,25 @@ def main():
     allowed={
       'adaptive_managed_stage_qa.py':{OLD_MAP,OLD_DELTA},
       'adaptive_code_transaction_qa.py':{OLD_DELTA},
+      'adaptive_managed_maintenance_qa.py':{OLD_AUTO},
       'identity_migration_held.py':{OLD_PRODUCT,OLD_SOURCE},
       'pdf_binding_qa.py':{OLD_PRODUCT,OLD_DELTA},
       'test_new_normal.py':{OLD_SOURCE},
     }
     texts={p.name:p.read_text() for p in comp.glob('*.py')}
-    substitutions={OLD_MAP:mp,OLD_DELTA:dp,OLD_PRODUCT:NEW_PRODUCT,OLD_SOURCE:NEW_SOURCE}
+    substitutions={OLD_MAP:mp,OLD_DELTA:dp,OLD_PRODUCT:NEW_PRODUCT,OLD_SOURCE:NEW_SOURCE,OLD_AUTO:NEW_AUTO}
     actual={n:{k for k in substitutions if k in s} for n,s in texts.items()}
     actual={n:v for n,v in actual.items() if v}
     assert actual==allowed,('unexpected pin consumers',actual)
     for n,keys in allowed.items():
         for k in sorted(keys):
             texts[n]=replace(texts[n],k,substitutions[k])
+    n='adaptive_managed_maintenance_qa.py';s=texts[n]
+    read(comp/n,'48c1163dfffd868d8c3c580c3558bf4c80aa90a776111bb51ba602cd7d3ae2f6')
+    # The accumulated learning change gates every cognitive action on both verified code and seal.
+    # Rebind exact adapter anchors, retaining fail-closed guard before the first local action.
+    s=replace(s,'    replace(\'huella_verificacion(self.root,self.ejecutor)\',\'self._managed_fingerprint()\',4)\n    replace(\'        if verificado:\\n            objetivo,investigacion=integracion.ciclo_autorizado()\',\n            \'        if verificado and not self._managed_ready():\\n            return {"ok":False,"held":"política cambió antes de acción local"}\\n        if verificado:\\n            objetivo,investigacion=integracion.ciclo_autorizado()\')\n','    replace(\'huella_verificacion(self.root,self.ejecutor)\',\'self._managed_fingerprint()\',6)\n    replace(\'        if verificado and sellado_ok:\\n            integracion=Integracion(self.root)\',\n            \'        if verificado and sellado_ok and not self._managed_ready():\\n            return {"ok":False,"held":"política cambió antes de acción local"}\\n        if verificado and sellado_ok:\\n            integracion=Integracion(self.root)\')\n')
+    texts[n]=s
     n='test_new_normal.py';s=texts[n]
     s=replace(s,'import os,sys,pathlib,time,hashlib,json,tempfile,types,shutil\n','import os,sys,pathlib,time,hashlib,json,tempfile,types,shutil\nfrom datetime import datetime\n')
     s=replace(s,'    ops=[];sent=[];poll=0\n','    ops=[];sent=[];poll=0;clock_start=[];clock_end=[];clock_before={}\n    clock_state=lambda:{n:(root/n).read_bytes() for n in (".telegram_owner","memoria_telegram.json","recuerdos_luna.json")}\n')
@@ -168,6 +178,7 @@ def main():
     texts[n]=s
     n='normal_maintenance_supervisor_qa.py';s=texts[n]
     s=replace(s,"        assert delta.count(marker)==1 and delta.count('NORMAL_MAINTENANCE_QUIET_ACTUAL_SENDER')==1 and (r/m.CURSOR).read_text()==cursor\n","        assert delta.count(marker)==1 and delta.count('NORMAL_MAINTENANCE_QUIET_ACTUAL_SENDER')==1 and (r/m.CURSOR).read_text()==cursor\n        assert delta.splitlines().count('NORMAL_MAINTENANCE_ACTUAL_VERIFIED_REPORT_CLOCK_AUDIT_AND_TZIF_PASS')==1\n")
+    s=replace(s,"'managed PDF extraction refused'}","'managed PDF extraction refused','automejora source','exact cycle anchor'}")
     s=replace(s,"'NORMAL_MAINTENANCE_QUIET_ACTUAL_SENDER',marker","'NORMAL_MAINTENANCE_QUIET_ACTUAL_SENDER','NORMAL_MAINTENANCE_ACTUAL_VERIFIED_REPORT_CLOCK_AUDIT_AND_TZIF_PASS',marker")
     texts[n]=s
     n='recovery_scope_qa.py';texts[n]=replace(texts[n],"(r/m.CURSOR).read_text()=='511'","(r/m.CURSOR).read_text()=='513'")
