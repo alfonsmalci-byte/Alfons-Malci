@@ -1,4 +1,4 @@
-name: Luna WebView boundary QA (not a release)
+name: Luna WebView isolated host feasibility QA (not a release)
 on:
   push:
     branches: [luna-integracion-20261210]
@@ -28,131 +28,95 @@ jobs:
             <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="35"/>
             <application android:label="Luna QA only" android:allowBackup="false" android:usesCleartextTraffic="false">
               <activity android:name=".Probe" android:exported="true"/>
+              <service android:name=".Probe$IsolatedHost" android:isolatedProcess="true" android:exported="false"/>
             </application>
           </manifest>
           EOF
           cat > Probe.java <<'EOF'
           package org.luna.qa.webviewboundary;
           import android.app.Activity;
+          import android.app.Service;
+          import android.content.ComponentName;
+          import android.content.Context;
+          import android.content.Intent;
+          import android.content.ServiceConnection;
+          import android.content.pm.PackageManager;
           import android.os.Bundle;
+          import android.os.Binder;
+          import android.os.IBinder;
           import android.os.Handler;
           import android.os.Looper;
           import android.util.Log;
-          import android.webkit.*;
-          import android.content.pm.PackageManager;
-          import java.io.ByteArrayInputStream;
-          import java.nio.charset.StandardCharsets;
-          import java.util.Collections;
-          import org.json.JSONTokener;
-
+          import android.webkit.WebView;
+          import android.system.Os;
+          import android.system.OsConstants;
+          import android.system.ErrnoException;
+          import java.io.File;
+          import java.io.FileOutputStream;
+          import java.io.FileInputStream;
+          
           public final class Probe extends Activity {
-            private WebView view;
-            private boolean done;
-            private String lastState="none";
-            private boolean pageFinished;
-            private String expectedDocumentUrl;
-            private final java.util.concurrent.atomic.AtomicInteger exactDenied=new java.util.concurrent.atomic.AtomicInteger();
-            private final Handler h = new Handler(Looper.getMainLooper());
-            private void fail(String category) {
-              if (!done) { done=true; Log.e("LUNA_WEBVIEW_QA","HELD "+category); }
-            }
+            private static final String TAG="LUNA_WEBVIEW_QA";
             @Override public void onCreate(Bundle b) {
               super.onCreate(b);
-              if (checkSelfPermission("android.permission.INTERNET") == PackageManager.PERMISSION_GRANTED) {
-                fail("internet permission"); return;
-              }
               try {
-                WebView.setWebContentsDebuggingEnabled(false);
-                android.content.pm.PackageInfo provider=WebView.getCurrentWebViewPackage();
-                if(provider==null){fail("no WebView provider");return;}
-                Log.i("LUNA_WEBVIEW_QA","PROVIDER "+provider.packageName+" "+provider.versionName);
-                view=new WebView(this);
-                setContentView(view);
-                WebSettings s=view.getSettings();
-                s.setJavaScriptEnabled(true);
-                s.setAllowFileAccess(false);
-                s.setAllowContentAccess(false);
-                s.setAllowFileAccessFromFileURLs(false);
-                s.setAllowUniversalAccessFromFileURLs(false);
-                s.setBlockNetworkLoads(true);
-                s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
-                s.setJavaScriptCanOpenWindowsAutomatically(false);
-                s.setSupportMultipleWindows(false);
-                s.setDomStorageEnabled(false);
-                CookieManager.getInstance().setAcceptCookie(false);
-                if (s.getAllowFileAccess() || s.getAllowContentAccess() || !s.getBlockNetworkLoads()) {
-                  fail("settings"); return;
+                if(checkSelfPermission("android.permission.INTERNET")==PackageManager.PERMISSION_GRANTED)
+                  throw new IllegalStateException("unexpected INTERNET");
+                File canary=new File(getFilesDir(),"synthetic-boundary-canary");
+                try(FileOutputStream out=new FileOutputStream(canary)) {out.write(87);out.getFD().sync();}
+                try(FileInputStream in=new FileInputStream(canary)) {
+                  if(in.read()!=87 || in.read()!=-1)throw new IllegalStateException("canary control");
                 }
-                // The old interceptor blocked every scheme, including data:.
-                // Admit only the exact, immutable, local main document for this fixture.
-                final String html = "<html><body><p id='answer'>0</p><p id='network'>pending</p><script>"+
-                  "setTimeout(()=>{document.getElementById('answer').textContent=String(29*3)},100);"+
-                  "fetch('https://example.invalid/blocked',{mode:'no-cors',cache:'no-store',credentials:'omit'}).then(r=>document.getElementById('network').textContent=(r.type==='opaque'&&r.status===0&&!r.ok&&r.body===null)?'opaque':'unexpected').catch(()=>document.getElementById('network').textContent='blocked');"+
-                  "</script></body></html>";
-                final String documentUrl = "data:text/html;charset=utf-8;base64,"+
-                  android.util.Base64.encodeToString(html.getBytes(StandardCharsets.UTF_8),android.util.Base64.NO_WRAP);
-                view.setWebViewClient(new WebViewClient() {
-                  @Override public void onPageStarted(WebView w,String url,android.graphics.Bitmap icon) {
-                    Log.i("LUNA_WEBVIEW_QA","PAGE_STARTED exact="+documentUrl.equals(url));
-                  }
-                  @Override public void onPageFinished(WebView w,String url) {
-                    pageFinished=true; Log.i("LUNA_WEBVIEW_QA","PAGE_FINISHED exact="+documentUrl.equals(url));
-                  }
-                  @Override public void onReceivedError(WebView w,WebResourceRequest r,WebResourceError e) {
-                    Log.i("LUNA_WEBVIEW_QA","RESOURCE_ERROR main="+r.isForMainFrame()+" code="+e.getErrorCode());
-                  }
-                  @Override public boolean shouldOverrideUrlLoading(WebView w,WebResourceRequest r) { return true; }
-                  @Override public WebResourceResponse shouldInterceptRequest(WebView w,WebResourceRequest r) {
-                    if(r.isForMainFrame() && "GET".equals(r.getMethod()) && documentUrl.equals(r.getUrl().toString())) {
-                      Log.i("LUNA_WEBVIEW_QA","EXACT_INLINE_MAIN_ALLOWED");
-                      return null;
-                    }
-                    Log.i("LUNA_WEBVIEW_QA","INTERCEPT_DENY main="+r.isForMainFrame()+" scheme="+r.getUrl().getScheme());
-                    WebResourceResponse denied=new WebResourceResponse("text/plain","UTF-8",403,"Blocked",
-                      Collections.emptyMap(),new ByteArrayInputStream(new byte[0]));
-                    if(!r.isForMainFrame() && "GET".equals(r.getMethod()) && "https://example.invalid/blocked".equals(r.getUrl().toString())) {
-                      exactDenied.incrementAndGet();
-                      Log.i("LUNA_WEBVIEW_QA","EXACT_HTTPS_LOCAL_403");
-                    }
-                    return denied;
-                  }
-                  @Override public boolean onRenderProcessGone(WebView w,RenderProcessGoneDetail d) {
-                    fail("renderer gone"); return true;
-                  }
-                });
-                expectedDocumentUrl=documentUrl;
-                view.loadUrl(documentUrl);
-                h.postDelayed(()->poll(0),500);
-                h.postDelayed(()->fail("watchdog finished="+pageFinished+" state="+lastState),40000);
-              } catch(Throwable t) { fail(t.getClass().getSimpleName()); }
+                Log.i(TAG,"HOST_CANARY_READ_PASS uid="+android.os.Process.myUid());
+                Intent i=new Intent(this,IsolatedHost.class);
+                i.putExtra("fixturePath",canary.getAbsolutePath());
+                i.putExtra("ownerUid",android.os.Process.myUid());
+                if(!bindService(i,new ServiceConnection(){
+                  @Override public void onServiceConnected(ComponentName n,IBinder b){Log.i(TAG,"ISOLATED_BIND_CONNECTED");}
+                  @Override public void onServiceDisconnected(ComponentName n){Log.i(TAG,"ISOLATED_BIND_DISCONNECTED");}
+                },Context.BIND_AUTO_CREATE))throw new IllegalStateException("bind rejected");
+              }catch(Throwable t){Log.e(TAG,"HELD host control",t);}
             }
-            private boolean documentUrlIsCurrent() {
-              String url=view.getUrl();
-              return url!=null && url.equals(expectedDocumentUrl);
-            }
-            private void poll(int attempt) {
-              if(done)return;
-              if(attempt>=60){fail("timeout finished="+pageFinished+" state="+lastState);return;}
-              // The page must be the exact inline fixture, not an error page or a substituted document.
-              view.evaluateJavascript("(function(){return document.getElementById('answer')?.textContent+'|'+document.getElementById('network')?.textContent})()", raw->{
-                if(done)return;
+            public static final class IsolatedHost extends Service {
+              private boolean started;
+              private WebView view;
+              @Override public IBinder onBind(Intent i) {
+                if(!started){started=true;new Handler(Looper.getMainLooper()).post(()->probe(i));}
+                return new Binder();
+              }
+              private void probe(Intent i) {
+                int uid=android.os.Process.myUid();
+                int owner=i.getIntExtra("ownerUid",-1);
+                String path=i.getStringExtra("fixturePath");
+                if(owner<10000 || owner==uid || path==null ||
+                    checkSelfPermission("android.permission.INTERNET")==PackageManager.PERMISSION_GRANTED){
+                  Log.e(TAG,"HELD isolated identity or network permission");return;
+                }
+                Log.i(TAG,"ISOLATED_HOST_UID "+uid+" owner="+owner);
                 try {
-                  Object res=new JSONTokener(raw).nextValue();
-                  String state=String.valueOf(res);
-                  if(!java.util.Arrays.asList("0|pending","0|blocked","0|opaque","87|pending","87|blocked","87|opaque","87|unexpected","0|unexpected","undefined|undefined","null").contains(state))state="other";
-                  if(!state.equals(lastState)){lastState=state;Log.i("LUNA_WEBVIEW_QA","DOM_STATE "+state);}
-                  // The WHATWG Fetch Standard permits no-cors to resolve a local 403 as opaque.
-                  // Neither opaque nor rejection alone proves a denial: require the actual native 403.
-                  if("87|blocked".equals(res) || "87|opaque".equals(res)) {
-                    if(exactDenied.get()!=1){fail("exact local 403 count");return;}
-                    if(!documentUrlIsCurrent()){fail("document identity");return;}
-                    if(view.getWebViewRenderProcess()==null){fail("no renderer");return;}
-                    done=true;
-                    Log.i("LUNA_WEBVIEW_QA","DOM_REAL_PASS NETWORK_ATTEMPT_BLOCKED RENDERER_PRESENT NO_APP_INTERNET");
-                  } else if("87|unexpected".equals(res) || "0|unexpected".equals(res)) fail("unexpected accessible network response");
-                  else h.postDelayed(()->poll(attempt+1),500);
-                }catch(Exception e){fail("result parse");}
-              });
+                  java.io.FileDescriptor fd=Os.open(path,OsConstants.O_RDONLY|OsConstants.O_NOFOLLOW,0);
+                  Os.close(fd);
+                  Log.e(TAG,"HELD isolated process opened owner canary");return;
+                }catch(ErrnoException e){
+                  if(e.errno!=OsConstants.EACCES && e.errno!=OsConstants.EPERM){
+                    Log.e(TAG,"HELD unexpected canary errno "+e.errno);return;
+                  }
+                  Log.i(TAG,"ISOLATED_HOST_CANARY_DENIED errno="+e.errno);
+                }
+                try {
+                  // Test actual startup, not just package discovery or renderer presence.
+                  // No HTML, URLs, network, credentials or user files are supplied.
+                  Log.i(TAG,"ISOLATED_WEBVIEW_INIT_BEGIN");
+                  view=new WebView(this);
+                  view.getSettings().setJavaScriptEnabled(false);
+                  view.getSettings().setAllowFileAccess(false);
+                  view.getSettings().setAllowContentAccess(false);
+                  view.getSettings().setBlockNetworkLoads(true);
+                  Log.i(TAG,"ISOLATED_WEBVIEW_INIT_RETURNED");
+                }catch(Throwable t){
+                  Log.e(TAG,"ISOLATED_WEBVIEW_INIT_EXCEPTION",t);
+                }
+              }
             }
           }
           EOF
@@ -263,11 +227,18 @@ jobs:
           for i in $(seq 1 65); do
             adb logcat -d -s LUNA_WEBVIEW_QA:I '*:S' > "$LAB/result.log"
             if grep -F 'HELD ' "$LAB/result.log"; then exit 1; fi
-            if grep -F 'DOM_REAL_PASS NETWORK_ATTEMPT_BLOCKED RENDERER_PRESENT NO_APP_INTERNET' "$LAB/result.log"; then
-              test "$(grep -c 'EXACT_HTTPS_LOCAL_403' "$LAB/result.log")" = 1
-              adb shell dumpsys webviewupdate | sed -n '1,40p'
-              adb shell ps -A -o USER,PID,NAME | grep -E 'webviewboundary|sandboxed_process' || true
-              echo 'QA PASS: fixture only; no live navigation, no Luna APK, no ARM claim'
+            if grep -E 'ISOLATED_WEBVIEW_INIT_(RETURNED|EXCEPTION)' "$LAB/result.log"; then
+              grep -F 'HOST_CANARY_READ_PASS' "$LAB/result.log"
+              grep -F 'ISOLATED_HOST_UID ' "$LAB/result.log"
+              grep -F 'ISOLATED_HOST_CANARY_DENIED' "$LAB/result.log"
+              grep -F 'ISOLATED_WEBVIEW_INIT_BEGIN' "$LAB/result.log"
+              adb shell ps -AZ | grep -F webviewboundary || true
+              cat "$LAB/result.log"
+              if grep -F 'ISOLATED_WEBVIEW_INIT_EXCEPTION' "$LAB/result.log"; then
+                echo 'HELD: isolated browser host did not initialize; inspect actual exception'
+                exit 1
+              fi
+              echo 'QA isolated host startup only; DOM, navigation and product not certified'
               exit 0
             fi
             sleep 1
