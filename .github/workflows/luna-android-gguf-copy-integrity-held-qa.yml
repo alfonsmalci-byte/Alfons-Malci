@@ -1,0 +1,210 @@
+name: Luna · GGUF copy integrity lifecycle HELD QA
+on:
+  push:
+    branches: [luna-android-literal-recall-held-20261229]
+    paths: ['.github/workflows/luna-android-gguf-copy-integrity-held-qa.yml']
+permissions:
+  contents: read
+jobs:
+  verify-copy-integrity:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Build exact source and synthetic small-asset fixtures (not Luna APKs)
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_HOME:?}"
+          sm="$sdk/cmdline-tools/latest/bin/sdkmanager"
+          test -x "$sm"
+          "$sm" 'platforms;android-35' 'build-tools;35.0.0' 'system-images;android-35;google_apis;x86_64' 'platform-tools' emulator
+          lab="$RUNNER_TEMP/luna-gguf-copy-held"
+          mkdir -p "$lab/assets/luna-cognitive" "$lab/baseline" "$lab/candidate"
+          printf 'LAB=%s\n' "$lab" >> "$GITHUB_ENV"
+          base=0711e4303abbab40e85b3755ed1946d75c93d192
+          product=d0897972aedd605ecddd69cdda5a79b4f672155a
+          src=android-autonoma/app/src/main/java/org/luna/autonoma/BundledGguf.java
+          path=.github/qa-patches/luna-gguf-copy-integrity-held
+          git show "$base:$src" > "$lab/baseline/BundledGguf.java"
+          git show "$product:.github/qa-manifests/luna-android-provider-product-integration-HELD-QA.json" > "$lab/map.json"
+          cp "$path/bundled-gguf-integrity.patch" "$lab/overlay.patch"
+          cp "$path/GgufCopyDeviceTest.java" "$lab/GgufCopyDeviceTest.java"
+          cd "$lab"
+          printf '%s  %s\n' \
+            d284e92b636ca3b1c02256ab32874d1db7438dd2013ba410d77332af7128eafa baseline/BundledGguf.java \
+            0d5d79a1a20940259ce3fbd82600658e0194151c8e6d01efe64b4c818ea0f6f5 map.json \
+            125b13be6bf0e30fe4e7c52cfaa2e0c44a124001a4b840dc22eb30351f2eda84 overlay.patch \
+            317f67fbc308381cf8570e46a51885495047aeed18837879d12b980184a53d2e GgufCopyDeviceTest.java | sha256sum -c
+          python3 - "$src" <<'PY2'
+          import json,sys
+          m=json.load(open("map.json"))["after"]
+          assert len(m["product_tree"])==62 and len(m["qa_tree"])==118
+          assert m["product_tree"][sys.argv[1]]=="d284e92b636ca3b1c02256ab32874d1db7438dd2013ba410d77332af7128eafa"
+          PY2
+          mkdir -p "candidate/exact/$(dirname "$src")"
+          cp baseline/BundledGguf.java "candidate/exact/$src"
+          (cd candidate/exact && patch --batch --fuzz=0 -p1 < ../../overlay.patch)
+          cp "candidate/exact/$src" candidate/BundledGguf.java
+          printf '%s  %s\n' f1d3c229f034b157c26da6c6c701f2adff1f240ebf2d10cf27a708237a2076da candidate/BundledGguf.java | sha256sum -c
+          (cd candidate/exact && patch --batch --fuzz=0 -R -p1 < ../../overlay.patch)
+          cmp baseline/BundledGguf.java "candidate/exact/$src"
+          # Exact production class hashes above. Only size and digest are altered in
+          # separate copies for real Android filesystem testing; no weights or inference.
+          python3 - <<'PY2'
+          import pathlib,hashlib
+          data=bytes((i*37+11)%256 for i in range(131072))
+          pin=hashlib.sha256(data).hexdigest()
+          assert pin=="2809cb8a646aa7d5821261d1b4d00faf3e9da95d268074682785562157ce9b9e"
+          pathlib.Path("assets/luna-cognitive/qwen2.5-0.5b-instruct-q4_k_m.gguf").write_bytes(data)
+          for mode in ("baseline","candidate"):
+              src=pathlib.Path(mode)/"BundledGguf.java"
+              exact=src.read_bytes()
+              oldsize=b"491400032L"
+              oldpin=b"74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db"
+              assert exact.count(oldsize)==exact.count(oldpin)==1
+              synthetic=exact.replace(oldsize,b"131072L").replace(oldpin,pin.encode())
+              assert synthetic.replace(b"131072L",oldsize).replace(pin.encode(),oldpin)==exact
+              src.write_bytes(synthetic)
+          print("GGUF_COPY_EXACT_BASELINE_CANDIDATE_PATCH_AND_SYNTHETIC_CONSTANTS_PASS")
+          PY2
+          cat > BuildConfig.java <<'EOF'
+          package org.luna.autonoma;
+          final class BuildConfig {
+              static final boolean LUNA_COGNITIVE=true,DEBUG=false,LUNA_DIRECT_ASSET_QA=false,LUNA_DIRECT_ASSET_RELEASE_CANDIDATE=false;
+          }
+          EOF
+          cat > AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.luna.qa.ggufcopy" android:versionCode="1">
+            <uses-sdk android:minSdkVersion="35" android:targetSdkVersion="35"/>
+            <application android:label="Luna copy fixture only" android:allowBackup="false" android:usesCleartextTraffic="false"/>
+            <instrumentation android:name="org.luna.autonoma.GgufCopyDeviceTest" android:targetPackage="org.luna.qa.ggufcopy" android:functionalTest="true"/>
+          </manifest>
+          EOF
+          keytool -genkeypair -keystore qa.jks -storepass qa-only-123 -keypass qa-only-123 -alias qa -keyalg RSA -keysize 2048 -validity 2 -dname CN=Luna-QA
+          bt="$sdk/build-tools/35.0.0"; jar="$sdk/platforms/android-35/android.jar"
+          for variant in baseline candidate; do
+            mkdir -p "$variant/classes" "$variant/dex"
+            javac -source 17 -target 17 -classpath "$jar" -d "$variant/classes" "$variant/BundledGguf.java" BuildConfig.java GgufCopyDeviceTest.java
+            jar cf "$variant/classes.jar" -C "$variant/classes" .
+            "$bt/d8" --min-api 35 --lib "$jar" --output "$variant/dex" "$variant/classes.jar"
+            "$bt/aapt" package -f -M AndroidManifest.xml -A assets -0 gguf -I "$jar" -F "$variant/unsigned.apk"
+            zip -j "$variant/unsigned.apk" "$variant/dex/classes.dex"
+            "$bt/zipalign" -f 4 "$variant/unsigned.apk" "$variant/aligned.apk"
+            "$bt/apksigner" sign --ks qa.jks --ks-pass pass:qa-only-123 --key-pass pass:qa-only-123 --out "$variant/qa.apk" "$variant/aligned.apk"
+            "$bt/apksigner" verify "$variant/qa.apk"
+            "$bt/aapt" dump permissions "$variant/qa.apk" | tee "$variant/permissions"
+            if grep -F android.permission.INTERNET "$variant/permissions"; then exit 1; fi
+            python3 - "$variant/qa.apk" <<'PY2'
+          import zipfile,hashlib,sys
+          f="assets/luna-cognitive/qwen2.5-0.5b-instruct-q4_k_m.gguf"
+          with zipfile.ZipFile(sys.argv[1]) as z:
+              i=z.getinfo(f)
+              assert i.file_size==131072 and i.compress_type==zipfile.ZIP_STORED
+              assert hashlib.sha256(z.read(f)).hexdigest()=="2809cb8a646aa7d5821261d1b4d00faf3e9da95d268074682785562157ce9b9e"
+              assert not any(n.endswith(".so") for n in z.namelist())
+          PY2
+          done
+      - name: Run synthetic GGUF copy lifecycle in Android 15 without egress
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk="$ANDROID_HOME"
+          test "${RUNNER_ENVIRONMENT:-}" = github-hosted
+          export ANDROID_HOME="$sdk" ANDROID_SDK_ROOT="$sdk"
+          export ANDROID_USER_HOME="$LAB/android-user"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          # QEMU loads libpulse.so.0 even with -no-audio; job 163672665445 failed before AVD creation.
+          # Install only the confirmed missing Ubuntu runtime dependency on the disposable public runner.
+          if ! /sbin/ldconfig -p | grep -F 'libpulse.so.0'; then
+            sudo apt-get -o Acquire::Retries=2 update
+            sudo apt-get install -y --no-install-recommends libpulse0
+          fi
+          /sbin/ldconfig -p | grep -F 'libpulse.so.0'
+          dpkg-query -W libpulse0
+          echo GGUF_COPY_HOST_LIBPULSE_RESOLVED
+          "$sdk/emulator/emulator" -version
+          "$sdk/emulator/emulator" -accel-check
+          printf 'no\n' | "$sdk/cmdline-tools/latest/bin/avdmanager" create avd --name luna-gguf-copy-qa --package 'system-images;android-35;google_apis;x86_64' --path "$ANDROID_AVD_HOME/luna-gguf-copy-qa.avd" --force
+          test -f "$ANDROID_AVD_HOME/luna-gguf-copy-qa.ini"
+          "$sdk/emulator/emulator" -list-avds | grep -Fx luna-gguf-copy-qa
+          # Actual network isolation, before boot, for this disposable runner.
+          ns=luna-gguf-copy-qa
+          sudo ip netns add "$ns"
+          adb_cmd=(sudo nsenter --net="/run/netns/$ns" --setgid "$(id -g)" --setuid "$(id -u)" -- /usr/bin/env HOME="$HOME" "$sdk/platform-tools/adb")
+          adb() { "${adb_cmd[@]}" "$@"; }
+          finish() {
+            local rc=$?
+            set +e
+            if ((rc != 0)); then
+              echo "GGUF_COPY_QA_FAILED_EXIT=$rc"
+              if [[ -f "$LAB/emulator.log" ]]; then tail -120 "$LAB/emulator.log"; fi
+              timeout 8 "${adb_cmd[@]}" devices -l
+              if [[ -f "$LAB/result.log" ]]; then cat "$LAB/result.log"; fi
+              timeout 8 "${adb_cmd[@]}" shell dumpsys activity activities | grep -E "topResumedActivity|mResumedActivity" || true
+              timeout 8 "${adb_cmd[@]}" logcat -d -t 200 -s LUNA_GGUF_COPY_QA:E AndroidRuntime:E '*:S' || true
+            fi
+            timeout 8 "${adb_cmd[@]}" emu kill >/dev/null 2>&1 || true
+            for pid in $(sudo ip netns pids "$ns"); do sudo kill "$pid" || true; done
+            sudo ip netns del "$ns" || true
+            return "$rc"
+          }
+          trap finish EXIT
+          sudo ip -n "$ns" link set lo up
+          test "$(sudo ip -n "$ns" -o link show | wc -l)" = 1
+          if sudo ip -n "$ns" route get 192.0.2.1; then exit 1; fi
+          if sudo ip -n "$ns" -6 route get 2001:db8::1; then exit 1; fi
+          echo GGUF_COPY_QA_NAMESPACE_NO_EGRESS
+          # Use the supported software backend, not deprecated swiftshader_indirect.
+          # The prior exit124 did not identify a graphics fault; retain real startup logs.
+          nohup sudo nsenter --net="/run/netns/$ns" --setgid "$(id -g)" --setuid "$(id -u)" -- \
+            /usr/bin/env HOME="$HOME" ANDROID_HOME="$sdk" ANDROID_SDK_ROOT="$sdk" ANDROID_USER_HOME="$ANDROID_USER_HOME" ANDROID_EMULATOR_HOME="$ANDROID_EMULATOR_HOME" ANDROID_AVD_HOME="$ANDROID_AVD_HOME" \
+            "$sdk/emulator/emulator" -avd luna-gguf-copy-qa -partition-size 4096 -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader -memory 4096 > "$LAB/emulator.log" 2>&1 < /dev/null &
+          ep=$!
+          connected=0
+          for i in $(seq 1 120); do
+            if ! kill -0 "$ep" 2>/dev/null; then echo GGUF_COPY_EMULATOR_EXITED_BEFORE_ADB; exit 1; fi
+            if [[ "$(timeout 5 "${adb_cmd[@]}" get-state 2>/dev/null || true)" = device ]]; then connected=1; break; fi
+            sleep 2
+          done
+          test "$connected" = 1
+          echo GGUF_COPY_ADB_DEVICE_READY
+          ready=0
+          for i in $(seq 1 90); do
+            if ! kill -0 "$ep" 2>/dev/null; then echo GGUF_COPY_EMULATOR_EXITED_DURING_BOOT; exit 1; fi
+            if [[ "$(timeout 5 "${adb_cmd[@]}" shell getprop sys.boot_completed | tr -d '\r')" = 1 ]] && \
+               adb shell service check phone | grep -Fq 'Service phone: found' && \
+               adb shell service check wifi | grep -Fq 'Service wifi: found' && \
+               adb shell service check connectivity | grep -Fq 'Service connectivity: found'; then ready=1; break; fi
+            sleep 2
+          done
+          test "$ready" = 1
+          test "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+          test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = 35
+          test "$(adb shell getprop ro.product.cpu.abi | tr -d '\r')" = x86_64
+          echo GGUF_COPY_ANDROID15_BINDER_READY
+          adb shell cmd connectivity airplane-mode enable
+          adb shell svc wifi disable
+          adb shell svc data disable
+          test "$(adb shell settings get global airplane_mode_on | tr -d '\r')" = 1
+          if adb shell ip route get 192.0.2.1 >/dev/null 2>&1; then exit 1; fi
+          if adb shell ip -6 route get 2001:db8::1 >/dev/null 2>&1; then exit 1; fi
+          echo GGUF_COPY_GUEST_NO_ROUTE
+          adb install "$LAB/baseline/qa.apk"
+          adb shell am instrument -w -e candidate false org.luna.qa.ggufcopy/org.luna.autonoma.GgufCopyDeviceTest | tr -d '\r' | tee "$LAB/result.log"
+          grep -Fx 'INSTRUMENTATION_CODE: -1' "$LAB/result.log"
+          grep -F 'ANDROID_BASELINE_ACTUAL_COPY_MUTATE_STALE_CACHE_PASS' "$LAB/result.log"
+          adb shell am force-stop org.luna.qa.ggufcopy
+          adb install -r "$LAB/candidate/qa.apk"
+          adb shell am instrument -w -e candidate true org.luna.qa.ggufcopy/org.luna.autonoma.GgufCopyDeviceTest | tr -d '\r' | tee "$LAB/result.log"
+          grep -Fx 'INSTRUMENTATION_CODE: -1' "$LAB/result.log"
+          grep -F 'ANDROID_CANDIDATE_ACTUAL_REHASH_REPAIR_CANCEL_LINKS_AND_PRESERVATION_PASS' "$LAB/result.log"
+          echo GGUF_COPY_FIXTURE_ANDROID_PASS_NO_MODEL_NO_RELEASE
