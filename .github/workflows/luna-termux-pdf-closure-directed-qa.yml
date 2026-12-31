@@ -33,10 +33,21 @@ jobs:
           qa="$GITHUB_WORKSPACE/termux/desarrollo/native-coverage-held-20261229/ocr-runtime-qa"
           echo "98fe172e104a3fe16f6046f5fb5be7582b7bedce0f3a3e081f108b9bf7fc8402  $qa/fetch_runtime_qa.py" | sha256sum -c -
           echo "36118a31cee56064f21b8aa2457aceb41f245b19c56052d79637e6be774f6164  $qa/runtime-pins.json" | sha256sum -c -
+          directed_pins="$GITHUB_WORKSPACE/termux/desarrollo/native-coverage-held-20261229/pdf-closure-directed/runtime-pins-directed.json"
+          echo "078aab48fc9b6bd806762e7364ab20dc190b030bf27aa673a240eda5b3a2ffb2  $directed_pins" | sha256sum -c -
+          /usr/bin/python3 -I -S -B - "$qa/runtime-pins.json" "$directed_pins" <<'PY'
+          import json,sys
+          from pathlib import Path
+          old,new=[json.loads(Path(p).read_text()) for p in sys.argv[1:]]
+          assert old['aarch64_python']==new['aarch64_python'] and set(old['x86_64'])==set(new['x86_64']) and len(new['x86_64'])==66
+          assert {k for k in old['x86_64'] if old['x86_64'][k]!=new['x86_64'][k]}=={'libssh2'}
+          assert old['x86_64']['libssh2']['Version']=='1.11.1-3' and new['x86_64']['libssh2']['Version']=='1.11.1-4'
+          print('ONLY_SIGNED_LIBSSH2_ROTATION_65_UNCHANGED')
+          PY
           lab="$RUNNER_TEMP/luna-termux-official"
           "$LUNA_SDK_BIN/sdkmanager" --sdk_root="$ANDROID_HOME" 'build-tools;35.0.0'
           bt="$ANDROID_HOME/build-tools/35.0.0"
-          /usr/bin/python3 -I -S -B "$qa/fetch_runtime_qa.py" "$lab" "$qa/runtime-pins.json"
+          /usr/bin/python3 -I -S -B "$qa/fetch_runtime_qa.py" "$lab" "$directed_pins"
           "$bt/apksigner" verify --print-certs "$lab/termux.apk" | tee "$lab/apk-cert.log"
           grep -Fx 'Signer #1 certificate SHA-256 digest: b6da01480eefd5fbf2cd3771b8d1021ec791304bdd6c4bf41d3faabad48ee5e1' "$lab/apk-cert.log"
           "$bt/aapt" dump badging "$lab/termux.apk" | grep -F "package: name='com.termux'"
