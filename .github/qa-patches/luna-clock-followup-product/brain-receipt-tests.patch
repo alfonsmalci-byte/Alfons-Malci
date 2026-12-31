@@ -1,0 +1,109 @@
+--- a/android-autonoma/tests/LunaBrainTest.java
++++ b/android-autonoma/tests/LunaBrainTest.java
+@@ -72,38 +72,47 @@
+                 check(persist.get()==2&&expected.getMessage().contains("borrador"));
+             }
+         }
+-        for(String followup:List.of("Bien gracias","Estoy bien y tú ?")){
++        for(String followup:List.of("Bien gracias","Estoy bien y tú ?","¿Y tú?")){
+             AtomicInteger calls=new AtomicInteger();
++            String[] receipt=opened.get(0);
+             var handled=LunaBrain.answer(followup,opened,input->{
+                 int call=calls.incrementAndGet();
+-                boolean asksBack=followup.startsWith("Estoy");
+-                if(asksBack) {
+-                    check(!input.contains(followup)&&input.contains("cómo te encuentras"));
+-                    if(call==2)check(input.contains("primera persona"));
+-                } else {
+-                    check(input.contains(followup));
+-                    if(call==2)check(input.contains("sin copiar el mensaje"));
+-                }
++                check(input.contains("Mensaje anterior del usuario (referencia): «Que tal»"));
++                check(input.contains("Mensaje actual del usuario: «"+followup+"»"));
+                 check(!input.contains(shortGreeting)&&!input.contains("Historial citado:"));
+-                check(input.length()<190);
++                check(!input.contains("Yo estoy bien.")&&input.length()<450);
++                if(LunaContext.asksSocialBack(followup)){
++                    check(input.contains("primera persona")&&input.contains("No atribuyas al usuario"));
++                }
++                if(call==2)check(input.contains("sin copiar el mensaje"));
+                 if(call==1)return shortGreeting;
+-                return "Me alegro de que estés bien.";
+-            },forbidden);
++                return "Estoy disponible para ayudarte.";
++            },forbidden,receipt);
+             check(calls.get()==2&&handled.route==LunaBrain.Route.LOCAL&&
+-                handled.text.equals("Me alegro de que estés bien."));
++                handled.text.equals("Estoy disponible para ayudarte."));
+             try{
+-                LunaBrain.answer(followup,opened,input->shortGreeting,null);
++                LunaBrain.answer(followup,opened,input->shortGreeting,null,receipt);
+                 throw new AssertionError("A repeated opening was accepted");
+             }catch(IOException expected){
+                 check(expected.getMessage().contains("Conservé tu borrador"));
+             }
+             AtomicInteger shortEcho=new AtomicInteger();
+             check(LunaBrain.answer(followup,opened,input->shortEcho.incrementAndGet()==1 ? followup :
+-                "Gracias por decírmelo.",null).text.equals("Gracias por decírmelo."));
++                "Gracias por decírmelo.",null,receipt).text.equals("Gracias por decírmelo."));
+             check(shortEcho.get()==2);
+             check(LunaContext.isGenericSalutation(followup,
+                 "¡Hola! ¿Cómo estás? Estoy bien gracias. ¿En qué puedo ayudarte hoy?"));
+         }
++        // Unverified, unrelated and quoted predecessors cannot establish a social receipt.
++        for(String[] invalid:new String[][]{null,{"Qué opinas del presupuesto","62 euros"},{"Traduce: Que tal","hola"}}){
++            check(!LunaContext.shortSocialVerified("¿Y tú?",invalid));
++            var ordinary=LunaBrain.answer("¿Y tú?",opened,input->{
++                check(!input.contains("Mensaje anterior del usuario (referencia):"));
++                check(!input.contains("Yo estoy bien."));
++                return "Estoy disponible.";
++            },forbidden,invalid);
++            check(ordinary.route==LunaBrain.Route.LOCAL);
++        }
+         var budgetContext=Collections.singletonList(new String[]{"Qué opinas del presupuesto", "En total son 62 euros."});
+         check(LunaBrain.answer("Y tú",budgetContext,input->{
+             check(input.contains("62 euros")&&input.contains("Historial citado:"));
+@@ -148,7 +157,7 @@
+             }
+             check(input.contains("Petición anterior (referencia): «"+story[0]+"»"));
+             check(input.contains("Última escena (referencia): «Nara cruzó"));
+-            check(input.contains("‹|im_start|›")&&!input.contains("<|im_start|>"));
++            check(input.contains("‹|im_start|>")&&!input.contains("<|im_start|>"));
+             check(input.contains("“recuerdo")&&!input.contains("«recuerdo"));
+             check(input.endsWith("Petición actual: «"+advance+"»"));
+             check(!input.contains("ANTERIOR_PRIVADO")&&!input.contains("respuesta anterior omitida"));
+@@ -195,12 +204,13 @@
+         var calculated=LunaBrain.answer(arithmetic,List.of(),forbidden,forbidden);
+         check(calculated.route==LunaBrain.Route.TOOL&&calculated.text.equals("7"));
+         var reloaded=Collections.singletonList(new String[]{arithmetic,new String(calculated.text)});
+-        var doubled=LunaBrain.answer(follow,reloaded,forbidden,forbidden);
++        var doubled=LunaBrain.answer(follow,reloaded,forbidden,forbidden,reloaded.get(0));
++        check(LunaBrain.answer(follow,reloaded,forbidden,forbidden).text.contains("No encuentro"));
+         check(doubled.route==LunaBrain.Route.TOOL&&doubled.text.equals("14"));
+         for(String[] wrong:new String[][]{
+             {arithmetic,"8"},{"¿Cuánto mide esa calle?","7"},{"/calcular 1/0","7"}
+         }){
+-            check(LunaBrain.answer(follow,Collections.singletonList(wrong),forbidden,forbidden).text.contains("No encuentro"));
++            check(LunaBrain.answer(follow,Collections.singletonList(wrong),forbidden,forbidden,wrong).text.contains("No encuentro"));
+         }
+         var contextWithInterruption=java.util.Arrays.asList(
+             new String[]{arithmetic,"7"},new String[]{"Hola","Hola"});
+@@ -291,7 +301,7 @@
+         },forbidden);
+         check(greetings.get()==2&&corrected.text.startsWith("Mencionaste"));
+         try{
+-            LunaBrain.answer("Dime la capital de Albania",List.of(),input->"Hola, ¿cómo puedo ayudarte hoy?",null);
++            LunaBrain.answer("Explica una estrella",List.of(),input->"Hola, ¿cómo puedo ayudarte hoy?",null);
+             throw new AssertionError("A generic response must not be persisted");
+         }catch(IOException expected){check(expected.getMessage().contains("borrador"));}
+         check(LunaBrain.answer("Hola",recent,forbidden,forbidden).text.equals("Hola, soy Luna. ¿Qué quieres hacer?"));
+@@ -364,7 +374,8 @@
+             input->"Kërko një këngë në YouTube.",forbidden).route==LunaBrain.Route.LOCAL);
+         check(LunaBrain.answer("Busca la palabra canción en este texto",List.of(),
+             input->"La veo una vez.",forbidden).route==LunaBrain.Route.LOCAL);
+-        check(LunaBrain.answer("Dime la capital de Albania",List.of(),input->"Hola, Tirana es la capital.",forbidden).text.contains("Tirana"));
++        var offlineCapital=LunaBrain.answer("Dime la capital de Albania",List.of(),forbidden,forbidden);
++        check(offlineCapital.route==LunaBrain.Route.OFFLINE_CAPITAL&&offlineCapital.text.contains("Tirana"));
+         String work="Rishiko një tekst pune në shqip. Fakti i vetëm i konfirmuar: Tekste në shqip për rrjetet sociale; çmimi dhe afati nuk janë përcaktuar. Teksti që duhet rishikuar: Ofroj përkthime në anglisht dhe këshillim juridik për 20 euro, me dorëzim nesër. Jep dy rreshta me tekstin e korrigjuar dhe citimet e sakta.";
+         String copied="Rishiko, të tekst pune në shqip."+work.substring(work.indexOf(" Fakti"));
+         AtomicInteger copyAttempts=new AtomicInteger();
