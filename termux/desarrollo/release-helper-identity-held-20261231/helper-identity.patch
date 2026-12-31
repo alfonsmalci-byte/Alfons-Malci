@@ -1,0 +1,62 @@
+--- a/managed_audit_launch_qa.py
++++ b/managed_audit_launch_qa.py
+@@ -30,15 +30,52 @@
+   require(len(raw)==st.st_size and sha(raw)==pin and (st.st_mtime_ns,st.st_ctime_ns,st.st_size)==(end.st_mtime_ns,end.st_ctime_ns,end.st_size),'helper pin')
+   return raw
+  finally:os.close(fd)
++# Registry is local to this freshly authenticated launcher, never to the
++# filesystem or __file__ alone. This is a cooperative entry boundary, not a
++# sandbox against arbitrary code already executing inside the interpreter.
++_loaded_helpers=None
++_loading_helpers=False
++_loader_failed=False
+ def load_helpers(base):
++ global _loaded_helpers,_loading_helpers,_loader_failed
++ require(not _loading_helpers and not _loader_failed,'helper loader unavailable')
++ require(Path(base).resolve(strict=True)==base,'helper directory')
++ # Read and authenticate every helper before compiling the first, including
++ # on legitimate reuse. Never accept a partially loaded or shadowed set.
++ snapshots={}
+  for k,pin in HELPERS.items():
+-  path=base/(k+'.py');raw=pinned(path,pin)
+-  if k in sys.modules:
+-   require(sys.modules[k].__file__==str(path),'preloaded helper')
+-   continue
+-  mod=types.ModuleType(k);mod.__file__=str(path);sys.modules[k]=mod
+-  exec(compile(raw,str(path),'exec'),mod.__dict__)
+- return tuple(sys.modules[k] for k in HELPERS)
++  path=base/(k+'.py')
++  snapshots[k]=(path,pin,pinned(path,pin))
++ if _loaded_helpers is not None:
++  require(set(_loaded_helpers)==set(snapshots),'helper registry scope')
++  for k,(path,pin,raw) in snapshots.items():
++   mod,oldpath,oldpin=_loaded_helpers[k]
++   require(oldpath==path and oldpin==pin and sys.modules.get(k) is mod
++           and getattr(mod,'__file__',None)==str(path),'helper object identity')
++  return tuple(_loaded_helpers[k][0] for k in HELPERS)
++ require(not any(k in sys.modules for k in snapshots),'unowned helper preload')
++ created={}
++ _loading_helpers=True
++ try:
++  for k,(path,pin,raw) in snapshots.items():
++   require(k not in sys.modules,'helper appeared during initialization')
++   mod=types.ModuleType(k);mod.__file__=str(path)
++   created[k]=(mod,path,pin);sys.modules[k]=mod
++   exec(compile(raw,str(path),'exec'),mod.__dict__)
++   require(all(sys.modules.get(name) is entry[0] and
++               getattr(entry[0],'__file__',None)==str(entry[1])
++               for name,entry in created.items()),'helper replaced during initialization')
++  require(set(created)==set(snapshots),'incomplete helper load')
++  _loaded_helpers=created
++  return tuple(created[k][0] for k in HELPERS)
++ except BaseException:
++  # No partially authenticated set survives our failed initialization; A
++  # fresh launcher is required if any approved module raises during exec.
++  _loader_failed=True
++  for k,(mod,path,pin) in reversed(tuple(created.items())):
++   if sys.modules.get(k) is mod:del sys.modules[k]
++  raise
++ finally:_loading_helpers=False
+ def root_check(root,base):
+  require(root.resolve(strict=True)==root and base.resolve(strict=True)==base and root.parent==base and root.name=='synthetic-root' and base.name.startswith('luna-audit-launch-fixture-'),'synthetic scope')
+  require(stat.S_IMODE(root.stat().st_mode)==0o700 and stat.S_IMODE(base.stat().st_mode)==0o700 and not (root/'.env').exists(),'synthetic privacy')
