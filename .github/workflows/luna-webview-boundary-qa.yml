@@ -1,0 +1,162 @@
+name: Luna WebView boundary QA (not a release)
+on:
+  push:
+    branches: [luna-integracion-20261210]
+    paths: ['.github/workflows/luna-webview-boundary-qa.yml']
+permissions:
+  contents: read
+jobs:
+  webview-boundary:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - name: Build disposable no-INTERNET fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_HOME:?}"
+          sm="$sdk/cmdline-tools/latest/bin/sdkmanager"
+          test -x "$sm"
+          "$sm" 'platforms;android-35' 'build-tools;35.0.0' 'system-images;android-35;google_apis;x86_64' 'platform-tools' emulator
+          lab="$RUNNER_TEMP/luna-webview-boundary"
+          mkdir -p "$lab/classes" "$lab/dex"
+          printf 'LAB=%s\n' "$lab" >> "$GITHUB_ENV"
+          cd "$lab"
+          cat > AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.luna.qa.webviewboundary">
+            <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="35"/>
+            <application android:label="Luna QA only" android:allowBackup="false" android:usesCleartextTraffic="false">
+              <activity android:name=".Probe" android:exported="true"/>
+            </application>
+          </manifest>
+          EOF
+          cat > Probe.java <<'EOF'
+          package org.luna.qa.webviewboundary;
+          import android.app.Activity;
+          import android.os.Bundle;
+          import android.os.Handler;
+          import android.os.Looper;
+          import android.util.Log;
+          import android.webkit.*;
+          import android.content.pm.PackageManager;
+          import java.io.ByteArrayInputStream;
+          import java.nio.charset.StandardCharsets;
+          import java.util.Collections;
+          import org.json.JSONTokener;
+
+          public final class Probe extends Activity {
+            private WebView view;
+            private boolean done;
+            private final Handler h = new Handler(Looper.getMainLooper());
+            private void fail(String category) {
+              if (!done) { done=true; Log.e("LUNA_WEBVIEW_QA","HELD "+category); }
+            }
+            @Override public void onCreate(Bundle b) {
+              super.onCreate(b);
+              if (checkSelfPermission("android.permission.INTERNET") == PackageManager.PERMISSION_GRANTED) {
+                fail("internet permission"); return;
+              }
+              try {
+                WebView.setWebContentsDebuggingEnabled(false);
+                view=new WebView(this);
+                setContentView(view);
+                WebSettings s=view.getSettings();
+                s.setJavaScriptEnabled(true);
+                s.setAllowFileAccess(false);
+                s.setAllowContentAccess(false);
+                s.setAllowFileAccessFromFileURLs(false);
+                s.setAllowUniversalAccessFromFileURLs(false);
+                s.setBlockNetworkLoads(true);
+                s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+                s.setJavaScriptCanOpenWindowsAutomatically(false);
+                s.setSupportMultipleWindows(false);
+                s.setDomStorageEnabled(false);
+                CookieManager.getInstance().setAcceptCookie(false);
+                if (s.getAllowFileAccess() || s.getAllowContentAccess() || !s.getBlockNetworkLoads()) {
+                  fail("settings"); return;
+                }
+                view.setWebViewClient(new WebViewClient() {
+                  @Override public boolean shouldOverrideUrlLoading(WebView w,WebResourceRequest r) { return true; }
+                  @Override public WebResourceResponse shouldInterceptRequest(WebView w,WebResourceRequest r) {
+                    return new WebResourceResponse("text/plain","UTF-8",403,"Blocked",
+                      Collections.emptyMap(),new ByteArrayInputStream(new byte[0]));
+                  }
+                  @Override public boolean onRenderProcessGone(WebView w,RenderProcessGoneDetail d) {
+                    fail("renderer gone"); return true;
+                  }
+                });
+                view.loadDataWithBaseURL("https://luna-qa.invalid/",
+                  "<html><body><p id='answer'>0</p><p id='network'>pending</p><script>"+
+                  "setTimeout(()=>{document.getElementById('answer').textContent=String(29*3)},100);"+
+                  "fetch('https://example.invalid/blocked').then(r=>document.getElementById('network').textContent=r.ok?'unexpected':'blocked').catch(()=>document.getElementById('network').textContent='blocked');"+
+                  "</script></body></html>","text/html","UTF-8",null);
+                h.postDelayed(()->poll(0),500);
+              } catch(Throwable t) { fail(t.getClass().getSimpleName()); }
+            }
+            private void poll(int attempt) {
+              if(done)return;
+              if(attempt>=30){fail("timeout");return;}
+              view.evaluateJavascript("(function(){return document.getElementById('answer')?.textContent+'|'+document.getElementById('network')?.textContent})()", raw->{
+                try {
+                  Object res=new JSONTokener(raw).nextValue();
+                  if("87|blocked".equals(res)) {
+                    if(view.getWebViewRenderProcess()==null){fail("no renderer");return;}
+                    done=true;
+                    Log.i("LUNA_WEBVIEW_QA","DOM_REAL_PASS NETWORK_ATTEMPT_BLOCKED RENDERER_PRESENT NO_APP_INTERNET");
+                  } else if("87|unexpected".equals(res)) fail("network unexpectedly allowed");
+                  else h.postDelayed(()->poll(attempt+1),500);
+                }catch(Exception e){fail("result parse");}
+              });
+            }
+          }
+          EOF
+          bt="$sdk/build-tools/35.0.0"
+          jar="$sdk/platforms/android-35/android.jar"
+          javac -source 8 -target 8 -classpath "$jar" -d classes Probe.java
+          jar cf classes.jar -C classes .
+          "$bt/d8" --min-api 29 --lib "$jar" --output dex classes.jar
+          "$bt/aapt" package -f -M AndroidManifest.xml -I "$jar" -F unsigned.apk
+          zip -j unsigned.apk dex/classes.dex
+          "$bt/zipalign" -f 4 unsigned.apk aligned.apk
+          keytool -genkeypair -keystore qa.jks -storepass qa-only-123 -keypass qa-only-123 -alias qa -keyalg RSA -keysize 2048 -validity 2 -dname CN=Luna-QA
+          "$bt/apksigner" sign --ks qa.jks --ks-pass pass:qa-only-123 --key-pass pass:qa-only-123 --out qa.apk aligned.apk
+          "$bt/apksigner" verify qa.apk
+      - name: Run real Android 15 WebView fixture offline
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk="$ANDROID_HOME"
+          export PATH="$sdk/platform-tools:$sdk/emulator:$sdk/cmdline-tools/latest/bin:$PATH"
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          printf 'no\n' | avdmanager create avd --name luna-webview-qa --package 'system-images;android-35;google_apis;x86_64' --force
+          emulator -avd luna-webview-qa -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -memory 4096 > "$LAB/emulator.log" 2>&1 &
+          ep=$!
+          trap 'kill "$ep" 2>/dev/null || true' EXIT
+          timeout 240 adb wait-for-device
+          for i in $(seq 1 120); do
+            if [[ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ]] && adb shell cmd package list packages >/dev/null 2>&1; then break; fi
+            sleep 2
+          done
+          test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
+          adb shell cmd connectivity airplane-mode enable
+          adb shell svc wifi disable
+          adb shell svc data disable
+          test "$(adb shell settings get global airplane_mode_on | tr -d '\r')" = 1
+          adb install "$LAB/qa.apk"
+          adb shell pm clear org.luna.qa.webviewboundary
+          adb logcat -c
+          adb shell am start -n org.luna.qa.webviewboundary/.Probe
+          for i in $(seq 1 40); do
+            adb logcat -d -s LUNA_WEBVIEW_QA:I '*:S' > "$LAB/result.log"
+            if grep -F 'HELD ' "$LAB/result.log"; then exit 1; fi
+            if grep -F 'DOM_REAL_PASS NETWORK_ATTEMPT_BLOCKED RENDERER_PRESENT NO_APP_INTERNET' "$LAB/result.log"; then
+              adb shell dumpsys webviewupdate | head -40
+              adb shell ps -A -o USER,PID,NAME | grep -E 'webviewboundary|sandboxed_process' || true
+              echo 'QA PASS: fixture only; no live navigation, no Luna APK, no ARM claim'
+              exit 0
+            fi
+            sleep 1
+          done
+          cat "$LAB/result.log"
+          exit 1
