@@ -48,6 +48,8 @@ jobs:
           public final class Probe extends Activity {
             private WebView view;
             private boolean done;
+            private String lastState="none";
+            private boolean pageFinished;
             private final Handler h = new Handler(Looper.getMainLooper());
             private void fail(String category) {
               if (!done) { done=true; Log.e("LUNA_WEBVIEW_QA","HELD "+category); }
@@ -59,6 +61,9 @@ jobs:
               }
               try {
                 WebView.setWebContentsDebuggingEnabled(false);
+                android.content.pm.PackageInfo provider=WebView.getCurrentWebViewPackage();
+                if(provider==null){fail("no WebView provider");return;}
+                Log.i("LUNA_WEBVIEW_QA","PROVIDER "+provider.packageName+" "+provider.versionName);
                 view=new WebView(this);
                 setContentView(view);
                 WebSettings s=view.getSettings();
@@ -77,6 +82,15 @@ jobs:
                   fail("settings"); return;
                 }
                 view.setWebViewClient(new WebViewClient() {
+                  @Override public void onPageStarted(WebView w,String url,android.graphics.Bitmap icon) {
+                    Log.i("LUNA_WEBVIEW_QA","PAGE_STARTED");
+                  }
+                  @Override public void onPageFinished(WebView w,String url) {
+                    pageFinished=true; Log.i("LUNA_WEBVIEW_QA","PAGE_FINISHED");
+                  }
+                  @Override public void onReceivedError(WebView w,WebResourceRequest r,WebResourceError e) {
+                    Log.i("LUNA_WEBVIEW_QA","RESOURCE_ERROR main="+r.isForMainFrame()+" code="+e.getErrorCode());
+                  }
                   @Override public boolean shouldOverrideUrlLoading(WebView w,WebResourceRequest r) { return true; }
                   @Override public WebResourceResponse shouldInterceptRequest(WebView w,WebResourceRequest r) {
                     return new WebResourceResponse("text/plain","UTF-8",403,"Blocked",
@@ -92,14 +106,19 @@ jobs:
                   "fetch('https://example.invalid/blocked').then(r=>document.getElementById('network').textContent=r.ok?'unexpected':'blocked').catch(()=>document.getElementById('network').textContent='blocked');"+
                   "</script></body></html>","text/html","UTF-8",null);
                 h.postDelayed(()->poll(0),500);
+                h.postDelayed(()->fail("watchdog finished="+pageFinished+" state="+lastState),40000);
               } catch(Throwable t) { fail(t.getClass().getSimpleName()); }
             }
             private void poll(int attempt) {
               if(done)return;
-              if(attempt>=30){fail("timeout");return;}
+              if(attempt>=60){fail("timeout finished="+pageFinished+" state="+lastState);return;}
               view.evaluateJavascript("(function(){return document.getElementById('answer')?.textContent+'|'+document.getElementById('network')?.textContent})()", raw->{
+                if(done)return;
                 try {
                   Object res=new JSONTokener(raw).nextValue();
+                  String state=String.valueOf(res);
+                  if(!java.util.Arrays.asList("0|pending","0|blocked","87|pending","87|blocked","87|unexpected","0|unexpected","undefined|undefined","null").contains(state))state="other";
+                  if(!state.equals(lastState)){lastState=state;Log.i("LUNA_WEBVIEW_QA","DOM_STATE "+state);}
                   if("87|blocked".equals(res)) {
                     if(view.getWebViewRenderProcess()==null){fail("no renderer");return;}
                     done=true;
@@ -162,6 +181,8 @@ jobs:
               if [[ -f "$LAB/emulator.log" ]]; then tail -120 "$LAB/emulator.log"; fi
               timeout 8 "${adb_cmd[@]}" devices -l
               if [[ -f "$LAB/result.log" ]]; then cat "$LAB/result.log"; fi
+              timeout 8 "${adb_cmd[@]}" shell dumpsys activity activities | grep -E "topResumedActivity|mResumedActivity" || true
+              timeout 8 "${adb_cmd[@]}" logcat -d -t 200 -s chromium:I AndroidRuntime:E WebViewFactory:I '*:S' || true
             fi
             timeout 8 "${adb_cmd[@]}" emu kill >/dev/null 2>&1 || true
             for pid in $(sudo ip netns pids "$ns"); do sudo kill "$pid" || true; done
@@ -209,8 +230,11 @@ jobs:
           adb install "$LAB/qa.apk"
           adb shell pm clear org.luna.qa.webviewboundary
           adb logcat -c
-          adb shell am start -n org.luna.qa.webviewboundary/.Probe
-          for i in $(seq 1 40); do
+          adb shell dumpsys webviewupdate | sed -n '1,40p'
+          adb shell input keyevent KEYCODE_WAKEUP
+          adb shell wm dismiss-keyguard
+          adb shell am start -W -n org.luna.qa.webviewboundary/.Probe
+          for i in $(seq 1 65); do
             adb logcat -d -s LUNA_WEBVIEW_QA:I '*:S' > "$LAB/result.log"
             if grep -F 'HELD ' "$LAB/result.log"; then exit 1; fi
             if grep -F 'DOM_REAL_PASS NETWORK_ATTEMPT_BLOCKED RENDERER_PRESENT NO_APP_INTERNET' "$LAB/result.log"; then
