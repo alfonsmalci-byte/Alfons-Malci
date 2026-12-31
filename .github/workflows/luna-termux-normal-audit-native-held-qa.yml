@@ -1,4 +1,4 @@
-name: Luna Termux native f334 final integration and rollback HELD QA
+name: Luna Termux native f334 final integration reader-map closure HELD QA
 on:
   push:
     branches: [luna-termux-native-coverage-held-20261229]
@@ -1028,6 +1028,15 @@ jobs:
           find "$final" -type f -exec chmod 600 {} +
           find "$final" -type d -exec chmod 700 {} +
           echo NATIVE_F334_FINAL_CLOSURE_STAGED
+          # Every reader uses the exact same product-map pin imported from
+          # final-composed/pdf_binding_qa.py. Retarget all three, not just code.
+          for folder in web-qa pdf-qa ocr-qa; do
+            printf '%s  %s\n' 49da86c21ff7b6e077c13920261f3669cdf9457791553480e3e1d2991785afd0 "$lab/$folder/product-map.json" | sha256sum --strict -c -
+            cp "$cur/source-map.json" "$lab/$folder/product-map.json"
+            chmod 600 "$lab/$folder/product-map.json"
+            printf '%s  %s\n' f3345b11af390a549a2abf2384f64a4c7b4eaf8d799d1267b80a72f08bc2a13d "$lab/$folder/product-map.json" | sha256sum --strict -c -
+          done
+          echo NATIVE_F334_THREE_READER_AUTHORITY_MAPS_STAGED
           (cd "$lab" && { find runtime qa-src exact43 composed web-qa pdf-parser pdf-qa ocr-qa ocr-models ocr-fixtures p1-voice-composition-held normal-composed identity-qa p1-curiosity-private-gate-held final-composed -type f -print0 | sort -z | xargs -0 sha256sum; sha256sum old42.tgz source-map.json; } > native-map.sha256)
           test "$(wc -l < "$lab/native-map.sha256")" -gt 8000
           tar -czf "$lab/serve/luna-qa.tar.gz" -C "$lab" runtime qa-src exact43 composed web-qa pdf-parser pdf-qa ocr-qa ocr-models ocr-fixtures p1-voice-composition-held normal-composed identity-qa p1-curiosity-private-gate-held final-composed native-map.sha256 old42.tgz source-map.json
@@ -1063,6 +1072,10 @@ jobs:
             eefbe91b4bdc51490e0f716d9f9dc1d8fcf799a8336613bd5a3ef52cefddf873 pdf-qa/pdf_child_qa.py \
             73c5b6774d328117d9176bb75e6a7081fd5c526ee4e25fdc72f540df4933767c final-composed/pdf_binding_qa.py | sha256sum --strict -c -
           logqa TERMUX_AUTHENTICATED_PDF_CLOSURE_GUEST_PASS
+          for folder in web-qa pdf-qa ocr-qa; do
+            printf '%s  %s\n' f3345b11af390a549a2abf2384f64a4c7b4eaf8d799d1267b80a72f08bc2a13d "$folder/product-map.json" | sha256sum --strict -c -
+          done
+          logqa TERMUX_FINAL_F334_THREE_READER_MAP_PINS_GUEST_PASS
           echo "b8d19d5c2bdb56bb7b36a6a0b2fe50d98834bc374529b6dc8ba0b2e311a5fd7f  final-composed/adaptive_managed_maintenance_qa.py" | sha256sum --strict -c -
           logqa TERMUX_CUMULATIVE_ADAPTER_GUEST_PIN_PASS
           logqa TERMUX_LAB_SIGNED_PAYLOAD_STAGED
@@ -1341,6 +1354,7 @@ jobs:
               grep -Fq TERMUX_CANONICAL_MISSING_LIB_INSTALL_AND_CLEAN_PYTHON_PASS <<<"$log"
               grep -Fq TERMUX_FINAL_F334_NATIVE_EXIT=0 <<<"$log"
               grep -Fq TERMUX_AUTHENTICATED_PDF_CLOSURE_GUEST_PASS <<<"$log"
+              grep -Fq TERMUX_FINAL_F334_THREE_READER_MAP_PINS_GUEST_PASS <<<"$log"
               grep -Fq TERMUX_CUMULATIVE_ADAPTER_GUEST_PIN_PASS <<<"$log"
               grep -Eq 'TERMUX_STAGE_REAL_UID=[1-9][0-9]{4,}' <<<"$log"
               grep -Fq TERMUX_STAGE_GUEST_MAP_PASS <<<"$log"
