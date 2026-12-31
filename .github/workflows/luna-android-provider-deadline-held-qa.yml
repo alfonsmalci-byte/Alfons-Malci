@@ -1,0 +1,254 @@
+name: Luna Android provider deadline held QA (not a release)
+on:
+  push:
+    branches: [luna-android-literal-recall-held-20261229]
+    paths: ['.github/workflows/luna-android-provider-deadline-held-qa.yml']
+permissions:
+  contents: read
+jobs:
+  provider-deadline:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Build exact baseline and candidate disposable fixtures
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_HOME:?}"
+          sm="$sdk/cmdline-tools/latest/bin/sdkmanager"
+          test -x "$sm"
+          "$sm" 'platforms;android-35' 'build-tools;35.0.0' 'system-images;android-35;google_apis;x86_64' 'platform-tools' emulator
+          lab="$RUNNER_TEMP/luna-provider-deadline-held"
+          mkdir -p "$lab/assets" "$lab/src/android-autonoma/app/src/main/java/org/luna/autonoma" "$lab/tests"
+          printf 'LAB=%s\n' "$lab" >> "$GITHUB_ENV"
+          base=0711e4303abbab40e85b3755ed1946d75c93d192
+          held=4a54a3b2f9f518977b2be21021db1578586ba3b4
+          src=android-autonoma/app/src/main/java/org/luna/autonoma/HybridProviders.java
+          path=.github/qa-patches/luna-external-deadline-held
+          git show "$base:$src" > "$lab/src/$src"
+          git show "$base:android-autonoma/tests/HybridProvidersTest.java" > "$lab/tests/HybridProvidersTest.java"
+          git show "$held:$path/hybrid-provider-deadline.patch" > "$lab/overlay.patch"
+          for name in HeaderDrip SlotTest NormalRoundtrip CallerCancelTest; do
+            git show "$held:$path/$name.java" > "$lab/tests/$name.java"
+          done
+          cd "$lab"
+          printf '%s  %s\n' \
+            c1179f05493c490d6e42ae04b72220481ab3190286ee2878c9987b4622df140f "src/$src" \
+            5844d8cd20dae8461e4b9ccd46aa778fcedabb4959267aa488a0d4bf6417a86b tests/HybridProvidersTest.java \
+            60e0e58643a08364183b27681a97494889b3da3a40388153a059b86ba69e9f29 overlay.patch \
+            24598bfdbadd963a25a5e31a9577d53aad7de105ef96931034b1466fc063309b tests/HeaderDrip.java \
+            ff03a0f834f2cab6f6d7a18a876602c72b54bc658e4e67f223afec1eeb738a97 tests/SlotTest.java \
+            eb0dc3e9c7d972a779bcba62204aa75f3279ea95ba416520d0a31ea78578492a tests/NormalRoundtrip.java \
+            e0780ac50f8dcc59e65b3ecf81d3cdf280b68f15baa01c5f4bfe69ea51ca9e6c tests/CallerCancelTest.java | sha256sum -c
+          keytool -genkeypair -alias localhost -keystore assets/lab-tls.p12 -storetype PKCS12 -storepass qa-only-123 -keypass qa-only-123 -keyalg RSA -keysize 2048 -validity 2 -dname CN=localhost -ext SAN=dns:localhost
+          keytool -genkeypair -keystore qa.jks -storepass qa-only-123 -keypass qa-only-123 -alias qa -keyalg RSA -keysize 2048 -validity 2 -dname CN=Luna-QA
+          cat > AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.luna.qa.deadline" android:versionCode="1">
+            <uses-sdk android:minSdkVersion="35" android:targetSdkVersion="35"/>
+            <uses-permission android:name="android.permission.INTERNET"/>
+            <application android:label="Luna QA only" android:allowBackup="false" android:usesCleartextTraffic="false">
+              <activity android:name="org.luna.autonoma.DeadlineProbe" android:exported="true"/>
+            </application>
+          </manifest>
+          EOF
+          cat > DeadlineProbe.template <<'EOF'
+          package org.luna.autonoma;
+          import android.app.Activity;
+          import android.os.Bundle;
+          import android.util.Log;
+          import java.io.*;
+          import java.nio.charset.StandardCharsets;
+          import java.util.regex.*;
+          import java.util.concurrent.TimeUnit;
+          public final class DeadlineProbe extends Activity {
+            private static final String TAG="LUNA_DEADLINE_QA";
+            private static final boolean CANDIDATE=IS_CANDIDATE;
+            private interface Check { void run() throws Exception; }
+            private static String capture(Check check)throws Exception {
+              PrintStream original=System.out;
+              ByteArrayOutputStream output=new ByteArrayOutputStream();
+              try(PrintStream p=new PrintStream(output,true,"UTF-8")) {
+                System.setOut(p);check.run();
+              } finally {System.setOut(original);}
+              return output.toString(StandardCharsets.UTF_8);
+            }
+            private static void waitSlot()throws Exception {
+              for(int i=0;i<100;i++) {
+                try {HybridProviders.respond(HybridProviders.OPENROUTER_FREE,"sk-or-AAAAAAAAAAAAAAAAAAAA","synthetic",true,url->{throw new IOException("local slot ready");});}
+                catch(IOException e) {
+                  if("local slot ready".equals(e.getMessage()))return;
+                  if(!e.getMessage().contains("en curso"))throw e;
+                }
+                Thread.sleep(100);
+              }
+              throw new IOException("cleanup not complete");
+            }
+            @Override public void onCreate(Bundle b) {
+              super.onCreate(b);
+              new Thread(()->{
+                try {
+                  File tls=new File(getFilesDir(),"synthetic-lab-tls.p12");
+                  try(InputStream in=getAssets().open("lab-tls.p12");OutputStream out=new FileOutputStream(tls)){in.transferTo(out);}
+                  String result=capture(()->HeaderDrip.main(new String[]{tls.getAbsolutePath()}));
+                  Matcher m=Pattern.compile("ELAPSED_MS=(\\d+) CONNECTIONS=1 RESULT=Tiempo agotado[.] No se repitió la consulta[.]").matcher(result);
+                  if(!m.find())throw new IOException("missing actual TLS deadline receipt: "+result);
+                  long elapsed=Long.parseLong(m.group(1));
+                  if(elapsed<23000 || elapsed>(CANDIDATE?26500:40000))throw new IOException("unexpected elapsed "+elapsed);
+                  Log.i(TAG,(CANDIDATE?"CANDIDATE":"BASELINE")+"_REAL_TLS_HEADER_DRIP_MS="+elapsed+" GET_ONLY");
+                  waitSlot();
+                  String normal=capture(()->NormalRoundtrip.main(new String[]{tls.getAbsolutePath()}));
+                  if(!normal.contains("REAL_LOOPBACK_TLS_GET_POST_PASS"))throw new IOException("normal");
+                  Log.i(TAG,"REAL_TLS_GET_POST_PASS");
+                  String regression=capture(()->HybridProvidersTest.main(new String[0]));
+                  if(!regression.contains("HybridProviders offline fixtures passed."))throw new IOException("policy");
+                  Log.i(TAG,"EXISTING_POLICY_FIXTURES_PASS");
+                  if(CANDIDATE) {
+                    String slot=capture(()->SlotTest.main(new String[0]));
+                    if(!slot.contains("SLOT_RETAINED_CANCEL_NO_LATE_POST_RECOVERED"))throw new IOException("slot");
+                    Log.i(TAG,"SLOT_RETAINED_AND_RECOVERED");
+                    String cancel=capture(()->CallerCancelTest.main(new String[0]));
+                    if(!cancel.contains("CALLER_CANCEL_NO_TCP_CONNECTION_SLOT_RECOVERED"))throw new IOException("cancel");
+                    Log.i(TAG,"CALLER_CANCEL_NO_TCP_CONNECTION");
+                  }
+                  Log.i(TAG,CANDIDATE?"CANDIDATE_PASS":"BASELINE_PASS");
+                }catch(Throwable t){Log.e(TAG,"HELD "+t.getClass().getName()+": "+t.getMessage(),t);}
+              },"luna-deadline-fixture").start();
+            }
+          }
+          EOF
+          bt="$sdk/build-tools/35.0.0"; jar="$sdk/platforms/android-35/android.jar"
+          for variant in baseline candidate; do
+            if [[ "$variant" = candidate ]]; then
+              (cd src && patch --batch --fuzz=0 -p1 < ../overlay.patch)
+              printf '%s  %s\n' 29b21d50ec69d26a50221b1e5858bf4cf1ffe8c0f72fc18664f1660646211146 "src/$src" | sha256sum -c
+              sed 's/IS_CANDIDATE/true/' DeadlineProbe.template > DeadlineProbe.java
+            else
+              sed 's/IS_CANDIDATE/false/' DeadlineProbe.template > DeadlineProbe.java
+            fi
+            mkdir -p "$variant/classes" "$variant/dex"
+            javac -source 8 -target 8 -classpath "$jar" -d "$variant/classes" "src/$src" tests/*.java DeadlineProbe.java
+            jar cf "$variant/classes.jar" -C "$variant/classes" .
+            "$bt/d8" --min-api 35 --lib "$jar" --output "$variant/dex" "$variant/classes.jar"
+            "$bt/aapt" package -f -M AndroidManifest.xml -A assets -I "$jar" -F "$variant/unsigned.apk"
+            zip -j "$variant/unsigned.apk" "$variant/dex/classes.dex"
+            "$bt/zipalign" -f 4 "$variant/unsigned.apk" "$variant/aligned.apk"
+            "$bt/apksigner" sign --ks qa.jks --ks-pass pass:qa-only-123 --key-pass pass:qa-only-123 --out "$variant/qa.apk" "$variant/aligned.apk"
+            "$bt/apksigner" verify "$variant/qa.apk"
+          done
+      - name: Run exact provider route in Android 15 without egress
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk="$ANDROID_HOME"
+          test "${RUNNER_ENVIRONMENT:-}" = github-hosted
+          export ANDROID_HOME="$sdk" ANDROID_SDK_ROOT="$sdk"
+          export ANDROID_USER_HOME="$LAB/android-user"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          # QEMU loads libpulse.so.0 even with -no-audio; job 163672665445 failed before AVD creation.
+          # Install only the confirmed missing Ubuntu runtime dependency on the disposable public runner.
+          if ! /sbin/ldconfig -p | grep -F 'libpulse.so.0'; then
+            sudo apt-get -o Acquire::Retries=2 update
+            sudo apt-get install -y --no-install-recommends libpulse0
+          fi
+          /sbin/ldconfig -p | grep -F 'libpulse.so.0'
+          dpkg-query -W libpulse0
+          echo WEBVIEW_HOST_LIBPULSE_RESOLVED
+          "$sdk/emulator/emulator" -version
+          "$sdk/emulator/emulator" -accel-check
+          printf 'no\n' | "$sdk/cmdline-tools/latest/bin/avdmanager" create avd --name luna-deadline-qa --package 'system-images;android-35;google_apis;x86_64' --path "$ANDROID_AVD_HOME/luna-deadline-qa.avd" --force
+          test -f "$ANDROID_AVD_HOME/luna-deadline-qa.ini"
+          "$sdk/emulator/emulator" -list-avds | grep -Fx luna-deadline-qa
+          # Actual network isolation, before boot, for this disposable runner.
+          ns=luna-deadline-qa
+          sudo ip netns add "$ns"
+          adb_cmd=(sudo nsenter --net="/run/netns/$ns" --setgid "$(id -g)" --setuid "$(id -u)" -- /usr/bin/env HOME="$HOME" "$sdk/platform-tools/adb")
+          adb() { "${adb_cmd[@]}" "$@"; }
+          finish() {
+            local rc=$?
+            set +e
+            if ((rc != 0)); then
+              echo "WEBVIEW_QA_FAILED_EXIT=$rc"
+              if [[ -f "$LAB/emulator.log" ]]; then tail -120 "$LAB/emulator.log"; fi
+              timeout 8 "${adb_cmd[@]}" devices -l
+              if [[ -f "$LAB/result.log" ]]; then cat "$LAB/result.log"; fi
+              timeout 8 "${adb_cmd[@]}" shell dumpsys activity activities | grep -E "topResumedActivity|mResumedActivity" || true
+              timeout 8 "${adb_cmd[@]}" logcat -d -t 200 -s chromium:I AndroidRuntime:E WebViewFactory:I '*:S' || true
+            fi
+            timeout 8 "${adb_cmd[@]}" emu kill >/dev/null 2>&1 || true
+            for pid in $(sudo ip netns pids "$ns"); do sudo kill "$pid" || true; done
+            sudo ip netns del "$ns" || true
+            return "$rc"
+          }
+          trap finish EXIT
+          sudo ip -n "$ns" link set lo up
+          test "$(sudo ip -n "$ns" -o link show | wc -l)" = 1
+          if sudo ip -n "$ns" route get 192.0.2.1; then exit 1; fi
+          if sudo ip -n "$ns" -6 route get 2001:db8::1; then exit 1; fi
+          echo WEBVIEW_QA_NAMESPACE_NO_EGRESS
+          # Use the supported software backend, not deprecated swiftshader_indirect.
+          # The prior exit124 did not identify a graphics fault; retain real startup logs.
+          nohup sudo nsenter --net="/run/netns/$ns" --setgid "$(id -g)" --setuid "$(id -u)" -- \
+            /usr/bin/env HOME="$HOME" ANDROID_HOME="$sdk" ANDROID_SDK_ROOT="$sdk" ANDROID_USER_HOME="$ANDROID_USER_HOME" ANDROID_EMULATOR_HOME="$ANDROID_EMULATOR_HOME" ANDROID_AVD_HOME="$ANDROID_AVD_HOME" \
+            "$sdk/emulator/emulator" -avd luna-deadline-qa -partition-size 4096 -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader -memory 4096 > "$LAB/emulator.log" 2>&1 < /dev/null &
+          ep=$!
+          connected=0
+          for i in $(seq 1 120); do
+            if ! kill -0 "$ep" 2>/dev/null; then echo WEBVIEW_EMULATOR_EXITED_BEFORE_ADB; exit 1; fi
+            if [[ "$(timeout 5 "${adb_cmd[@]}" get-state 2>/dev/null || true)" = device ]]; then connected=1; break; fi
+            sleep 2
+          done
+          test "$connected" = 1
+          echo WEBVIEW_ADB_DEVICE_READY
+          ready=0
+          for i in $(seq 1 90); do
+            if ! kill -0 "$ep" 2>/dev/null; then echo WEBVIEW_EMULATOR_EXITED_DURING_BOOT; exit 1; fi
+            if [[ "$(timeout 5 "${adb_cmd[@]}" shell getprop sys.boot_completed | tr -d '\r')" = 1 ]] && \
+               adb shell service check phone | grep -Fq 'Service phone: found' && \
+               adb shell service check wifi | grep -Fq 'Service wifi: found' && \
+               adb shell service check connectivity | grep -Fq 'Service connectivity: found'; then ready=1; break; fi
+            sleep 2
+          done
+          test "$ready" = 1
+          test "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+          test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = 35
+          test "$(adb shell getprop ro.product.cpu.abi | tr -d '\r')" = x86_64
+          echo WEBVIEW_ANDROID15_BINDER_READY
+          adb shell cmd connectivity airplane-mode enable
+          adb shell svc wifi disable
+          adb shell svc data disable
+          test "$(adb shell settings get global airplane_mode_on | tr -d '\r')" = 1
+          for variant in baseline candidate; do
+            adb install -r "$LAB/$variant/qa.apk"
+            adb shell pm clear org.luna.qa.deadline
+            adb logcat -c
+            adb shell input keyevent KEYCODE_WAKEUP
+            adb shell wm dismiss-keyguard
+            adb shell am start -W -n org.luna.qa.deadline/org.luna.autonoma.DeadlineProbe
+            passed=0
+            for i in $(seq 1 125); do
+              adb logcat -d -s LUNA_DEADLINE_QA:I '*:S' > "$LAB/result.log"
+              if grep -F 'HELD ' "$LAB/result.log"; then exit 1; fi
+              if grep -F "${variant^^}_PASS" "$LAB/result.log"; then
+                grep -F "${variant^^}_REAL_TLS_HEADER_DRIP_MS=" "$LAB/result.log"
+                grep -F 'REAL_TLS_GET_POST_PASS' "$LAB/result.log"
+                grep -F 'EXISTING_POLICY_FIXTURES_PASS' "$LAB/result.log"
+                if [[ "$variant" = candidate ]]; then
+                  grep -F 'SLOT_RETAINED_AND_RECOVERED' "$LAB/result.log"
+                  grep -F 'CALLER_CANCEL_NO_TCP_CONNECTION' "$LAB/result.log"
+                fi
+                passed=1; break
+              fi
+              sleep 1
+            done
+            test "$passed" = 1
+          done
+          echo 'QA PASS: exact product class on Android, no network provider, no Luna Send or Redmi claim'
