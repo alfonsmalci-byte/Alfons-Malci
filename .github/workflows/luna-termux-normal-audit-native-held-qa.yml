@@ -1,4 +1,4 @@
-name: Luna Termux native f334 final integration reader-map closure HELD QA
+name: Luna Termux native f334 phase-isolated final integration HELD QA
 on:
   push:
     branches: [luna-termux-native-coverage-held-20261229]
@@ -8,6 +8,13 @@ permissions:
 jobs:
   exact-source:
     if: github.event.repository.private == false
+    name: exact-source (${{ matrix.phase }})
+    strategy:
+      fail-fast: false
+      matrix:
+        phase: [commit, rollback]
+    env:
+      QA_PHASE: ${{ matrix.phase }}
     runs-on: ubuntu-24.04
     timeout-minutes: 22
     steps:
@@ -1012,18 +1019,20 @@ jobs:
             3e090cb3ae547719835723d1b7d9808a4df2c789302414a79ba3de96944fd7fa "$final/public-extra/instalar_servicio_termux.sh" | sha256sum --strict -c -
           test "$(find "$final/public-extra" -type f | wc -l)" = 3
           test "$(find "$final/public-extra" -type l | wc -l)" = 0
-          /usr/bin/python3 -I -S -B - "$final/recovery_scope_qa.py" <<'PYFINAL'
+          /usr/bin/python3 -I -S -B - "$final/recovery_scope_qa.py" "$QA_PHASE" <<'PYFINAL'
           from pathlib import Path
           import hashlib,sys
           p=Path(sys.argv[1]);raw=p.read_bytes()
           assert hashlib.sha256(raw).hexdigest()=='8b6d0ab15685997ca8f1e4dbf7690e646133dd75f80996f489fbb8e248f34b59'
-          a=b"    for phase in ('rollback',):";b=b"    for phase in ('commit','rollback'):"
+          phase=sys.argv[2];assert phase in ('commit','rollback')
+          a=b"    for phase in ('rollback',):";b=b"    for phase in ('commit',):"
           assert raw.count(a)==1
-          out=raw.replace(a,b)
-          assert hashlib.sha256(out).hexdigest()=='7fd4d0a40259505ea522222d481996daeef26746ef675c4190890c32c67971a9'
+          out=raw.replace(a,b) if phase=='commit' else raw
+          want={'commit':'38689b26367d6691d14e80fe3f40efc6c2df0e14e5cab54c4b957577375acf0c','rollback':'8b6d0ab15685997ca8f1e4dbf7690e646133dd75f80996f489fbb8e248f34b59'}
+          assert hashlib.sha256(out).hexdigest()==want[phase]
           compile(out,str(p),'exec')
           p.write_bytes(out)
-          print('FINAL_F334_COMMIT_AND_ROLLBACK_SELECTOR_ONLY')
+          print('FINAL_F334_PHASE_SELECTOR_ONLY',phase)
           PYFINAL
           find "$final" -type f -exec chmod 600 {} +
           find "$final" -type d -exec chmod 700 {} +
@@ -1133,7 +1142,7 @@ jobs:
           logqa TERMUX_CANONICAL_MISSING_LIB_INSTALL_AND_CLEAN_PYTHON_PASS
           umask 077
           rc=0
-          # New cumulative integration only on f334, not the previously certified f3.
+          # Exact single phase on f334; each phase runs in a fresh emulator.
           "$PREFIX/bin/python" -I -S -B "$PWD/final-composed/recovery_scope_qa.py" "$PWD/exact43" "$PWD/p1-curiosity-private-gate-held/fixture-stage" "$PWD/old42.tgz" > joint.log 2>&1 || rc=$?
           logqa "TERMUX_FINAL_F334_NATIVE_EXIT=$rc"
           while IFS= read -r line; do logqa "${line:0:400}"; done < <(tail -400 joint.log)
@@ -1190,7 +1199,11 @@ jobs:
           done < "$RUNNER_TEMP/luna-web-ips"
           sudo iptables -A LUNA_WEB_OUT -j DROP
           sudo iptables -A LUNA_WEB_IN -j DROP
-          sudo iptables -I LUNA_WEB_OUT 1 -j DROP # rollback test forbids every forwarded packet
+          case "$QA_PHASE" in
+            commit) echo NATIVE_F334_COMMIT_EXACT_PUBLIC_EXAMPLE_HTTPS_ONLY ;;
+            rollback) sudo iptables -I LUNA_WEB_OUT 1 -j DROP; echo NATIVE_F334_ROLLBACK_ALL_FORWARDING_DENIED ;;
+            *) exit 1 ;;
+          esac
           sudo iptables -I FORWARD 1 -i luna-web-h -j LUNA_WEB_OUT
           sudo iptables -I FORWARD 1 -o luna-web-h -j LUNA_WEB_IN
           sudo iptables -I INPUT 1 -i luna-web-h -j DROP
@@ -1359,36 +1372,47 @@ jobs:
               grep -Eq 'TERMUX_STAGE_REAL_UID=[1-9][0-9]{4,}' <<<"$log"
               grep -Fq TERMUX_STAGE_GUEST_MAP_PASS <<<"$log"
               grep -Fq TERMUX_STAGE_GUEST_MAP_AFTER_PASS <<<"$log"
-              grep -Fq NEW206_ACTUAL_SUPERVISED_WEB_PDF_OCR_MEMORY_CALC20_CLOCK_CURSOR513_PASS <<<"$log"
-              grep -Fq NORMAL_TELEGRAM_REAL_CLOCK_TWO_TURNS_STATE_INTACT <<<"$log"
-              grep -Fq 'NORMAL_TELEGRAM_SECOND_RUNSV_REFUSED_DURING_ACTUAL_POLL commit' <<<"$log"
-              grep -Fq 'NORMAL_TELEGRAM_ACTUAL_RUNSV_PIDFD_WORKER_REAP_BOTH_SUPERVISORS_REAP commit' <<<"$log"
-              grep -Fq ACTUAL_DAILY_BACKUP_AFTER_NORMAL_ENTRY <<<"$log"
-              grep -Fq NORMAL_TELEGRAM_ACTUAL_OCR_REFERENCE_7_CHILDREN <<<"$log"
-              grep -Fq NORMAL_MAINTENANCE_REAL_TWO_CYCLES_OBJECTIVE_CACHE_PDF_OCR_BOUND <<<"$log"
-              grep -Fq NORMAL_MAINTENANCE_QUIET_ACTUAL_SENDER <<<"$log"
-              grep -Fq NORMAL_MAINTENANCE_ACTUAL_VERIFIED_REPORT_CLOCK_AUDIT_AND_TZIF_PASS <<<"$log"
-              grep -Fq NORMAL_MAINTENANCE_ACTUAL_COORDINATOR_SNAPSHOT_AUDIT_REAP_PASS <<<"$log"
-              grep -Fq 'NORMAL_MAINTENANCE_ACTUAL_RUNSV_PIDFD_WORKER_REAP_BOTH_SUPERVISORS_REAP commit' <<<"$log"
-              grep -Fq 'FRESH_ADAPTED_CONTROLLER_DEATH_RECOVERED_NORMAL_WATCHER commit' <<<"$log"
-              grep -Fq RECOVERY_NEW_RUNSV_EXPLICIT_ONCE_AND_REAP_PASS <<<"$log"
-              grep -Fq LUNA_DNS_EXACT_A_RESPONSE "$RUNNER_TEMP/luna-web-dns.log"
-              sudo iptables -nvx -L LUNA_WEB_OUT | awk '$1+0>0 && $3=="ACCEPT" {found=1} END{exit !found}'
-              grep -Fq 'ACTUAL_ADAPTED_CONTROLLER_SIGKILL_REAP rollback' <<<"$log"
-              grep -Fq 'FRESH_RECOVERY_ROLE_EXTERNAL_SCOPE_DATA_AND_CODE_VERIFIED rollback' <<<"$log"
-              grep -Fq 'PARENT_REAP_BOTH_EXACT_VERIFIED_BEFORE_NORMAL rollback' <<<"$log"
-              grep -Fq 'NORMAL_TELEGRAM_SECOND_RUNSV_REFUSED_DURING_ACTUAL_POLL rollback' <<<"$log"
-              grep -Fq 'NORMAL_TELEGRAM_ACTUAL_RUNSV_PIDFD_WORKER_REAP_BOTH_SUPERVISORS_REAP rollback' <<<"$log"
-              grep -Fq OLD112_ACTUAL_NORMAL_ENTRY_CALC20_EMPTY_CURSOR503_HEALTH_SILENT_FAILURE_NOTICE_JOINED_PASS <<<"$log"
-              grep -Fq 'NORMAL_OLD_MAINTENANCE_SECOND_RUNSV_REFUSED_DURING_ACTUAL_QA rollback' <<<"$log"
-              grep -Fq 'OLD_MAINTENANCE_ACTUAL_VERIFIER 0 ' <<<"$log"
-              grep -Fq OLD_REAL_TWO_CYCLES_CURATED_VERIFIER_OBJECTIVE_CACHE_MAP_PASS <<<"$log"
-              grep -Fq 'NORMAL_OLD_MAINTENANCE_ACTUAL_RUNSV_PIDFD_WORKER_REAP_BOTH_SUPERVISORS_REAP rollback' <<<"$log"
-              grep -Fq TRANSITION_ROLLBACK_OLD_WRAPPER_EXACT_DOWN_NO_ACTIVATION_PASS <<<"$log"
-              grep -Fq 'NORMAL_KEY_ACTUAL_RUNSV_PIDFD_WORKER_REAP_SUPERVISOR_REAP rollback' <<<"$log"
-              grep -Fq 'NORMAL_KEY_RELEASE_VERIFIED_STATE_UNCHANGED rollback' <<<"$log"
-              grep -Fq 'FRESH_ADAPTED_CONTROLLER_DEATH_RECOVERED_NORMAL_WATCHER rollback' <<<"$log"
-              echo TERMUX_HOST_FINAL_F334_NATIVE_PASS
+              case "$QA_PHASE" in
+                commit)
+                grep -Fq NEW206_ACTUAL_SUPERVISED_WEB_PDF_OCR_MEMORY_CALC20_CLOCK_CURSOR513_PASS <<<"$log"
+                grep -Fq NORMAL_TELEGRAM_REAL_CLOCK_TWO_TURNS_STATE_INTACT <<<"$log"
+                grep -Fq 'NORMAL_TELEGRAM_SECOND_RUNSV_REFUSED_DURING_ACTUAL_POLL commit' <<<"$log"
+                grep -Fq 'NORMAL_TELEGRAM_ACTUAL_RUNSV_PIDFD_WORKER_REAP_BOTH_SUPERVISORS_REAP commit' <<<"$log"
+                grep -Fq ACTUAL_DAILY_BACKUP_AFTER_NORMAL_ENTRY <<<"$log"
+                grep -Fq NORMAL_TELEGRAM_ACTUAL_OCR_REFERENCE_7_CHILDREN <<<"$log"
+                grep -Fq NORMAL_MAINTENANCE_REAL_TWO_CYCLES_OBJECTIVE_CACHE_PDF_OCR_BOUND <<<"$log"
+                grep -Fq NORMAL_MAINTENANCE_QUIET_ACTUAL_SENDER <<<"$log"
+                grep -Fq NORMAL_MAINTENANCE_ACTUAL_VERIFIED_REPORT_CLOCK_AUDIT_AND_TZIF_PASS <<<"$log"
+                grep -Fq NORMAL_MAINTENANCE_ACTUAL_COORDINATOR_SNAPSHOT_AUDIT_REAP_PASS <<<"$log"
+                grep -Fq 'NORMAL_MAINTENANCE_ACTUAL_RUNSV_PIDFD_WORKER_REAP_BOTH_SUPERVISORS_REAP commit' <<<"$log"
+                grep -Fq 'FRESH_ADAPTED_CONTROLLER_DEATH_RECOVERED_NORMAL_WATCHER commit' <<<"$log"
+                grep -Fq RECOVERY_NEW_RUNSV_EXPLICIT_ONCE_AND_REAP_PASS <<<"$log"
+                grep -Fq LUNA_DNS_EXACT_A_RESPONSE "$RUNNER_TEMP/luna-web-dns.log"
+                sudo iptables -nvx -L LUNA_WEB_OUT | awk '$1+0>0 && $3=="ACCEPT" {found=1} END{exit !found}'
+                if grep -Fq 'ACTUAL_ADAPTED_CONTROLLER_SIGKILL_REAP rollback' <<<"$log"; then exit 1; fi
+                ;;
+                rollback)
+                grep -Fq 'ACTUAL_ADAPTED_CONTROLLER_SIGKILL_REAP rollback' <<<"$log"
+                grep -Fq 'FRESH_RECOVERY_ROLE_EXTERNAL_SCOPE_DATA_AND_CODE_VERIFIED rollback' <<<"$log"
+                grep -Fq 'PARENT_REAP_BOTH_EXACT_VERIFIED_BEFORE_NORMAL rollback' <<<"$log"
+                grep -Fq 'NORMAL_TELEGRAM_SECOND_RUNSV_REFUSED_DURING_ACTUAL_POLL rollback' <<<"$log"
+                grep -Fq 'NORMAL_TELEGRAM_ACTUAL_RUNSV_PIDFD_WORKER_REAP_BOTH_SUPERVISORS_REAP rollback' <<<"$log"
+                grep -Fq OLD112_ACTUAL_NORMAL_ENTRY_CALC20_EMPTY_CURSOR503_HEALTH_SILENT_FAILURE_NOTICE_JOINED_PASS <<<"$log"
+                grep -Fq 'NORMAL_OLD_MAINTENANCE_SECOND_RUNSV_REFUSED_DURING_ACTUAL_QA rollback' <<<"$log"
+                grep -Fq 'OLD_MAINTENANCE_ACTUAL_VERIFIER 0 ' <<<"$log"
+                grep -Fq OLD_REAL_TWO_CYCLES_CURATED_VERIFIER_OBJECTIVE_CACHE_MAP_PASS <<<"$log"
+                grep -Fq 'NORMAL_OLD_MAINTENANCE_ACTUAL_RUNSV_PIDFD_WORKER_REAP_BOTH_SUPERVISORS_REAP rollback' <<<"$log"
+                grep -Fq TRANSITION_ROLLBACK_OLD_WRAPPER_EXACT_DOWN_NO_ACTIVATION_PASS <<<"$log"
+                grep -Fq 'NORMAL_KEY_ACTUAL_RUNSV_PIDFD_WORKER_REAP_SUPERVISOR_REAP rollback' <<<"$log"
+                grep -Fq 'NORMAL_KEY_RELEASE_VERIFIED_STATE_UNCHANGED rollback' <<<"$log"
+                grep -Fq 'FRESH_ADAPTED_CONTROLLER_DEATH_RECOVERED_NORMAL_WATCHER rollback' <<<"$log"
+                if grep -Fq 'NORMAL_MAINTENANCE_ACTUAL_VERIFIER' <<<"$log"; then exit 1; fi
+                if grep -Fq 'ACTUAL_ADAPTED_CONTROLLER_SIGKILL_REAP commit' <<<"$log"; then exit 1; fi
+                sudo iptables -nvx -L LUNA_WEB_OUT | awk '$1+0>0 && $3=="ACCEPT" {bad=1} END{exit bad?1:0}'
+                ;;
+                *) exit 1 ;;
+              esac
+              echo TERMUX_HOST_FINAL_F334_NATIVE_PASS "$QA_PHASE"
               exit 0
             fi
             if grep -Fq TERMUX_PYTHON_GUARD_QA_FAIL <<<"$log"; then printf '%s\n' "$log"; exit 1; fi
