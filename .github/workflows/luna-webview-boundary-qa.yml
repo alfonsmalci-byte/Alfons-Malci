@@ -50,6 +50,7 @@ jobs:
             private boolean done;
             private String lastState="none";
             private boolean pageFinished;
+            private String expectedDocumentUrl;
             private final Handler h = new Handler(Looper.getMainLooper());
             private void fail(String category) {
               if (!done) { done=true; Log.e("LUNA_WEBVIEW_QA","HELD "+category); }
@@ -81,18 +82,31 @@ jobs:
                 if (s.getAllowFileAccess() || s.getAllowContentAccess() || !s.getBlockNetworkLoads()) {
                   fail("settings"); return;
                 }
+                // The old interceptor blocked every scheme, including data:.
+                // Admit only the exact, immutable, local main document for this fixture.
+                final String html = "<html><body><p id='answer'>0</p><p id='network'>pending</p><script>"+
+                  "setTimeout(()=>{document.getElementById('answer').textContent=String(29*3)},100);"+
+                  "fetch('https://example.invalid/blocked',{mode:'no-cors',cache:'no-store'}).then(()=>document.getElementById('network').textContent='unexpected').catch(()=>document.getElementById('network').textContent='blocked');"+
+                  "</script></body></html>";
+                final String documentUrl = "data:text/html;charset=utf-8;base64,"+
+                  android.util.Base64.encodeToString(html.getBytes(StandardCharsets.UTF_8),android.util.Base64.NO_WRAP);
                 view.setWebViewClient(new WebViewClient() {
                   @Override public void onPageStarted(WebView w,String url,android.graphics.Bitmap icon) {
-                    Log.i("LUNA_WEBVIEW_QA","PAGE_STARTED");
+                    Log.i("LUNA_WEBVIEW_QA","PAGE_STARTED exact="+documentUrl.equals(url));
                   }
                   @Override public void onPageFinished(WebView w,String url) {
-                    pageFinished=true; Log.i("LUNA_WEBVIEW_QA","PAGE_FINISHED");
+                    pageFinished=true; Log.i("LUNA_WEBVIEW_QA","PAGE_FINISHED exact="+documentUrl.equals(url));
                   }
                   @Override public void onReceivedError(WebView w,WebResourceRequest r,WebResourceError e) {
                     Log.i("LUNA_WEBVIEW_QA","RESOURCE_ERROR main="+r.isForMainFrame()+" code="+e.getErrorCode());
                   }
                   @Override public boolean shouldOverrideUrlLoading(WebView w,WebResourceRequest r) { return true; }
                   @Override public WebResourceResponse shouldInterceptRequest(WebView w,WebResourceRequest r) {
+                    if(r.isForMainFrame() && "GET".equals(r.getMethod()) && documentUrl.equals(r.getUrl().toString())) {
+                      Log.i("LUNA_WEBVIEW_QA","EXACT_INLINE_MAIN_ALLOWED");
+                      return null;
+                    }
+                    Log.i("LUNA_WEBVIEW_QA","INTERCEPT_DENY main="+r.isForMainFrame()+" scheme="+r.getUrl().getScheme());
                     return new WebResourceResponse("text/plain","UTF-8",403,"Blocked",
                       Collections.emptyMap(),new ByteArrayInputStream(new byte[0]));
                   }
@@ -100,18 +114,20 @@ jobs:
                     fail("renderer gone"); return true;
                   }
                 });
-                view.loadDataWithBaseURL("https://luna-qa.invalid/",
-                  "<html><body><p id='answer'>0</p><p id='network'>pending</p><script>"+
-                  "setTimeout(()=>{document.getElementById('answer').textContent=String(29*3)},100);"+
-                  "fetch('https://example.invalid/blocked').then(r=>document.getElementById('network').textContent=r.ok?'unexpected':'blocked').catch(()=>document.getElementById('network').textContent='blocked');"+
-                  "</script></body></html>","text/html","UTF-8",null);
+                expectedDocumentUrl=documentUrl;
+                view.loadUrl(documentUrl);
                 h.postDelayed(()->poll(0),500);
                 h.postDelayed(()->fail("watchdog finished="+pageFinished+" state="+lastState),40000);
               } catch(Throwable t) { fail(t.getClass().getSimpleName()); }
             }
+            private boolean documentUrlIsCurrent() {
+              String url=view.getUrl();
+              return url!=null && url.equals(expectedDocumentUrl);
+            }
             private void poll(int attempt) {
               if(done)return;
               if(attempt>=60){fail("timeout finished="+pageFinished+" state="+lastState);return;}
+              // The page must be the exact inline fixture, not an error page or a substituted document.
               view.evaluateJavascript("(function(){return document.getElementById('answer')?.textContent+'|'+document.getElementById('network')?.textContent})()", raw->{
                 if(done)return;
                 try {
@@ -120,10 +136,11 @@ jobs:
                   if(!java.util.Arrays.asList("0|pending","0|blocked","87|pending","87|blocked","87|unexpected","0|unexpected","undefined|undefined","null").contains(state))state="other";
                   if(!state.equals(lastState)){lastState=state;Log.i("LUNA_WEBVIEW_QA","DOM_STATE "+state);}
                   if("87|blocked".equals(res)) {
+                    if(!documentUrlIsCurrent()){fail("document identity");return;}
                     if(view.getWebViewRenderProcess()==null){fail("no renderer");return;}
                     done=true;
                     Log.i("LUNA_WEBVIEW_QA","DOM_REAL_PASS NETWORK_ATTEMPT_BLOCKED RENDERER_PRESENT NO_APP_INTERNET");
-                  } else if("87|unexpected".equals(res)) fail("network unexpectedly allowed");
+                  } else if("87|unexpected".equals(res) || "0|unexpected".equals(res)) fail("network fetch resolved");
                   else h.postDelayed(()->poll(attempt+1),500);
                 }catch(Exception e){fail("result parse");}
               });
