@@ -42,7 +42,9 @@ public final class DeadlineProductDeviceTest extends Instrumentation {
         Object vault=field(a,"vault");
         Class<?> c=vault.getClass();
         if(seed){
-            method(c,"put",String.class,String.class).invoke(vault,"openrouter",FAKE);
+            char[] chars=FAKE.toCharArray();
+            try{method(c,"put",String.class,char[].class).invoke(vault,"openrouter",chars);}
+            finally{java.util.Arrays.fill(chars,'\0');}
             req(p.edit().putBoolean("allow_openrouter_free",true).commit(),"fixture opt-in");
         }
         req(p.getBoolean("allow_openrouter_free",false),"fixture preference not preserved");
