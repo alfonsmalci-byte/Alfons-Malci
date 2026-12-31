@@ -1,0 +1,64 @@
+--- a/normal_maintenance_worker_qa.py
++++ b/normal_maintenance_worker_qa.py
+@@ -1,4 +1,4 @@
+ """One exact scoped maintenance launch after committed recovery. No production service."""
+-import sys,os,stat,fcntl,json,hashlib,time,runpy
++import sys,os,stat,fcntl,json,hashlib,time,types
+ from pathlib import Path
+ assert sys.flags.isolated and sys.flags.no_site and sys.dont_write_bytecode
+@@ -78,5 +78,6 @@
+     require(plan['policy_pin']==doc['policy_pin'],'policy anchor')
+     entry=here/'normal_maintenance_entry_qa.py'
+-    require(sha(entry.read_bytes())==doc['worker'],'worker pin')
++    entry_raw=entry.read_bytes()
++    require(sha(entry_raw)==doc['worker'],'worker pin')
+     source='new'
+     require(doc['source']==source,'source phase')
+@@ -107,5 +108,14 @@
+         require(private_read(base/'worker-release',8)==b'RELEASE\n','release marker');closure()
+     sys.argv=[str(entry),doc['policy_pin'],str(base)]
+-    runpy.run_path(str(entry),run_name='__main__',init_globals={'QA_PAUSE':pause})
++    # Compile only the exact bytes admitted by the receipt, never reopen entry.
++    entry_main=types.ModuleType('__main__')
++    entry_main.__dict__.update(__file__=str(entry),__package__='',__spec__=None,__cached__=None,__loader__=None,QA_PAUSE=pause)
++    original_main=sys.modules.get('__main__')
++    try:
++        sys.modules['__main__']=entry_main
++        exec(compile(entry_raw,str(entry),'exec',dont_inherit=True),entry_main.__dict__)
++    finally:
++        if original_main is None:sys.modules.pop('__main__',None)
++        else:sys.modules['__main__']=original_main
+     closure()
+     print('NORMAL_MAINTENANCE_EXACT_WORKER_FINISHED',source,flush=True)
+--- a/normal_telegram_worker_qa.py
++++ b/normal_telegram_worker_qa.py
+@@ -1,4 +1,4 @@
+ """One exact synthetic normal Telegram launch. No production service."""
+-import sys,os,stat,fcntl,json,hashlib,time,runpy
++import sys,os,stat,fcntl,json,hashlib,time,types
+ from pathlib import Path
+ assert sys.flags.isolated and sys.flags.no_site and sys.dont_write_bytecode
+@@ -78,5 +78,6 @@
+     require(plan['policy_pin']==doc['policy_pin'],'policy anchor')
+     entry=here/('test_old_normal.py' if doc['phase']=='rollback' else 'test_new_normal.py')
+-    require(sha(entry.read_bytes())==doc['worker'],'worker pin')
++    entry_raw=entry.read_bytes()
++    require(sha(entry_raw)==doc['worker'],'worker pin')
+     source='old' if doc['phase']=='rollback' else 'new'
+     require(doc['source']==source,'source phase')
+@@ -107,5 +108,14 @@
+         require(private_read(base/'worker-release',8)==b'RELEASE\n','release marker');closure()
+     sys.argv=[str(entry),str(root),'resume'] if source=='old' else [str(entry),doc['policy_pin']]
+-    runpy.run_path(str(entry),run_name='__main__',init_globals={'QA_PAUSE':pause})
++    # Compile only the exact bytes admitted by the receipt, never reopen entry.
++    entry_main=types.ModuleType('__main__')
++    entry_main.__dict__.update(__file__=str(entry),__package__='',__spec__=None,__cached__=None,__loader__=None,QA_PAUSE=pause)
++    original_main=sys.modules.get('__main__')
++    try:
++        sys.modules['__main__']=entry_main
++        exec(compile(entry_raw,str(entry),'exec',dont_inherit=True),entry_main.__dict__)
++    finally:
++        if original_main is None:sys.modules.pop('__main__',None)
++        else:sys.modules['__main__']=original_main
+     closure()
+     print('NORMAL_TELEGRAM_EXACT_WORKER_FINISHED',source,flush=True)
