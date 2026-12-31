@@ -73,7 +73,8 @@ public final class GgufProductDeviceTest extends Instrumentation {
                 req((Boolean)field(a,"bundledModel"),"fixture route present");
                 fixtureGuard();verifyProtected();
                 String[] after=submit(FAIL);
-                req(FAIL.equals(after[0])&&after[1].contains("La copia no coincide con el GGUF incluido")&&after[1].contains("Conservé tu borrador"),"actual model copy failure retains draft: "+after[1]);
+                req(after[1].equals("La copia no coincide con el GGUF incluido."),"actual hash failure message: "+after[1]);
+                req(FAIL.equals(after[0]),"actual Send did not retain the exact draft");
                 req("= 34".equals(after[2]),"prior receipt unchanged");
                 verifyProtected();out.putString("marker","PRODUCT_SEND_BAD_ASSET_AND_COPY_REJECTED_BEFORE_NATIVE_PASS");
             }else if("resume".equals(mode)){
