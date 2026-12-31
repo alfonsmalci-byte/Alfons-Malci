@@ -1,13 +1,38 @@
 """Fresh runsv workers after issuer exit, exact synthetic fixture only."""
-import os,sys,stat,subprocess,time,fcntl,shlex,re
+import os,sys,stat,subprocess,time,fcntl,shlex,re,sqlite3
+from contextlib import closing
 from pathlib import Path
 import fixture_helpers as q
 import key_supervisor_binding_qa as b
 import integrated_key_role_qa as keys
 from normal_telegram_supervisor_qa import WORKER_BOOTSTRAP
 here=Path(__file__).parent.resolve()
-WORKER_PIN='577cca5e29a461af09a731200b822a319dfb53471c7fccba804b07e481637f27'
+WORKER_PIN='06bf02a3d7946c7d8b14e333489a24a6ed53fca0e97d9fc94aa759df46e04664'
 HELPER_PIN='742c7d0ec5d58b264614422bb311760e41c30e45ba7f0edc156452ec822b5f15'
+def database_state(r):
+ def rows(name,queries):
+  path=r/name
+  assert path.is_file() and not path.is_symlink()
+  with closing(sqlite3.connect(path.as_uri()+'?mode=ro',uri=True)) as db:
+   assert db.execute('PRAGMA integrity_check').fetchall()==[('ok',)]
+   return [db.execute(q).fetchall() for q in queries]
+ events,errors=rows('experiencia_luna.sqlite3',('SELECT * FROM eventos ORDER BY herramienta,estado','SELECT * FROM fallos ORDER BY huella'))
+ cases,cycles=rows('ciclos_luna.sqlite3',('SELECT * FROM casos ORDER BY version,entrada','SELECT * FROM ciclo ORDER BY id'))
+ return dict(events={row[:2]:row[2:] for row in events},errors=errors,cases={row[:2]:row[2:] for row in cases},cycles=cycles)
+def database_progress(before,after,turns):
+ ek=('calcular','ok');ck=('aritmetica-exacta-816','10*4/2')
+ assert before['errors']==after['errors'] and before['cycles']==after['cycles']
+ old=before['events'].get(ek,(0,0));new=after['events'][ek]
+ assert new[0]==old[0]+turns and 0<=new[1]-old[1]<=3600000*turns
+ assert {k:v for k,v in before['events'].items() if k!=ek}=={k:v for k,v in after['events'].items() if k!=ek}
+ assert {k:v for k,v in before['cases'].items() if k!=ck}=={k:v for k,v in after['cases'].items() if k!=ck}
+ old=before['cases'].get(ck);new=after['cases'][ck]
+ if old is None:
+  assert new[0:2]==('20','pendiente') and new[2]>0 and new[3]==0
+ elif old[1]=='verificado':
+  assert new[0:2]==old[0:2] and new[2]>=old[2] and new[3]==min(1000000000,old[3]+turns)
+ else:assert new==old
+ return True
 def run(r,base,bundle,key,receiptpin):
  env=q.lab_child_env(r);gate=base/'admission';role=base/'steady-telegram-role';exe=Path(env['PREFIX'])/'bin/runsv'
  worker=here/'steady_normal_worker.py'
@@ -63,6 +88,7 @@ def run(r,base,bundle,key,receiptpin):
    d=log.read_text()[len(before):]
    assert d.count(expected)==1 and d.count(f'STEADY_NORMAL_PRODUCT_FINISHED {start_value} {start_value+3}')==1 and d.count('STEADY_NORMAL_ADMITTED_BEFORE_PRODUCT')==1 and 'STEADY_NORMAL_HELD' not in d,d
    assert int(offset.read_text())==start_value+3
+   if start_value==504:assert d.count('STEADY_NORMAL_DUPLICATE_PREVIOUS_TURN_NOT_REPEATED')==1
    (s/'release').unlink()
    print(expected,flush=True)
    print(f'STEADY_NORMAL_RIVAL_REFUSED_LEASES_REAP_PASS {start_value}',flush=True)
@@ -71,8 +97,10 @@ def run(r,base,bundle,key,receiptpin):
  try:
   primary=start('steady-telegram');rival=start('steady-telegram-rival')
   steady=(base/'steady.json').read_bytes();assert b.sha(steady)==receiptpin
-  stable_names=('.telegram_owner','recuerdos_luna.json','experiencia_luna.sqlite3','ciclos_luna.sqlite3','estado_actualizaciones.json')
+  stable_names=('.telegram_owner','recuerdos_luna.json','memoria_telegram.json','estado_actualizaciones.json')
   before={n:(r/n).read_bytes() for n in stable_names}
+  data_before=database_state(r)
+  b.put(base/'steady-synthetic-date',str(int(time.time())).encode())
   # A legacy consumer must prevent even the injected getMe.
   legacy=os.open(r/'.luna_telegram.lock',os.O_RDONLY|os.O_NOFOLLOW|os.O_CLOEXEC)
   try:
@@ -80,9 +108,12 @@ def run(r,base,bundle,key,receiptpin):
   finally:os.close(legacy)
   assert (r/q.m.CURSOR).read_text()=='501'
   first=actual(primary,rival,501)
+  db_first=database_state(r);assert database_progress(data_before,db_first,1)
   # Restart same supervised service with the same receipt and a changed cursor.
   # New child identity must be distinct; the previous parent is gone.
   second=actual(primary,rival,504)
+  db_second=database_state(r);assert database_progress(db_first,db_second,1) and database_progress(data_before,db_second,2)
+  print('STEADY_NORMAL_EXPERIENCE_TWO_TURNS_PRESERVED_OLD_ROWS_PASS',flush=True)
   assert (first['pid'],first['start'])!=(second['pid'],second['start'])
   assert b.sha((base/'steady.json').read_bytes())==receiptpin and all((r/n).read_bytes()==v for n,v in before.items())
   for p,s,lg,sf,quiet,args in (primary,rival):

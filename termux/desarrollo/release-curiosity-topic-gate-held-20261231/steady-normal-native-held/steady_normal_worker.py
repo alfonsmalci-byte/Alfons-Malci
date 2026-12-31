@@ -42,6 +42,7 @@ try:
    # Mutable cursor is read only AFTER admission as product state, never a receipt pin.
    start=int(t.OFFSET_FILE.read_text());assert start in (501,504)
    token='1:QA_SYNTHETIC';owner=10001
+   fixture_date=int(sm.snapshot(base/'steady-synthetic-date',20).decode());assert 0<=int(time.time())-fixture_date<300
    t.cargar_env=lambda:{'TELEGRAM_TOKEN':token}
    sent=[];poll=[0];ops=[]
    def sink(url,*,metodo,cuerpo,timeout):
@@ -55,11 +56,18 @@ try:
     if op=='sendChatAction':return {'ok':True,'result':True}
     if op=='getUpdates':
      poll[0]+=1;n=poll[0]
-     if n==1:assert 'offset' not in cuerpo and not sent
-     else:assert cuerpo['offset']==start+n
-     if n<=2:
-      msg={'chat':{'id':owner,'type':'private'},'from':{'id':owner,'is_bot':False},'message_id':start+n,'date':int(time.time()),'text':['/version','/calcular 10*4/2'][n-1]}
-      return {'ok':True,'result':[{'update_id':start+n,'message':msg}]}
+     def update(uid,text):
+      msg={'chat':{'id':owner,'type':'private'},'from':{'id':owner,'is_bot':False},'message_id':uid,'date':fixture_date,'text':text}
+      return {'ok':True,'result':[{'update_id':uid,'message':msg}]}
+     if n==1:
+      assert 'offset' not in cuerpo and not sent
+      if start==504:return update(503,'/calcular 10*4/2')
+     if start==504 and n==2:
+      assert cuerpo['offset']==504 and not sent and int(t.OFFSET_FILE.read_text())==504
+      print('STEADY_NORMAL_DUPLICATE_PREVIOUS_TURN_NOT_REPEATED',flush=True)
+     turn=n-(1 if start==504 else 0)
+     if turn>1:assert cuerpo['offset']==start+turn
+     if turn<=2:return update(start+turn,['/version','/calcular 10*4/2'][turn-1])
      assert len(sent)==2 and '8.0.44' in sent[0] and '20' in sent[1] and int(t.OFFSET_FILE.read_text())==start+3
      check()
      print('STEADY_NORMAL_ACTUAL_POLL',start,start+3,flush=True)
