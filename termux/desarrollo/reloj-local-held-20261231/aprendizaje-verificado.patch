@@ -1,0 +1,117 @@
+--- a/automejora_luna.py
++++ b/automejora_luna.py
+@@ -937,8 +937,7 @@
+             # A quiet cycle and an existing installation's persisted state also
+             # establish a baseline; neither should replay a previous alert.
+             avisos_previos = _incidencias_aviso(self.estado.get("pendientes", []))
+-            integracion=Integracion(self.root)
+-            ciclo_cognitivo = integracion.ciclo_local()
++            ciclo_cognitivo = "aplazado: verificación segura de código pendiente"
+             if not self._baseline_valida():
+                 sellado_ok, sellado_detalle = self.sellar_version_buena()
+             else:
+@@ -975,20 +974,32 @@
+                     )
+                 )
+                 self.estado.pop("qa_cache",None)
+-                verificado, detalle_verificacion = self.verificar_directorio(
+-                    self.root, con_pruebas=True
+-                )
++                if restaurado:
++                    antes=huella_verificacion(self.root,self.ejecutor)
++                    inicio_qa=time.monotonic()
++                    verificado, detalle_verificacion = self.verificar_directorio(
++                        self.root, con_pruebas=True
++                    )
++                    despues=huella_verificacion(self.root,self.ejecutor)
++                    if antes and despues and antes!=despues:
++                        verificado=False;detalle_verificacion="código cambió durante la comprobación; se exige repetir"
++                    registrar_verificacion(self.estado,despues if antes==despues else None,verificado,time.monotonic()-inicio_qa)
++                else:
++                    verificado=False
++                    detalle_verificacion="restauración no confirmada; se conserva el rechazo de la verificación"
+             investigacion="aplazada: verificación de código pendiente"
+             objetivo="aplazado: verificación de código pendiente"
+             copia_diaria=None
+-            if verificado:
++            if verificado and sellado_ok:
++                integracion=Integracion(self.root)
++                ciclo_cognitivo=integracion.ciclo_local()
+                 objetivo,investigacion=integracion.ciclo_autorizado()
+                 detalle_evolucion = self._observar_evolucion(
+                     any(item.codigo == "error_en_registro" for item in hallazgos)
+                 )
+                 copia_diaria=self.snapshot_memoria()
+             else:
+-                detalle_evolucion = "detenida porque la verificación no pasó"
++                detalle_evolucion = "detenida porque la verificación o el sellado no pasó"
+             estado_update, detalle_update = self.comprobar_actualizacion(
+                 forzar=forzar_actualizacion
+             )
+@@ -1007,6 +1018,8 @@
+                 pendientes.append(asdict(Hallazgo("copia_diaria_pendiente","medio","Copia diaria no confirmada; se conservan los datos y las copias anteriores.")))
+             if not verificado:
+                 pendientes.append(asdict(Hallazgo("pruebas_fallidas", "alto", "La verificación no pasó; revisar pruebas actuales.")))
++            if not sellado_ok:
++                pendientes.append(asdict(Hallazgo("sellado_pendiente", "alto", "La última versión buena no está confirmada; aprendizaje y objetivos aplazados.")))
+             registrar_ciclo(self.estado,modo_qa,time.monotonic()-inicio,memoria_kb())
+             informe = {
+                 "modo_verificacion":modo_qa,
+--- a/test_automejora_luna.py
++++ b/test_automejora_luna.py
+@@ -341,6 +341,55 @@
+             self.assertEqual(len(informe["agentes"]), 7)
+             self.assertTrue((raiz / "estado_automejora.json").is_file())
+ 
++    def test_codigo_rechazado_no_inicia_integracion_ni_aprendizaje(self):
++        with tempfile.TemporaryDirectory() as temporal:
++            raiz=Path(temporal);_crear_raiz(raiz)
++            sistema=self._sistema(raiz)
++            with patch.object(sistema,"verificar_directorio",return_value=(False,"regresión")),patch.object(sistema,"inspeccionar",return_value=[]),patch("automejora_luna.Integracion") as integracion:
++                integracion.return_value.ciclo_local.return_value="no autorizado"
++                informe=sistema.ciclo(avisar=False)
++                integracion.assert_not_called()
++            self.assertFalse(informe["verificacion_codigo_ok"])
++            self.assertIn("aplazado",informe["ciclo_cognitivo"])
++            self.assertIn("sellado_pendiente",[x["codigo"] for x in informe["pendientes"]])
++
++    def test_aprendizaje_solo_despues_de_verificar_y_sellado(self):
++        with tempfile.TemporaryDirectory() as temporal:
++            raiz=Path(temporal);_crear_raiz(raiz)
++            sistema=self._sistema(raiz)
++            real=sistema.verificar_directorio
++            orden=[]
++            def verificar(*args,**kwargs):
++                resultado=real(*args,**kwargs)
++                self.assertTrue(resultado[0],resultado)
++                orden.append("verificado")
++                return resultado
++            def aprendizaje():
++                orden.append("aprendizaje");return "local"
++            with patch.object(sistema,"verificar_directorio",side_effect=verificar),patch.object(sistema,"inspeccionar",return_value=[]),patch("automejora_luna.Integracion") as integracion:
++                integracion.return_value.ciclo_local.side_effect=aprendizaje
++                integracion.return_value.ciclo_autorizado.return_value=("objetivo","investigación")
++                informe=sistema.ciclo(avisar=False)
++            self.assertTrue(informe["verificacion_codigo_ok"])
++            self.assertIn("verificado",orden)
++            self.assertLess(orden.index("verificado"),orden.index("aprendizaje"))
++            self.assertEqual(informe["ciclo_cognitivo"],"local")
++
++    def test_restauracion_no_confirmada_no_admite_resultado_posterior_optimista(self):
++        with tempfile.TemporaryDirectory() as temporal:
++            raiz=Path(temporal);_crear_raiz(raiz)
++            sistema=self._sistema(raiz)
++            self.assertTrue(sistema.sellar_version_buena()[0])
++            hallazgo=Hallazgo("codigo_modificado","info","luna.py","verificar_cambios")
++            with patch.object(sistema,"inspeccionar",return_value=[hallazgo]),patch.object(sistema,"reparar",return_value=[]),patch.object(sistema,"verificar_directorio",side_effect=[(False,"regresión"),(True,"optimista")]) as verificar,patch.object(sistema,"restaurar_codigo",return_value=(False,"no confirmada")),patch("automejora_luna.Integracion") as integracion:
++                integracion.return_value.ciclo_local.return_value="no autorizado"
++                integracion.return_value.ciclo_autorizado.return_value=("objetivo","investigación")
++                informe=sistema.ciclo(avisar=False,forzar_verificacion=True)
++                self.assertEqual(verificar.call_count,1)
++                integracion.assert_not_called()
++            self.assertFalse(informe["verificacion_codigo_ok"])
++            self.assertIn("pruebas_fallidas",[x["codigo"] for x in informe["pendientes"]])
++
+     def test_pdf_ausente_sigue_pendiente_sin_reparacion_ni_repetir_suite(self):
+         with tempfile.TemporaryDirectory() as temporal:
+             raiz = Path(temporal)
