@@ -1,0 +1,70 @@
+--- a/luna_auditoria_capacidades.py
++++ b/luna_auditoria_capacidades.py
+@@ -244,8 +244,66 @@
+     exigir(datos.startswith(b"OggS") and b"OpusHead" in datos[:128],"audio inválido")
+     return f"voz española local generada: {seg:.1f} segundos; no se verificó envío ni sonido en altavoz"
+ 
++def reloj_local(r):
++    """Prueba el manejador real con reloj vivo y una cuenta/estado sintéticos."""
++    from datetime import datetime
++    from types import SimpleNamespace
++    from unittest.mock import patch
++    import telegram_luna as tl
++    import luna_evidencia_chat as ev
++
++    def prohibido(*args, **kwargs):
++        raise AssertionError("el reloj salió de la ruta local")
++
++    owner=r/"owner";owner.write_text("42",encoding="ascii")
++    canario=r/"memoria_telegram.json";canario.write_text('{"sintetico":"intacto"}',encoding="utf-8")
++    def estado_local_prueba():
++        return {p.name:p.read_bytes() for p in r.iterdir() if p.is_file()}
++    anterior=estado_local_prueba()
++    recibidos=[]
++    app=tl.Aplicacion.__new__(tl.Aplicacion)
++    app.propietario=tl.Propietario(owner)
++    app.telegram=SimpleNamespace(enviar=lambda chat,texto:recibidos.append((chat,texto)),
++                                  escribiendo=prohibido)
++    # No motor, descarga o historia operativos en este caso de auditoría.
++    app.motor=SimpleNamespace(responder=prohibido,responder_imagen=prohibido)
++    app.memoria_chat=SimpleNamespace(obtener=prohibido,agregar=prohibido,borrar=prohibido)
++    dias=("lunes","martes","miércoles","jueves","viernes","sábado","domingo")
++    meses=("enero","febrero","marzo","abril","mayo","junio","julio","agosto","septiembre","octubre","noviembre","diciembre")
++    def fecha(d):return f"{dias[d.weekday()]}, {d.day} de {meses[d.month-1]} de {d.year}"
++    def zona(d):
++        s=d.strftime("%z")
++        exigir(bool(re.fullmatch(r"[+-][0-9]{4}",s)),"zona local no válida")
++        return "UTC"+s[:3]+":"+s[3:]
++    # Las rutas que existían antes del arreglo quedan cerradas en la prueba.
++    # El ROOT de prueba no apunta al estado, claves ni historial del propietario.
++    with patch.object(tl,"ROOT",r),patch.object(tl,"necesita_web",prohibido),patch.object(tl,"buscar_contexto",prohibido),patch.object(tl.Aplicacion,"_preparar_entrada",prohibido):
++        for pregunta,tipo in (("Sabes que día es hoy?","fecha"),("Y que hora es?","hora"),
++                              ("¿Qué día y qué hora es hoy?","ambas")):
++            msg={"chat":{"id":42,"type":"private"},"from":{"id":42,"is_bot":False},"text":pregunta}
++            exigir(ev.direct_owner_text(msg,42,pregunta,tl.proteger_secretos),"guard de consulta sintética")
++            recibidos.clear()
++            antes=datetime.now().astimezone()
++            app.manejar(msg)
++            despues=datetime.now().astimezone()
++            exigir(len(recibidos)==1 and recibidos[0][0]==42,"respuesta única de reloj")
++            texto=recibidos[0][1]
++            exigir(isinstance(texto,str) and "reloj del sistema" in texto,"procedencia del reloj")
++            limites=(antes,despues)
++            exigir(any(zona(d) in texto for d in limites),"zona del reloj")
++            if tipo in ("fecha","ambas"):exigir(any(fecha(d) in texto for d in limites),"fecha local")
++            if tipo in ("hora","ambas"):exigir(any(d.strftime("%H:%M") in texto for d in limites),"hora local")
++            exigir(estado_local_prueba()==anterior,"estado sintético alterado")
++        recibidos.clear()
++        app.manejar({"chat":{"id":42,"type":"private"},"from":{"id":42,"is_bot":False},
++                      "text":"¿Qué hora es?","forward_origin":{"type":"user"}})
++        exigir(len(recibidos)==1 and "Escribe la consulta" in recibidos[0][1],"rechazo de reenvío")
++        exigir(estado_local_prueba()==anterior,"estado sintético alterado")
++    return "fecha, hora y zona del sistema por manejador real; sin búsqueda/modelo; transporte sintético"
++
++
+ CASOS=[
+- ("Cálculo y lógica","local",calculo),("Memoria y aprendizaje explícito","local",memoria),
++ ("Cálculo y lógica","local",calculo),("Fecha y hora local","local",reloj_local),("Memoria y aprendizaje explícito","local",memoria),
+  ("Aprendizaje comprobable","local",ciclos),("Planificación","local",plan),
+  ("Objetivos autorizados","local",objetivo),("Resolución y optimización","local",soluciones),
+  ("Predicción estadística","local",prediccion),("Decisiones","local",decisiones),
