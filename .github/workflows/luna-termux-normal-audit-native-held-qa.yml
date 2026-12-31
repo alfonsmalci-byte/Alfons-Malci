@@ -1,4 +1,4 @@
-name: Luna Termux native exact rollback old maintenance HELD QA
+name: Luna Termux native active curiosity topic gate HELD QA
 on:
   push:
     branches: [luna-termux-native-coverage-held-20261229]
@@ -972,9 +972,38 @@ jobs:
           compile(result,str(p),'exec');p.write_bytes(result)
           print('ROLLBACK_OLD_MAINTENANCE_ENTRY_ONLY_DELTA_PASS')
           PYOLD
-          (cd "$lab" && { find runtime qa-src exact43 composed web-qa pdf-parser pdf-qa ocr-qa ocr-models ocr-fixtures p1-voice-composition-held normal-composed identity-qa -type f -print0 | sort -z | xargs -0 sha256sum; sha256sum old42.tgz source-map.json; } > native-map.sha256)
+          # Only the new topic delta and exact pin-only closure. Keep prior maps and historical descriptor intact.
+          cur="$lab/p1-curiosity-private-gate-held"
+          mkdir -m 700 "$cur" "$lab/p1-normal-topology-held" "$lab/p1-old-full-cycle-held"
+          cp -a "$voice/stage" "$cur/fixture-stage"
+          cp -a "$normal" "$lab/p1-normal-topology-held/verify"
+          for name in old_normal_cycle_qa.py normal_old_maintenance_entry_qa.py normal_old_maintenance_worker_qa.py normal_old_maintenance_supervisor_qa.py recovery_scope_qa.py; do
+            mv "$lab/p1-normal-topology-held/verify/$name" "$lab/p1-old-full-cycle-held/$name"
+          done
+          cr=termux/desarrollo/release-curiosity-topic-gate-held-20261231
+          cc=397b8e8c0ddcf5f8df4d893eaa1a0f1fd1c065a7
+          fetch_pinned "$cc" "$cr/curiosity-public-topic.patch" "$cur/curiosity-public-topic.patch" 512cdd23482abac0deefc094d3984a676818eee146ea3fc6ddda825e84993925
+          fetch_pinned "$cc" "$cr/compose_topics.py" "$cur/compose_topics.py" 3bbd246f301f78158f174261bf398f5f5da0aae46b3cd41d914fa1a69f330fb3
+          fetch_pinned "$cc" "$cr/composition-receipt.json" "$cur/expected-composition.json" 61a9ea1b17188e1d60431e38248a7951ab27cac73182911b46980ee4fa25716c
+          fetch_pinned "$cc" "$cr/retarget_closure.py" "$cur/retarget_closure.py" 7e7a59356857c119b4e1112f41a8bdbdede202a1614d65e9e05e894962eb87bc
+          fetch_pinned "$cc" "$cr/retarget-receipt.json" "$cur/expected-retarget.json" a90d1315edc3fac69c62616c2b6e7deef1adb0a93bf404f95e5e66de2a533c70
+          printf '%s  %s\n' 16e5f2e8d48a12bd76448be577386ddb0ce3ba0301e569c542356532e3348fc5 "$cr/worker-topic-native-check.py" | sha256sum --strict -c -
+          cp "$cr/worker-topic-native-check.py" "$cur/worker-topic-native-check.py"
+          patch --batch --fuzz=0 --no-backup-if-mismatch -p1 -d "$cur/fixture-stage" < "$cur/curiosity-public-topic.patch"
+          cp "$cur/fixture-stage/luna_curiosidad.py" "$cur/candidate.py"
+          sudo unshare --net -- /bin/bash -c '
+            set -eu
+            test "$(ip -o link show | wc -l)" -eq 1
+            if ip route get 192.0.2.1; then exit 1; fi
+            /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2" TMPDIR="$2" PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 -I -S -B "$2/compose_topics.py"
+            /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2" TMPDIR="$2" PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 -I -S -B "$2/retarget_closure.py"
+          ' _ "$(id -un)" "$cur"
+          cmp "$cur/expected-composition.json" "$cur/composition-receipt.json"
+          cmp "$cur/expected-retarget.json" "$cur/retarget-receipt.json"
+          echo NATIVE_CURIOSITY_TOPIC_AND_15_PIN_RETARGET_STAGE_READY
+          (cd "$lab" && { find runtime qa-src exact43 composed web-qa pdf-parser pdf-qa ocr-qa ocr-models ocr-fixtures p1-voice-composition-held normal-composed identity-qa p1-curiosity-private-gate-held -type f -print0 | sort -z | xargs -0 sha256sum; sha256sum old42.tgz source-map.json; } > native-map.sha256)
           test "$(wc -l < "$lab/native-map.sha256")" -gt 8000
-          tar -czf "$lab/serve/luna-qa.tar.gz" -C "$lab" runtime qa-src exact43 composed web-qa pdf-parser pdf-qa ocr-qa ocr-models ocr-fixtures p1-voice-composition-held normal-composed identity-qa native-map.sha256 old42.tgz source-map.json
+          tar -czf "$lab/serve/luna-qa.tar.gz" -C "$lab" runtime qa-src exact43 composed web-qa pdf-parser pdf-qa ocr-qa ocr-models ocr-fixtures p1-voice-composition-held normal-composed identity-qa p1-curiosity-private-gate-held native-map.sha256 old42.tgz source-map.json
           bundle_sha="$(sha256sum "$lab/serve/luna-qa.tar.gz" | cut -d' ' -f1)"
           printf 'EXPECTED=%s\n' "$bundle_sha" > "$lab/serve/qa-run.sh"
           cat >>"$lab/serve/qa-run.sh" <<'SH'
@@ -1064,15 +1093,16 @@ jobs:
           logqa TERMUX_CANONICAL_MISSING_LIB_INSTALL_AND_CLEAN_PYTHON_PASS
           umask 077
           rc=0
-          # Exact rollback recovery, old normal Telegram/keys and curated old maintenance only; no commit rerun.
-          "$PREFIX/bin/python" -I -S -B "$PWD/normal-composed/recovery_scope_qa.py" "$PWD/exact43" "$PWD/p1-voice-composition-held/stage" "$PWD/old42.tgz" > joint.log 2>&1 || rc=$?
-          logqa "TERMUX_ROLLBACK_OLD_MAINTENANCE_NATIVE_EXIT=$rc"
+          # Directed active curiosity only; no previous normal/rollback suite rerun.
+          mkdir -m 700 "$PWD/topic-probe-tmp"
+          env -i HOME="$PWD/topic-probe-tmp" TMPDIR="$PWD/topic-probe-tmp" PATH="$PATH" LANG=C.UTF-8 "$PREFIX/bin/python" -I -S -B "$PWD/p1-curiosity-private-gate-held/worker-topic-native-check.py" > joint.log 2>&1 || rc=$?
+          logqa "TERMUX_ACTIVE_CURIOSITY_NATIVE_EXIT=$rc"
           while IFS= read -r line; do logqa "${line:0:400}"; done < <(tail -220 joint.log)
           test "$rc" = 0
           sha256sum -c native-map.sha256 >/dev/null
           logqa TERMUX_STAGE_GUEST_MAP_AFTER_PASS
           logqa TERMUX_SCRIPT_SHA_PASS
-          logqa TERMUX_ROLLBACK_OLD_MAINTENANCE_NATIVE_PASS
+          logqa TERMUX_ACTIVE_CURIOSITY_NATIVE_PASS
           trap - EXIT
           SH
       - name: Boot a clean Android 15 emulator
@@ -1279,34 +1309,21 @@ jobs:
           if ! marker TERMUX_SCRIPT_SHA_PASS 45; then echo TERMUX_SCRIPT_SHA_NOT_CONFIRMED; diagnose; exit 1; fi
           for i in $(seq 1 480); do
             log="$(adb logcat -d -s 'LunaTermuxQA:I' '*:S')"
-            if grep -Fq TERMUX_ROLLBACK_OLD_MAINTENANCE_NATIVE_PASS <<<"$log"; then
+            if grep -Fq TERMUX_ACTIVE_CURIOSITY_NATIVE_PASS <<<"$log"; then
               printf '%s\n' "$log"
               grep -Fq TERMUX_LAB_SIGNED_PAYLOAD_PYTHON_PASS <<<"$log"
               grep -Fq TERMUX_CANONICAL_MISSING_LIB_INSTALL_AND_CLEAN_PYTHON_PASS <<<"$log"
-              grep -Fq TERMUX_ROLLBACK_OLD_MAINTENANCE_NATIVE_EXIT=0 <<<"$log"
+              grep -Fq TERMUX_ACTIVE_CURIOSITY_NATIVE_EXIT=0 <<<"$log"
               grep -Fq TERMUX_AUTHENTICATED_PDF_CLOSURE_GUEST_PASS <<<"$log"
               grep -Fq TERMUX_CUMULATIVE_ADAPTER_GUEST_PIN_PASS <<<"$log"
               grep -Eq 'TERMUX_STAGE_REAL_UID=[1-9][0-9]{4,}' <<<"$log"
               grep -Fq TERMUX_STAGE_GUEST_MAP_PASS <<<"$log"
               grep -Fq TERMUX_STAGE_GUEST_MAP_AFTER_PASS <<<"$log"
-              grep -Fq 'ACTUAL_ADAPTED_CONTROLLER_SIGKILL_REAP rollback' <<<"$log"
-              grep -Fq 'FRESH_RECOVERY_ROLE_EXTERNAL_SCOPE_DATA_AND_CODE_VERIFIED rollback' <<<"$log"
-              grep -Fq 'PARENT_REAP_BOTH_EXACT_VERIFIED_BEFORE_NORMAL rollback' <<<"$log"
-              grep -Fq 'NORMAL_TELEGRAM_SECOND_RUNSV_REFUSED_DURING_ACTUAL_POLL rollback' <<<"$log"
-              grep -Fq 'NORMAL_TELEGRAM_ACTUAL_RUNSV_PIDFD_WORKER_REAP_BOTH_SUPERVISORS_REAP rollback' <<<"$log"
-              grep -Fq OLD112_ACTUAL_NORMAL_ENTRY_CALC20_EMPTY_CURSOR503_HEALTH_SILENT_FAILURE_NOTICE_JOINED_PASS <<<"$log"
-              grep -Fq 'NORMAL_OLD_MAINTENANCE_SECOND_RUNSV_REFUSED_DURING_ACTUAL_QA rollback' <<<"$log"
-              grep -Fq 'OLD_MAINTENANCE_ACTUAL_VERIFIER 0 ' <<<"$log"
-              grep -Fq OLD_REAL_TWO_CYCLES_CURATED_VERIFIER_OBJECTIVE_CACHE_MAP_PASS <<<"$log"
-              grep -Fq 'NORMAL_OLD_MAINTENANCE_ACTUAL_RUNSV_PIDFD_WORKER_REAP_BOTH_SUPERVISORS_REAP rollback' <<<"$log"
-              grep -Fq TRANSITION_ROLLBACK_OLD_WRAPPER_EXACT_DOWN_NO_ACTIVATION_PASS <<<"$log"
-              grep -Fq 'NORMAL_KEY_ACTUAL_RUNSV_PIDFD_WORKER_REAP_SUPERVISOR_REAP rollback' <<<"$log"
-              grep -Fq 'NORMAL_KEY_RELEASE_VERIFIED_STATE_UNCHANGED rollback' <<<"$log"
-              grep -Fq 'FRESH_ADAPTED_CONTROLLER_DEATH_RECOVERED_NORMAL_WATCHER rollback' <<<"$log"
-              ! grep -Fq 'NORMAL_MAINTENANCE_ACTUAL_VERIFIER' <<<"$log"
-              ! grep -Fq 'NEW206_ACTUAL_SUPERVISED_WEB_PDF_OCR_MEMORY_CALC20_CLOCK_CURSOR513_PASS' <<<"$log"
+              grep -Eq 'NATIVE_TOPIC_EXACT_206_REAL_UID [1-9][0-9]{4,}' <<<"$log"
+              grep -Fq FULL_ELEVEN_HELPER_REGISTRY_REBOUND_EXACT <<<"$log"
+              grep -Fq ACTUAL_ACTIVE_CURIO_FULL_REGISTRY_TWO_CHILDREN_HISTORIC_RETAINED_PUBLIC_NO_SOURCE_DAILY_LIMIT_LOCK_REAP_MAP_PASS <<<"$log"
               sudo iptables -nvx -L LUNA_WEB_OUT | awk '$1+0>0 && $3=="ACCEPT" {bad=1} END{exit bad?1:0}'
-              echo TERMUX_HOST_ROLLBACK_OLD_MAINTENANCE_NATIVE_PASS
+              echo TERMUX_HOST_ACTIVE_CURIOSITY_NATIVE_PASS
               exit 0
             fi
             if grep -Fq TERMUX_PYTHON_GUARD_QA_FAIL <<<"$log"; then printf '%s\n' "$log"; exit 1; fi
