@@ -1,4 +1,4 @@
-name: Luna Termux native fixed public curiosity HTTPS positive HELD QA
+name: Luna Termux native f334 committed steady admission HELD QA
 on:
   push:
     branches: [luna-termux-native-coverage-held-20261229]
@@ -8,6 +8,8 @@ permissions:
 jobs:
   exact-source:
     if: github.event.repository.private == false
+    env:
+      QA_PHASE: commit
     runs-on: ubuntu-24.04
     timeout-minutes: 22
     steps:
@@ -987,8 +989,8 @@ jobs:
           fetch_pinned "$cc" "$cr/composition-receipt.json" "$cur/expected-composition.json" 61a9ea1b17188e1d60431e38248a7951ab27cac73182911b46980ee4fa25716c
           fetch_pinned "$cc" "$cr/retarget_closure.py" "$cur/retarget_closure.py" 7e7a59356857c119b4e1112f41a8bdbdede202a1614d65e9e05e894962eb87bc
           fetch_pinned "$cc" "$cr/retarget-receipt.json" "$cur/expected-retarget.json" a90d1315edc3fac69c62616c2b6e7deef1adb0a93bf404f95e5e66de2a533c70
-          printf '%s  %s\n' f5d127581078b9f5284b4ef7e725ca187c670335f8ddbda7be8bcaff58a6ef7b "$cr/public-seed-native-check.py" | sha256sum --strict -c -
-          cp "$cr/public-seed-native-check.py" "$cur/public-seed-native-check.py"
+          printf '%s  %s\n' 16e5f2e8d48a12bd76448be577386ddb0ce3ba0301e569c542356532e3348fc5 "$cr/worker-topic-native-check.py" | sha256sum --strict -c -
+          cp "$cr/worker-topic-native-check.py" "$cur/worker-topic-native-check.py"
           patch --batch --fuzz=0 --no-backup-if-mismatch -p1 -d "$cur/fixture-stage" < "$cur/curiosity-public-topic.patch"
           cp "$cur/fixture-stage/luna_curiosidad.py" "$cur/candidate.py"
           sudo unshare --net -- /bin/bash -c '
@@ -1001,9 +1003,52 @@ jobs:
           cmp "$cur/expected-composition.json" "$cur/composition-receipt.json"
           cmp "$cur/expected-retarget.json" "$cur/retarget-receipt.json"
           echo NATIVE_CURIOSITY_TOPIC_AND_15_PIN_RETARGET_STAGE_READY
-          (cd "$lab" && { find runtime qa-src exact43 composed web-qa pdf-parser pdf-qa ocr-qa ocr-models ocr-fixtures p1-voice-composition-held normal-composed identity-qa p1-curiosity-private-gate-held -type f -print0 | sort -z | xargs -0 sha256sum; sha256sum old42.tgz source-map.json; } > native-map.sha256)
+          # Fresh direct-sibling QA closure, exact retargeted helpers and public fixtures only.
+          final="$lab/final-composed"
+          mkdir -m 700 "$final"
+          cp -a "$cur/retarget/." "$final/"
+          cp -a "$normal/public-extra" "$final/public-extra"
+          printf '%s  %s\n' \
+            ca2cbd3ba7e52a9c9f0532760ee81b1f5d85b81345aaee5247afc4fda1aa387e "$final/public-extra/cerebro_local_luna.py" \
+            915965854f7afad0e3248bbf64e3b352b1a54b21974996feea66e1f1d720e75c "$final/public-extra/desplegar_luna_oracle.sh" \
+            3e090cb3ae547719835723d1b7d9808a4df2c789302414a79ba3de96944fd7fa "$final/public-extra/instalar_servicio_termux.sh" | sha256sum --strict -c -
+          test "$(find "$final/public-extra" -type f | wc -l)" = 3
+          test "$(find "$final/public-extra" -type l | wc -l)" = 0
+          /usr/bin/python3 -I -S -B - "$final/recovery_scope_qa.py" "$QA_PHASE" <<'PYFINAL'
+          from pathlib import Path
+          import hashlib,sys
+          p=Path(sys.argv[1]);raw=p.read_bytes()
+          assert hashlib.sha256(raw).hexdigest()=='8b6d0ab15685997ca8f1e4dbf7690e646133dd75f80996f489fbb8e248f34b59'
+          phase=sys.argv[2];assert phase in ('commit','rollback')
+          a=b"    for phase in ('rollback',):";b=b"    for phase in ('commit',):"
+          assert raw.count(a)==1
+          out=raw.replace(a,b) if phase=='commit' else raw
+          want={'commit':'38689b26367d6691d14e80fe3f40efc6c2df0e14e5cab54c4b957577375acf0c','rollback':'8b6d0ab15685997ca8f1e4dbf7690e646133dd75f80996f489fbb8e248f34b59'}
+          assert hashlib.sha256(out).hexdigest()==want[phase]
+          compile(out,str(p),'exec')
+          p.write_bytes(out)
+          print('FINAL_F334_PHASE_SELECTOR_ONLY',phase)
+          PYFINAL
+          sd=termux/desarrollo/release-curiosity-topic-gate-held-20261231/steady-transition-native-held
+          printf '%s  %s\n' 50dc0514d6fe0d227c7b4fd86cf1691d31f17c17eb5203ea97d665d568ea3990 "$sd/transition_steady_held.py" 7b6e420836829a710e8abcdf99748ab7edfdd2392cda7f5affee926e0ba1d751 "$sd/recovery-steady-tail.patch" | sha256sum --strict -c -
+          cp "$sd/transition_steady_held.py" "$final/transition_steady_held.py"
+          patch --batch --fuzz=0 --no-backup-if-mismatch -p1 -d "$final" < "$sd/recovery-steady-tail.patch"
+          printf '%s  %s\n' 9be34e4b4b7275685bbc3fbda9a64ab2acc5a222c32b7fd3652ee2d461be425c "$final/recovery_scope_qa.py" | sha256sum --strict -c -
+          find "$final" -type f -exec chmod 600 {} +
+          find "$final" -type d -exec chmod 700 {} +
+          echo NATIVE_F334_FINAL_CLOSURE_STAGED
+          # Every reader uses the exact same product-map pin imported from
+          # final-composed/pdf_binding_qa.py. Retarget all three, not just code.
+          for folder in web-qa pdf-qa ocr-qa; do
+            printf '%s  %s\n' 49da86c21ff7b6e077c13920261f3669cdf9457791553480e3e1d2991785afd0 "$lab/$folder/product-map.json" | sha256sum --strict -c -
+            cp "$cur/source-map.json" "$lab/$folder/product-map.json"
+            chmod 600 "$lab/$folder/product-map.json"
+            printf '%s  %s\n' f3345b11af390a549a2abf2384f64a4c7b4eaf8d799d1267b80a72f08bc2a13d "$lab/$folder/product-map.json" | sha256sum --strict -c -
+          done
+          echo NATIVE_F334_THREE_READER_AUTHORITY_MAPS_STAGED
+          (cd "$lab" && { find runtime qa-src exact43 composed web-qa pdf-parser pdf-qa ocr-qa ocr-models ocr-fixtures p1-voice-composition-held normal-composed identity-qa p1-curiosity-private-gate-held final-composed -type f -print0 | sort -z | xargs -0 sha256sum; sha256sum old42.tgz source-map.json; } > native-map.sha256)
           test "$(wc -l < "$lab/native-map.sha256")" -gt 8000
-          tar -czf "$lab/serve/luna-qa.tar.gz" -C "$lab" runtime qa-src exact43 composed web-qa pdf-parser pdf-qa ocr-qa ocr-models ocr-fixtures p1-voice-composition-held normal-composed identity-qa p1-curiosity-private-gate-held native-map.sha256 old42.tgz source-map.json
+          tar -czf "$lab/serve/luna-qa.tar.gz" -C "$lab" runtime qa-src exact43 composed web-qa pdf-parser pdf-qa ocr-qa ocr-models ocr-fixtures p1-voice-composition-held normal-composed identity-qa p1-curiosity-private-gate-held final-composed native-map.sha256 old42.tgz source-map.json
           bundle_sha="$(sha256sum "$lab/serve/luna-qa.tar.gz" | cut -d' ' -f1)"
           printf 'EXPECTED=%s\n' "$bundle_sha" > "$lab/serve/qa-run.sh"
           cat >>"$lab/serve/qa-run.sh" <<'SH'
@@ -1034,9 +1079,13 @@ jobs:
           printf '%s  %s\n' \
             0e712be56cdb6cd4f2b28db96cf4c961c9a60b387431f0ca34929b28f21879d7 pdf-qa/pdf_parent_qa.py \
             eefbe91b4bdc51490e0f716d9f9dc1d8fcf799a8336613bd5a3ef52cefddf873 pdf-qa/pdf_child_qa.py \
-            93637d2fde34f6913d87c083eab5983f3bb8d7d67cd23c3c23d1c4912daaff7a normal-composed/pdf_binding_qa.py | sha256sum --strict -c -
+            73c5b6774d328117d9176bb75e6a7081fd5c526ee4e25fdc72f540df4933767c final-composed/pdf_binding_qa.py | sha256sum --strict -c -
           logqa TERMUX_AUTHENTICATED_PDF_CLOSURE_GUEST_PASS
-          echo "476cf820365054b6bd0f64b72c3c4cceebbc337a02bb330e045f9348ff411f7d  normal-composed/adaptive_managed_maintenance_qa.py" | sha256sum --strict -c -
+          for folder in web-qa pdf-qa ocr-qa; do
+            printf '%s  %s\n' f3345b11af390a549a2abf2384f64a4c7b4eaf8d799d1267b80a72f08bc2a13d "$folder/product-map.json" | sha256sum --strict -c -
+          done
+          logqa TERMUX_FINAL_F334_THREE_READER_MAP_PINS_GUEST_PASS
+          echo "b8d19d5c2bdb56bb7b36a6a0b2fe50d98834bc374529b6dc8ba0b2e311a5fd7f  final-composed/adaptive_managed_maintenance_qa.py" | sha256sum --strict -c -
           logqa TERMUX_CUMULATIVE_ADAPTER_GUEST_PIN_PASS
           logqa TERMUX_LAB_SIGNED_PAYLOAD_STAGED
           export LUNA_QA_APP_PREFIX="$PREFIX"
@@ -1093,16 +1142,15 @@ jobs:
           logqa TERMUX_CANONICAL_MISSING_LIB_INSTALL_AND_CLEAN_PYTHON_PASS
           umask 077
           rc=0
-          # One actual built-in public documentary seed, no owner query or prior gate rerun.
-          mkdir -m 700 "$PWD/topic-probe-tmp"
-          env -i HOME="$PWD/topic-probe-tmp" TMPDIR="$PWD/topic-probe-tmp" PATH="$PATH" LANG=C.UTF-8 "$PREFIX/bin/python" -I -S -B "$PWD/p1-curiosity-private-gate-held/public-seed-native-check.py" > joint.log 2>&1 || rc=$?
-          logqa "TERMUX_PUBLIC_SEED_NATIVE_EXIT=$rc"
-          while IFS= read -r line; do logqa "${line:0:400}"; done < <(tail -220 joint.log)
+          # Exact committed transition, held steady issuance and fresh read-only probes only.
+          "$PREFIX/bin/python" -I -S -B "$PWD/final-composed/recovery_scope_qa.py" "$PWD/exact43" "$PWD/p1-curiosity-private-gate-held/fixture-stage" "$PWD/old42.tgz" > joint.log 2>&1 || rc=$?
+          logqa "TERMUX_STEADY_F334_NATIVE_EXIT=$rc"
+          while IFS= read -r line; do logqa "${line:0:400}"; done < <(tail -400 joint.log)
           test "$rc" = 0
           sha256sum -c native-map.sha256 >/dev/null
           logqa TERMUX_STAGE_GUEST_MAP_AFTER_PASS
           logqa TERMUX_SCRIPT_SHA_PASS
-          logqa TERMUX_PUBLIC_SEED_NATIVE_PASS
+          logqa TERMUX_STEADY_F334_NATIVE_PASS
           trap - EXIT
           SH
       - name: Boot a clean Android 15 emulator
@@ -1128,20 +1176,16 @@ jobs:
           test "$(sudo ip -n luna-qa -o link show | wc -l)" = 1
           # Actual public DNS lookup in runner, validate all returned IPv4
           # addresses; guest DNS answers only this exact previously resolved name.
-          /usr/bin/python3 -I -S -B - "$RUNNER_TEMP/luna-web-hosts.json" <<'PY' > "$RUNNER_TEMP/luna-web-ips"
-          import socket,ipaddress,json,sys
-          names=("www.sqlite.org","docs.python.org");records={}
-          for host in names:
-              rows=socket.getaddrinfo(host,443,socket.AF_INET,socket.SOCK_STREAM)
-              ips=sorted({ipaddress.IPv4Address(x[4][0]) for x in rows})
-              assert 1<=len(ips)<=8 and all(x.is_global and not x.is_reserved and not x.is_multicast for x in ips)
-              records[host]=list(map(str,ips))
-          with open(sys.argv[1],"w",encoding="ascii") as f:json.dump(records,f,sort_keys=True)
-          for x in sorted({ip for ips in records.values() for ip in ips}):print(x)
+          /usr/bin/python3 -I -S -B - <<'PY' > "$RUNNER_TEMP/luna-web-ips"
+          import socket,ipaddress
+          rows=socket.getaddrinfo("example.com",443,socket.AF_INET,socket.SOCK_STREAM)
+          ips=sorted({ipaddress.IPv4Address(x[4][0]) for x in rows})
+          assert 1<=len(ips)<=8 and all(x.is_global and not x.is_reserved and not x.is_multicast for x in ips)
+          for x in ips:print(x)
           PY
           test -s "$RUNNER_TEMP/luna-web-ips"
-          # Only fixed public docs' resolved IPv4 endpoints TCP/443,
-          # established replies; no host services or general Internet.
+          # Constrain the veth before it is brought up. Only example.com's real
+          # resolved IPv4 endpoints TCP/443, established replies; no host services.
           sudo ip link add luna-web-h type veth peer name luna-web-n
           sudo ip link set luna-web-n netns luna-qa
           sudo ip addr add 10.77.66.1/30 dev luna-web-h
@@ -1155,7 +1199,8 @@ jobs:
           done < "$RUNNER_TEMP/luna-web-ips"
           sudo iptables -A LUNA_WEB_OUT -j DROP
           sudo iptables -A LUNA_WEB_IN -j DROP
-          # This gate intentionally permits only the previously pinned two documentation hosts.
+          sudo iptables -I LUNA_WEB_OUT 1 -j DROP
+          echo NATIVE_F334_STEADY_ALL_FORWARDING_DENIED
           sudo iptables -I FORWARD 1 -i luna-web-h -j LUNA_WEB_OUT
           sudo iptables -I FORWARD 1 -o luna-web-h -j LUNA_WEB_IN
           sudo iptables -I INPUT 1 -i luna-web-h -j DROP
@@ -1177,11 +1222,9 @@ jobs:
           # DNS stub is deliberately not general Internet proof; serves only
           # authentic runner-resolved A records and refuses all other names.
           cat >"$RUNNER_TEMP/luna-web-dns.py" <<'PY'
-          import socket,struct,sys,ipaddress,json
+          import socket,struct,sys,ipaddress
           from pathlib import Path
-          hosts=json.loads(Path(sys.argv[1]).read_text())
-          assert set(hosts)=={"www.sqlite.org","docs.python.org"}
-          ips={k:[ipaddress.IPv4Address(x).packed for x in v] for k,v in hosts.items()}
+          ips=[ipaddress.IPv4Address(x).packed for x in Path(sys.argv[1]).read_text().splitlines()]
           with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as s:
               s.bind(("10.77.66.2",53));print("LUNA_DNS_READY",flush=True)
               while True:
@@ -1196,17 +1239,16 @@ jobs:
                           if n>63 or i+n>=len(b):raise ValueError()
                           labels.append(b[i:i+n].lower());i+=n
                       i+=1;qtype,qclass=struct.unpack("!HH",b[i:i+4]);i+=4
-                      name=b".".join(labels).decode("ascii")
-                      exact=name in ips and qclass==1
-                      records=ips[name] if exact and qtype==1 else []
+                      exact=labels==[b"example",b"com"] and qclass==1
+                      records=ips if exact and qtype==1 else []
                       # NXDOMAIN for every unrelated name, no recursion/forwarding.
                       reply=struct.pack("!6H",ident,0x8180 if exact else 0x8183,1,len(records),0,0)+b[12:i]
                       for addr in records:reply+=b"\xc0\x0c"+struct.pack("!HHIH",1,1,30,4)+addr
                       s.sendto(reply,peer)
-                      if records:print("LUNA_DNS_EXACT_A_RESPONSE",name,flush=True)
-                  except (IndexError,ValueError,UnicodeError,struct.error,OSError):pass
+                      if records:print("LUNA_DNS_EXACT_A_RESPONSE",flush=True)
+                  except (IndexError,ValueError,struct.error,OSError):pass
           PY
-          nohup sudo ip netns exec luna-qa /usr/bin/python3 -I -S -B "$RUNNER_TEMP/luna-web-dns.py" "$RUNNER_TEMP/luna-web-hosts.json" >"$RUNNER_TEMP/luna-web-dns.log" 2>&1 < /dev/null &
+          nohup sudo ip netns exec luna-qa /usr/bin/python3 -I -S -B "$RUNNER_TEMP/luna-web-dns.py" "$RUNNER_TEMP/luna-web-ips" >"$RUNNER_TEMP/luna-web-dns.log" 2>&1 < /dev/null &
           for i in $(seq 1 10); do if grep -Fq LUNA_DNS_READY "$RUNNER_TEMP/luna-web-dns.log"; then break; fi; sleep 1; done
           grep -Fq LUNA_DNS_READY "$RUNNER_TEMP/luna-web-dns.log"
           echo TERMUX_HOST_PUBLIC_WEB_EGRESS_ONLY_PINNED_IP443
@@ -1316,24 +1358,26 @@ jobs:
           if ! marker TERMUX_SCRIPT_SHA_PASS 45; then echo TERMUX_SCRIPT_SHA_NOT_CONFIRMED; diagnose; exit 1; fi
           for i in $(seq 1 480); do
             log="$(adb logcat -d -s 'LunaTermuxQA:I' '*:S')"
-            if grep -Fq TERMUX_PUBLIC_SEED_NATIVE_PASS <<<"$log"; then
+            if grep -Fq TERMUX_STEADY_F334_NATIVE_PASS <<<"$log"; then
               printf '%s\n' "$log"
               grep -Fq TERMUX_LAB_SIGNED_PAYLOAD_PYTHON_PASS <<<"$log"
               grep -Fq TERMUX_CANONICAL_MISSING_LIB_INSTALL_AND_CLEAN_PYTHON_PASS <<<"$log"
-              grep -Fq TERMUX_PUBLIC_SEED_NATIVE_EXIT=0 <<<"$log"
+              grep -Fq TERMUX_STEADY_F334_NATIVE_EXIT=0 <<<"$log"
               grep -Fq TERMUX_AUTHENTICATED_PDF_CLOSURE_GUEST_PASS <<<"$log"
+              grep -Fq TERMUX_FINAL_F334_THREE_READER_MAP_PINS_GUEST_PASS <<<"$log"
               grep -Fq TERMUX_CUMULATIVE_ADAPTER_GUEST_PIN_PASS <<<"$log"
               grep -Eq 'TERMUX_STAGE_REAL_UID=[1-9][0-9]{4,}' <<<"$log"
               grep -Fq TERMUX_STAGE_GUEST_MAP_PASS <<<"$log"
               grep -Fq TERMUX_STAGE_GUEST_MAP_AFTER_PASS <<<"$log"
-              grep -Eq 'NATIVE_TOPIC_EXACT_206_REAL_UID [1-9][0-9]{4,}' <<<"$log"
-              grep -Fq FULL_ELEVEN_HELPER_REGISTRY_REBOUND_EXACT <<<"$log"
-              grep -Fq ACTUAL_CURIO_FIXED_PUBLIC_SEED_DURABLE_ONE_CHILD_DAILY_LIMIT_LOCK_REAP_MAP_PASS <<<"$log"
-              grep -Eq 'PUBLIC_SEED_REAL_DOCUMENT_SOURCES [12]' <<<"$log"
-              grep -Fq 'LUNA_DNS_EXACT_A_RESPONSE www.sqlite.org' "$RUNNER_TEMP/luna-web-dns.log"
-              grep -Fq 'LUNA_DNS_EXACT_A_RESPONSE docs.python.org' "$RUNNER_TEMP/luna-web-dns.log"
-              sudo iptables -nvx -L LUNA_WEB_OUT | awk '$1+0>0 && $3=="ACCEPT" {found=1} END{exit !found}'
-              echo TERMUX_HOST_PUBLIC_SEED_NATIVE_PASS
+              grep -Fq 'PARENT_REAP_BOTH_EXACT_VERIFIED_BEFORE_NORMAL commit' <<<"$log"
+              grep -Eq 'STEADY_ISSUED_FROM_ACTUAL_CLOSED_RECOVERY [0-9a-f]{64}' <<<"$log"
+              test "$(grep -Fc 'STEADY_NATIVE_REAL_TRANSITION_FRESH_READONLY_PASS 206 3' <<<"$log")" = 2
+              grep -Fq STEADY_NATIVE_AFTER_ISSUER_EXIT_AND_MUTABLE_STATE_CHANGE_PASS <<<"$log"
+              grep -Fq STEADY_NATIVE_WRONG_KEY_OR_RECEIPT_PIN_REFUSED <<<"$log"
+              grep -Fq STEADY_NATIVE_CLOSED_GATE_REFUSED_FIXTURE_DATA_RESTORED_PASS <<<"$log"
+              if grep -Fq 'NORMAL_MAINTENANCE_ACTUAL_VERIFIER' <<<"$log"; then exit 1; fi
+              sudo iptables -nvx -L LUNA_WEB_OUT | awk '$1+0>0 && $3=="ACCEPT" {bad=1} END{exit bad?1:0}'
+              echo TERMUX_HOST_STEADY_F334_NATIVE_PASS
               exit 0
             fi
             if grep -Fq TERMUX_PYTHON_GUARD_QA_FAIL <<<"$log"; then printf '%s\n' "$log"; exit 1; fi

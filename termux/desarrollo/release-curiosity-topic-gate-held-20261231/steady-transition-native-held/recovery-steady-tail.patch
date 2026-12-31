@@ -1,0 +1,107 @@
+--- a/recovery_scope_qa.py
++++ b/recovery_scope_qa.py
+@@ -185,32 +185,30 @@
+         assert q.data_read(r,verify)==data and verify()
+         a.held_attempt('fresh_adapted_recovery_both_closed')
+         await_parent_reap(bundle,key,ctl,phase,verify,a)
+-    from normal_telegram_supervisor_qa import normal as normal_telegram
+-    normal_telegram(r,bundle,ctl,profile,phase,plan,key,lambda:keyrole.verify() and a.verify())
+-    if phase=='rollback':
+-        from normal_old_maintenance_supervisor_qa import normal as normal_old_maintenance
+-        normal_old_maintenance(r,bundle,ctl,profile,phase,plan,key,lambda:keyrole.verify() and a.verify())
+-    if phase=='commit':
+-        from normal_maintenance_supervisor_qa import normal as normal_maintenance
+-        normal_maintenance(r,bundle,ctl,profile,phase,plan,key,lambda:keyrole.verify() and a.verify())
+-    if phase=='rollback':
+-        a.restore_old()
+-        assert (r/m.CURSOR).read_text()=='503'
+-        q.child(r,'channel_worker.py','resume','8.0.43')
+-        source='old';worker_pin=old['gestor_keys_luna.py']
+-    else:
+-        assert (r/m.CURSOR).read_text()=='513'
++        # Exact native commit recovery has completed. Issue only held
++        # read-only steady state while original transition gate is closed.
++        import types
++        h=here/'transition_steady_held.py';b=read_private(h,65536)
++        assert m.sha(b)=='50dc0514d6fe0d227c7b4fd86cf1691d31f17c17eb5203ea97d665d568ea3990'
++        sm=types.ModuleType('transition_steady_held');sm.__file__=str(h);exec(compile(b,str(h),'exec',dont_inherit=True),sm.__dict__)
+         from adaptive_managed_maintenance_qa import ManagedPolicy
+-        a.verify();pol=ManagedPolicy.load(r,r/code.TXN/code.POLICY,a.pin,code.PACKAGE_PIN)
+-        assert pol.ready() is True and a.current==a.new
+-        os.pwrite(a.fd,b'OPEN\n',0);os.ftruncate(a.fd,5);os.fsync(a.fd)
+-        fcntl.flock(a.fd,fcntl.LOCK_UN);os.close(a.fd)
+-        sup.new_once(base,env);source='new';worker_pin=plan['policy_pin']
+-    from normal_key_supervisor_qa import normal
+-    normal(keyrole,profile,phase,plan,extdata,key)
+-    assert ex.snapshot(home,closed)[1]==extdata
+-    print('FRESH_ADAPTED_CONTROLLER_DEATH_RECOVERED_NORMAL_WATCHER',phase,flush=True)
++        import adaptive_managed_maintenance_qa as mp
++        assert phase=='commit' and ap.verify_phase(r,profile,'commit') and a.current==a.new
++        req=reap_binding(bundle,key,ctl,phase,os.getpid(),os.getppid())
++        _,reqraw=read_signed(bundle/'parent-reap-request.json',key)
++        def final_proof():
++            return verify() and verify_parent_reap(bundle/'parent-reap.json',key,req,reqraw) and keyrole.verify() and a.verify()
++        pin=sm.issue(r,base,bundle,here,g,mp,code,ap,profile,plan['policy_pin'],ctl['plan_sha'],a.new,key,a.fd,final_proof)
++        assert final_proof()
++        print('STEADY_ISSUED_FROM_ACTUAL_CLOSED_RECOVERY',pin,flush=True)
++    # No normal supervisor or product code launch: only release the held
++    # fixture gate for the fresh read-only parent probe, then issuer exits.
++    assert phase=='commit' and a.verify() and keyrole.verify()
+     keyrole.close()
++    os.pwrite(a.fd,b'OPEN\n',0);os.ftruncate(a.fd,5);os.fsync(a.fd)
++    fcntl.flock(a.fd,fcntl.LOCK_UN);os.close(a.fd)
++    return
++
+ def orchestrate():
+     assert os.environ.get('LUNA_QA_APP_PREFIX')=='/data/data/com.termux/files/usr' and os.getuid()>=10000
+     prefix=Path(os.environ['PREFIX']);age=prefix/'bin/age';keygen=prefix/'bin/age-keygen'
+@@ -334,7 +332,48 @@
+                         raise
+                     output=recovery_log.read_text();print(output,end='',flush=True)
+                     assert z.returncode==0,'native recovery failed'
+-                    assert output.index('PARENT_REAP_BOTH_EXACT_VERIFIED_BEFORE_NORMAL')<output.index('NORMAL_KEY_CLOSED_PIN_BOTH_JOURNALS_LOCK_POLICY_HELD')
++                    marker='STEADY_ISSUED_FROM_ACTUAL_CLOSED_RECOVERY '
++                    lines=[line for line in output.splitlines() if line.startswith(marker)]
++                    assert len(lines)==1 and output.index('PARENT_REAP_BOTH_EXACT_VERIFIED_BEFORE_NORMAL')<output.index(marker)
++                    receipt_pin=lines[0][len(marker):]
++                    assert len(receipt_pin)==64 and m.sha(read_private(gate/'steady.json',g.MAX_MANIFEST))==receipt_pin
++                    h=here/'transition_steady_held.py';raw=read_private(h,65536);assert m.sha(raw)=='50dc0514d6fe0d227c7b4fd86cf1691d31f17c17eb5203ea97d665d568ea3990'
++                    command=[sys.executable,'-I','-S','-B','-c',raw.decode('utf-8'),str(r),str(gate),str(bundle),str(here),m.sha(key),receipt_pin]
++                    def probe(expect=True,argv=None):
++                        child=subprocess.run(command if argv is None else argv,input=key,env=q.lab_child_env(r),capture_output=True,timeout=30)
++                        if expect:
++                            assert child.returncode==0 and b'STEADY_NATIVE_REAL_TRANSITION_FRESH_READONLY_PASS 206 3' in child.stdout,(child.returncode,child.stdout,child.stderr)
++                            print(child.stdout.decode().strip(),flush=True)
++                        else:
++                            assert child.returncode==2 and b'STEADY_NATIVE_REFUSED' in child.stdout,(child.returncode,child.stdout,child.stderr)
++                    # Recovery issuer is already exited and reaped. No
++                    # dependency on a live recovery PID at the read-only gate.
++                    try:
++                        assert z.returncode==0
++                        probe()
++                        saved={n:(r/n).read_bytes() for n in (m.CURSOR,'recuerdos_luna.json')}
++                        try:
++                            q.put(r/m.CURSOR,b'602')
++                            changed=json.loads(saved['recuerdos_luna.json']);changed['extra']='SYNTHETIC_STEADY_TURN'
++                            q.put(r/'recuerdos_luna.json',json.dumps(changed,ensure_ascii=False).encode())
++                            probe()
++                            assert (r/m.CURSOR).read_bytes()==b'602'
++                            print('STEADY_NATIVE_AFTER_ISSUER_EXIT_AND_MUTABLE_STATE_CHANGE_PASS',flush=True)
++                            wrong=list(command);wrong[-2]='0'*64;probe(False,wrong)
++                            wrong=list(command);wrong[-1]='0'*64;probe(False,wrong)
++                            print('STEADY_NATIVE_WRONG_KEY_OR_RECEIPT_PIN_REFUSED',flush=True)
++                        finally:
++                            for n,data in saved.items():q.put(r/n,data)
++                    finally:
++                        # Close held gate again, never activate real/fixture services.
++                        gd=os.open(gate/'admission',os.O_RDWR|os.O_NOFOLLOW|os.O_CLOEXEC)
++                        try:
++                            fcntl.flock(gd,fcntl.LOCK_EX|fcntl.LOCK_NB)
++                            os.pwrite(gd,b'CLOSED\n',0);os.ftruncate(gd,7);os.fsync(gd)
++                        finally:os.close(gd)
++                    probe(False)
++                    assert (r/m.CURSOR).read_bytes()==saved[m.CURSOR] and m.sha(read_private(gate/'steady.json',g.MAX_MANIFEST))==receipt_pin
++                    print('STEADY_NATIVE_CLOSED_GATE_REFUSED_FIXTURE_DATA_RESTORED_PASS',flush=True)
+                 finally:
+                     if z.poll() is None:z.kill();z.wait(timeout=10)
+         finally:
