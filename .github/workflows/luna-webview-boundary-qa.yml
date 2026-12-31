@@ -46,6 +46,8 @@ jobs:
           import android.os.IBinder;
           import android.os.Handler;
           import android.os.Looper;
+          import android.os.Message;
+          import android.os.Messenger;
           import android.util.Log;
           import android.webkit.WebView;
           import android.system.Os;
@@ -62,13 +64,28 @@ jobs:
               try {
                 if(checkSelfPermission("android.permission.INTERNET")==PackageManager.PERMISSION_GRANTED)
                   throw new IllegalStateException("unexpected INTERNET");
-                File canary=new File(getFilesDir(),"synthetic-boundary-canary");
+                final File canary=new File(getFilesDir(),"synthetic-boundary-canary").getCanonicalFile();
                 try(FileOutputStream out=new FileOutputStream(canary)) {out.write(87);out.getFD().sync();}
                 try(FileInputStream in=new FileInputStream(canary)) {
                   if(in.read()!=87 || in.read()!=-1)throw new IllegalStateException("canary control");
                 }
+                final android.system.StructStat original=Os.stat(canary.getPath());
                 Log.i(TAG,"HOST_CANARY_READ_PASS uid="+android.os.Process.myUid());
+                final Messenger check=new Messenger(new Handler(Looper.getMainLooper(),m->{
+                  try {
+                    if(m.what!=1 || m.sendingUid==android.os.Process.myUid() || m.sendingUid!=m.arg1 || m.replyTo==null || !canary.getPath().equals(m.getData().getString("path")))throw new IllegalStateException("unexpected callback");
+                    final android.system.StructStat now=Os.stat(canary.getPath());
+                    if(now.st_dev!=original.st_dev || now.st_ino!=original.st_ino || now.st_size!=1 || now.st_uid!=android.os.Process.myUid())throw new IllegalStateException("canary identity changed");
+                    try(FileInputStream in=new FileInputStream(canary)){
+                      if(in.read()!=87 || in.read()!=-1)throw new IllegalStateException("canary control after denial");
+                    }
+                    Log.i(TAG,"HOST_CANARY_RECHECK_PASS");
+                    Message ack=Message.obtain(null,2);ack.getData().putString("path",canary.getPath());m.replyTo.send(ack);
+                  }catch(Throwable t){Log.e(TAG,"HELD host recheck",t);}
+                  return true;
+                }));
                 Intent i=new Intent(this,IsolatedHost.class);
+                i.putExtra("ownerMessenger",check);
                 i.putExtra("fixturePath",canary.getAbsolutePath());
                 i.putExtra("ownerUid",android.os.Process.myUid());
                 if(!bindService(i,new ServiceConnection(){
@@ -79,6 +96,7 @@ jobs:
             }
             public static final class IsolatedHost extends Service {
               private boolean started;
+              private boolean confirmed;
               private WebView view;
               @Override public IBinder onBind(Intent i) {
                 if(!started){started=true;new Handler(Looper.getMainLooper()).post(()->probe(i));}
@@ -94,15 +112,34 @@ jobs:
                 }
                 Log.i(TAG,"ISOLATED_HOST_UID "+uid+" owner="+owner);
                 try {
+                  java.io.FileDescriptor self=Os.open("/proc/self/status",OsConstants.O_RDONLY,0);
+                  Os.close(self);
+                  Log.i(TAG,"ISOLATED_OS_OPEN_CONTROL_PASS");
+                }catch(Throwable t){Log.e(TAG,"HELD isolated open positive control",t);return;}
+                try {
                   java.io.FileDescriptor fd=Os.open(path,OsConstants.O_RDONLY|OsConstants.O_NOFOLLOW,0);
                   Os.close(fd);
                   Log.e(TAG,"HELD isolated process opened owner canary");return;
                 }catch(ErrnoException e){
-                  if(e.errno!=OsConstants.EACCES && e.errno!=OsConstants.EPERM){
+                  if(e.errno!=OsConstants.EACCES && e.errno!=OsConstants.EPERM && e.errno!=OsConstants.ENOENT){
                     Log.e(TAG,"HELD unexpected canary errno "+e.errno);return;
                   }
-                  Log.i(TAG,"ISOLATED_HOST_CANARY_DENIED errno="+e.errno);
+                  Log.i(TAG,"ISOLATED_HOST_CANARY_UNREADABLE errno="+e.errno);
                 }
+                // ENOENT is not a denial proof alone; require same-inode owner read after attempt.
+                try {
+                  Messenger host=i.getParcelableExtra("ownerMessenger");
+                  if(host==null)throw new IllegalStateException("no owner messenger");
+                  Messenger response=new Messenger(new Handler(Looper.getMainLooper(),m->{
+                    if(confirmed || m.what!=2 || m.sendingUid!=owner || !path.equals(m.getData().getString("path"))){Log.e(TAG,"HELD bad owner ack");return true;}
+                    confirmed=true;
+                    Log.i(TAG,"ISOLATED_HOST_CANARY_DENIED_OWNER_CONFIRMED");
+                    startWebView();return true;
+                  }));
+                  Message report=Message.obtain(null,1);report.arg1=uid;report.getData().putString("path",path);report.replyTo=response;host.send(report);
+                }catch(Throwable t){Log.e(TAG,"HELD isolated report",t);}
+              }
+              private void startWebView(){
                 try {
                   // Test actual startup, not just package discovery or renderer presence.
                   // No HTML, URLs, network, credentials or user files are supplied.
@@ -230,7 +267,10 @@ jobs:
             if grep -E 'ISOLATED_WEBVIEW_INIT_(RETURNED|EXCEPTION)' "$LAB/result.log"; then
               grep -F 'HOST_CANARY_READ_PASS' "$LAB/result.log"
               grep -F 'ISOLATED_HOST_UID ' "$LAB/result.log"
-              grep -F 'ISOLATED_HOST_CANARY_DENIED' "$LAB/result.log"
+              grep -F 'ISOLATED_OS_OPEN_CONTROL_PASS' "$LAB/result.log"
+              grep -F 'ISOLATED_HOST_CANARY_UNREADABLE' "$LAB/result.log"
+              grep -F 'HOST_CANARY_RECHECK_PASS' "$LAB/result.log"
+              grep -F 'ISOLATED_HOST_CANARY_DENIED_OWNER_CONFIRMED' "$LAB/result.log"
               grep -F 'ISOLATED_WEBVIEW_INIT_BEGIN' "$LAB/result.log"
               adb shell ps -AZ | grep -F webviewboundary || true
               cat "$LAB/result.log"
