@@ -7,6 +7,7 @@ permissions:
   contents: read
 jobs:
   webview-boundary:
+    if: github.event.repository.private == false
     runs-on: ubuntu-24.04
     timeout-minutes: 18
     steps:
@@ -126,19 +127,72 @@ jobs:
         run: |
           set -euo pipefail
           sdk="$ANDROID_HOME"
-          export PATH="$sdk/platform-tools:$sdk/emulator:$sdk/cmdline-tools/latest/bin:$PATH"
+          test "${RUNNER_ENVIRONMENT:-}" = github-hosted
+          export ANDROID_HOME="$sdk" ANDROID_SDK_ROOT="$sdk"
+          export ANDROID_USER_HOME="$LAB/android-user"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
           test -c /dev/kvm
           sudo chmod a+rw /dev/kvm
-          printf 'no\n' | avdmanager create avd --name luna-webview-qa --package 'system-images;android-35;google_apis;x86_64' --force
-          emulator -avd luna-webview-qa -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -memory 4096 > "$LAB/emulator.log" 2>&1 &
+          "$sdk/emulator/emulator" -version
+          "$sdk/emulator/emulator" -accel-check
+          printf 'no\n' | "$sdk/cmdline-tools/latest/bin/avdmanager" create avd --name luna-webview-qa --package 'system-images;android-35;google_apis;x86_64' --path "$ANDROID_AVD_HOME/luna-webview-qa.avd" --force
+          test -f "$ANDROID_AVD_HOME/luna-webview-qa.ini"
+          "$sdk/emulator/emulator" -list-avds | grep -Fx luna-webview-qa
+          # Actual network isolation, before boot, for this disposable runner.
+          ns=luna-webview-qa
+          sudo ip netns add "$ns"
+          adb_cmd=(sudo nsenter --net="/run/netns/$ns" --setgid "$(id -g)" --setuid "$(id -u)" -- /usr/bin/env HOME="$HOME" "$sdk/platform-tools/adb")
+          adb() { "${adb_cmd[@]}" "$@"; }
+          finish() {
+            local rc=$?
+            set +e
+            if ((rc != 0)); then
+              echo "WEBVIEW_QA_FAILED_EXIT=$rc"
+              if [[ -f "$LAB/emulator.log" ]]; then tail -120 "$LAB/emulator.log"; fi
+              timeout 8 "${adb_cmd[@]}" devices -l
+              if [[ -f "$LAB/result.log" ]]; then cat "$LAB/result.log"; fi
+            fi
+            timeout 8 "${adb_cmd[@]}" emu kill >/dev/null 2>&1 || true
+            for pid in $(sudo ip netns pids "$ns"); do sudo kill "$pid" || true; done
+            sudo ip netns del "$ns" || true
+            return "$rc"
+          }
+          trap finish EXIT
+          sudo ip -n "$ns" link set lo up
+          test "$(sudo ip -n "$ns" -o link show | wc -l)" = 1
+          if sudo ip -n "$ns" route get 192.0.2.1; then exit 1; fi
+          if sudo ip -n "$ns" -6 route get 2001:db8::1; then exit 1; fi
+          echo WEBVIEW_QA_NAMESPACE_NO_EGRESS
+          # Use the supported software backend, not deprecated swiftshader_indirect.
+          # The prior exit124 did not identify a graphics fault; retain real startup logs.
+          nohup sudo nsenter --net="/run/netns/$ns" --setgid "$(id -g)" --setuid "$(id -u)" -- \
+            /usr/bin/env HOME="$HOME" ANDROID_HOME="$sdk" ANDROID_SDK_ROOT="$sdk" ANDROID_USER_HOME="$ANDROID_USER_HOME" ANDROID_EMULATOR_HOME="$ANDROID_EMULATOR_HOME" ANDROID_AVD_HOME="$ANDROID_AVD_HOME" \
+            "$sdk/emulator/emulator" -avd luna-webview-qa -partition-size 4096 -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader -memory 4096 > "$LAB/emulator.log" 2>&1 < /dev/null &
           ep=$!
-          trap 'kill "$ep" 2>/dev/null || true' EXIT
-          timeout 240 adb wait-for-device
+          connected=0
           for i in $(seq 1 120); do
-            if [[ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ]] && adb shell cmd package list packages >/dev/null 2>&1; then break; fi
+            if ! kill -0 "$ep" 2>/dev/null; then echo WEBVIEW_EMULATOR_EXITED_BEFORE_ADB; exit 1; fi
+            if [[ "$(timeout 5 "${adb_cmd[@]}" get-state 2>/dev/null || true)" = device ]]; then connected=1; break; fi
             sleep 2
           done
-          test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
+          test "$connected" = 1
+          echo WEBVIEW_ADB_DEVICE_READY
+          ready=0
+          for i in $(seq 1 90); do
+            if ! kill -0 "$ep" 2>/dev/null; then echo WEBVIEW_EMULATOR_EXITED_DURING_BOOT; exit 1; fi
+            if [[ "$(timeout 5 "${adb_cmd[@]}" shell getprop sys.boot_completed | tr -d '\r')" = 1 ]] && \
+               adb shell service check phone | grep -Fq 'Service phone: found' && \
+               adb shell service check wifi | grep -Fq 'Service wifi: found' && \
+               adb shell service check connectivity | grep -Fq 'Service connectivity: found'; then ready=1; break; fi
+            sleep 2
+          done
+          test "$ready" = 1
+          test "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+          test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = 35
+          test "$(adb shell getprop ro.product.cpu.abi | tr -d '\r')" = x86_64
+          echo WEBVIEW_ANDROID15_BINDER_READY
           adb shell cmd connectivity airplane-mode enable
           adb shell svc wifi disable
           adb shell svc data disable
@@ -151,7 +205,7 @@ jobs:
             adb logcat -d -s LUNA_WEBVIEW_QA:I '*:S' > "$LAB/result.log"
             if grep -F 'HELD ' "$LAB/result.log"; then exit 1; fi
             if grep -F 'DOM_REAL_PASS NETWORK_ATTEMPT_BLOCKED RENDERER_PRESENT NO_APP_INTERNET' "$LAB/result.log"; then
-              adb shell dumpsys webviewupdate | head -40
+              adb shell dumpsys webviewupdate | sed -n '1,40p'
               adb shell ps -A -o USER,PID,NAME | grep -E 'webviewboundary|sandboxed_process' || true
               echo 'QA PASS: fixture only; no live navigation, no Luna APK, no ARM claim'
               exit 0
