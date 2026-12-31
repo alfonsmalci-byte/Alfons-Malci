@@ -1,0 +1,340 @@
+name: Luna Termux managed PDF closure directed native QA
+on:
+  push:
+    branches: [luna-termux-native-coverage-held-20261229]
+    paths: ['.github/workflows/luna-termux-pdf-closure-directed-qa.yml']
+permissions:
+  contents: read
+jobs:
+  directed-pdf:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Locate Android SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          sdk_bin=
+          for candidate in "$sdk_root/cmdline-tools/latest/bin" "$sdk_root"/cmdline-tools/*/bin; do
+            if [[ -x "$candidate/sdkmanager" && -x "$candidate/avdmanager" ]]; then sdk_bin="$candidate"; break; fi
+          done
+          test -n "$sdk_bin"
+          printf 'ANDROID_HOME=%s\nANDROID_SDK_ROOT=%s\nLUNA_SDK_BIN=%s\n' "$sdk_root" "$sdk_root" "$sdk_bin" >> "$GITHUB_ENV"
+          printf '%s\n' "$sdk_bin" "$sdk_root/platform-tools" "$sdk_root/emulator" >> "$GITHUB_PATH"
+      - name: Stage signed runtime and exact directed PDF fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          qa="$GITHUB_WORKSPACE/termux/desarrollo/native-coverage-held-20261229/ocr-runtime-qa"
+          echo "98fe172e104a3fe16f6046f5fb5be7582b7bedce0f3a3e081f108b9bf7fc8402  $qa/fetch_runtime_qa.py" | sha256sum -c -
+          echo "36118a31cee56064f21b8aa2457aceb41f245b19c56052d79637e6be774f6164  $qa/runtime-pins.json" | sha256sum -c -
+          lab="$RUNNER_TEMP/luna-termux-official"
+          "$LUNA_SDK_BIN/sdkmanager" --sdk_root="$ANDROID_HOME" 'build-tools;35.0.0'
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          /usr/bin/python3 -I -S -B "$qa/fetch_runtime_qa.py" "$lab" "$qa/runtime-pins.json"
+          "$bt/apksigner" verify --print-certs "$lab/termux.apk" | tee "$lab/apk-cert.log"
+          grep -Fx 'Signer #1 certificate SHA-256 digest: b6da01480eefd5fbf2cd3771b8d1021ec791304bdd6c4bf41d3faabad48ee5e1' "$lab/apk-cert.log"
+          "$bt/aapt" dump badging "$lab/termux.apk" | grep -F "package: name='com.termux'"
+          umask 077
+          mkdir -m700 "$lab/serve" "$lab/payload" "$lab/directed" "$lab/authority"
+          base="$GITHUB_WORKSPACE/termux/desarrollo/native-coverage-held-20261229"
+          comp="$base/adapted-recovery"
+          pdfqa="$base/pdf-parser-qa"
+          d="$lab/directed"
+          pin() { printf '%s  %s\n' "$1" "$2" | sha256sum -c -; }
+          pin 15d785b3f0001e973715f0ec4d1ef890cff4ee1e5edc2da0e57a2e39906ab9b9 "$base/pdf-closure-directed/reconstruct-product.py"
+          pin 2071bef33654ba0766010372f69f0581a6fa8468cba93c53bd14efee19b0bbfd "$base/pdf-closure-directed/check-managed-pdf.py"
+          cp "$base/pdf-closure-directed/reconstruct-product.py" "$base/pdf-closure-directed/check-managed-pdf.py" "$d/"
+          pin 3cc94a22a911a6b3f3ca85be8d8dc23f5091ec7a3cde43f3f0f9df2a1d49ef2c "$comp/adaptive_managed_stage_qa.py"
+          pin 48c1163dfffd868d8c3c580c3558bf4c80aa90a776111bb51ba602cd7d3ae2f6 "$comp/adaptive_managed_maintenance_qa.py"
+          pin a294cb099ce8bc7eb899db80d6ae10f82abfd873b8f7506e1cba5ecce6e868ce "$comp/adaptive_lifecycle_seal_qa.py"
+          pin 6787c0b323d62994075e3099763913d6a1f898dd6c14eaaef3de99d7bbab9fbc "$comp/map.json"
+          pin 227c80cf1f9057f9dc79df498e2c7261bec73018b084ea3e8bad11c646c5798f "$base/notification-quiet/source-map.json"
+          cp "$comp/adaptive_managed_stage_qa.py" "$comp/adaptive_managed_maintenance_qa.py" "$comp/adaptive_lifecycle_seal_qa.py" "$comp/map.json" "$d/"
+          cp "$base/notification-quiet/source-map.json" "$d/product-map.json"
+          cp "$d/product-map.json" "$lab/authority/"
+          curl -q --proto '=https' --proto-redir '=https' -fLsS --max-time 60 --max-filesize 40000 'https://raw.githubusercontent.com/alfonsmalci-byte/Alfons-Malci/fb65eb92b4b5958866a6586e88602157533fa416/termux/desarrollo/qa/instalar-843-verificacion-local.py' -o "$d/old43.py"
+          pin fbfee71efbcc6c60b33a67fc7d2d3b0ae9348bc227b6b84652ce4824b7732fc8 "$d/old43.py"
+          curl -q --proto '=https' --proto-redir '=https' -fLsS --max-time 60 --max-filesize 400000 'https://raw.githubusercontent.com/alfonsmalci-byte/Alfons-Malci/62f345abfeb1166fadd3c4086d295d0123ad745a/termux/desarrollo/fuente-8.0.42.tar.gz.b64' -o "$lab/42.b64"
+          base64 -d "$lab/42.b64" > "$lab/42.tgz"
+          pin b62da4952801c0d47422ecef8ad194cbd394a9415c966b022fcb53d5acf0a124 "$lab/42.tgz"
+          /usr/bin/python3 -I -S -B - "$comp" "$lab/delta.literal" <<'PY'
+          import hashlib,json,sys,base64,zlib
+          from pathlib import Path
+          comp,out=map(Path,sys.argv[1:])
+          raw=(comp/'manifest.json').read_bytes();assert hashlib.sha256(raw).hexdigest()=='92375e6aea0171899cad6cf8ded3cb6966fe7613501b339fdcd305a36469bf69'
+          pins=json.loads(raw);chunks=[f'delta-{i:02}.b64' for i in range(7)]
+          content=[]
+          for n in chunks:
+              b=(comp/n).read_bytes();assert hashlib.sha256(b).hexdigest()==pins[n];content.append(b)
+          z=zlib.decompressobj();delta=z.decompress(base64.b64decode(b''.join(content),validate=True),1151876)
+          assert z.eof and not z.unused_data and not z.unconsumed_tail and len(delta)==1151875 and hashlib.sha256(delta).hexdigest()=='2e7b4b811e742d734ed08e8cce6df7527a9f389284f7d7161ba414f2a72e2fa9'
+          out.write_bytes(delta)
+          PY
+          /usr/bin/python3 -I -S -B "$d/reconstruct-product.py" "$lab/42.tgz" "$lab/delta.literal" "$lab/product"
+          # Exact held overlay only. No changes to product map or installed app.
+          pin 3ec61dd4e63748b21e5cd0eba31e0d8c7ec51207374d4f9a092e35b5a61588e0 "$pdfqa/pdf_parent_qa.py"
+          pin 521a4a9620da902fb061b8e4e9baa3caf7382c6985efbd5c5be483424dcc87d5 "$pdfqa/pdf_child_qa.py"
+          pin 5f9e948b2f39cb934693d77c2cb53f7e00498943e920c14f7e0c76711a2ffaac "$comp/pdf_binding_qa.py"
+          curl -q --proto '=https' --proto-redir '=https' -fLsS --max-time 30 --max-filesize 10000 'https://raw.githubusercontent.com/alfonsmalci-byte/Alfons-Malci/6486c00ec7f0c59194a402666fb73eac5db1d949/.github/qa-patches/luna-pdf-tree-held/pdf-parent-child-binding-closure.patch' -o "$lab/closure.patch"
+          pin 8da248b24e93481fcb7e39f8085314bec0479e6bf63450194ba4a9e7213443fc "$lab/closure.patch"
+          patch --batch --fuzz=0 -p1 < "$lab/closure.patch"
+          pin 0e712be56cdb6cd4f2b28db96cf4c961c9a60b387431f0ca34929b28f21879d7 "$pdfqa/pdf_parent_qa.py"
+          pin eefbe91b4bdc51490e0f716d9f9dc1d8fcf799a8336613bd5a3ef52cefddf873 "$pdfqa/pdf_child_qa.py"
+          pin 85cbc019b4ed791382a63499ca849c6bdbfb7d0398aa16b8297794281ec1ed7f "$comp/pdf_binding_qa.py"
+          pin 88e656345ec5723550604fe1ac3a0f0946022ff937ca04eca0f1c2dc0a37d669 "$pdfqa/pdf_fixture_qa.py"
+          pin dca9337365b70f1960a8028638690ece5b3f577af143668e5e20bbb24173c6e6 "$pdfqa/extract_pdf_source_qa.py"
+          cp "$pdfqa/pdf_parent_qa.py" "$pdfqa/pdf_child_qa.py" "$pdfqa/pdf_fixture_qa.py" "$lab/authority/"
+          cp "$comp/pdf_binding_qa.py" "$d/"
+          curl -q --proto '=https' --proto-redir '=https' -fLsS --max-time 120 --max-filesize 12000000 'https://codeload.github.com/py-pdf/pypdf/tar.gz/6493d403ae9dd12acd2b45b794346c5f29123aa0' -o "$lab/pypdf-exact-source.tar.gz"
+          pin 3c70a72a3c7c932671ad1fbdc702b100cf08394e403ae48bbf5dfa10577faba1 "$lab/pypdf-exact-source.tar.gz"
+          /usr/bin/python3 -I -S -B "$pdfqa/extract_pdf_source_qa.py" "$lab/pypdf-exact-source.tar.gz" "$lab/pdf-parser"
+          chmod -R go-rwx "$lab/pdf-parser" "$d" "$lab/authority" "$lab/product"
+          for deb in "$lab"/debs/*.deb; do dpkg-deb -x "$deb" "$lab/payload"; done
+          mv "$lab/payload/data/data/com.termux/files/usr" "$lab/runtime"
+          test -x "$lab/runtime/bin/python3.14"
+          (cd "$lab" && find runtime product authority pdf-parser directed -type f -print0 | sort -z | xargs -0 sha256sum > native-map.sha256)
+          test "$(wc -l < "$lab/native-map.sha256")" -gt 8000
+          tar -czf "$lab/serve/luna-qa.tar.gz" -C "$lab" runtime product authority pdf-parser directed native-map.sha256
+          bundle_sha="$(sha256sum "$lab/serve/luna-qa.tar.gz" | cut -d' ' -f1)"
+          printf 'EXPECTED=%s\n' "$bundle_sha" > "$lab/serve/qa-run.sh"
+          cat >>"$lab/serve/qa-run.sh" <<'SH'
+          set -eu
+          logqa() { /system/bin/log -t LunaTermuxQA "QA: $1"; }
+          trap 'logqa TERMUX_PYTHON_GUARD_QA_FAIL' EXIT
+          test "$(id -u)" -ge 10000
+          test "$(id -u)" = "$(stat -c %u "$HOME")"
+          logqa "TERMUX_STAGE_REAL_UID=$(id -u)"
+          test "$PREFIX" = /data/data/com.termux/files/usr
+          cd "$HOME"
+          mkdir -m 700 luna-qa
+          cd luna-qa
+          curl -q -fsS --max-time 120 http://127.0.0.1:8765/luna-qa.tar.gz -o bundle.tar.gz
+          printf '%s  %s\n' "$EXPECTED" bundle.tar.gz | sha256sum -c -
+          tar -xzf bundle.tar.gz
+          sha256sum -c native-map.sha256 >/dev/null
+          logqa TERMUX_STAGE_GUEST_MAP_PASS
+          logqa TERMUX_LAB_SIGNED_PAYLOAD_STAGED
+          export LUNA_QA_APP_PREFIX="$PREFIX"
+          export PREFIX="$PWD/runtime"
+          test -x "$PREFIX/bin/python3.14"
+          test ! -e "$PREFIX/bin/sh"
+          ln -s "$LUNA_QA_APP_PREFIX/bin/sh" "$PREFIX/bin/sh"
+          export LD_LIBRARY_PATH="$PREFIX/lib:$LUNA_QA_APP_PREFIX/lib"
+          export PATH="$PREFIX/bin:$LUNA_QA_APP_PREFIX/bin:$PATH"
+          # Exact binary and libraries, still actual app UID, normal
+          # bootstrap unchanged. Verify isolated invocation discovers stdlib.
+          if ! "$PREFIX/bin/python" -I -S -B -c 'import sys,ctypes,fcntl,sqlite3; assert sys.version_info[:3]==(3,14,11); print(sys.prefix)' > runtime.log 2>&1; then
+              cat runtime.log | while IFS= read -r line; do logqa "$line"; done
+              exit 1
+          fi
+          logqa TERMUX_LAB_SIGNED_PAYLOAD_PYTHON_PASS
+          # Install missing authenticated runtime libraries in the fresh disposable
+          # Termux application prefix. The product normally uses this location;
+          # nested QA processes intentionally strip LD_LIBRARY_PATH. Never replace
+          # an existing bootstrap file. Reject a different libpython identity.
+          "$PREFIX/bin/python" -I -S -B - <<'PY'
+          import os,stat,re,hashlib,subprocess
+          from pathlib import Path
+          root=Path.cwd().resolve();app=Path(os.environ['LUNA_QA_APP_PREFIX']);stage=Path(os.environ['PREFIX'])
+          assert root==Path('/data/data/com.termux/files/home/luna-qa') and app==Path('/data/data/com.termux/files/usr') and stage==root/'runtime' and os.getuid()>=10000
+          assert subprocess.check_output(['/system/bin/getprop','ro.kernel.qemu'],text=True).strip()=='1' and subprocess.check_output(['/system/bin/getprop','ro.build.version.sdk'],text=True).strip()=='35'
+          src=stage/'lib';dest=app/'lib';assert src.resolve()==src and dest.resolve()==dest and src.stat().st_uid==dest.stat().st_uid==os.getuid()
+          entries={}
+          for p in src.iterdir():
+              if not re.fullmatch(r'lib[A-Za-z0-9_.+-]+[.]so(?:[.][0-9]+)*',p.name):continue
+              q=p.resolve(strict=True);assert q.parent==src and q.is_file() and q.stat().st_uid==os.getuid() and q.stat().st_size<=64*1024*1024
+              b=q.read_bytes()
+              if not b.startswith(b'\x7fELF'):continue
+              assert len(b)>=20 and b[4]==2 and b[5]==1 and int.from_bytes(b[18:20],'little')==62
+              entries[p.name]=(q,b)
+          assert 'libpython3.14.so' in entries and len(entries)<=256
+          installed=[]
+          for name,(q,b) in sorted(entries.items()):
+              target=dest/name
+              if os.path.lexists(target):
+                  if name=='libpython3.14.so':
+                      assert target.is_file() and target.resolve().parent==dest and hashlib.sha256(target.read_bytes()).digest()==hashlib.sha256(b).digest()
+                  continue
+              fd=os.open(target,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW|os.O_CLOEXEC,0o600)
+              with os.fdopen(fd,'wb') as f:f.write(b);f.flush();os.fchmod(f.fileno(),0o700);os.fsync(f.fileno())
+              assert not target.is_symlink() and target.read_bytes()==b
+              installed.append(name)
+          fd=os.open(dest,os.O_DIRECTORY|os.O_RDONLY|os.O_NOFOLLOW);os.fsync(fd);os.close(fd)
+          print('CANONICAL_MISSING_SIGNED_ELF_LIBRARIES_INSTALLED',len(installed),'LIBPYTHON',hashlib.sha256(entries['libpython3.14.so'][1]).hexdigest())
+          PY
+          mkdir -m 700 "$PWD/canonical-probe-home"
+          env -i HOME="$PWD/canonical-probe-home" TMPDIR="$PWD/canonical-probe-home" PATH="$PATH" LANG=C.UTF-8 "$PREFIX/bin/python" -I -S -B -c 'import sys,ctypes,sqlite3,ssl,lzma,zlib,hashlib,os; from pathlib import Path; assert sys.version_info[:3]==(3,14,11); p=Path("/data/data/com.termux/files/usr/lib/libpython3.14.so"); assert p.is_file() and str(p) in Path("/proc/self/maps").read_text(); assert hashlib.sha256(p.read_bytes()).digest()==hashlib.sha256((Path(sys.executable).parent.parent/"lib/libpython3.14.so").read_bytes()).digest(); print("CANONICAL_STRIPPED_ENV_PYTHON_IMPORTS_PASS",sqlite3.sqlite_version)'
+          logqa TERMUX_CANONICAL_MISSING_LIB_INSTALL_AND_CLEAN_PYTHON_PASS
+          umask 077
+          rc=0
+          "$PREFIX/bin/python" -I -S -B "$PWD/directed/check-managed-pdf.py" "$PWD/product" "$PWD/authority" "$PWD/pdf-parser" --native > directed.log 2>&1 || rc=$?
+          logqa "TERMUX_MANAGED_PDF_NATIVE_EXIT=$rc"
+          while IFS= read -r line;do logqa "${line:0:350}";done < directed.log
+          test "$rc" = 0
+          sha256sum -c native-map.sha256 >/dev/null
+          logqa TERMUX_STAGE_GUEST_MAP_AFTER_PASS
+          logqa TERMUX_MANAGED_PDF_NATIVE_PASS
+          trap - EXIT
+          SH
+      - name: Boot a clean Android 15 emulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          IMAGE='system-images;android-35;google_apis;x86_64'
+          "$LUNA_SDK_BIN/sdkmanager" --sdk_root="$ANDROID_HOME" "$IMAGE" 'platform-tools' emulator
+          export ANDROID_USER_HOME="$RUNNER_TEMP/luna-android-user"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          printf 'no\n' | "$LUNA_SDK_BIN/avdmanager" create avd --name luna-qa --package "$IMAGE" --path "$ANDROID_AVD_HOME/luna-qa.avd" --force
+          test -f "$ANDROID_AVD_HOME/luna-qa.ini"
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx luna-qa
+          # Dedicated fresh hosted runner only: no user device, no credentials,
+          # no ordinary Internet access for the disposable emulator.
+          test "${RUNNER_ENVIRONMENT:-}" = github-hosted
+          sudo ip netns add luna-qa
+          sudo ip -n luna-qa link set lo up
+          test "$(sudo ip -n luna-qa -o link show | wc -l)" = 1
+          sudo ip netns exec luna-qa ip6tables -P OUTPUT DROP
+          sudo ip netns exec luna-qa iptables -P OUTPUT DROP
+          sudo ip netns exec luna-qa iptables -A OUTPUT -o lo -j ACCEPT
+          if sudo ip -n luna-qa route get 192.0.2.1; then exit 1; fi
+          if sudo ip -n luna-qa -6 route get 2001:db8::1; then exit 1; fi
+          mkdir -p "$RUNNER_TEMP/luna-netns-bin"
+          cat >"$RUNNER_TEMP/luna-netns-bin/adb" <<'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          exec sudo nsenter --net=/run/netns/luna-qa --setgid "$(id -g)" --setuid "$(id -u)" -- \
+            /usr/bin/env HOME="$HOME" "$ANDROID_HOME/platform-tools/adb" "$@"
+          SH
+          chmod +x "$RUNNER_TEMP/luna-netns-bin/adb"
+          echo "$RUNNER_TEMP/luna-netns-bin" >> "$GITHUB_PATH"
+          export PATH="$RUNNER_TEMP/luna-netns-bin:$PATH"
+          nohup sudo nsenter --net=/run/netns/luna-qa --setgid "$(id -g)" --setuid "$(id -u)" -- \
+            /usr/bin/env HOME="$HOME" ANDROID_USER_HOME="$ANDROID_USER_HOME" ANDROID_EMULATOR_HOME="$ANDROID_EMULATOR_HOME" ANDROID_AVD_HOME="$ANDROID_AVD_HOME" \
+            "$ANDROID_HOME/emulator/emulator" -avd luna-qa -partition-size 4096 -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -memory 4096 > "$RUNNER_TEMP/emulator.log" 2>&1 < /dev/null &
+          timeout 240 adb wait-for-device || { tail -80 "$RUNNER_TEMP/emulator.log"; exit 1; }
+          for i in $(seq 1 90); do
+            if [[ $(adb shell getprop sys.boot_completed | tr -d '\r') == 1 ]]; then
+              adb shell getprop ro.build.version.sdk
+              adb shell getprop ro.product.cpu.abilist
+              exit 0
+            fi
+            sleep 3
+          done
+          tail -80 "$RUNNER_TEMP/emulator.log"
+          exit 1
+      - name: Execute in actual disposable Termux terminal app domain
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$RUNNER_TEMP/luna-termux-official"
+          test "$(adb shell -n getprop ro.kernel.qemu | tr -d '\r')" = 1
+          test "$(adb shell -n getprop ro.build.version.sdk | tr -d '\r')" = 35
+          test "$(adb shell -n getprop ro.product.cpu.abi | tr -d '\r')" = x86_64
+          test "$(sudo ip -n luna-qa -o link show | wc -l)" = 1
+          if sudo ip -n luna-qa route get 8.8.8.8; then exit 1; fi
+          ready=0
+          for i in $(seq 1 60); do
+            if adb shell -n service check phone | grep -Fq 'Service phone: found' && adb shell -n service check wifi | grep -Fq 'Service wifi: found' && adb shell -n service check connectivity | grep -Fq 'Service connectivity: found'; then ready=1;break;fi
+            sleep 2
+          done
+          test "$ready" = 1
+          adb shell -n cmd connectivity airplane-mode disable
+          adb shell -n settings put global private_dns_mode off
+          adb shell -n svc wifi enable
+          nohup sudo nsenter --net=/run/netns/luna-qa --setgid "$(id -g)" --setuid "$(id -u)" -- \
+            /usr/bin/python3 -m http.server 8765 --bind 127.0.0.1 --directory "$lab/serve" > "$lab/server.log" 2>&1 < /dev/null &
+          # Confirm the loopback server and exact script before opening the app.
+          script_sha="$(sha256sum "$lab/serve/qa-run.sh" | cut -d' ' -f1)"
+          for i in $(seq 1 20); do
+            if sudo nsenter --net=/run/netns/luna-qa curl -q -fsS --max-time 2 http://127.0.0.1:8765/qa-run.sh -o "$lab/loopback-script"; then break; fi
+            sleep 1
+          done
+          printf '%s  %s\n' "$script_sha" "$lab/loopback-script" | sha256sum -c -
+          echo TERMUX_HOST_LOOPBACK_SCRIPT_VERIFIED
+          adb reverse tcp:8765 tcp:8765
+          adb reverse --list | grep -E 'tcp:8765[[:space:]]+tcp:8765'
+          adb install "$lab/termux.apk"
+          # Only the disposable lab app; never configure RUN_COMMAND,
+          # external apps, storage permissions or root on a user's device.
+          adb shell -n pm grant com.termux android.permission.POST_NOTIFICATIONS || true
+          adb shell -n input keyevent KEYCODE_WAKEUP
+          adb shell -n wm dismiss-keyguard
+          adb logcat -c
+          adb shell -n am start -n com.termux/.app.TermuxActivity
+          sleep 20
+          terminal_command() {
+            local encoded="$1"
+            adb shell -n dumpsys window | grep -E 'mCurrentFocus=.*com.termux/.*TermuxActivity'
+            adb shell -n input tap 160 200
+            sleep 1
+            adb shell -n "input text '$encoded'"
+            sleep 1
+            adb shell -n input keyevent 66
+          }
+          marker() {
+            local name="$1" tries="$2"
+            for ((i=0;i<tries;i++)); do
+              if adb logcat -d -s 'LunaTermuxQA:I' '*:S' | grep -F "$name" >/dev/null; then return 0; fi
+              sleep 1
+            done
+            return 1
+          }
+          diagnose() {
+            adb logcat -d -s 'LunaTermuxQA:I' '*:S' || true
+            tail -10 "$lab/server.log" || true
+            adb shell -n uiautomator dump /sdcard/qa-window.xml || true
+            adb shell -n cat /sdcard/qa-window.xml | head -c 6000 || true
+            # This is a fresh synthetic test app only; no owner data is present.
+            if command -v tesseract >/dev/null; then
+              adb exec-out screencap -p > "$lab/lab-terminal.png" && tesseract "$lab/lab-terminal.png" stdout --psm 6 2>/dev/null | head -c 1500 || true
+            fi
+          }
+          # Previous attempt had no HTTP request or log marker. Prove terminal
+          # keyboard/Enter execution independently; do not retry an actual script.
+          ready=0
+          for attempt in 1 2 3; do
+            terminal_command '/system/bin/log%s-t%sLunaTermuxQA%sTERMUX_KEYBOARD_PASS'
+            if marker TERMUX_KEYBOARD_PASS 12; then ready=1; break; fi
+          done
+          if [[ "$ready" != 1 ]]; then echo TERMUX_KEYBOARD_NOT_CONFIRMED; diagnose; exit 1; fi
+          terminal_command 'curl%s-q%s-fsS%s--max-time%s60%shttp://127.0.0.1:8765/qa-run.sh%s-o%sqa-run.sh%s&&%s/system/bin/log%s-t%sLunaTermuxQA%sTERMUX_GUEST_FETCH_PASS'
+          if ! marker TERMUX_GUEST_FETCH_PASS 75; then echo TERMUX_GUEST_FETCH_NOT_CONFIRMED; diagnose; exit 1; fi
+          encoded="echo%s\"$script_sha%s%sqa-run.sh\"%s|%ssha256sum%s-c%s-%s&&%s/system/bin/log%s-t%sLunaTermuxQA%sTERMUX_SCRIPT_SHA_PASS%s&&%sbash%sqa-run.sh"
+          terminal_command "$encoded"
+          if ! marker TERMUX_SCRIPT_SHA_PASS 20; then echo TERMUX_SCRIPT_SHA_NOT_CONFIRMED; diagnose; exit 1; fi
+          for i in $(seq 1 200); do
+            log="$(adb logcat -d -s 'LunaTermuxQA:I' '*:S')"
+            if grep -Fq TERMUX_MANAGED_PDF_NATIVE_PASS <<<"$log"; then
+              printf '%s\n' "$log"
+              grep -Fq TERMUX_MANAGED_PDF_NATIVE_EXIT=0 <<<"$log"
+              grep -Eq 'TERMUX_STAGE_REAL_UID=[1-9][0-9]{4,}' <<<"$log"
+              for m in TERMUX_STAGE_GUEST_MAP_PASS TERMUX_STAGE_GUEST_MAP_AFTER_PASS TERMUX_LAB_SIGNED_PAYLOAD_PYTHON_PASS TERMUX_CANONICAL_MISSING_LIB_INSTALL_AND_CLEAN_PYTHON_PASS WRONG_POLICY_PIN_REFUSED MANAGED_REAL_PRODUCT_PDF_PASS ACTUAL_AUDIT_PDF_PASS MANAGED_INVALID_PDF_REFUSED MANAGED_EXACT_PACKAGE_EXTRA_DIR_REFUSED MANAGED_PRODUCT_CHANGE_REFUSED MANAGED_PENDING_REFUSED MANAGED_PDF_RESTORED_EXACT_PASS MANAGED_PDF_GATE_PASS; do
+                grep -Fq "$m" <<<"$log"
+              done
+              echo TERMUX_HOST_DIRECTED_PDF_NATIVE_PASS
+              exit 0
+            fi
+            if grep -Fq TERMUX_PYTHON_GUARD_QA_FAIL <<<"$log"; then printf '%s\n' "$log"; exit 1; fi
+            sleep 1
+          done
+          diagnose
+          exit 1
+      - name: Stop disposable emulator
+        if: always() && runner.environment == 'github-hosted'
+        shell: bash
+        run: |
+          adb emu kill || true
+          if sudo ip netns list | grep -q '^luna-qa'; then
+            for pid in $(sudo ip netns pids luna-qa); do sudo kill "$pid" || true; done
+          fi
+          sudo ip netns del luna-qa || true
