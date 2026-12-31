@@ -135,6 +135,15 @@ jobs:
           mkdir -p "$ANDROID_AVD_HOME"
           test -c /dev/kvm
           sudo chmod a+rw /dev/kvm
+          # QEMU loads libpulse.so.0 even with -no-audio; job 163672665445 failed before AVD creation.
+          # Install only the confirmed missing Ubuntu runtime dependency on the disposable public runner.
+          if ! /sbin/ldconfig -p | grep -F 'libpulse.so.0'; then
+            sudo apt-get -o Acquire::Retries=2 update
+            sudo apt-get install -y --no-install-recommends libpulse0
+          fi
+          /sbin/ldconfig -p | grep -F 'libpulse.so.0'
+          dpkg-query -W libpulse0
+          echo WEBVIEW_HOST_LIBPULSE_RESOLVED
           "$sdk/emulator/emulator" -version
           "$sdk/emulator/emulator" -accel-check
           printf 'no\n' | "$sdk/cmdline-tools/latest/bin/avdmanager" create avd --name luna-webview-qa --package 'system-images;android-35;google_apis;x86_64' --path "$ANDROID_AVD_HOME/luna-webview-qa.avd" --force
