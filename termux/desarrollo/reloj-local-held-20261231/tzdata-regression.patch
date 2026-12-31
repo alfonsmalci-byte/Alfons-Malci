@@ -1,0 +1,76 @@
+--- a/test_viajes_luna.py
++++ b/test_viajes_luna.py
+@@ -25,14 +25,37 @@
+         from datetime import datetime, timezone
+         from zoneinfo import ZoneInfo
+         from unittest.mock import patch
++        import base64, hashlib, io
++        # Public IANA 2026f fixture, independent of OS zoneinfo availability.
++        rome_data=base64.b64decode((
++            "VFppZjIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAAAAEAAAAAAAAAVFppZjIAAAAA"
++            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABXAAAABAAAABH/////PijoTP////9wvIFw/////5s4+HD/"
++            "////m9XM4P////+cxcvw/////523AGD/////non+cP////+foBzg/////6BgpfD/////oX6tYP////+i"
++            "XDdw/////6NMGmD/////yGw18P/////M50sQ/////82pF5D/////zqJDEP/////PkjQQ/////9BuXpD/"
++            "////0XIWEP/////STNLw/////9M+MZD/////1EnSEP/////VHfdw/////9Ypl/D/////1uuAkP/////Y"
++            "CZYQ//////kztfD/////+dnE4P/////7HNJw//////u5tPD//////Py0cP/////9mZbw//////7l0PD/"
++            "/////4KzcAAAAAAAxbLwAAAAAAFilXAAAAAAApxacAAAAAADQndwAAAAAASFdvAAAAAABSuT8AAAAAAG"
++            "bpNwAAAAAAcLdfAAAAAACEU68AAAAAAI61fwAAAAAAouV3AAAAAACss58AAAAAAMDjlwAAAAAAyrG/AA"
++            "AAAADeTg8AAAAAAOiv3wAAAAAA/N/XAAAAAAEHQacAAAAAARrd9wAAAAABJT/HAAAAAAE01EEAAAAAAU"
++            "M/qQAAAAABUj65AAAAAAFhPckAAAAAAXA82QAAAAABfzvpAAAAAAGOOvkAAAAAAZ06CQAAAAABrDkZAA"
++            "AAAAG7y9EAAAAAAcrK4QAAAAAB2cnxAAAAAAHoyQEAAAAAAffIEQAAAAACBschAAAAAAIVxjEAAAAAAi"
++            "TFQQAAAAACM8RRAAAAAAJCw2EAAAAAAlHCcQAAAAACYMGBAAAAAAJwVDkAAAAAAn9TSQAAAAACjlJZAA"
++            "AAAAKdUWkAAAAAAqxQeQAAAAACu0+JAAAAAALKTpkAAAAAAtlNqQAAAAAC6Ey5AAAAAAL3S8kAAAAAAw"
++            "ZK2QAAAAADFd2RABAwIDAgMCAwIDAgMCAwIDAgMCAwIDAgMCAwIDAgMCAwIDAgMCAwIDAgMCAwIDAgMC"
++            "AwIDAgMCAwIDAgMCAwIDAgMCAwIDAgMCAwIDAgMCAwIDAgMCAwIAAAu0AAAAAAu0AAQAABwgAQgAAA4Q"
++            "AA1MTVQAUk1UAENFU1QAQ0VUAApDRVQtMUNFU1QsTTMuNS4wLE0xMC41LjAvMwo="
++),validate=True)
++        self.assertEqual(hashlib.sha256(rome_data).hexdigest(),
++                         "86bd26a06fe3057b36cf29dd7a338f2524aff8116ef08d005aa2114ea6122869")
++        rome=ZoneInfo.from_file(io.BytesIO(rome_data),key="Europe/Rome")
+         instante=datetime(2026,12,31,23,30,tzinfo=timezone.utc)
+         self.assertEqual(instante.date(),date(2026,12,31))
+-        self.assertEqual(instante.astimezone(ZoneInfo("Europe/Rome")).date(),date(2027,1,1))
++        self.assertEqual(instante.astimezone(rome).date(),date(2027,1,1))
+         # The exact Telegram clock route labels its execution environment,
+         # not the owner's location: cloud/phone can show different dates.
+         from telegram_luna import _reloj_local_responder
+         cloud=_reloj_local_responder("ambas",instante.astimezone(timezone.utc))
+-        phone=_reloj_local_responder("ambas",instante.astimezone(ZoneInfo("Europe/Rome")))
++        phone=_reloj_local_responder("ambas",instante.astimezone(rome))
+         self.assertIn("jueves, 31 de diciembre de 2026",cloud)
+         self.assertIn("23:30",cloud)
+         self.assertIn("UTC+00:00",cloud)
+@@ -49,10 +72,31 @@
+             self.assertEqual(viajes_luna._hoy_tirana(),date(2027,1,1))
+             self.assertEqual(viajes_luna.analizar_consulta_vuelo(self.QUERY)["fecha"],"2027-01-02")
+ 
+-    def test_zona_ausente_retenida_sin_proveedor(self):
++    def test_zona_sistema_ausente_usa_tzif_verificado(self):
++        from datetime import datetime, timezone, timedelta
++        from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
++        from unittest.mock import patch
++        invierno=datetime(2026,12,31,23,30,tzinfo=timezone.utc)
++        verano=datetime(2027,7,1,22,30,tzinfo=timezone.utc)
++        class Frozen(datetime):
++            @classmethod
++            def now(cls, tz=None):
++                self.assertIsNotNone(tz)
++                return Frozen.instante.astimezone(tz)
++        with patch.object(viajes_luna,"ZoneInfo",side_effect=ZoneInfoNotFoundError("missing")) as zona:
++            zona.from_file.side_effect=ZoneInfo.from_file
++            with patch.object(viajes_luna,"datetime",Frozen):
++                Frozen.instante=invierno
++                self.assertEqual(viajes_luna._hoy_tirana(),date(2027,1,1))
++                Frozen.instante=verano
++                self.assertEqual(viajes_luna._hoy_tirana(),date(2027,7,2))
++            self.assertEqual(zona.from_file.call_count,2)
++
++    def test_zona_y_respaldo_invalidos_retenidos_sin_proveedor(self):
+         from zoneinfo import ZoneInfoNotFoundError
+         from unittest.mock import patch
+-        with patch.object(viajes_luna,"ZoneInfo",side_effect=ZoneInfoNotFoundError("missing")):
++        with patch.object(viajes_luna,"ZoneInfo",side_effect=ZoneInfoNotFoundError("missing")), \
++                patch.object(viajes_luna,"_TZIF_TIRANE_B64","AA==",create=True):
+             with self.assertRaises(viajes_luna.ViajesError):
+                 viajes_luna._hoy_tirana()
+             with patch.object(viajes_luna,"buscar_vuelos_serpapi",side_effect=AssertionError("no provider")) as buscar:

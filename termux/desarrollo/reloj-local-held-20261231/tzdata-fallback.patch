@@ -1,0 +1,61 @@
+--- a/viajes_luna.py
++++ b/viajes_luna.py
+@@ -9,6 +9,9 @@
+ 
+ from __future__ import annotations
+ 
++import base64
++import hashlib
++import io
+ import json
+ import math
+ import os
+@@ -18,11 +21,28 @@
+ import urllib.parse
+ import urllib.request
+ from datetime import date, datetime, timedelta
+-from zoneinfo import ZoneInfo
++from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+ 
+ 
+ USER_AGENT = "Luna-Travel/1.0"
+ TIMEZONE = "Europe/Tirane"
++# Fallback data only (IANA 2026f, PSF tzdata 2026.6; Apache-2.0 packaging).
++# This TZif leaf was pinned against the published wheel and RECORD. Do not
++# install/import a wheel at runtime or silently substitute another calendar.
++_TZIF_TIRANE_SHA256 = "23e6a501359177c99f4a0be7af774dfc5f6f6d307ae9a96fcf6190a342d46cf7"
++_TZIF_TIRANE_B64 = (
++    "VFppZjIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAAAAEAAAAAAAAAVFppZjIAAAAA"
++    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAyAAAAAwAAAA3/////lqo0aP/////IbYdw/////8znSxD/"
++    "////zakXkP/////NuOmQAAAAAAgoOfAAAAAACO8+YAAAAAAKBXjwAAAAAArQceAAAAAAC+lPcAAAAAAM"
++    "tEhgAAAAAA3Sa/AAAAAADpQqYAAAAAAPsPxwAAAAABB0DGAAAAAAEZDecAAAAAASU+5gAAAAABNwwHAA"
++    "AAAAFDu5YAAAAAAVSLlwAAAAABYTsmAAAAAAFzHV8AAAAAAX/M7gAAAAABkAlHAAAAAAGdtfYAAAAAAa"
++    "zK/wAAAAABu8vRAAAAAAHKyuEAAAAAAdnJ8QAAAAAB6MkBAAAAAAH3yBEAAAAAAgbHIQAAAAACFcYxAA"
++    "AAAAIkxUEAAAAAAjPEUQAAAAACQsNhAAAAAAJRwnEAAAAAAmDBgQAAAAACcFQ5AAAAAAJ/U0kAAAAAAo"
++    "5SWQAAAAACnVFpAAAAAAKsUHkAAAAAArtPiQAAAAACyk6ZAAAAAALZTakAAAAAAuhMuQAAAAAC90vJAA"
++    "AAAAMGStkAAAAAAxXdkQAQIBAgECAQIBAgECAQIBAgECAQIBAgECAQIBAgECAQIBAgECAQIBAgECAQIB"
++    "AgECAQIAABKYAAAAAA4QAAQAABwgAQhMTVQAQ0VUAENFU1QACkNFVC0xQ0VTVCxNMy41LjAsTTEwLjUu"
++    "MC8zCg=="
++)
+ FLIGHT_API_URL = "https://serpapi.com/search.json"
+ ACCOUNT_API_URL = "https://serpapi.com/account.json"
+ VIAJES_VERSION = "8.0.0"
+@@ -99,7 +119,17 @@
+ 
+ def _hoy_tirana() -> date:
+     try:
+-        return datetime.now(ZoneInfo(TIMEZONE)).date()
++        try:
++            zona = ZoneInfo(TIMEZONE)
++        except ZoneInfoNotFoundError:
++            if TIMEZONE != "Europe/Tirane":
++                raise ValueError("zona sin respaldo")
++            datos = base64.b64decode(_TZIF_TIRANE_B64, validate=True)
++            if (len(datos) != 604 or not datos.startswith(b"TZif")
++                    or hashlib.sha256(datos).hexdigest() != _TZIF_TIRANE_SHA256):
++                raise ValueError("respaldo IANA no verificado")
++            zona = ZoneInfo.from_file(io.BytesIO(datos), key=TIMEZONE)
++        return datetime.now(zona).date()
+     except Exception:
+         raise ViajesError(
+             f"No pude comprobar el calendario de viajes ({TIMEZONE}). No se consultaron vuelos."
