@@ -1,0 +1,27 @@
+--- a/android-autonoma/app/src/main/java/org/luna/autonoma/LocalTools.java
++++ b/android-autonoma/app/src/main/java/org/luna/autonoma/LocalTools.java
+@@ -17,6 +17,10 @@
+     private static final DateTimeFormatter DATE = DateTimeFormatter.ofPattern(
+             "EEEE d 'de' MMMM 'de' uuuu", SPANISH);
+     private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("HH:mm", SPANISH);
++    // Explicit Spanish follow-ups reported by the owner; do not strip quoted,
++    // multiline, remote or compound requests into device clock commands.
++    private static final Pattern CLOCK_ES_FOLLOWUP = Pattern.compile(
++            "(?iu)^ *(?:¿ *)?(?:y +(?:sabes +)?|sabes +)qu[eé] +((?:d[ií]a|fecha) +es +hoy|hora +es(?: +ahora)?) *\\?? *$");
+     // Explicit device-local clock queries; no remote clocks, location inference
+     // or accent-folded arbitrary text. Only the new IT/SQ forms use this route.
+     private static final Pattern CLOCK_LOCALE_TEXT=Pattern.compile("[A-Za-zÀÈÉÌÒÙàèéìòùËëÇç '’?]+");
+@@ -224,6 +228,13 @@
+ 
+     static String route(String input, Clock clock) {
+         if (input == null || input.length() > 160) return null;
++        var followupClock=CLOCK_ES_FOLLOWUP.matcher(input);
++        if(followupClock.matches()){
++            ZonedDateTime now=ZonedDateTime.now(clock);
++            if(followupClock.group(1).toLowerCase(Locale.ROOT).startsWith("hora"))
++                return "Son las " + now.format(TIME) + " (hora del móvil).";
++            return "Hoy es " + now.format(DATE) + ".";
++        }
+         String raw = input.trim();
+         String normalized = Normalizer.normalize(raw.toLowerCase(Locale.ROOT), Normalizer.Form.NFD)
+                 .replaceAll("\\p{M}+", "").replaceAll("^[¿¡]+|[?!.]+$", "")
