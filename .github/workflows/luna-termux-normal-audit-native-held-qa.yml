@@ -894,15 +894,19 @@ jobs:
           for patchname in entry registry policy cycle audit supervisor telegram; do
             patch --batch --fuzz=0 -p1 -d "$normal" < "$lab/identity-qa/$patchname.patch"
           done
+          # Additional diagnosis for the observed native bound/other hold; no admission relaxed.
+          dpatch=termux/desarrollo/helper-identity-held-20261231/normal-safe-diagnostic.patch
+          printf '%s  %s\n' 8abf70ee3ceeab5f4c1c466f03f7e60c5742f1c146149c24351df9f0335ab2ab "$dpatch" | sha256sum --strict -c -
+          patch --batch --fuzz=0 --no-backup-if-mismatch -p1 -d "$normal" < "$dpatch"
           chmod 600 "$normal/normal_helper_registry_qa.py"
           (
             cd "$normal"
             printf '%s  %s\n' \
               0c093dda0cd0c234b4eff959f7b6a9974e07402b56b3dd79bd79ab9d48032a3f adaptive_managed_workers_qa.py \
               e28a4855bdf5b650c45083f2b53ad8183faae68d8694748b73c8329e2e3d6b26 normal_helper_registry_qa.py \
-              4437a97a4c931e2f773b60c69c251388a9929aab9f1c558347ec4666f5341400 normal_maintenance_worker_qa.py \
+              65db8e51c40fbc53ddf8e3852893b8c229f4c7d28a42a87539a433fb7dc67447 normal_maintenance_worker_qa.py \
               f6bbd5a2b7da31c1d8b3daf39d2d17eeb9a149c22cc1b095c9c51a0392279f85 normal_maintenance_entry_qa.py \
-              c0ed5cd2401fa63c7f0f27a86c0004e0ac920b4449ad8df1e2a3855d4509c851 normal_maintenance_supervisor_qa.py \
+              b938b637df075d90a51b69664870b02b486b3739ce83b6e05e4ab5d99264e5bf normal_maintenance_supervisor_qa.py \
               5dad2c9b9f4354076591b1e8d0ddbfee24013390e525fa6a28e46bbe813b7336 normal_telegram_supervisor_qa.py \
               0889bba30ffcfd0d7796758f099484ecbd8733662595dc0039d1dfff5a1bfde9 normal_telegram_worker_qa.py \
               88503e5299314604be846098b8ebcc5fb174b81d607ff0fcfb435b7f0bf75563 test_new_normal.py \
