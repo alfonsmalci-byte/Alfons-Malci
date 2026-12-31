@@ -1,0 +1,1217 @@
+name: Luna Termux native release roles and managed audit launch HELD QA
+on:
+  push:
+    branches: [luna-termux-native-coverage-held-20261229]
+    paths: ['.github/workflows/luna-termux-role-audit-native-held-qa.yml']
+permissions:
+  contents: read
+jobs:
+  exact-source:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify unchanged public applicators and exact reusable stage
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=dbabb99d26753f3c912c79eac3377b39d4d5e4a9
+          if ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+            git fetch --no-tags --depth=1 origin "$base"
+          fi
+          test "$(git rev-parse "$base^{commit}")" = "$base"
+          git diff --exit-code "$base" HEAD -- termux/desarrollo/qa
+          test "$(git hash-object .github/actions/luna-termux-exact-stage/action.yml)" = 8659af17b660c1b257ab5af066518b9af35d16ae
+          echo STAGE_IMMUTABLE_PUBLIC_INPUTS_PASS
+      - name: Use one reusable exact-source reconstruction
+        uses: ./.github/actions/luna-termux-exact-stage
+      - name: Reconstruct the verified cumulative context source without rerunning host tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$LUNA_RUNIT_LAB"
+          recipe="$GITHUB_WORKSPACE/.github/workflows/luna-termux-cumulative-context-qa.yml"
+          manifest="$GITHUB_WORKSPACE/termux/desarrollo/manifiesto-8.0.44-contexto-QA.json"
+          test "$(git hash-object "$recipe")" = 8256d43de598cb73b5bfd2458b2fb82bc152292c
+          echo "bd665c4e8956a8fdf1a8d7c9cf10585b5f5a10de8f5e9cc38610d08cde3b6ef0  $manifest" | sha256sum -c -
+          # Reuse the pinned reconstruction recipe's fixture definitions only.
+          # Run the same applicators under a loopback-only namespace and use the
+          # verified baseline decisions from the exact published QA source map.
+          /usr/bin/python3 -I - "$lab" "$recipe" "$manifest" <<'PY'
+          import json,sys
+          from pathlib import Path
+          lab,recipe,manifest=map(Path,sys.argv[1:])
+          s=recipe.read_text()
+          anchor='      - name: Reconstruct exact prior context, then integrate acknowledged local continuation and dialogue checks\n        shell: bash\n        run: |\n'
+          end='          sudo unshare --net -- /bin/bash -c '
+          assert s.count(anchor)==1 and s.count(end)==1
+          part=s.split(anchor,1)[1].split(end,1)[0].rstrip("\n")
+          assert all(l.startswith("          ") or not l for l in part.splitlines())
+          (lab/"context-recipe-definitions.sh").write_text("\n".join(l[10:] for l in part.splitlines())+"\n")
+          m=json.loads(manifest.read_text())
+          assert m["context_deltas"]["dialogue"]=={"budget":True,"web":True}
+          (lab/"dialogue-baseline.json").write_text(json.dumps(m["context_deltas"]["dialogue"],sort_keys=True))
+          PY
+          bash -n "$lab/context-recipe-definitions.sh"
+          bash "$lab/context-recipe-definitions.sh"
+          sudo unshare --net -- /bin/bash -c '
+            set -e
+            /usr/sbin/ip link set lo up
+            test "$(/usr/sbin/ip -o link show | wc -l)" -eq 1
+            if /usr/sbin/ip route get 192.0.2.1; then exit 1; fi
+            if /usr/sbin/ip -6 route get 2001:db8::1; then exit 1; fi
+            echo STAGE_CONTEXT_RECONSTRUCTION_NO_EGRESS_PASS
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/home" TMPDIR="$2/tmp" PATH="/usr/bin:/bin" LANG=C.UTF-8 /bin/bash -c "
+              set -euo pipefail
+              /usr/bin/python3 -B -I \"$2/speed_case.py\" \"$2\" apply
+              /usr/bin/python3 -B -I \"$2/speed_context_case.py\" \"$2\" apply
+              /usr/bin/python3 -B -I \"$2/local_ack_case.py\" \"$2\" apply
+              /usr/bin/python3 -B -I \"$2/dialogue_case.py\" \"$2\" apply
+              /usr/bin/python3 -B -I \"$2/stage_manifest.py\" \"$2\" before
+            "
+          ' _ "$(id -un)" "$lab"
+          cmp "$lab/stage-manifest.json" "$manifest"
+          echo EXACT_CUMULATIVE_CONTEXT_SOURCE_MANIFEST_MATCH_PASS
+      - name: Apply exact held source-only QA overlay and verify all 204 files
+        shell: bash
+        run: |
+          set -euo pipefail
+          overlay="$GITHUB_WORKSPACE/termux/desarrollo/native-coverage-held-20261229"
+          echo "4d3cf9ae999cba0b03de517b0f98c3dd47936df3071c4777fd8d5391f57f2b2e  $overlay/source-map.json" | sha256sum -c -
+          /usr/bin/python3 -I -S -B - "$LUNA_RUNIT_LAB" "$overlay" "$GITHUB_WORKSPACE/termux/desarrollo/manifiesto-8.0.44-contexto-QA.json" <<'PY'
+          import hashlib,json,pathlib,re,sys
+          root,overlay,prior=map(pathlib.Path,sys.argv[1:])
+          def sha(p): return hashlib.sha256(p.read_bytes()).hexdigest()
+          old=json.loads(prior.read_text())["after"]
+          old={**old["product"],**old["test_fixture"]}
+          new=json.loads((overlay/"source-map.json").read_text())
+          changed={n for n in new if old.get(n)!=new[n]}
+          assert set(old)==set(new) and len(old)==len(new)==204 and len(changed)==22
+          assert all(re.fullmatch(r"[A-Za-z0-9_]+[.]py",n) for n in new)
+          stage=root/"quietQA"
+          def stage_map():
+              files=list(stage.glob("*.py"))
+              assert all(f.is_file() and not f.is_symlink() for f in files)
+              return {f.name:sha(f) for f in files}
+          assert stage_map()==old
+          source=overlay/"source"
+          assert {f.name for f in source.iterdir()}==changed
+          for n in changed:
+              p=source/n
+              assert p.is_file() and not p.is_symlink() and sha(p)==new[n]
+          for n in sorted(changed):
+              (stage/n).write_bytes((source/n).read_bytes())
+          assert stage_map()==new
+          print("HELD_SOURCE_MAP_204_EXACT_OVERLAY_22_PASS",flush=True)
+          PY
+      - name: Apply exact legacy guard delta to held 204 source
+        shell: bash
+        run: |
+          set -euo pipefail
+          overlay="$GITHUB_WORKSPACE/termux/desarrollo/native-coverage-held-20261229"
+          echo "dc940a139db227c1a26ef2cf6187f57ddd49cc48056ddda7d95ae4aeac6e43ee  $overlay/legacy-guard/source-map.json" | sha256sum -c -
+          /usr/bin/python3 -I -S -B - "$LUNA_RUNIT_LAB/quietQA" "$overlay" <<'PY'
+          import hashlib,json,pathlib,sys
+          root,overlay=map(pathlib.Path,sys.argv[1:])
+          def sha(p):return hashlib.sha256(p.read_bytes()).hexdigest()
+          def actual():
+              fs=list(root.glob("*.py"))
+              assert all(f.is_file() and not f.is_symlink() for f in fs)
+              return {f.name:sha(f) for f in fs}
+          before=json.loads((overlay/"source-map.json").read_text())
+          candidate=overlay/"legacy-guard"
+          after=json.loads((candidate/"source-map.json").read_text())
+          changed={n for n in after if after[n]!=before.get(n)}
+          assert set(before)==set(after) and len(after)==204
+          assert changed=={"luna_auto_updater.py","luna_master_system.py","test_luna_compat_coste_844_qa.py"}
+          assert actual()==before
+          assert {p.name for p in (candidate/"source").iterdir()}==changed
+          for n in changed:
+              p=candidate/"source"/n
+              assert p.is_file() and not p.is_symlink() and sha(p)==after[n]
+              (root/n).write_bytes(p.read_bytes())
+          assert actual()==after
+          print("LEGACY_GUARD_EXACT_204_DELTA_3_PASS",flush=True)
+          PY
+      - name: Apply exact manual observer delta without replacing either protected updater
+        shell: bash
+        run: |
+          set -euo pipefail
+          overlay="$GITHUB_WORKSPACE/termux/desarrollo/native-coverage-held-20261229"
+          echo "40e21a47830a687610e90b52696ec03e2393a12d535718316aa3461a752dd209  $overlay/manual-observer/source-map.json" | sha256sum -c -
+          /usr/bin/python3 -I -S -B - "$LUNA_RUNIT_LAB/quietQA" "$overlay" <<'PY'
+          import hashlib,json,pathlib,sys
+          root,overlay=map(pathlib.Path,sys.argv[1:])
+          def sha(p):return hashlib.sha256(p.read_bytes()).hexdigest()
+          def actual():
+              fs=list(root.glob("*.py"))
+              assert all(f.is_file() and not f.is_symlink() for f in fs)
+              return {f.name:sha(f) for f in fs}
+          before=json.loads((overlay/"legacy-guard/source-map.json").read_text())
+          candidate=overlay/"manual-observer"
+          after=json.loads((candidate/"source-map.json").read_text())
+          changed={n for n in after if after[n]!=before.get(n)}
+          assert set(before)<set(after) and len(before)==204 and len(after)==205
+          assert set(after)-set(before)=={"luna_canal_observador.py"}
+          assert changed=={"automejora_luna.py","luna_canal_observador.py","telegram_luna.py","test_automejora_luna.py","test_luna_canal_836.py","test_luna_canal_control_837.py"}
+          for name in ("luna_actualizador_motor.py","luna_canal_entrega.py"):
+              assert before[name]==after[name]
+          assert actual()==before
+          assert {p.name for p in (candidate/"source").iterdir()}==changed
+          for n in changed:
+              p=candidate/"source"/n
+              assert p.is_file() and not p.is_symlink() and sha(p)==after[n]
+              (root/n).write_bytes(p.read_bytes())
+          assert actual()==after
+          print("MANUAL_OBSERVER_EXACT_205_DELTA_6_PROTECTED_UNCHANGED_PASS",flush=True)
+          PY
+      - name: Apply exact private state overlay and verify every source
+        shell: bash
+        run: |
+          set -euo pipefail
+          overlay="$GITHUB_WORKSPACE/termux/desarrollo/native-coverage-held-20261229"
+          echo "0c63a3a2a204e7a29083e9fdb1d5ff707c604b813bdd2c47839799290a1599e2  $overlay/key-schema/source-map.json" | sha256sum -c -
+          /usr/bin/python3 -I -S -B - "$LUNA_RUNIT_LAB/quietQA" "$overlay" <<'PYCODE'
+          import hashlib,json,pathlib,sys
+          root,overlay=map(pathlib.Path,sys.argv[1:])
+          def sha(p):return hashlib.sha256(p.read_bytes()).hexdigest()
+          def actual():
+              fs=list(root.glob("*.py"))
+              assert all(f.is_file() and not f.is_symlink() for f in fs)
+              return {f.name:sha(f) for f in fs}
+          before=json.loads((overlay/"manual-observer/source-map.json").read_text())
+          candidate=overlay/"key-schema"
+          after=json.loads((candidate/"source-map.json").read_text())
+          changed={n for n in after if after[n]!=before.get(n)}
+          assert set(before)==set(after) and len(after)==205
+          assert changed=={"gestor_keys_luna.py","test_gestor_keys_luna.py"}
+          for name in ("luna_actualizador_motor.py","luna_canal_entrega.py"):
+              assert before[name]==after[name]
+          assert actual()==before
+          assert {p.name for p in (candidate/"source").iterdir()}==changed
+          for n in changed:
+              p=candidate/"source"/n
+              assert p.is_file() and not p.is_symlink() and sha(p)==after[n]
+              (root/n).write_bytes(p.read_bytes())
+          assert actual()==after
+          print("KEY_SCHEMA_EXACT_205_DELTA_2_PROTECTED_UNCHANGED_PASS",flush=True)
+          PYCODE
+      - name: Apply exact DOCX overlay and verify every source
+        shell: bash
+        run: |
+          set -euo pipefail
+          overlay="$GITHUB_WORKSPACE/termux/desarrollo/native-coverage-held-20261229"
+          echo "a657c2d8344016f9e34a9dfef24166e80b5a6fb6a2f83ad1dcb430d35edaca6f  $overlay/docx-fidelity/source-map.json" | sha256sum -c -
+          /usr/bin/python3 -I -S -B - "$LUNA_RUNIT_LAB/quietQA" "$overlay" <<'PYCODE'
+          import hashlib,json,pathlib,sys,base64,zlib
+          root,overlay=map(pathlib.Path,sys.argv[1:])
+          def sha(p):return hashlib.sha256(p.read_bytes()).hexdigest()
+          def actual():
+              fs=list(root.glob("*.py"))
+              assert all(f.is_file() and not f.is_symlink() for f in fs)
+              return {f.name:sha(f) for f in fs}
+          before=json.loads((overlay/"key-schema/source-map.json").read_text())
+          candidate=overlay/"docx-fidelity"
+          after=json.loads((candidate/"source-map.json").read_text())
+          changed={n for n in after if after[n]!=before.get(n)}
+          assert set(before)==set(after) and len(after)==205
+          assert changed=={"telegram_luna.py","test_telegram_luna.py"}
+          for name in ("luna_actualizador_motor.py","luna_canal_entrega.py"):
+              assert before[name]==after[name]
+          assert actual()==before
+          assert {p.name for p in candidate.glob("*.py.b64")}=={n+".b64" for n in changed}
+          for n in changed:
+              p=candidate/(n+".b64")
+              assert p.is_file() and not p.is_symlink()
+              dec=zlib.decompressobj(); raw=dec.decompress(base64.b64decode(p.read_bytes(),validate=True),300000)
+              assert dec.eof and not dec.unused_data and not dec.unconsumed_tail and hashlib.sha256(raw).hexdigest()==after[n]
+              (root/n).write_bytes(raw)
+          assert actual()==after
+          print("DOCX_EXACT_205_DELTA_2_PROTECTED_UNCHANGED_PASS",flush=True)
+          PYCODE
+      - name: Apply exact provider stats overlay and verify every source
+        shell: bash
+        run: |
+          set -euo pipefail
+          overlay="$GITHUB_WORKSPACE/termux/desarrollo/native-coverage-held-20261229"
+          echo "1cf2af02aeb9e86c766cb6fa3b49fe67cdc8fa4a997340f445a187b3f3dd8a83  $overlay/provider-stats/source-map.json" | sha256sum -c -
+          /usr/bin/python3 -I -S -B - "$LUNA_RUNIT_LAB/quietQA" "$overlay" <<'PYCODE'
+          import hashlib,json,pathlib,sys,base64,zlib
+          root,overlay=map(pathlib.Path,sys.argv[1:])
+          def sha(p):return hashlib.sha256(p.read_bytes()).hexdigest()
+          def actual():
+              fs=list(root.glob("*.py"))
+              assert all(f.is_file() and not f.is_symlink() for f in fs)
+              return {f.name:sha(f) for f in fs}
+          before=json.loads((overlay/"docx-fidelity/source-map.json").read_text())
+          candidate=overlay/"provider-stats"
+          after=json.loads((candidate/"source-map.json").read_text())
+          changed={n for n in after if after[n]!=before.get(n)}
+          assert set(before)==set(after) and len(after)==205
+          assert changed=={"telegram_luna.py","test_automejora_luna.py"}
+          for name in ("luna_actualizador_motor.py","luna_canal_entrega.py"):
+              assert before[name]==after[name]
+          assert actual()==before
+          assert {p.name for p in candidate.glob("*.py.b64")}=={n+".b64" for n in changed}
+          for n in changed:
+              p=candidate/(n+".b64")
+              assert p.is_file() and not p.is_symlink()
+              dec=zlib.decompressobj(); raw=dec.decompress(base64.b64decode(p.read_bytes(),validate=True),300000)
+              assert dec.eof and not dec.unused_data and not dec.unconsumed_tail and hashlib.sha256(raw).hexdigest()==after[n]
+              (root/n).write_bytes(raw)
+          assert actual()==after
+          print("PROVIDER_STATS_EXACT_205_DELTA_2_PROTECTED_UNCHANGED_PASS",flush=True)
+          PYCODE
+      - name: Apply exact natural OCR overlay and verify every source
+        shell: bash
+        run: |
+          set -euo pipefail
+          overlay="$GITHUB_WORKSPACE/termux/desarrollo/native-coverage-held-20261229"
+          echo "1cc25e734f2d282869e7bd7664ed1cff19f33ce5a71646725c3d023965da39e9  $overlay/natural-ocr/source-map.json" | sha256sum -c -
+          /usr/bin/python3 -I -S -B - "$LUNA_RUNIT_LAB/quietQA" "$overlay" <<'PYCODE'
+          import hashlib,json,pathlib,sys,base64,zlib
+          root,overlay=map(pathlib.Path,sys.argv[1:])
+          def sha(p):return hashlib.sha256(p.read_bytes()).hexdigest()
+          def actual():
+              fs=list(root.glob("*.py"))
+              assert all(f.is_file() and not f.is_symlink() for f in fs)
+              return {f.name:sha(f) for f in fs}
+          before=json.loads((overlay/"provider-stats/source-map.json").read_text())
+          candidate=overlay/"natural-ocr"
+          after=json.loads((candidate/"source-map.json").read_text())
+          changed={n for n in after if after[n]!=before.get(n)}
+          assert set(before)==set(after) and len(after)==205
+          assert changed=={"luna_fotos_chat.py","luna_ocr.py","test_luna_fotos_naturales_qa.py","test_luna_ocr.py"}
+          for name in ("luna_actualizador_motor.py","luna_canal_entrega.py"):
+              assert before[name]==after[name]
+          assert actual()==before
+          assert {p.name for p in candidate.glob("*.py.b64")}=={n+".b64" for n in changed}
+          for n in changed:
+              p=candidate/(n+".b64")
+              assert p.is_file() and not p.is_symlink()
+              dec=zlib.decompressobj(); raw=dec.decompress(base64.b64decode(p.read_bytes(),validate=True),300000)
+              assert dec.eof and not dec.unused_data and not dec.unconsumed_tail and hashlib.sha256(raw).hexdigest()==after[n]
+              (root/n).write_bytes(raw)
+          assert actual()==after
+          print("NATURAL_OCR_EXACT_205_DELTA_4_PROTECTED_UNCHANGED_PASS",flush=True)
+          PYCODE
+      - name: Apply exact HTTP framing overlay and verify every source
+        shell: bash
+        run: |
+          set -euo pipefail
+          overlay="$GITHUB_WORKSPACE/termux/desarrollo/native-coverage-held-20261229"
+          echo "39b1492d10cbb6a35975918bdd35c9bf092714c1fe94dfdf30b6de8c0fb3be94  $overlay/http-framing/source-map.json" | sha256sum -c -
+          /usr/bin/python3 -I -S -B - "$LUNA_RUNIT_LAB/quietQA" "$overlay" <<'PYCODE'
+          import hashlib,json,pathlib,sys,base64,zlib
+          root,overlay=map(pathlib.Path,sys.argv[1:])
+          def sha(p):return hashlib.sha256(p.read_bytes()).hexdigest()
+          def actual():
+              fs=list(root.glob("*.py"))
+              assert all(f.is_file() and not f.is_symlink() for f in fs)
+              return {f.name:sha(f) for f in fs}
+          before=json.loads((overlay/"natural-ocr/source-map.json").read_text())
+          candidate=overlay/"http-framing"
+          after=json.loads((candidate/"source-map.json").read_text())
+          changed={n for n in after if after[n]!=before.get(n)}
+          assert set(before)==set(after) and len(after)==205
+          assert changed=={"luna_navegacion.py","test_luna_navegacion_807.py"}
+          for name in ("luna_actualizador_motor.py","luna_canal_entrega.py"):
+              assert before[name]==after[name]
+          assert actual()==before
+          assert {p.name for p in candidate.glob("*.py.b64")}=={n+".b64" for n in changed}
+          for n in changed:
+              p=candidate/(n+".b64")
+              assert p.is_file() and not p.is_symlink()
+              dec=zlib.decompressobj(); raw=dec.decompress(base64.b64decode(p.read_bytes(),validate=True),300000)
+              assert dec.eof and not dec.unused_data and not dec.unconsumed_tail and hashlib.sha256(raw).hexdigest()==after[n]
+              (root/n).write_bytes(raw)
+          assert actual()==after
+          print("HTTP_FRAMING_EXACT_205_DELTA_2_PROTECTED_UNCHANGED_PASS",flush=True)
+          PYCODE
+      - name: Apply exact audit admission overlay and verify every source
+        shell: bash
+        run: |
+          set -euo pipefail
+          overlay="$GITHUB_WORKSPACE/termux/desarrollo/native-coverage-held-20261229"
+          echo "ac07681ca8ac88c9d667bf1b020acf68a9bb82e59bfb6bb26387c5e6b5d6ace4  $overlay/audit-admission/source-map.json" | sha256sum -c -
+          /usr/bin/python3 -I -S -B - "$LUNA_RUNIT_LAB/quietQA" "$overlay" <<'PYCODE'
+          import hashlib,json,pathlib,sys,base64,zlib
+          root,overlay=map(pathlib.Path,sys.argv[1:])
+          def sha(p):return hashlib.sha256(p.read_bytes()).hexdigest()
+          def actual():
+              fs=list(root.glob("*.py"))
+              assert all(f.is_file() and not f.is_symlink() for f in fs)
+              return {f.name:sha(f) for f in fs}
+          before=json.loads((overlay/"http-framing/source-map.json").read_text())
+          candidate=overlay/"audit-admission"
+          after=json.loads((candidate/"source-map.json").read_text())
+          changed={n for n in after if after[n]!=before.get(n)}
+          assert set(before)==set(after) and len(after)==205
+          assert changed=={"luna_auditoria_capacidades.py","test_luna_auditoria_838.py"}
+          for name in ("luna_actualizador_motor.py","luna_canal_entrega.py"):
+              assert before[name]==after[name]
+          assert actual()==before
+          assert {p.name for p in candidate.glob("*.py.b64")}=={n+".b64" for n in changed}
+          for n in changed:
+              p=candidate/(n+".b64")
+              assert p.is_file() and not p.is_symlink()
+              dec=zlib.decompressobj(); raw=dec.decompress(base64.b64decode(p.read_bytes(),validate=True),300000)
+              assert dec.eof and not dec.unused_data and not dec.unconsumed_tail and hashlib.sha256(raw).hexdigest()==after[n]
+              (root/n).write_bytes(raw)
+          assert actual()==after
+          print("AUDIT_ADMISSION_EXACT_205_DELTA_2_PROTECTED_UNCHANGED_PASS",flush=True)
+          PYCODE
+      - name: Apply exact maintenance PDF overlay and verify every source
+        shell: bash
+        run: |
+          set -euo pipefail
+          overlay="$GITHUB_WORKSPACE/termux/desarrollo/native-coverage-held-20261229"
+          echo "16b3c67983e1a695e266b0d4c58acfe7c13d832ea5156aea5de41d9e9db42c08  $overlay/maintenance-pdf/source-map.json" | sha256sum -c -
+          /usr/bin/python3 -I -S -B - "$LUNA_RUNIT_LAB/quietQA" "$overlay" <<'PYCODE'
+          import hashlib,json,pathlib,sys,base64,zlib
+          root,overlay=map(pathlib.Path,sys.argv[1:])
+          def sha(p):return hashlib.sha256(p.read_bytes()).hexdigest()
+          def actual():
+              fs=list(root.glob("*.py"))
+              assert all(f.is_file() and not f.is_symlink() for f in fs)
+              return {f.name:sha(f) for f in fs}
+          before=json.loads((overlay/"audit-admission/source-map.json").read_text())
+          candidate=overlay/"maintenance-pdf"
+          after=json.loads((candidate/"source-map.json").read_text())
+          changed={n for n in after if after[n]!=before.get(n)}
+          assert set(before)==set(after) and len(after)==205
+          assert changed=={"automejora_luna.py","test_automejora_luna.py"}
+          for name in ("luna_actualizador_motor.py","luna_canal_entrega.py"):
+              assert before[name]==after[name]
+          assert actual()==before
+          assert {p.name for p in candidate.glob("*.py.b64")}=={n+".b64" for n in changed}
+          for n in changed:
+              p=candidate/(n+".b64")
+              assert p.is_file() and not p.is_symlink()
+              dec=zlib.decompressobj(); raw=dec.decompress(base64.b64decode(p.read_bytes(),validate=True),300000)
+              assert dec.eof and not dec.unused_data and not dec.unconsumed_tail and hashlib.sha256(raw).hexdigest()==after[n]
+              (root/n).write_bytes(raw)
+          assert actual()==after
+          print("MAINTENANCE_PDF_EXACT_205_DELTA_2_PROTECTED_UNCHANGED_PASS",flush=True)
+          PYCODE
+      - name: Apply exact canonical maintenance QA overlay and verify every source
+        shell: bash
+        run: |
+          set -euo pipefail
+          overlay="$GITHUB_WORKSPACE/termux/desarrollo/native-coverage-held-20261229"
+          echo "a09ee8a2533f28f1799adaee076fad7629a38e7f93311d71562675d380adc0f2  $overlay/canonical-maintenance/source-map.json" | sha256sum -c -
+          /usr/bin/python3 -I -S -B - "$LUNA_RUNIT_LAB/quietQA" "$overlay" <<'PYCODE'
+          import hashlib,json,pathlib,sys,base64,zlib
+          root,overlay=map(pathlib.Path,sys.argv[1:])
+          def sha(p):return hashlib.sha256(p.read_bytes()).hexdigest()
+          def actual():
+              fs=list(root.glob("*.py"))
+              assert all(f.is_file() and not f.is_symlink() for f in fs)
+              return {f.name:sha(f) for f in fs}
+          before=json.loads((overlay/"maintenance-pdf/source-map.json").read_text())
+          candidate=overlay/"canonical-maintenance"
+          after=json.loads((candidate/"source-map.json").read_text())
+          changed={n for n in after if after[n]!=before.get(n)}
+          assert set(before)==set(after) and len(after)==205
+          assert changed=={"test_luna_canal_836.py"}
+          for name in ("luna_actualizador_motor.py","luna_canal_entrega.py"):
+              assert before[name]==after[name]
+          assert actual()==before
+          assert {p.name for p in candidate.glob("*.py.b64")}=={n+".b64" for n in changed}
+          for n in changed:
+              p=candidate/(n+".b64")
+              assert p.is_file() and not p.is_symlink()
+              dec=zlib.decompressobj(); raw=dec.decompress(base64.b64decode(p.read_bytes(),validate=True),300000)
+              assert dec.eof and not dec.unused_data and not dec.unconsumed_tail and hashlib.sha256(raw).hexdigest()==after[n]
+              (root/n).write_bytes(raw)
+          assert actual()==after
+          print("CANONICAL_MAINTENANCE_EXACT_205_QA_DELTA_1_PROTECTED_UNCHANGED_PASS",flush=True)
+          PYCODE
+      - name: Apply exact strict API and web chunk overlay and verify every source
+        shell: bash
+        run: |
+          set -euo pipefail
+          overlay="$GITHUB_WORKSPACE/termux/desarrollo/native-coverage-held-20261229"
+          echo "b4186904c5cb9796253b75995dc2cf8bd5ab64624734a17422de4833d8207368  $overlay/api-chunk-strict/source-map.json" | sha256sum -c -
+          /usr/bin/python3 -I -S -B - "$LUNA_RUNIT_LAB/quietQA" "$overlay" <<'PYCODE'
+          import hashlib,json,pathlib,sys,base64,zlib
+          root,overlay=map(pathlib.Path,sys.argv[1:])
+          def sha(p):return hashlib.sha256(p.read_bytes()).hexdigest()
+          def actual():
+              fs=list(root.glob("*.py"))
+              assert all(f.is_file() and not f.is_symlink() for f in fs)
+              return {f.name:sha(f) for f in fs}
+          before=json.loads((overlay/"canonical-maintenance/source-map.json").read_text())
+          candidate=overlay/"api-chunk-strict"
+          after=json.loads((candidate/"source-map.json").read_text())
+          changed={n for n in after if after[n]!=before.get(n)}
+          assert set(before)<set(after) and len(after)==206
+          assert changed=={'luna_navegacion.py', 'telegram_luna.py', 'test_luna_api_json_framing_qa.py', 'test_luna_arranque_sin_proveedor_qa.py', 'test_luna_coste_transporte_844_qa.py', 'test_luna_entrega_epoca_qa.py', 'test_luna_entrega_telegram_qa.py', 'test_luna_navegacion_807.py', 'test_luna_redireccion_malformada_qa.py', 'test_luna_sonda_cerrada_qa.py', 'test_luna_transporte_844_qa.py'}
+          for name in ("luna_actualizador_motor.py","luna_canal_entrega.py"):
+              assert before[name]==after[name]
+          assert actual()==before
+          assert {p.name for p in candidate.glob("*.py.b64")}=={n+".b64" for n in changed}
+          for n in changed:
+              p=candidate/(n+".b64")
+              assert p.is_file() and not p.is_symlink()
+              dec=zlib.decompressobj(); raw=dec.decompress(base64.b64decode(p.read_bytes(),validate=True),300000)
+              assert dec.eof and not dec.unused_data and not dec.unconsumed_tail and hashlib.sha256(raw).hexdigest()==after[n]
+              (root/n).write_bytes(raw)
+          assert actual()==after
+          print("API_CHUNK_EXACT_206_DELTA_11_PROTECTED_UNCHANGED_PASS",flush=True)
+          PYCODE
+      - name: Apply exact managed direct reader entry overlay and verify every source
+        shell: bash
+        run: |
+          set -euo pipefail
+          overlay="$GITHUB_WORKSPACE/termux/desarrollo/native-coverage-held-20261229"
+          echo "d4ea3cb3be6f3239ae4c7c291291441241409cfb867a5e06243b6838f7f4d45c  $overlay/web-direct-injection/source-map.json" | sha256sum -c -
+          /usr/bin/python3 -I -S -B - "$LUNA_RUNIT_LAB/quietQA" "$overlay" <<'PYCODE'
+          import hashlib,json,pathlib,sys,base64,zlib
+          root,overlay=map(pathlib.Path,sys.argv[1:])
+          def sha(p):return hashlib.sha256(p.read_bytes()).hexdigest()
+          def actual():
+              fs=list(root.glob("*.py"))
+              assert all(f.is_file() and not f.is_symlink() for f in fs)
+              return {f.name:sha(f) for f in fs}
+          before=json.loads((overlay/"api-chunk-strict/source-map.json").read_text())
+          candidate=overlay/"web-direct-injection"
+          after=json.loads((candidate/"source-map.json").read_text())
+          changed={n for n in after if after[n]!=before.get(n)}
+          assert set(before)==set(after) and len(after)==206
+          assert changed=={'test_luna_navigator_qa.py', 'telegram_luna.py'}
+          for name in ("luna_actualizador_motor.py","luna_canal_entrega.py"):
+              assert before[name]==after[name]
+          assert actual()==before
+          assert {p.name for p in candidate.glob("*.py.b64")}=={n+".b64" for n in changed}
+          for n in changed:
+              p=candidate/(n+".b64")
+              assert p.is_file() and not p.is_symlink()
+              dec=zlib.decompressobj(); raw=dec.decompress(base64.b64decode(p.read_bytes(),validate=True),300000)
+              assert dec.eof and not dec.unused_data and not dec.unconsumed_tail and hashlib.sha256(raw).hexdigest()==after[n]
+              (root/n).write_bytes(raw)
+          assert actual()==after
+          print("WEB_DIRECT_INJECTION_206_DELTA_2_PROTECTED_UNCHANGED_PASS",flush=True)
+          PYCODE
+      - name: Apply exact PDF admission and capability truth overlay and verify every source
+        shell: bash
+        run: |
+          set -euo pipefail
+          overlay="$GITHUB_WORKSPACE/termux/desarrollo/native-coverage-held-20261229"
+          echo "6e77d2e7bbba82b11bd6e9d1aa4dc482b8e42556f78369d7014649b6321f495a  $overlay/pdf-admission/source-map.json" | sha256sum -c -
+          /usr/bin/python3 -I -S -B - "$LUNA_RUNIT_LAB/quietQA" "$overlay" <<'PYCODE'
+          import hashlib,json,pathlib,sys,base64,zlib
+          root,overlay=map(pathlib.Path,sys.argv[1:])
+          def sha(p):return hashlib.sha256(p.read_bytes()).hexdigest()
+          def actual():
+              fs=list(root.glob("*.py"))
+              assert all(f.is_file() and not f.is_symlink() for f in fs)
+              return {f.name:sha(f) for f in fs}
+          before=json.loads((overlay/"web-direct-injection/source-map.json").read_text())
+          candidate=overlay/"pdf-admission"
+          after=json.loads((candidate/"source-map.json").read_text())
+          changed={n for n in after if after[n]!=before.get(n)}
+          assert set(before)==set(after) and len(after)==206
+          assert changed=={'automejora_luna.py', 'luna_auditoria_capacidades.py', 'luna_herramientas_v10.py', 'luna_sistema.py', 'telegram_luna.py', 'test_automejora_luna.py', 'test_telegram_luna.py'}
+          for name in ("luna_actualizador_motor.py","luna_canal_entrega.py"):
+              assert before[name]==after[name]
+          assert actual()==before
+          assert {p.name for p in candidate.glob("*.py.b64")}=={n+".b64" for n in changed}
+          for n in changed:
+              p=candidate/(n+".b64")
+              assert p.is_file() and not p.is_symlink()
+              dec=zlib.decompressobj(); raw=dec.decompress(base64.b64decode(p.read_bytes(),validate=True),300000)
+              assert dec.eof and not dec.unused_data and not dec.unconsumed_tail and hashlib.sha256(raw).hexdigest()==after[n]
+              (root/n).write_bytes(raw)
+          assert actual()==after
+          print("PDF_ADMISSION_206_DELTA_7_PROTECTED_UNCHANGED_PASS",flush=True)
+          PYCODE
+      - name: Apply exact capability evidence scope overlay and verify every source
+        shell: bash
+        run: |
+          set -euo pipefail
+          overlay="$GITHUB_WORKSPACE/termux/desarrollo/native-coverage-held-20261229"
+          echo "9ccca4428622219baaf9e21731516478a1e083dfca4806dfb785f3a0b541e0d7  $overlay/capability-evidence/source-map.json" | sha256sum -c -
+          /usr/bin/python3 -I -S -B - "$LUNA_RUNIT_LAB/quietQA" "$overlay" <<'PYCODE'
+          import hashlib,json,pathlib,sys,base64,zlib
+          root,overlay=map(pathlib.Path,sys.argv[1:])
+          def sha(p):return hashlib.sha256(p.read_bytes()).hexdigest()
+          def actual():
+              fs=list(root.glob("*.py"))
+              assert all(f.is_file() and not f.is_symlink() for f in fs)
+              return {f.name:sha(f) for f in fs}
+          before=json.loads((overlay/"pdf-admission/source-map.json").read_text())
+          candidate=overlay/"capability-evidence"
+          after=json.loads((candidate/"source-map.json").read_text())
+          changed={n for n in after if after[n]!=before.get(n)}
+          assert set(before)==set(after) and len(after)==206
+          assert changed=={'luna_auditoria_capacidades.py', 'luna_mejora_continua.py', 'test_luna_auditoria_838.py', 'test_luna_mejora_839.py', 'test_luna_ocr_840.py', 'test_luna_sonda_cerrada_qa.py'}
+          for name in ("luna_actualizador_motor.py","luna_canal_entrega.py"):
+              assert before[name]==after[name]
+          assert actual()==before
+          assert {p.name for p in candidate.glob("*.py.b64")}=={n+".b64" for n in changed}
+          for n in changed:
+              p=candidate/(n+".b64")
+              assert p.is_file() and not p.is_symlink()
+              dec=zlib.decompressobj(); raw=dec.decompress(base64.b64decode(p.read_bytes(),validate=True),300000)
+              assert dec.eof and not dec.unused_data and not dec.unconsumed_tail and hashlib.sha256(raw).hexdigest()==after[n]
+              (root/n).write_bytes(raw)
+          assert actual()==after
+          print("CAPABILITY_SCOPE_206_DELTA_6_PROTECTED_UNCHANGED_PASS",flush=True)
+          PYCODE
+      - name: Apply exact OCR runtime admission overlay and verify every source
+        shell: bash
+        run: |
+          set -euo pipefail
+          overlay="$GITHUB_WORKSPACE/termux/desarrollo/native-coverage-held-20261229"
+          echo "85a10511768fbabe3511806c668463a962622ca935150e0057a3f2f46646883c  $overlay/ocr-managed/source-map.json" | sha256sum -c -
+          /usr/bin/python3 -I -S -B - "$LUNA_RUNIT_LAB/quietQA" "$overlay" <<'PYCODE'
+          import hashlib,json,pathlib,sys,base64,zlib
+          root,overlay=map(pathlib.Path,sys.argv[1:])
+          def sha(p):return hashlib.sha256(p.read_bytes()).hexdigest()
+          def actual():
+              fs=list(root.glob("*.py"))
+              assert all(f.is_file() and not f.is_symlink() for f in fs)
+              return {f.name:sha(f) for f in fs}
+          before=json.loads((overlay/"capability-evidence/source-map.json").read_text())
+          candidate=overlay/"ocr-managed"
+          after=json.loads((candidate/"source-map.json").read_text())
+          changed={n for n in after if after[n]!=before.get(n)}
+          assert set(before)==set(after) and len(after)==206
+          assert changed=={'luna_auditoria_capacidades.py','automejora_luna.py','test_luna_ocr.py','telegram_luna.py','luna_ocr.py','test_luna_recursos_812.py','test_luna_fotos_naturales_qa.py','test_luna_ocr_841.py','test_luna_ocr_840.py'}
+          for name in ("luna_actualizador_motor.py","luna_canal_entrega.py"):
+              assert before[name]==after[name]
+          assert actual()==before
+          assert {p.name for p in candidate.glob("*.py.b64")}=={n+".b64" for n in changed}
+          for n in changed:
+              p=candidate/(n+".b64")
+              assert p.is_file() and not p.is_symlink()
+              dec=zlib.decompressobj(); raw=dec.decompress(base64.b64decode(p.read_bytes(),validate=True),300000)
+              assert dec.eof and not dec.unused_data and not dec.unconsumed_tail and hashlib.sha256(raw).hexdigest()==after[n]
+              (root/n).write_bytes(raw)
+          assert actual()==after
+          print("OCR_MANAGED_206_DELTA_9_PROTECTED_UNCHANGED_PASS",flush=True)
+          PYCODE
+      - name: Apply exact quiet maintenance sender overlay and verify every source
+        shell: bash
+        run: |
+          set -euo pipefail
+          overlay="$GITHUB_WORKSPACE/termux/desarrollo/native-coverage-held-20261229"
+          echo "227c80cf1f9057f9dc79df498e2c7261bec73018b084ea3e8bad11c646c5798f  $overlay/notification-quiet/source-map.json" | sha256sum -c -
+          /usr/bin/python3 -I -S -B - "$LUNA_RUNIT_LAB/quietQA" "$overlay" <<'PYCODE'
+          import hashlib,json,pathlib,sys,base64,zlib
+          root,overlay=map(pathlib.Path,sys.argv[1:])
+          def sha(p):return hashlib.sha256(p.read_bytes()).hexdigest()
+          def actual():
+              fs=list(root.glob("*.py"))
+              assert all(f.is_file() and not f.is_symlink() for f in fs)
+              return {f.name:sha(f) for f in fs}
+          before=json.loads((overlay/"ocr-managed/source-map.json").read_text())
+          candidate=overlay/"notification-quiet"
+          after=json.loads((candidate/"source-map.json").read_text())
+          changed={n for n in after if after[n]!=before.get(n)}
+          assert set(before)==set(after) and len(after)==206
+          assert changed=={'automejora_luna.py','telegram_luna.py','test_automejora_luna.py','test_telegram_luna.py'}
+          for name in ("luna_actualizador_motor.py","luna_canal_entrega.py"):
+              assert before[name]==after[name]
+          assert actual()==before
+          assert {p.name for p in candidate.glob("*.py.b64")}=={n+".b64" for n in changed}
+          for n in changed:
+              p=candidate/(n+".b64")
+              assert p.is_file() and not p.is_symlink()
+              dec=zlib.decompressobj(); raw=dec.decompress(base64.b64decode(p.read_bytes(),validate=True),300000)
+              assert dec.eof and not dec.unused_data and not dec.unconsumed_tail and hashlib.sha256(raw).hexdigest()==after[n]
+              (root/n).write_bytes(raw)
+          assert actual()==after
+          print("QUIET_SENDER_206_DELTA_4_PROTECTED_UNCHANGED_PASS",flush=True)
+          PYCODE
+      - name: Locate Android SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          sdk_bin=
+          for candidate in "$sdk_root/cmdline-tools/latest/bin" "$sdk_root"/cmdline-tools/*/bin; do
+            if [[ -x "$candidate/sdkmanager" && -x "$candidate/avdmanager" ]]; then sdk_bin="$candidate"; break; fi
+          done
+          test -n "$sdk_bin"
+          printf 'ANDROID_HOME=%s\nANDROID_SDK_ROOT=%s\nLUNA_SDK_BIN=%s\n' "$sdk_root" "$sdk_root" "$sdk_bin" >> "$GITHUB_ENV"
+          printf '%s\n' "$sdk_bin" "$sdk_root/platform-tools" "$sdk_root/emulator" >> "$GITHUB_PATH"
+      - name: Stage signed runtime, exact adaptation, and immutable synthetic readers
+        shell: bash
+        run: |
+          set -euo pipefail
+          qa="$GITHUB_WORKSPACE/termux/desarrollo/native-coverage-held-20261229/ocr-runtime-qa"
+          echo "98fe172e104a3fe16f6046f5fb5be7582b7bedce0f3a3e081f108b9bf7fc8402  $qa/fetch_runtime_qa.py" | sha256sum -c -
+          echo "36118a31cee56064f21b8aa2457aceb41f245b19c56052d79637e6be774f6164  $qa/runtime-pins.json" | sha256sum -c -
+          directed_pins="$GITHUB_WORKSPACE/termux/desarrollo/native-coverage-held-20261229/pdf-closure-directed/runtime-pins-directed.json"
+          echo "078aab48fc9b6bd806762e7364ab20dc190b030bf27aa673a240eda5b3a2ffb2  $directed_pins" | sha256sum -c -
+          /usr/bin/python3 -I -S -B - "$qa/runtime-pins.json" "$directed_pins" <<'PY'
+          import json,sys
+          from pathlib import Path
+          old,new=[json.loads(Path(p).read_text()) for p in sys.argv[1:]]
+          assert old['aarch64_python']==new['aarch64_python'] and set(old['x86_64'])==set(new['x86_64']) and len(new['x86_64'])==66
+          assert {k for k in old['x86_64'] if old['x86_64'][k]!=new['x86_64'][k]}=={'libssh2'}
+          assert old['x86_64']['libssh2']['Version']=='1.11.1-3' and new['x86_64']['libssh2']['Version']=='1.11.1-4'
+          print('ONLY_SIGNED_LIBSSH2_ROTATION_65_UNCHANGED')
+          PY
+          managed="$GITHUB_WORKSPACE/termux/desarrollo/native-coverage-held-20261229/ocr-managed-qa"
+          echo "4c462b3d7b9f6a28f8d95a89dab18512cf206a3c6ca20089e2dad637467278be  $managed/ocr_exec_qa.py" | sha256sum -c -
+          echo "247d807066d8c9478d7bd7e9fc6e897ee8624296391f609654545a90abe5356d  $managed/ocr_runtime_qa.py" | sha256sum -c -
+          echo "9811bfd97273a0071d4fff0681ed1fa42b38cc68fd94860d5d1cfa542ef01e6e  $qa/fixture-pins.json" | sha256sum -c -
+          echo "a9eab791c90f9305739ebda20985e995305c4869616dc9c2621d2768d2fa8380  $qa/model-pins.json" | sha256sum -c -
+          lab="$RUNNER_TEMP/luna-termux-official"
+          "$LUNA_SDK_BIN/sdkmanager" --sdk_root="$ANDROID_HOME" 'build-tools;35.0.0'
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          /usr/bin/python3 -I -S -B "$qa/fetch_runtime_qa.py" "$lab" "$directed_pins"
+          "$bt/apksigner" verify --print-certs "$lab/termux.apk" | tee "$lab/apk-cert.log"
+          grep -Fx 'Signer #1 certificate SHA-256 digest: b6da01480eefd5fbf2cd3771b8d1021ec791304bdd6c4bf41d3faabad48ee5e1' "$lab/apk-cert.log"
+          "$bt/aapt" dump badging "$lab/termux.apk" | grep -F "package: name='com.termux'"
+          mkdir -m 700 "$lab/serve" "$lab/payload" "$lab/qa-src" "$lab/ocr-fixtures" "$lab/ocr-models"
+          cp "$GITHUB_WORKSPACE/termux/desarrollo/native-coverage-held-20261229/notification-quiet/source-map.json" "$lab/source-map.json"
+          echo "227c80cf1f9057f9dc79df498e2c7261bec73018b084ea3e8bad11c646c5798f  $lab/source-map.json" | sha256sum -c -
+          mkdir -m700 "$lab/ocr-qa"
+          cp "$managed/ocr_exec_qa.py" "$managed/ocr_runtime_qa.py" "$lab/ocr-qa/"
+          cp "$qa/model-pins.json" "$lab/ocr-qa/"
+          cp "$lab/source-map.json" "$lab/ocr-qa/product-map.json"
+          /usr/bin/python3 -I -S -B - "$LUNA_RUNIT_LAB/quietQA" "$qa" "$lab" <<'PYCODE'
+          import json,hashlib,sys,shutil,zlib,base64,subprocess,concurrent.futures
+          from pathlib import Path
+          src,qa,lab=map(Path,sys.argv[1:]); sha=lambda b:hashlib.sha256(b).hexdigest()
+          expected=json.loads((lab/'source-map.json').read_text()); assert len(expected)==206 and {p.name:sha(p.read_bytes()) for p in src.glob('*.py')}==expected
+          for n,h in expected.items():
+              p=src/n;assert p.is_file() and not p.is_symlink();shutil.copyfile(p,lab/'qa-src'/n)
+          fixtures=json.loads((qa/'fixture-pins.json').read_text()); assert set(fixtures['fixtures'])=={'eng','spa','ita','sqi','ron'}==set(fixtures['pgm_zlib'])
+          for n,r in fixtures['fixtures'].items():
+              z=zlib.decompressobj(); data=z.decompress(base64.b64decode(fixtures['pgm_zlib'][n],validate=True),192017)
+              assert z.eof and not z.unused_data and not z.unconsumed_tail and len(data)==r['bytes']==192016 and sha(data)==r['sha256'];(lab/'ocr-fixtures'/(n+'.pgm')).write_bytes(data)
+          (lab/'ocr-fixtures/manifest.json').write_text(json.dumps(fixtures['fixtures'],ensure_ascii=False,sort_keys=True))
+          models=json.loads((qa/'model-pins.json').read_text()); assert set(models)=={'LICENSE','eng.traineddata','spa.traineddata','ita.traineddata','sqi.traineddata','ron.traineddata','osd.traineddata'}
+          def get(n):
+              p=lab/'ocr-models'/n; m=models[n]; assert 0<m['bytes']<12000000
+              subprocess.run(['curl','-q','--proto','=https','--proto-redir','=https','-fLsS','--max-time','90','--max-filesize',str(m['bytes']),'https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/65727574dfcd264acbb0c3e07860e4e9e9b22185/'+n,'-o',str(p)],check=True)
+              b=p.read_bytes(); assert len(b)==m['bytes'] and sha(b)==m['sha256'] and hashlib.sha1(b'blob '+str(len(b)).encode()+b'\0'+b).hexdigest()==m['git_blob']
+          with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex: list(ex.map(get,models))
+          print('EXACT_206_AND_5_LANGUAGE_MODELS_PINNED',flush=True)
+          PYCODE
+          # Compare complete saved exact source QA manifest before staging; transport only pinned Python files.
+          manifest="$GITHUB_WORKSPACE/termux/desarrollo/manifiesto-8.0.44-contexto-QA.json"
+          echo "bd665c4e8956a8fdf1a8d7c9cf10585b5f5a10de8f5e9cc38610d08cde3b6ef0  $manifest" | sha256sum -c -
+          /usr/bin/python3 -I - "$LUNA_RUNIT_LAB" "$lab" "$manifest" <<'PY'
+          import hashlib,json,re,shutil,sys
+          from pathlib import Path
+          source,lab,manifest=map(Path,sys.argv[1:])
+          m=json.loads(manifest.read_text())
+          assert m["schema"]=="luna-p1-qa-source-stage-v1"
+          for entry,src,dst,count in (("before","exact43","exact43",112),):
+              expected={**m[entry]["product"],**m[entry]["test_fixture"]}
+              files=list((source/src).glob("*.py"))
+              assert len(files)==len(expected)==count
+              assert all(f.is_file() and not f.is_symlink() and re.fullmatch(r"[A-Za-z0-9_]+[.]py",f.name) for f in files)
+              actual={f.name:hashlib.sha256(f.read_bytes()).hexdigest() for f in files}
+              assert actual==expected
+              (lab/dst).mkdir(mode=0o700)
+              for f in files:shutil.copyfile(f,lab/dst/f.name)
+          print("NATIVE_EXACT_OLD112_AND_NEW206_MAP_PASS",flush=True)
+          PY
+          composition="$GITHUB_WORKSPACE/termux/desarrollo/native-coverage-held-20261229/adapted-recovery"
+          echo "92375e6aea0171899cad6cf8ded3cb6966fe7613501b339fdcd305a36469bf69  $composition/manifest.json" | sha256sum -c -
+          mkdir -m 700 "$lab/composed"
+          /usr/bin/python3 -I -S -B - "$composition" "$lab/composed" <<'PYCODE'
+          import hashlib,json,sys,base64,zlib,shutil
+          from pathlib import Path
+          src,dst=map(Path,sys.argv[1:])
+          def sha(b):return hashlib.sha256(b).hexdigest()
+          pins=json.loads((src/"manifest.json").read_text())
+          assert set(pins)=={str(p.relative_to(src)) for p in src.rglob("*") if p.is_file() and p.name!="manifest.json"}
+          assert len(pins)==47
+          for n,h in pins.items():
+              p=src/n
+              assert p.is_file() and not p.is_symlink() and sha(p.read_bytes())==h
+              if not n.endswith(".b64"):
+                  (dst/n).parent.mkdir(mode=0o700,parents=True,exist_ok=True)
+                  shutil.copyfile(p,dst/n)
+          chunks=sorted(n for n in pins if n.endswith(".b64"))
+          assert chunks==[f"delta-{i:02}.b64" for i in range(7)]
+          compressed=base64.b64decode(b"".join((src/n).read_bytes() for n in chunks),validate=True)
+          dec=zlib.decompressobj()
+          raw=dec.decompress(compressed,1151876)
+          assert dec.eof and not dec.unused_data and not dec.unconsumed_tail and len(raw)==1151875
+          assert sha(raw)=="2e7b4b811e742d734ed08e8cce6df7527a9f389284f7d7161ba414f2a72e2fa9"
+          (dst/"delta.literal").write_bytes(raw)
+          print("NATIVE_ADAPTED_DELTA_EXACT_PASS")
+          PYCODE
+          cp "$LUNA_RUNIT_LAB/42.tgz" "$lab/old42.tgz"
+          echo "b62da4952801c0d47422ecef8ad194cbd394a9415c966b022fcb53d5acf0a124  $lab/old42.tgz" | sha256sum -c -
+          web="$GITHUB_WORKSPACE/termux/desarrollo/native-coverage-held-20261229/web-direct-qa"
+          mkdir -m 700 "$lab/web-qa"
+          echo "64c65ae95d1e4185f2982217ab29d221a55ae5c93e1c34963c242e9ca7feddd7  $web/web_direct_binding_qa.py" | sha256sum -c -
+          cp "$web/web_direct_binding_qa.py" "$lab/web-qa/"
+          echo "e24d42152d94ea62fbe8efa7eaf1b7bc0b74d3fe97bb5b11aea5bc75570e3717  $web/web_direct_parent_qa.py" | sha256sum -c -
+          cp "$web/web_direct_parent_qa.py" "$lab/web-qa/"
+          echo "9faefaefbe21b6cffb061786883808dc12302a52b0cf35492d3448796350397a  $web/web_direct_child_qa.py" | sha256sum -c -
+          cp "$web/web_direct_child_qa.py" "$lab/web-qa/"
+          cp "$GITHUB_WORKSPACE/termux/desarrollo/native-coverage-held-20261229/notification-quiet/source-map.json" "$lab/web-qa/product-map.json"
+          echo "227c80cf1f9057f9dc79df498e2c7261bec73018b084ea3e8bad11c646c5798f  $lab/web-qa/product-map.json" | sha256sum -c -
+          pdfqa="$GITHUB_WORKSPACE/termux/desarrollo/native-coverage-held-20261229/pdf-parser-qa"
+          mkdir -m 700 "$lab/pdf-qa"
+          echo "dca9337365b70f1960a8028638690ece5b3f577af143668e5e20bbb24173c6e6  $pdfqa/extract_pdf_source_qa.py" | sha256sum -c -
+          echo "521a4a9620da902fb061b8e4e9baa3caf7382c6985efbd5c5be483424dcc87d5  $pdfqa/pdf_child_qa.py" | sha256sum -c -
+          echo "3ec61dd4e63748b21e5cd0eba31e0d8c7ec51207374d4f9a092e35b5a61588e0  $pdfqa/pdf_parent_qa.py" | sha256sum -c -
+          echo "88e656345ec5723550604fe1ac3a0f0946022ff937ca04eca0f1c2dc0a37d669  $pdfqa/pdf_fixture_qa.py" | sha256sum -c -
+          curl -q --proto '=https' --proto-redir '=https' -fLsS --max-time 120 --max-filesize 12000000 'https://codeload.github.com/py-pdf/pypdf/tar.gz/6493d403ae9dd12acd2b45b794346c5f29123aa0' -o "$lab/pypdf-exact-source.tar.gz"
+          echo "3c70a72a3c7c932671ad1fbdc702b100cf08394e403ae48bbf5dfa10577faba1  $lab/pypdf-exact-source.tar.gz" | sha256sum -c -
+          /usr/bin/python3 -I -S -B "$pdfqa/extract_pdf_source_qa.py" "$lab/pypdf-exact-source.tar.gz" "$lab/pdf-parser"
+          cp "$pdfqa/pdf_child_qa.py" "$pdfqa/pdf_parent_qa.py" "$pdfqa/pdf_fixture_qa.py" "$lab/pdf-qa/"
+          # The original 47-member composition has already been checked and copied.
+          # Apply only the directed, previously verified closure overlay in the disposable checkout.
+          echo "5f9e948b2f39cb934693d77c2cb53f7e00498943e920c14f7e0c76711a2ffaac  $lab/composed/pdf_binding_qa.py" | sha256sum -c -
+          curl -q --proto '=https' --proto-redir '=https' -fLsS --max-time 30 --max-filesize 10000 'https://raw.githubusercontent.com/alfonsmalci-byte/Alfons-Malci/6486c00ec7f0c59194a402666fb73eac5db1d949/.github/qa-patches/luna-pdf-tree-held/pdf-parent-child-binding-closure.patch' -o "$lab/closure.patch"
+          echo "8da248b24e93481fcb7e39f8085314bec0479e6bf63450194ba4a9e7213443fc  $lab/closure.patch" | sha256sum -c -
+          (cd "$GITHUB_WORKSPACE" && patch --batch --fuzz=0 -p1 < "$lab/closure.patch")
+          echo "0e712be56cdb6cd4f2b28db96cf4c961c9a60b387431f0ca34929b28f21879d7  $pdfqa/pdf_parent_qa.py" | sha256sum -c -
+          echo "eefbe91b4bdc51490e0f716d9f9dc1d8fcf799a8336613bd5a3ef52cefddf873  $pdfqa/pdf_child_qa.py" | sha256sum -c -
+          echo "85cbc019b4ed791382a63499ca849c6bdbfb7d0398aa16b8297794281ec1ed7f  $composition/pdf_binding_qa.py" | sha256sum -c -
+          cp "$composition/pdf_binding_qa.py" "$lab/composed/"
+          cp "$pdfqa/pdf_parent_qa.py" "$pdfqa/pdf_child_qa.py" "$lab/pdf-qa/"
+          echo AUTHENTICATED_PDF_CLOSURE_STAGED
+          cp "$lab/web-qa/product-map.json" "$lab/pdf-qa/product-map.json"
+          # Derive the new authenticated QA composition from exact previous inputs,
+          # preserving the PDF closure. No production release or private root.
+          clockbase='https://raw.githubusercontent.com/alfonsmalci-byte/Alfons-Malci'
+          curl -q --proto '=https' --proto-redir '=https' -fLsS --max-time 30 --max-filesize 40000 "$clockbase/d9bf96240df895ea4001f681c0028df68046fa42/termux/desarrollo/reloj-local-held-20261231/reloj.patch" -o "$lab/clock.patch"
+          echo "784f9ecdcefe21ef6f88aea112b71bcabf0b8ebc57227fe9bed0b78b6de3a2df  $lab/clock.patch" | sha256sum --strict -c -
+          curl -q --proto '=https' --proto-redir '=https' -fLsS --max-time 30 --max-filesize 40000 "$clockbase/d9bf96240df895ea4001f681c0028df68046fa42/termux/desarrollo/reloj-local-held-20261231/reloj-auditoria.patch" -o "$lab/audit.patch"
+          echo "53d87a74e6c8ee1ae19c83d660abc9b897872716cb5a07aeed2e05de4b464c0e  $lab/audit.patch" | sha256sum --strict -c -
+          curl -q --proto '=https' --proto-redir '=https' -fLsS --max-time 30 --max-filesize 40000 "$clockbase/d9bf96240df895ea4001f681c0028df68046fa42/termux/desarrollo/reloj-local-held-20261231/reloj-regresion.patch" -o "$lab/regression.patch"
+          echo "434b360f0dc94eea77517bca5797b59cf8b77fc6d7ef58fb551a9e42126a178e  $lab/regression.patch" | sha256sum --strict -c -
+          curl -q --proto '=https' --proto-redir '=https' -fLsS --max-time 30 --max-filesize 40000 "$clockbase/d9bf96240df895ea4001f681c0028df68046fa42/termux/desarrollo/reloj-local-held-20261231/coordinador-incidencias-v2.patch" -o "$lab/coordinator.patch"
+          echo "f7cdbc2c88a35cfc421583b367f838b0e3a9a4d40b5828c7cd247b9f9cd8c1c1  $lab/coordinator.patch" | sha256sum --strict -c -
+          curl -q --proto '=https' --proto-redir '=https' -fLsS --max-time 30 --max-filesize 40000 "$clockbase/d9bf96240df895ea4001f681c0028df68046fa42/termux/desarrollo/reloj-local-held-20261231/aprendizaje-verificado.patch" -o "$lab/learning.patch"
+          echo "0de603d3193853912b01a5ae539432b9ac68edbbd308f1a1fec9725199668b6c  $lab/learning.patch" | sha256sum --strict -c -
+          curl -q --proto '=https' --proto-redir '=https' -fLsS --max-time 30 --max-filesize 40000 "$clockbase/d9bf96240df895ea4001f681c0028df68046fa42/termux/desarrollo/reloj-viajes-held-20261231/calendar.patch" -o "$lab/travel.patch"
+          echo "3b36b5a523891a8a6fd72bb5a4976abf9d778d27c8bb4c5741c551217a2cd3f0  $lab/travel.patch" | sha256sum --strict -c -
+          curl -q --proto '=https' --proto-redir '=https' -fLsS --max-time 30 --max-filesize 40000 "$clockbase/d9bf96240df895ea4001f681c0028df68046fa42/termux/desarrollo/reloj-viajes-held-20261231/calendar-regression.patch" -o "$lab/travel-regression.patch"
+          echo "47c435c34e9e7d9639c0ff801c93dd951d4e2ea0fad97b6e325b2411dfa8552e  $lab/travel-regression.patch" | sha256sum --strict -c -
+          curl -q --proto '=https' --proto-redir '=https' -fLsS --max-time 30 --max-filesize 40000 "$clockbase/d9bf96240df895ea4001f681c0028df68046fa42/termux/desarrollo/reloj-local-held-20261231/tzdata-fallback.patch" -o "$lab/tzdata.patch"
+          echo "1c1f0f4aad0a3694ec5499d18ab7d0987c1a35faaab5e2249ab29fa1d49fab10  $lab/tzdata.patch" | sha256sum --strict -c -
+          curl -q --proto '=https' --proto-redir '=https' -fLsS --max-time 30 --max-filesize 40000 "$clockbase/d9bf96240df895ea4001f681c0028df68046fa42/termux/desarrollo/reloj-local-held-20261231/tzdata-regression.patch" -o "$lab/tzdata-regression.patch"
+          echo "0ef543028262d0a8c630494714532196c58c993e0ad1628571919e2aed006b7d  $lab/tzdata-regression.patch" | sha256sum --strict -c -
+          curl -q --proto '=https' --proto-redir '=https' -fLsS --max-time 30 --max-filesize 40000 "$clockbase/d9bf96240df895ea4001f681c0028df68046fa42/termux/desarrollo/reloj-local-held-20261231/source-map-cumulative.json" -o "$lab/clock-product-map.json"
+          echo "ab07e3c7a1c571ae509c842cb17411b29d03a301d0414c54bd4c445ec6ce05d5  $lab/clock-product-map.json" | sha256sum --strict -c -
+          curl -q --proto '=https' --proto-redir '=https' -fLsS --max-time 30 --max-filesize 40000 "$clockbase/0f8a54aeb2ece3620cab957333192e00435f0311/termux/desarrollo/reloj-local-held-20261231/compose_cumulative_qa.py" -o "$lab/clock-compose.py"
+          echo "31f28d7f44544cf454de4b382a6765f6670ae4826b55fd189e730ee447d90dbd  $lab/clock-compose.py" | sha256sum --strict -c -
+          curl -q --proto '=https' --proto-redir '=https' -fLsS --max-time 30 --max-filesize 40000 "$clockbase/0f8a54aeb2ece3620cab957333192e00435f0311/termux/desarrollo/reloj-local-held-20261231/cumulative-composition-receipt.json" -o "$lab/expected-cumulative-receipt.json"
+          echo "4c7e4bd467ca21f2cccf0386723966c5cb19bde5d4cb80c0545a58f53dd72d2e  $lab/expected-cumulative-receipt.json" | sha256sum --strict -c -
+          curl -q --proto '=https' --proto-redir '=https' -fLsS --max-time 30 --max-filesize 40000 "$clockbase/d9bf96240df895ea4001f681c0028df68046fa42/termux/desarrollo/reloj-local-held-20261231/tzdata-provenance.json" -o "$lab/tzdata-provenance.json"
+          echo "3a14c91dd8af69ddc568de5e03c1133c6c4387d723f6d8b250ea95298c49fba8  $lab/tzdata-provenance.json" | sha256sum --strict -c -
+          curl -q --proto '=https' --proto-redir '=https' -fLsS --max-time 30 --max-filesize 40000 "$clockbase/d9bf96240df895ea4001f681c0028df68046fa42/termux/desarrollo/reloj-local-held-20261231/TZDATA-LICENSE" -o "$lab/TZDATA-LICENSE"
+          echo "df58f69ea88683035d720b5375bcef0cf5aeaa98a1d098d572e0992c378deb46  $lab/TZDATA-LICENSE" | sha256sum --strict -c -
+          curl -q --proto '=https' --proto-redir '=https' -fLsS --max-time 30 --max-filesize 40000 "$clockbase/d9bf96240df895ea4001f681c0028df68046fa42/termux/desarrollo/reloj-local-held-20261231/TZDATA-LICENSE-APACHE" -o "$lab/TZDATA-LICENSE-APACHE"
+          echo "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4  $lab/TZDATA-LICENSE-APACHE" | sha256sum --strict -c -
+          for overlay in clock audit regression coordinator learning travel travel-regression tzdata tzdata-regression; do
+            (cd "$lab/qa-src" && patch --batch --fuzz=0 -p1 < "$lab/$overlay.patch")
+          done
+          sudo unshare --net -- /bin/bash -c '
+            set -eu
+            test "$(ip -o link show | wc -l)" -eq 1
+            if ip route get 192.0.2.1; then exit 1; fi
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2" TMPDIR="$2" RUNNER_ENVIRONMENT=github-hosted RUNNER_TEMP="$3" PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 -I -S -B "$2/clock-compose.py" "$2" "$2/clock-product-map.json"
+          ' _ "$(id -un)" "$lab" "$RUNNER_TEMP"
+          cmp "$lab/expected-cumulative-receipt.json" "$lab/composed/clock-composition-receipt.json"
+          echo CUMULATIVE_JOINT_EXACT_RECEIPT_PASS
+          echo "78df57017b477f766625fbe8d9c92ff376e4fa90b018b9ffe4bb25ccf2a38ad7  $lab/composed/adaptive_managed_maintenance_qa.py" | sha256sum --strict -c -
+          # Verify the derived binding before packaging; the guest independently checks the same exact pin.
+          echo "01a392e4db8c7f6e21eabcc459f4f6776fbdbadcb18b4f74f2dae95295440358  $lab/composed/pdf_binding_qa.py" | sha256sum --strict -c -
+          chmod -R go-rwx "$lab/pdf-parser" "$lab/pdf-qa"
+          # No maintainer scripts and no app installation outside the disposable emulator.
+          for deb in "$lab"/debs/*.deb; do dpkg-deb -x "$deb" "$lab/payload"; done
+          mv "$lab/payload/data/data/com.termux/files/usr" "$lab/runtime"
+          test -x "$lab/runtime/bin/python3.14"
+          test -x "$lab/runtime/bin/tesseract"
+          readelf -h "$lab/runtime/bin/tesseract" | grep -E 'Machine:.*X86-64'
+          test -x "$lab/runtime/bin/runsv"
+          echo "034a2966553d8cac443c2b417b22dcc70f26103a9f264535c6477aeac37adb32  $lab/runtime/bin/tesseract" | sha256sum -c -
+          # Use the exact CA from the previously signature- and hash-checked package.
+          echo "e356a5219f234da64b8589947e3a6f1ed9fc0906358c8d354d804bf3c0ff2f12  $lab/runtime/etc/tls/cert.pem" | sha256sum -c -
+          cp "$lab/runtime/etc/tls/cert.pem" "$lab/web-qa/trusted-ca.pem"
+          chmod -R go-rwx "$lab/web-qa"
+          # Directed role/audit process only; no repeat of 1305-test or full recovery gate.
+          mkdir -m 700 "$lab/role-qa" "$lab/audit-launch-qa"
+          cp "$lab/composed/adaptive_managed_maintenance_qa.py" "$lab/role-qa/"
+          curl -q --proto '=https' --proto-redir '=https' -fLsS --max-time 30 --max-filesize 50000 "$clockbase/59f63c86626891ddef697a4bb1ecfc3f1154ce98/termux/desarrollo/release-role-held-20261231/role-ledger.json" -o "$lab/role-qa/role-ledger.json"
+          echo "925d328f818cd5131eed8e057bf421477b864ea7ae9c173c4cabb4c3703ab3d9  $lab/role-qa/role-ledger.json" | sha256sum --strict -c -
+          curl -q --proto '=https' --proto-redir '=https' -fLsS --max-time 30 --max-filesize 50000 "$clockbase/59f63c86626891ddef697a4bb1ecfc3f1154ce98/termux/desarrollo/release-role-held-20261231/runtime-role-guard.patch" -o "$lab/role-qa/runtime-role-guard.patch"
+          echo "c4b4bf5c869662ab499f3f28f713af980d9b834e875e03afc46ca8b3fa72784f  $lab/role-qa/runtime-role-guard.patch" | sha256sum --strict -c -
+          curl -q --proto '=https' --proto-redir '=https' -fLsS --max-time 30 --max-filesize 50000 "$clockbase/59f63c86626891ddef697a4bb1ecfc3f1154ce98/termux/desarrollo/release-role-held-20261231/check_roles.py" -o "$lab/role-qa/check_roles.py"
+          echo "97ab08353484f3f9ebdf30baedadca1ae4cd1d0e5a0289838b683e64d1a9be28  $lab/role-qa/check_roles.py" | sha256sum --strict -c -
+          curl -q --proto '=https' --proto-redir '=https' -fLsS --max-time 30 --max-filesize 50000 "$clockbase/9538c4a4b22c723939617b9cc300d8613c68bfb6/termux/desarrollo/release-audit-launch-held-20261231/managed_audit_launch_qa.py" -o "$lab/audit-launch-qa/managed_audit_launch_qa.py"
+          echo "dd00db1415bf589b9786126a20f60b3e329fc2f2fe34726b467acaf7f4a3d235  $lab/audit-launch-qa/managed_audit_launch_qa.py" | sha256sum --strict -c -
+          curl -q --proto '=https' --proto-redir '=https' -fLsS --max-time 30 --max-filesize 50000 "$clockbase/9538c4a4b22c723939617b9cc300d8613c68bfb6/termux/desarrollo/release-audit-launch-held-20261231/check_launch.py" -o "$lab/audit-launch-qa/check_launch.py"
+          echo "2bbd5730201d16333a66f74ec55743706869cc560017abeec0f172272a7b2eb3  $lab/audit-launch-qa/check_launch.py" | sha256sum --strict -c -
+          (cd "$lab/role-qa" && patch --batch --fuzz=0 -p1 < runtime-role-guard.patch)
+          echo "cf492ef10c2697db73f1a3389412c52b944fb213aa7b35054ce18e0d3d0137c4  $lab/role-qa/adaptive_managed_maintenance_qa.py" | sha256sum --strict -c -
+          (cd "$lab" && { find runtime qa-src exact43 composed web-qa pdf-parser pdf-qa ocr-qa ocr-models ocr-fixtures role-qa audit-launch-qa -type f -print0 | sort -z | xargs -0 sha256sum; sha256sum old42.tgz source-map.json; } > native-map.sha256)
+          test "$(wc -l < "$lab/native-map.sha256")" -gt 8000
+          echo NATIVE_DIRECTED_ROLE_AUDIT_STAGE_READY
+          tar -czf "$lab/serve/luna-qa.tar.gz" -C "$lab" runtime qa-src exact43 composed web-qa pdf-parser pdf-qa ocr-qa ocr-models ocr-fixtures role-qa audit-launch-qa native-map.sha256 old42.tgz source-map.json
+          bundle_sha="$(sha256sum "$lab/serve/luna-qa.tar.gz" | cut -d' ' -f1)"
+          printf 'EXPECTED=%s\n' "$bundle_sha" > "$lab/serve/qa-run.sh"
+          cat >>"$lab/serve/qa-run.sh" <<'SH'
+          set -eu
+          logqa() { /system/bin/log -t LunaTermuxQA "QA: $1"; }
+          trap 'logqa TERMUX_PYTHON_GUARD_QA_FAIL' EXIT
+          # The outer terminal checks the host-pinned SHA before executing.
+          # Recheck that exact argument before any bundle action, then emit the
+          # same receipt again after map verification and before final result.
+          test "$#" = 1
+          case "$1" in ''|*[!0-9a-f]*) exit 1 ;; esac
+          test "${#1}" = 64
+          printf '%s  %s\n' "$1" "$0" | sha256sum -c -
+          logqa TERMUX_SCRIPT_SHA_PASS
+          test "$(id -u)" -ge 10000
+          test "$(id -u)" = "$(stat -c %u "$HOME")"
+          logqa "TERMUX_STAGE_REAL_UID=$(id -u)"
+          test "$PREFIX" = /data/data/com.termux/files/usr
+          cd "$HOME"
+          mkdir -m 700 luna-qa
+          cd luna-qa
+          curl -q -fsS --max-time 120 http://127.0.0.1:8765/luna-qa.tar.gz -o bundle.tar.gz
+          printf '%s  %s\n' "$EXPECTED" bundle.tar.gz | sha256sum -c -
+          tar -xzf bundle.tar.gz
+          sha256sum -c native-map.sha256 >/dev/null
+          logqa TERMUX_STAGE_GUEST_MAP_PASS
+          logqa TERMUX_SCRIPT_SHA_PASS
+          printf '%s  %s\n' \
+            0e712be56cdb6cd4f2b28db96cf4c961c9a60b387431f0ca34929b28f21879d7 pdf-qa/pdf_parent_qa.py \
+            eefbe91b4bdc51490e0f716d9f9dc1d8fcf799a8336613bd5a3ef52cefddf873 pdf-qa/pdf_child_qa.py \
+            01a392e4db8c7f6e21eabcc459f4f6776fbdbadcb18b4f74f2dae95295440358 composed/pdf_binding_qa.py | sha256sum --strict -c -
+          logqa TERMUX_AUTHENTICATED_PDF_CLOSURE_GUEST_PASS
+          echo "78df57017b477f766625fbe8d9c92ff376e4fa90b018b9ffe4bb25ccf2a38ad7  composed/adaptive_managed_maintenance_qa.py" | sha256sum --strict -c -
+          logqa TERMUX_CUMULATIVE_ADAPTER_GUEST_PIN_PASS
+          logqa TERMUX_LAB_SIGNED_PAYLOAD_STAGED
+          export LUNA_QA_APP_PREFIX="$PREFIX"
+          export PREFIX="$PWD/runtime"
+          test -x "$PREFIX/bin/python3.14"
+          test -x "$PREFIX/bin/runsv"
+          test ! -e "$PREFIX/bin/sh"
+          ln -s "$LUNA_QA_APP_PREFIX/bin/sh" "$PREFIX/bin/sh"
+          export LD_LIBRARY_PATH="$PREFIX/lib:$LUNA_QA_APP_PREFIX/lib"
+          export PATH="$PREFIX/bin:$LUNA_QA_APP_PREFIX/bin:$PATH"
+          # Exact binary and libraries, still actual app UID, normal
+          # bootstrap unchanged. Verify isolated invocation discovers stdlib.
+          if ! "$PREFIX/bin/python" -I -S -B -c 'import sys,ctypes,fcntl,sqlite3; assert sys.version_info[:3]==(3,14,11); print(sys.prefix)' > runtime.log 2>&1; then
+              cat runtime.log | while IFS= read -r line; do logqa "$line"; done
+              exit 1
+          fi
+          logqa TERMUX_LAB_SIGNED_PAYLOAD_PYTHON_PASS
+          # Install missing authenticated runtime libraries in the fresh disposable
+          # Termux application prefix. The product normally uses this location;
+          # nested QA processes intentionally strip LD_LIBRARY_PATH. Never replace
+          # an existing bootstrap file. Reject a different libpython identity.
+          "$PREFIX/bin/python" -I -S -B - <<'PY'
+          import os,stat,re,hashlib,subprocess
+          from pathlib import Path
+          root=Path.cwd().resolve();app=Path(os.environ['LUNA_QA_APP_PREFIX']);stage=Path(os.environ['PREFIX'])
+          assert root==Path('/data/data/com.termux/files/home/luna-qa') and app==Path('/data/data/com.termux/files/usr') and stage==root/'runtime' and os.getuid()>=10000
+          assert subprocess.check_output(['/system/bin/getprop','ro.kernel.qemu'],text=True).strip()=='1' and subprocess.check_output(['/system/bin/getprop','ro.build.version.sdk'],text=True).strip()=='35'
+          src=stage/'lib';dest=app/'lib';assert src.resolve()==src and dest.resolve()==dest and src.stat().st_uid==dest.stat().st_uid==os.getuid()
+          entries={}
+          for p in src.iterdir():
+              if not re.fullmatch(r'lib[A-Za-z0-9_.+-]+[.]so(?:[.][0-9]+)*',p.name):continue
+              q=p.resolve(strict=True);assert q.parent==src and q.is_file() and q.stat().st_uid==os.getuid() and q.stat().st_size<=64*1024*1024
+              b=q.read_bytes()
+              if not b.startswith(b'\x7fELF'):continue
+              assert len(b)>=20 and b[4]==2 and b[5]==1 and int.from_bytes(b[18:20],'little')==62
+              entries[p.name]=(q,b)
+          assert 'libpython3.14.so' in entries and len(entries)<=256
+          installed=[]
+          for name,(q,b) in sorted(entries.items()):
+              target=dest/name
+              if os.path.lexists(target):
+                  if name=='libpython3.14.so':
+                      assert target.is_file() and target.resolve().parent==dest and hashlib.sha256(target.read_bytes()).digest()==hashlib.sha256(b).digest()
+                  continue
+              fd=os.open(target,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW|os.O_CLOEXEC,0o600)
+              with os.fdopen(fd,'wb') as f:f.write(b);f.flush();os.fchmod(f.fileno(),0o700);os.fsync(f.fileno())
+              assert not target.is_symlink() and target.read_bytes()==b
+              installed.append(name)
+          fd=os.open(dest,os.O_DIRECTORY|os.O_RDONLY|os.O_NOFOLLOW);os.fsync(fd);os.close(fd)
+          print('CANONICAL_MISSING_SIGNED_ELF_LIBRARIES_INSTALLED',len(installed),'LIBPYTHON',hashlib.sha256(entries['libpython3.14.so'][1]).hexdigest())
+          PY
+          mkdir -m 700 "$PWD/canonical-probe-home"
+          env -i HOME="$PWD/canonical-probe-home" TMPDIR="$PWD/canonical-probe-home" PATH="$PATH" LANG=C.UTF-8 "$PREFIX/bin/python" -I -S -B -c 'import sys,ctypes,sqlite3,ssl,lzma,zlib,hashlib,os; from pathlib import Path; assert sys.version_info[:3]==(3,14,11); p=Path("/data/data/com.termux/files/usr/lib/libpython3.14.so"); assert p.is_file() and str(p) in Path("/proc/self/maps").read_text(); assert hashlib.sha256(p.read_bytes()).digest()==hashlib.sha256((Path(sys.executable).parent.parent/"lib/libpython3.14.so").read_bytes()).digest(); print("CANONICAL_STRIPPED_ENV_PYTHON_IMPORTS_PASS",sqlite3.sqlite_version)'
+          logqa TERMUX_CANONICAL_MISSING_LIB_INSTALL_AND_CLEAN_PYTHON_PASS
+          umask 077
+          rc=0
+          mkdir -m 700 "$PWD/role-probe-tmp"
+          (set -e
+           echo "cf492ef10c2697db73f1a3389412c52b944fb213aa7b35054ce18e0d3d0137c4  role-qa/adaptive_managed_maintenance_qa.py" | sha256sum --strict -c -
+           for mode in baseline candidate; do
+             env -i HOME="$PWD/role-probe-tmp" TMPDIR="$PWD/role-probe-tmp" PATH="$PATH" LANG=C.UTF-8 "$PREFIX/bin/python" -I -S -B "$PWD/role-qa/check_roles.py" "$mode" "$PWD/qa-src" "$PWD/composed" "$PWD/role-qa"
+           done
+           env -i HOME="$PWD/role-probe-tmp" TMPDIR="$PWD/role-probe-tmp" PATH="$PATH" LANG=C.UTF-8 "$PREFIX/bin/python" -I -S -B "$PWD/audit-launch-qa/check_launch.py" "$PWD/qa-src" "$PWD/composed" "$PWD/role-qa"
+          ) > joint.log 2>&1 || rc=$?
+          logqa "TERMUX_ROLE_AUDIT_NATIVE_EXIT=$rc"
+          while IFS= read -r line; do logqa "${line:0:400}"; done < <(tail -220 joint.log)
+          test "$rc" = 0
+          sha256sum -c native-map.sha256 >/dev/null
+          logqa TERMUX_STAGE_GUEST_MAP_AFTER_PASS
+          logqa TERMUX_SCRIPT_SHA_PASS
+          logqa TERMUX_ROLE_AUDIT_NATIVE_PASS
+          trap - EXIT
+          SH
+      - name: Boot a clean Android 15 emulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          IMAGE='system-images;android-35;google_apis;x86_64'
+          "$LUNA_SDK_BIN/sdkmanager" --sdk_root="$ANDROID_HOME" "$IMAGE" 'platform-tools' emulator
+          export ANDROID_USER_HOME="$RUNNER_TEMP/luna-android-user"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          printf 'no\n' | "$LUNA_SDK_BIN/avdmanager" create avd --name luna-qa --package "$IMAGE" --path "$ANDROID_AVD_HOME/luna-qa.avd" --force
+          test -f "$ANDROID_AVD_HOME/luna-qa.ini"
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx luna-qa
+          # Dedicated fresh hosted runner only: no user device, no credentials,
+          # no ordinary Internet access for the disposable emulator.
+          test "${RUNNER_ENVIRONMENT:-}" = github-hosted
+          sudo ip netns add luna-qa
+          sudo ip -n luna-qa link set lo up
+          test "$(sudo ip -n luna-qa -o link show | wc -l)" = 1
+          # Actual public DNS lookup in runner, validate all returned IPv4
+          # addresses; guest DNS answers only this exact previously resolved name.
+          /usr/bin/python3 -I -S -B - <<'PY' > "$RUNNER_TEMP/luna-web-ips"
+          import socket,ipaddress
+          rows=socket.getaddrinfo("example.com",443,socket.AF_INET,socket.SOCK_STREAM)
+          ips=sorted({ipaddress.IPv4Address(x[4][0]) for x in rows})
+          assert 1<=len(ips)<=8 and all(x.is_global and not x.is_reserved and not x.is_multicast for x in ips)
+          for x in ips:print(x)
+          PY
+          test -s "$RUNNER_TEMP/luna-web-ips"
+          # Constrain the veth before it is brought up. Only example.com's real
+          # resolved IPv4 endpoints TCP/443, established replies; no host services.
+          sudo ip link add luna-web-h type veth peer name luna-web-n
+          sudo ip link set luna-web-n netns luna-qa
+          sudo ip addr add 10.77.66.1/30 dev luna-web-h
+          sudo ip -n luna-qa addr add 10.77.66.2/30 dev luna-web-n
+          sudo iptables -N LUNA_WEB_OUT
+          sudo iptables -N LUNA_WEB_IN
+          while IFS= read -r ip; do
+            sudo iptables -A LUNA_WEB_OUT -s 10.77.66.2 -d "$ip" -p tcp --dport 443 -m conntrack --ctstate NEW,ESTABLISHED -j ACCEPT
+            sudo iptables -A LUNA_WEB_IN -s "$ip" -d 10.77.66.2 -p tcp --sport 443 -m conntrack --ctstate ESTABLISHED -j ACCEPT
+            sudo iptables -t nat -A POSTROUTING -s 10.77.66.2 -d "$ip" -p tcp --dport 443 -j MASQUERADE
+          done < "$RUNNER_TEMP/luna-web-ips"
+          sudo iptables -A LUNA_WEB_OUT -j DROP
+          sudo iptables -A LUNA_WEB_IN -j DROP
+          sudo iptables -I FORWARD 1 -i luna-web-h -j LUNA_WEB_OUT
+          sudo iptables -I FORWARD 1 -o luna-web-h -j LUNA_WEB_IN
+          sudo iptables -I INPUT 1 -i luna-web-h -j DROP
+          sudo ip netns exec luna-qa ip6tables -P OUTPUT DROP
+          sudo ip netns exec luna-qa iptables -P OUTPUT DROP
+          sudo ip netns exec luna-qa iptables -A OUTPUT -o lo -j ACCEPT
+          while IFS= read -r ip; do
+            sudo ip netns exec luna-qa iptables -A OUTPUT -o luna-web-n -d "$ip" -p tcp --dport 443 -j ACCEPT
+          done < "$RUNNER_TEMP/luna-web-ips"
+          sysctl -n net.ipv4.ip_forward > "$RUNNER_TEMP/luna-web-ipforward"
+          sudo sysctl -w net.ipv4.ip_forward=1
+          sudo ip link set luna-web-h up
+          sudo ip -n luna-qa link set luna-web-n up
+          # No default route. Add exact destination routes only.
+          while IFS= read -r ip; do sudo ip -n luna-qa route add "$ip/32" via 10.77.66.1 dev luna-web-n; done < "$RUNNER_TEMP/luna-web-ips"
+          if sudo ip -n luna-qa route get 192.0.2.1; then exit 1; fi
+          if sudo ip -n luna-qa -6 route get 2001:db8::1; then exit 1; fi
+          if sudo ip -n luna-qa route get 8.8.8.8; then exit 1; fi
+          # DNS stub is deliberately not general Internet proof; serves only
+          # authentic runner-resolved A records and refuses all other names.
+          cat >"$RUNNER_TEMP/luna-web-dns.py" <<'PY'
+          import socket,struct,sys,ipaddress
+          from pathlib import Path
+          ips=[ipaddress.IPv4Address(x).packed for x in Path(sys.argv[1]).read_text().splitlines()]
+          with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as s:
+              s.bind(("10.77.66.2",53));print("LUNA_DNS_READY",flush=True)
+              while True:
+                  b,peer=s.recvfrom(1024)
+                  try:
+                      if len(b)<17:continue
+                      ident,flags,qd,an,ns,ar=struct.unpack("!6H",b[:12])
+                      if flags&0x8000 or qd!=1:continue
+                      i=12;labels=[]
+                      while b[i]:
+                          n=b[i];i+=1
+                          if n>63 or i+n>=len(b):raise ValueError()
+                          labels.append(b[i:i+n].lower());i+=n
+                      i+=1;qtype,qclass=struct.unpack("!HH",b[i:i+4]);i+=4
+                      exact=labels==[b"example",b"com"] and qclass==1
+                      records=ips if exact and qtype==1 else []
+                      # NXDOMAIN for every unrelated name, no recursion/forwarding.
+                      reply=struct.pack("!6H",ident,0x8180 if exact else 0x8183,1,len(records),0,0)+b[12:i]
+                      for addr in records:reply+=b"\xc0\x0c"+struct.pack("!HHIH",1,1,30,4)+addr
+                      s.sendto(reply,peer)
+                      if records:print("LUNA_DNS_EXACT_A_RESPONSE",flush=True)
+                  except (IndexError,ValueError,struct.error,OSError):pass
+          PY
+          nohup sudo ip netns exec luna-qa /usr/bin/python3 -I -S -B "$RUNNER_TEMP/luna-web-dns.py" "$RUNNER_TEMP/luna-web-ips" >"$RUNNER_TEMP/luna-web-dns.log" 2>&1 < /dev/null &
+          for i in $(seq 1 10); do if grep -Fq LUNA_DNS_READY "$RUNNER_TEMP/luna-web-dns.log"; then break; fi; sleep 1; done
+          grep -Fq LUNA_DNS_READY "$RUNNER_TEMP/luna-web-dns.log"
+          echo TERMUX_HOST_PUBLIC_WEB_EGRESS_ONLY_PINNED_IP443
+          mkdir -p "$RUNNER_TEMP/luna-netns-bin"
+          cat >"$RUNNER_TEMP/luna-netns-bin/adb" <<'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          exec sudo nsenter --net=/run/netns/luna-qa --setgid "$(id -g)" --setuid "$(id -u)" -- \
+            /usr/bin/env HOME="$HOME" "$ANDROID_HOME/platform-tools/adb" "$@"
+          SH
+          chmod +x "$RUNNER_TEMP/luna-netns-bin/adb"
+          echo "$RUNNER_TEMP/luna-netns-bin" >> "$GITHUB_PATH"
+          export PATH="$RUNNER_TEMP/luna-netns-bin:$PATH"
+          nohup sudo nsenter --net=/run/netns/luna-qa --setgid "$(id -g)" --setuid "$(id -u)" -- \
+            /usr/bin/env HOME="$HOME" ANDROID_USER_HOME="$ANDROID_USER_HOME" ANDROID_EMULATOR_HOME="$ANDROID_EMULATOR_HOME" ANDROID_AVD_HOME="$ANDROID_AVD_HOME" \
+            "$ANDROID_HOME/emulator/emulator" -avd luna-qa -dns-server 10.77.66.2 -partition-size 4096 -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -memory 4096 > "$RUNNER_TEMP/emulator.log" 2>&1 < /dev/null &
+          timeout 240 adb wait-for-device || { tail -80 "$RUNNER_TEMP/emulator.log"; exit 1; }
+          for i in $(seq 1 90); do
+            if [[ $(adb shell getprop sys.boot_completed | tr -d '\r') == 1 ]]; then
+              adb shell getprop ro.build.version.sdk
+              adb shell getprop ro.product.cpu.abilist
+              exit 0
+            fi
+            sleep 3
+          done
+          tail -80 "$RUNNER_TEMP/emulator.log"
+          exit 1
+      - name: Execute in actual disposable Termux terminal app domain
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$RUNNER_TEMP/luna-termux-official"
+          test "$(adb shell -n getprop ro.kernel.qemu | tr -d '\r')" = 1
+          test "$(adb shell -n getprop ro.build.version.sdk | tr -d '\r')" = 35
+          test "$(adb shell -n getprop ro.product.cpu.abi | tr -d '\r')" = x86_64
+          test "$(sudo ip -n luna-qa -o link show | wc -l)" = 2
+          if sudo ip -n luna-qa route get 8.8.8.8; then exit 1; fi
+          ready=0
+          for i in $(seq 1 60); do
+            if adb shell -n service check phone | grep -Fq 'Service phone: found' && adb shell -n service check wifi | grep -Fq 'Service wifi: found' && adb shell -n service check connectivity | grep -Fq 'Service connectivity: found'; then ready=1;break;fi
+            sleep 2
+          done
+          test "$ready" = 1
+          adb shell -n cmd connectivity airplane-mode disable
+          adb shell -n settings put global private_dns_mode off
+          adb shell -n svc wifi enable
+          nohup sudo nsenter --net=/run/netns/luna-qa --setgid "$(id -g)" --setuid "$(id -u)" -- \
+            /usr/bin/python3 -m http.server 8765 --bind 127.0.0.1 --directory "$lab/serve" > "$lab/server.log" 2>&1 < /dev/null &
+          # Confirm the loopback server and exact script before opening the app.
+          script_sha="$(sha256sum "$lab/serve/qa-run.sh" | cut -d' ' -f1)"
+          for i in $(seq 1 20); do
+            if sudo nsenter --net=/run/netns/luna-qa curl -q -fsS --max-time 2 http://127.0.0.1:8765/qa-run.sh -o "$lab/loopback-script"; then break; fi
+            sleep 1
+          done
+          printf '%s  %s\n' "$script_sha" "$lab/loopback-script" | sha256sum -c -
+          echo TERMUX_HOST_LOOPBACK_SCRIPT_VERIFIED
+          adb reverse tcp:8765 tcp:8765
+          adb reverse --list | grep -E 'tcp:8765[[:space:]]+tcp:8765'
+          adb install "$lab/termux.apk"
+          # Only the disposable lab app; never configure RUN_COMMAND,
+          # external apps, storage permissions or root on a user's device.
+          adb shell -n pm grant com.termux android.permission.POST_NOTIFICATIONS || true
+          adb shell -n input keyevent KEYCODE_WAKEUP
+          adb shell -n wm dismiss-keyguard
+          adb logcat -c
+          adb shell -n am start -n com.termux/.app.TermuxActivity
+          sleep 20
+          terminal_command() {
+            local encoded="$1"
+            adb shell -n dumpsys window | grep -E 'mCurrentFocus=.*com.termux/.*TermuxActivity'
+            adb shell -n input tap 160 200
+            sleep 1
+            adb shell -n "input text '$encoded'"
+            sleep 1
+            adb shell -n input keyevent 66
+          }
+          marker() {
+            local name="$1" tries="$2"
+            for ((i=0;i<tries;i++)); do
+              if adb logcat -d -s 'LunaTermuxQA:I' '*:S' | grep -F "$name" >/dev/null; then return 0; fi
+              sleep 1
+            done
+            return 1
+          }
+          diagnose() {
+            adb logcat -d -s 'LunaTermuxQA:I' '*:S' || true
+            tail -10 "$lab/server.log" || true
+            adb shell -n uiautomator dump /sdcard/qa-window.xml || true
+            adb shell -n cat /sdcard/qa-window.xml | head -c 6000 || true
+            # This is a fresh synthetic test app only; no owner data is present.
+            if command -v tesseract >/dev/null; then
+              adb exec-out screencap -p > "$lab/lab-terminal.png" && tesseract "$lab/lab-terminal.png" stdout --psm 6 2>/dev/null | head -c 1500 || true
+            fi
+          }
+          # Previous attempt had no HTTP request or log marker. Prove terminal
+          # keyboard/Enter execution independently; do not retry an actual script.
+          ready=0
+          for attempt in 1 2 3; do
+            terminal_command '/system/bin/log%s-t%sLunaTermuxQA%sTERMUX_KEYBOARD_PASS'
+            if marker TERMUX_KEYBOARD_PASS 12; then ready=1; break; fi
+          done
+          if [[ "$ready" != 1 ]]; then echo TERMUX_KEYBOARD_NOT_CONFIRMED; diagnose; exit 1; fi
+          terminal_command 'curl%s-q%s-fsS%s--max-time%s60%shttp://127.0.0.1:8765/qa-run.sh%s-o%sqa-run.sh%s&&%s/system/bin/log%s-t%sLunaTermuxQA%sTERMUX_GUEST_FETCH_PASS'
+          if ! marker TERMUX_GUEST_FETCH_PASS 75; then echo TERMUX_GUEST_FETCH_NOT_CONFIRMED; diagnose; exit 1; fi
+          encoded="echo%s\"$script_sha%s%sqa-run.sh\"%s|%ssha256sum%s-c%s-%s&&%sbash%sqa-run.sh%s$script_sha"
+          terminal_command "$encoded"
+          if ! marker TERMUX_SCRIPT_SHA_PASS 45; then echo TERMUX_SCRIPT_SHA_NOT_CONFIRMED; diagnose; exit 1; fi
+          for i in $(seq 1 480); do
+            log="$(adb logcat -d -s 'LunaTermuxQA:I' '*:S')"
+            if grep -Fq TERMUX_ROLE_AUDIT_NATIVE_PASS <<<"$log"; then
+              printf '%s\n' "$log"
+              grep -Fq TERMUX_LAB_SIGNED_PAYLOAD_PYTHON_PASS <<<"$log"
+              grep -Fq TERMUX_CANONICAL_MISSING_LIB_INSTALL_AND_CLEAN_PYTHON_PASS <<<"$log"
+              grep -Fq TERMUX_ROLE_AUDIT_NATIVE_EXIT=0 <<<"$log"
+              grep -Fq TERMUX_AUTHENTICATED_PDF_CLOSURE_GUEST_PASS <<<"$log"
+              grep -Fq TERMUX_CUMULATIVE_ADAPTER_GUEST_PIN_PASS <<<"$log"
+              grep -Eq 'TERMUX_STAGE_REAL_UID=[1-9][0-9]{4,}' <<<"$log"
+              grep -Fq TERMUX_STAGE_GUEST_MAP_PASS <<<"$log"
+              grep -Fq TERMUX_STAGE_GUEST_MAP_AFTER_PASS <<<"$log"
+              grep -Fq BASELINE_TEST_MODULE_ADMITTED_IN_OPERATIONAL_CONTEXT <<<"$log"
+              grep -Fq CANDIDATE_OPERATIONAL_IMPORT_ALLOWED_FOUR_NEGATIVES_AND_LOADER_HELD <<<"$log"
+              grep -Fq REAL_CURATED_VERIFIER_SINGLE_TEST_PASS <<<"$log"
+              grep -Fq EXACT_POLICY_SEAL_AND_ALL_206_UNCHANGED <<<"$log"
+              grep -Fq UNADAPTED_LAUNCH_EXACT_RAW_ROOT_ARGV_OBSERVED_WITHOUT_CHILD <<<"$log"
+              grep -Fq ACTUAL_INHERITED_AUDIT_REAL_CLOCK_PASS_CONTROL_ONLY <<<"$log"
+              grep -Fq ACTUAL_COORDINATOR_LAUNCH_RIVAL_REFUSED_CHILD_REAP_LOCK_RELEASED <<<"$log"
+              grep -Fq CHANGED_SNAPSHOT_REJECTED_BEFORE_COMPILE <<<"$log"
+              grep -Fq WRONG_LOCK_PENDING_JOURNAL_CHANGED_HELPER_HELD_3_3_EXACT_MAP <<<"$log"
+              echo TERMUX_HOST_DIRECTED_ROLE_AUDIT_NATIVE_PASS
+              exit 0
+            fi
+            if grep -Fq TERMUX_PYTHON_GUARD_QA_FAIL <<<"$log"; then printf '%s\n' "$log"; exit 1; fi
+            sleep 1
+          done
+          diagnose
+          exit 1
+      - name: Stop disposable emulator
+        if: always() && runner.environment == 'github-hosted'
+        shell: bash
+        run: |
+          adb emu kill || true
+          if sudo ip netns list | grep -q '^luna-qa'; then
+            for pid in $(sudo ip netns pids luna-qa); do sudo kill "$pid" || true; done
+          fi
+          sudo iptables -D FORWARD -i luna-web-h -j LUNA_WEB_OUT || true
+          sudo iptables -D FORWARD -o luna-web-h -j LUNA_WEB_IN || true
+          sudo iptables -D INPUT -i luna-web-h -j DROP || true
+          if [[ -f "$RUNNER_TEMP/luna-web-ips" ]]; then
+            while IFS= read -r ip; do sudo iptables -t nat -D POSTROUTING -s 10.77.66.2 -d "$ip" -p tcp --dport 443 -j MASQUERADE || true; done < "$RUNNER_TEMP/luna-web-ips"
+          fi
+          sudo iptables -F LUNA_WEB_OUT || true
+          sudo iptables -F LUNA_WEB_IN || true
+          sudo iptables -X LUNA_WEB_OUT || true
+          sudo iptables -X LUNA_WEB_IN || true
+          sudo ip link del luna-web-h || true
+          sudo ip netns del luna-qa || true
+          if [[ -f "$RUNNER_TEMP/luna-web-ipforward" ]]; then sudo sysctl -w "net.ipv4.ip_forward=$(cat "$RUNNER_TEMP/luna-web-ipforward")" || true; fi
