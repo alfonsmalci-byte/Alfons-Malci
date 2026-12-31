@@ -1,4 +1,4 @@
-name: Luna Termux native exact rollback snapshot HELD QA
+name: Luna Termux native exact rollback old maintenance HELD QA
 on:
   push:
     branches: [luna-termux-native-coverage-held-20261229]
@@ -946,6 +946,32 @@ jobs:
           compile(result,str(p),'exec');p.write_bytes(result)
           print('ROLLBACK_ONLY_EXACT_QA_SELECTOR_PASS')
           PYROLLBACK
+          # Extend already-passed rollback only with a pinned old maintenance fixture.
+          olddir=termux/desarrollo/release-helper-identity-held-20261231/old-normal-maintenance-held
+          printf '%s  %s\n' 3584bd317f7565705da6d2a75132482c3a5cfe1ef7f272f866d41ecc33a14c0b "$olddir/old_normal_cycle_qa.py" | sha256sum --strict -c -
+          cp "$olddir/old_normal_cycle_qa.py" "$normal/old_normal_cycle_qa.py"
+          chmod 600 "$normal/old_normal_cycle_qa.py"
+          printf '%s  %s\n' 93af443a64a00523ff5b756b475cb34dc898d9cfd375021e167162886c02c3be "$olddir/normal_old_maintenance_entry_qa.py" | sha256sum --strict -c -
+          cp "$olddir/normal_old_maintenance_entry_qa.py" "$normal/normal_old_maintenance_entry_qa.py"
+          chmod 600 "$normal/normal_old_maintenance_entry_qa.py"
+          printf '%s  %s\n' 3f51c7ce88b8184cbfbe498164b87877536129595a4df874f3cf5b9fcd6a8ac2 "$olddir/normal_old_maintenance_worker_qa.py" | sha256sum --strict -c -
+          cp "$olddir/normal_old_maintenance_worker_qa.py" "$normal/normal_old_maintenance_worker_qa.py"
+          chmod 600 "$normal/normal_old_maintenance_worker_qa.py"
+          printf '%s  %s\n' 2b44a9b492ee987fd450a0eea0fba00490f8ac88c4819f47c27220da861e3a6f "$olddir/normal_old_maintenance_supervisor_qa.py" | sha256sum --strict -c -
+          cp "$olddir/normal_old_maintenance_supervisor_qa.py" "$normal/normal_old_maintenance_supervisor_qa.py"
+          chmod 600 "$normal/normal_old_maintenance_supervisor_qa.py"
+          /usr/bin/python3 -I -S -B - "$normal/recovery_scope_qa.py" <<'PYOLD'
+          from pathlib import Path
+          import hashlib,sys
+          p=Path(sys.argv[1]);raw=p.read_bytes()
+          assert hashlib.sha256(raw).hexdigest()=="44359e0cab97c5d9a89456c9f0f3742cb368c2a02240205d9806576178d993a6"
+          a=b"    if phase=='commit':\n        from normal_maintenance_supervisor_qa import normal as normal_maintenance\n"; b=b"    if phase=='rollback':\n        from normal_old_maintenance_supervisor_qa import normal as normal_old_maintenance\n        normal_old_maintenance(r,bundle,ctl,profile,phase,plan,key,lambda:keyrole.verify() and a.verify())\n"
+          assert raw.count(a)==1
+          result=raw.replace(a,b+a)
+          assert hashlib.sha256(result).hexdigest()=="8b6d0ab15685997ca8f1e4dbf7690e646133dd75f80996f489fbb8e248f34b59"
+          compile(result,str(p),'exec');p.write_bytes(result)
+          print('ROLLBACK_OLD_MAINTENANCE_ENTRY_ONLY_DELTA_PASS')
+          PYOLD
           (cd "$lab" && { find runtime qa-src exact43 composed web-qa pdf-parser pdf-qa ocr-qa ocr-models ocr-fixtures p1-voice-composition-held normal-composed identity-qa -type f -print0 | sort -z | xargs -0 sha256sum; sha256sum old42.tgz source-map.json; } > native-map.sha256)
           test "$(wc -l < "$lab/native-map.sha256")" -gt 8000
           tar -czf "$lab/serve/luna-qa.tar.gz" -C "$lab" runtime qa-src exact43 composed web-qa pdf-parser pdf-qa ocr-qa ocr-models ocr-fixtures p1-voice-composition-held normal-composed identity-qa native-map.sha256 old42.tgz source-map.json
@@ -1038,15 +1064,15 @@ jobs:
           logqa TERMUX_CANONICAL_MISSING_LIB_INSTALL_AND_CLEAN_PYTHON_PASS
           umask 077
           rc=0
-          # Exact rollback recovery, old normal Telegram/keys only. No commit maintenance rerun.
+          # Exact rollback recovery, old normal Telegram/keys and curated old maintenance only; no commit rerun.
           "$PREFIX/bin/python" -I -S -B "$PWD/normal-composed/recovery_scope_qa.py" "$PWD/exact43" "$PWD/p1-voice-composition-held/stage" "$PWD/old42.tgz" > joint.log 2>&1 || rc=$?
-          logqa "TERMUX_ROLLBACK_SNAPSHOT_NATIVE_EXIT=$rc"
+          logqa "TERMUX_ROLLBACK_OLD_MAINTENANCE_NATIVE_EXIT=$rc"
           while IFS= read -r line; do logqa "${line:0:400}"; done < <(tail -220 joint.log)
           test "$rc" = 0
           sha256sum -c native-map.sha256 >/dev/null
           logqa TERMUX_STAGE_GUEST_MAP_AFTER_PASS
           logqa TERMUX_SCRIPT_SHA_PASS
-          logqa TERMUX_ROLLBACK_SNAPSHOT_NATIVE_PASS
+          logqa TERMUX_ROLLBACK_OLD_MAINTENANCE_NATIVE_PASS
           trap - EXIT
           SH
       - name: Boot a clean Android 15 emulator
@@ -1253,11 +1279,11 @@ jobs:
           if ! marker TERMUX_SCRIPT_SHA_PASS 45; then echo TERMUX_SCRIPT_SHA_NOT_CONFIRMED; diagnose; exit 1; fi
           for i in $(seq 1 480); do
             log="$(adb logcat -d -s 'LunaTermuxQA:I' '*:S')"
-            if grep -Fq TERMUX_ROLLBACK_SNAPSHOT_NATIVE_PASS <<<"$log"; then
+            if grep -Fq TERMUX_ROLLBACK_OLD_MAINTENANCE_NATIVE_PASS <<<"$log"; then
               printf '%s\n' "$log"
               grep -Fq TERMUX_LAB_SIGNED_PAYLOAD_PYTHON_PASS <<<"$log"
               grep -Fq TERMUX_CANONICAL_MISSING_LIB_INSTALL_AND_CLEAN_PYTHON_PASS <<<"$log"
-              grep -Fq TERMUX_ROLLBACK_SNAPSHOT_NATIVE_EXIT=0 <<<"$log"
+              grep -Fq TERMUX_ROLLBACK_OLD_MAINTENANCE_NATIVE_EXIT=0 <<<"$log"
               grep -Fq TERMUX_AUTHENTICATED_PDF_CLOSURE_GUEST_PASS <<<"$log"
               grep -Fq TERMUX_CUMULATIVE_ADAPTER_GUEST_PIN_PASS <<<"$log"
               grep -Eq 'TERMUX_STAGE_REAL_UID=[1-9][0-9]{4,}' <<<"$log"
@@ -1269,6 +1295,10 @@ jobs:
               grep -Fq 'NORMAL_TELEGRAM_SECOND_RUNSV_REFUSED_DURING_ACTUAL_POLL rollback' <<<"$log"
               grep -Fq 'NORMAL_TELEGRAM_ACTUAL_RUNSV_PIDFD_WORKER_REAP_BOTH_SUPERVISORS_REAP rollback' <<<"$log"
               grep -Fq OLD112_ACTUAL_NORMAL_ENTRY_CALC20_EMPTY_CURSOR503_HEALTH_SILENT_FAILURE_NOTICE_JOINED_PASS <<<"$log"
+              grep -Fq 'NORMAL_OLD_MAINTENANCE_SECOND_RUNSV_REFUSED_DURING_ACTUAL_QA rollback' <<<"$log"
+              grep -Fq 'OLD_MAINTENANCE_ACTUAL_VERIFIER 0 ' <<<"$log"
+              grep -Fq OLD_REAL_TWO_CYCLES_CURATED_VERIFIER_OBJECTIVE_CACHE_MAP_PASS <<<"$log"
+              grep -Fq 'NORMAL_OLD_MAINTENANCE_ACTUAL_RUNSV_PIDFD_WORKER_REAP_BOTH_SUPERVISORS_REAP rollback' <<<"$log"
               grep -Fq TRANSITION_ROLLBACK_OLD_WRAPPER_EXACT_DOWN_NO_ACTIVATION_PASS <<<"$log"
               grep -Fq 'NORMAL_KEY_ACTUAL_RUNSV_PIDFD_WORKER_REAP_SUPERVISOR_REAP rollback' <<<"$log"
               grep -Fq 'NORMAL_KEY_RELEASE_VERIFIED_STATE_UNCHANGED rollback' <<<"$log"
@@ -1276,7 +1306,7 @@ jobs:
               ! grep -Fq 'NORMAL_MAINTENANCE_ACTUAL_VERIFIER' <<<"$log"
               ! grep -Fq 'NEW206_ACTUAL_SUPERVISED_WEB_PDF_OCR_MEMORY_CALC20_CLOCK_CURSOR513_PASS' <<<"$log"
               sudo iptables -nvx -L LUNA_WEB_OUT | awk '$1+0>0 && $3=="ACCEPT" {bad=1} END{exit bad?1:0}'
-              echo TERMUX_HOST_ROLLBACK_OLD_TELEGRAM_KEY_SNAPSHOT_NATIVE_PASS
+              echo TERMUX_HOST_ROLLBACK_OLD_MAINTENANCE_NATIVE_PASS
               exit 0
             fi
             if grep -Fq TERMUX_PYTHON_GUARD_QA_FAIL <<<"$log"; then printf '%s\n' "$log"; exit 1; fi
