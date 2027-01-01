@@ -56,6 +56,21 @@ jobs:
                           changed.append({"index":arch,"old":pin,"signed_rows":rows})
               for item in changed:
                   print("SIGNED_PIN_MISMATCH",json.dumps(item,sort_keys=True,ensure_ascii=True),flush=True)
+              # Verify the sole observed signed rotation without executing it or
+              # automatically accepting a different package or relaxing the gate.
+              if len(changed)==1 and changed[0]["index"]=="x86_64" and changed[0]["old"]["Package"]=="tesseract":
+                  candidate={"Package":"tesseract","Version":"5.5.7","Architecture":"x86_64","Filename":"pool/main/t/tesseract/tesseract_5.5.7_x86_64.deb","Size":"10073824","SHA256":"82199f501a0a3a3dbb0fe79021358b30f5b4ca0a405cc996051749ad83a3a7e0"}
+                  assert changed[0]["signed_rows"]==[candidate],"candidate changed again"
+                  deb=root/"candidate.deb"
+                  m["download"](m["BASE"]+candidate["Filename"],deb,int(candidate["Size"]),candidate["SHA256"],int(candidate["Size"]))
+                  def field(k):return subprocess.check_output(["dpkg-deb","-f",str(deb),k],text=True).strip()
+                  assert all(field(k)==candidate[k] for k in ("Package","Version","Architecture"))
+                  extract=root/"candidate";subprocess.run(["dpkg-deb","-x",str(deb),str(extract)],check=True)
+                  exe=extract/"data/data/com.termux/files/usr/bin/tesseract"
+                  assert exe.is_file() and not exe.is_symlink() and exe.stat().st_mode & 0o111
+                  elf=subprocess.check_output(["readelf","-h",str(exe)],text=True)
+                  assert "Advanced Micro Devices X86-64" in elf
+                  print("SIGNED_ROTATION_CANDIDATE_BYTES_ONLY",json.dumps({"deb_sha256":candidate["SHA256"],"executable_sha256":hashlib.sha256(exe.read_bytes()).hexdigest(),"depends":field("Depends"),"architecture":candidate["Architecture"],"executed":False},sort_keys=True),flush=True)
           if changed:
               raise SystemExit("HELD: signed package rotation requires review; no package downloaded or executed")
           print("SIGNED_INDEX_ALL_67_PINS_MATCH",flush=True)
