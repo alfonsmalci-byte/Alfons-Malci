@@ -21,6 +21,7 @@ def pinned_fd(p,expected,meta=None):
         require(stamp(os.fstat(fd))==stamp(s),'voice file replaced')
         with os.fdopen(fd,'rb',closefd=False) as f:d=hashlib.file_digest(f,'sha256').hexdigest()
         require(d==expected and stamp(os.fstat(fd))==stamp(p.lstat())==stamp(s),'voice file pin')
+        os.lseek(fd,0,os.SEEK_SET)
         return fd,stamp(s)
     except BaseException:os.close(fd);raise
 def crc_table():
