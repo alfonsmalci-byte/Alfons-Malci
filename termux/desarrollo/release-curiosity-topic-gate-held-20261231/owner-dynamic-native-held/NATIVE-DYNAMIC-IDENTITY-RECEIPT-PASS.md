@@ -1,0 +1,9 @@
+# Vector informado y recibo privado dinámico — PASS nativo (HELD)
+
+1 ene. 2027, 05:57 UTC. [Run 53096914556 / job 164420864172](https://github.com/alfonsmalci-byte/Alfons-Malci/actions/runs/53096914556/job/164420864172) SUCCESS; SHA QA `e687d133f392a290ed393753772daa0ea7909224`, SDK35 Termux firmado x86_64 UID10209. Fixture sintético reproducido del vector público anteriormente informado, no ejecución Redmi ni cuenta Telegram real.
+
+- Dos invocaciones separadas (new y old), ambas exit0. Cuatro runsv reales persistentemente down y gate cerrado, 112 conocidos +3 extras públicos +8 opacos metadata-only, activo196. Vector exacto cuatro LF1 y master LF2. Opaque/private open trap; no verificar bytes de opacos.
+- HTTPS real loopback con CA/token sintéticos, hijo acotado y salida reducida. Consulta sin offset/confirmación/pérdida. Cola no vacía held antes de marcador vivo, identidad o exchange; después estado vacío sintético autenticado, ancla dinámica bot71/owner86420/cursor123 liga fuente/custodia/stage/release. Fuente exchange Bionic real; SIGKILL tras publicar recibo con gate cerrado.
+- Terminal nueva recupera commit exacto e histórico no liga cursor mutable (contraste de continuación); escenario alternativo rollback devuelve inodos/identidad previa y archiva sólo recibo añadido. Cuatro pidfds de runsv reaped, árbol sintético limpiado y SHA guest intacto. 0 forwarding, cero solicitudes a cuenta real, sin lector de claves propietario, gasto, release o instalación.
+
+Siguiente: unión a la transacción conjunta de wrappers/boot/gate y los servicios reales (ya probados con recibo sintético fijo). Luego adaptar ámbito físico autorizado, consentimiento local, verificación de CA y coste, seguridad/reversión primaria, firmante release y prueba ARM/Redmi. JS/voz pendientes. No se afirma cola real vacía ni bytes desconocidos verificados.
