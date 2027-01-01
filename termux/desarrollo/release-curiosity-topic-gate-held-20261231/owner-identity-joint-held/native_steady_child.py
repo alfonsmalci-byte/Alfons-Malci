@@ -21,6 +21,8 @@ with j.joined(layout.root) as token:
   assert j.apply(*args)
   assert len(s.prepare(*args))==64
   s.finish(*args,checkpoint=lambda:os.kill(os.getpid(),signal.SIGKILL));raise AssertionError('crash not reached')
+ elif mode=='identity-crash':
+  s.finish(*args,identity_checkpoint=lambda:os.kill(os.getpid(),signal.SIGKILL));raise AssertionError('identity crash not reached')
  elif mode=='resume':
   assert s.finish(*args);print('OWNER_STEADY_NATIVE_FRESH_COMMIT_RESUMED',flush=True)
  else:raise AssertionError('mode')

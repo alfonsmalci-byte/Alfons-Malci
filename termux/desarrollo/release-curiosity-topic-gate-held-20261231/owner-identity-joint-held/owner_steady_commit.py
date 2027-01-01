@@ -58,7 +58,7 @@ def load(layout,gate,fd,original,key,keypin,releasepin,*,opened=False):
  require(canon(doc)==raw and set(doc)=={'schema','held','release','descriptor','source','package','joint','source_receipt','source_plan','policy','seal','wrapper','boot','key','layout','gate','roles','role_dir','locks','runtime','identity'} and doc['schema']==SCHEMA and doc['held'] is True and doc['source']==wx.SOURCE and doc['package']==code.PACKAGE_PIN and doc['release']==releasepin,'steady scope')
  require(doc['key']==key_file(layout,key,keypin) and doc['layout']==normal(layout.identities) and doc['gate']==(shared_gate(layout,gate,fd) if opened else wx.gate_identity(layout,gate,fd)),'steady authority')
  require(doc['runtime']==runtime_identity(),'runtime identity')
- require(sha(identity.anchor(layout,key)[0])==doc['identity'],'identity anchor closure')
+ require(sha(identity.anchor(layout,key)[0])==doc['identity']['anchor'],'identity anchor closure')
  if opened:identity.historical(layout,key,doc['identity'])
  joint,jpin=joint_raw(layout,key)
  require(jpin==doc['joint'] and joint['release']==releasepin and joint['descriptor']==doc['descriptor'] and joint['source_plan']==doc['source_plan'] and joint['policy']==doc['policy'] and joint['wrapper_journal']==doc['wrapper'] and joint['boot_journal']==doc['boot'],'joint closure')
@@ -92,7 +92,7 @@ def source_ready(layout,doc):
  require(pol.ready() and sha(g.json_bytes(pol.managed))==wx.SOURCE and sha(g.json_bytes(pol.seal()))==doc['seal'],'source or seal changed')
  mp.verify_roles(pol);code.verify_archived(tx,doc['source_receipt']);code.verify_slots(tx,doc['source_receipt'],tx/'candidate')
  return pol
-def finish(layout,runsv,python,gate,fd,sr,token,original,key,keypin,releasepin,*,checkpoint=None):
+def finish(layout,runsv,python,gate,fd,sr,token,original,key,keypin,releasepin,*,checkpoint=None,identity_checkpoint=None):
  j.verify_locks(layout.root,token);doc,_,_=load(layout,gate,fd,original,key,keypin,releasepin)
  require(doc['descriptor']==j.receipt_pin(sr),'stage descriptor')
  def held():
@@ -109,6 +109,9 @@ def finish(layout,runsv,python,gate,fd,sr,token,original,key,keypin,releasepin,*
    checkpoint()
  doc,_,_=load(layout,gate,fd,original,key,keypin,releasepin)
  identity.finish(layout,key,doc['identity'],held)
+ if identity_checkpoint is not None:
+  require(layout.home.parent.name.startswith('luna-runsv-bank-native-held.') and layout.home!=Path('/data/data/com.termux/files/home'),'identity checkpoint scope')
+  identity_checkpoint()
  source_ready(layout,doc)
  _,_,states=wx.classify(layout,runsv,python,gate,fd,original,key,keypin,releasepin,doc['descriptor'])
  require(set(states.values())=={'new'} and doc['boot']==j.boot_proof(layout,runsv,gate,fd,original,key,keypin,releasepin),'final joint quiet')

@@ -55,7 +55,7 @@ def create(layout,key,verify):
  require(snap['cursor']==c['cursor'] and f[m.OWNER]==c['owner_sha256'] and f[m.HISTORY]==c['history_sha256'] and f[m.CURSOR]==c['cursor_sha256'] and c['closed'] is True and c['empty'] is True,'closure snapshot changed')
  a={'schema':1,'snapshot':snap,'bot':c['bot'],'closed':True,'empty_cursor':c['cursor'],'old_pin':OLD_PIN,'new_pin':NEW_PIN,'new_map_pin':NEW_MAP,'old_map_pin':OLD_MAP,'code_mode':'composed'}
  raw=m.canon(a);tag=hmac.digest(auth_key(key),raw,'sha256');wx.put(p,raw,0o600);wx.put(t,tag,0o600)
- m.begin(layout.root,raw,tag,auth_key(key),verify);return j.sha(raw)
+ m.begin(layout.root,raw,tag,auth_key(key),verify);return pending(layout,key,verify)
 def anchor(layout,key):
  scope(layout);p,t,o=paths(layout);raw=j.read(p,10000);tag=j.read(t,32)
  require(len(tag)==32 and hmac.compare_digest(tag,hmac.digest(auth_key(key),raw,'sha256')),'identity HMAC')
@@ -64,20 +64,21 @@ def anchor(layout,key):
  return raw,tag,a
 def pending(layout,key,verify,apply=False):
  raw,tag,a=anchor(layout,key);m=migration(layout)
- m.pending(layout.root,raw,tag,auth_key(key),verify)
+ tx,receipt,plan=m.pending(layout.root,raw,tag,auth_key(key),verify)
  if apply:m.apply(layout.root,raw,tag,auth_key(key),verify)
- return j.sha(raw)
+ return {'anchor':j.sha(raw),'plan':j.sha(plan),'receipt':j.sha(receipt)}
 def historical(layout,key,pin):
  raw,tag,a=anchor(layout,key);root=layout.root;tx=root/TX
- require(j.sha(raw)==pin and not os.path.lexists(root/JOURNAL) and not os.path.lexists(tx/'rolledback') and not os.path.lexists(tx/'prepared'),'identity commit marker')
+ require(set(pin)=={'anchor','plan','receipt'} and j.sha(raw)==pin['anchor'] and not os.path.lexists(root/JOURNAL) and not os.path.lexists(tx/'rolledback') and not os.path.lexists(tx/'prepared'),'identity commit marker')
  plan=j.read(tx/'plan',4096);z=json.loads(plan,object_pairs_hook=g.unique_pairs)
- require(j.canon(z)==plan and set(z)=={'schema','anchor_sha','receipt_sha'} and z['schema']==1 and z['anchor_sha']==pin and wx.dig(z['receipt_sha']) and j.read(tx/'committed',4096)==plan,'identity committed receipt')
+ require(j.canon(z)==plan and set(z)=={'schema','anchor_sha','receipt_sha'} and z['schema']==1 and z['anchor_sha']==pin['anchor'] and z['receipt_sha']==pin['receipt'] and j.sha(plan)==pin['plan'] and j.read(tx/'committed',4096)==plan,'identity committed receipt')
  # Historical proof is immutable; mutable Telegram cursor, history, and
  # receipt are checked by the actual product, not frozen by this launcher.
  return z
 def finish(layout,key,pin,verify):
- raw,tag,a=anchor(layout,key);m=migration(layout);require(j.sha(raw)==pin,'identity anchor pin')
+ raw,tag,a=anchor(layout,key);m=migration(layout);require(j.sha(raw)==pin['anchor'],'identity anchor pin')
  if os.path.lexists(layout.root/JOURNAL):
+  require(pending(layout,key,verify)==pin,'identity pending binding')
   require(m.finish(layout.root,raw,tag,auth_key(key),verify,'commit')=='committed','identity finish')
  z=historical(layout,key,pin);require(m.snapshot(layout.root)==a['snapshot'] and j.sha(j.read(layout.root/RECEIPT,65536))==z['receipt_sha'],'before-start identity state')
  verify();return True

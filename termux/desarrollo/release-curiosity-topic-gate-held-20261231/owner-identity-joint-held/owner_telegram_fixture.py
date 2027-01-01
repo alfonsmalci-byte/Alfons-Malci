@@ -14,7 +14,8 @@ def run(policy,check,release):
   assert Path(t.__file__).parent==root and t.ROOT==root and t.OFFSET_FILE==root/'memoria_telegram_offset.json'
   assert hashlib.sha256(Path(t.__file__).read_bytes()).hexdigest()=='3ac6195cc8a6056a8288770b62b3a8fb5a858c32b57f2c2b658e8c8db584287d'
   start=int(t.OFFSET_FILE.read_text());assert start in (501,504)
-  token='1:QA_SYNTHETIC';owner=10001;date=int(time.time());t.cargar_env=lambda:{'TELEGRAM_TOKEN':token}
+  token='1:QA_SYNTHETIC';owner=10001;date=int((release/'qa-message-date').read_text());assert 0<=int(time.time())-date<300
+  t.cargar_env=lambda:{'TELEGRAM_TOKEN':token}
   sent=[];ops=[];poll=[0]
   def sink(url,*,metodo,cuerpo,timeout):
    assert url.startswith('https://api.telegram.org/bot'+token+'/');op=url.rsplit('/',1)[1];ops.append(op)

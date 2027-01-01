@@ -99,14 +99,14 @@ with tempfile.TemporaryDirectory(prefix='luna-runsv-bank-native-held.',dir=lab) 
    def held():
     j.verify_locks(root,token);assert witness.check_drained() and j.wx.gate_identity(layout,gate,fd)
     return True
-   ip=identity.create(layout,key,held);assert len(ip)==64 and (root/identity.JOURNAL).exists()
+   ip=identity.create(layout,key,held);assert set(ip)=={'anchor','plan','receipt'} and (root/identity.JOURNAL).exists()
   witness.__exit__();witness=None;check_data()
   print('OWNER_STEADY_NATIVE_JOINT_JOURNAL_DURABLE_PASS',flush=True)
   def fresh(mode):
    cmd=[str(python),'-I','-S','-B',str(here/'native_steady_child.py'),str(home),str(prefix),str(runsv),str(python),str(gate),str(fd),rp,mode]
    wire=key+j.canon(asdict(sr))
    r=subprocess.run(cmd,input=wire,env=env,pass_fds=(fd,),capture_output=True,timeout=140)
-   if mode=='commit-crash':assert r.returncode==-signal.SIGKILL,(r.returncode,r.stdout[-2000:],r.stderr[-4000:])
+   if mode in ('commit-crash','identity-crash'):assert r.returncode==-signal.SIGKILL,(r.returncode,r.stdout[-2000:],r.stderr[-4000:])
    else:assert r.returncode==0 and b'OWNER_STEADY_NATIVE_FRESH_COMMIT_RESUMED' in r.stdout,(r.returncode,r.stdout[-2000:],r.stderr[-4000:])
   fresh('commit-crash')
   assert not (root/g.JOURNAL).exists() and gate.read_bytes()==b'CLOSED\n'
@@ -116,6 +116,10 @@ with tempfile.TemporaryDirectory(prefix='luna-runsv-bank-native-held.',dir=lab) 
   else:raise AssertionError('identity journal did not hold source')
   assert all(status(layout,n)==0 and marker(layout,n) for n in ROLE);check_data()
   print('OWNER_STEADY_NATIVE_SIGKILL_AFTER_SOURCE_JOURNAL_UNLINK_CLOSED_GATE_PASS',flush=True)
+  fresh('identity-crash');assert gate.read_bytes()==b'CLOSED\n' and not (root/identity.JOURNAL).exists() and (root/identity.TX/'committed').is_file()
+  assert (root/'memoria_telegram_offset.json').read_text()=='501' and identity.historical(layout,key,ip)
+  assert all(status(layout,n)==0 and marker(layout,n) for n in ROLE);check_data()
+  print('OWNER_IDENTITY_SIGKILL_AFTER_IDENTITY_COMMIT_BEFORE_OPEN_PASS',flush=True)
   fresh('resume');assert gate.read_bytes()==b'OPENED\n' and not (root/identity.JOURNAL).exists() and (root/identity.TX/'committed').is_file()
   assert (root/'memoria_telegram_offset.json').read_text()=='501'
   assert identity.historical(layout,key,ip)
@@ -125,6 +129,13 @@ with tempfile.TemporaryDirectory(prefix='luna-runsv-bank-native-held.',dir=lab) 
   except (ValueError,RuntimeError):pass
   else:raise AssertionError('tampered identity commit admitted')
   marker_path.write_bytes(original_marker);assert identity.historical(layout,key,ip)
+  plan_path=root/identity.TX/'plan';assert plan_path.read_bytes()==original_marker
+  fake=json.loads(original_marker);fake['receipt_sha']='0'*64;fake=j.canon(fake)
+  plan_path.write_bytes(fake);marker_path.write_bytes(fake)
+  try:identity.historical(layout,key,ip)
+  except (ValueError,RuntimeError):pass
+  else:raise AssertionError('forged matching plan+marker admitted')
+  plan_path.write_bytes(original_marker);marker_path.write_bytes(original_marker);assert identity.historical(layout,key,ip)
   print('OWNER_IDENTITY_FRESH_RECOVERY_COMMITTED_BEFORE_GATE_OPEN_PASS',flush=True)
   # The actual child shared this file description; release the exclusive
   # transition lock before admitting ordinary runsv children.
@@ -134,6 +145,7 @@ with tempfile.TemporaryDirectory(prefix='luna-runsv-bank-native-held.',dir=lab) 
   assert rogue.returncode!=0 and b'OWNER_STEADY_ACTUAL_ROLE_LEASE' not in rogue.stdout
   print('OWNER_STEADY_NATIVE_DIRECT_LAUNCH_WITHOUT_RUNSV_REFUSED',flush=True)
   roles={n:v[2] for n,v in ROLE.items()}
+  put(release/'qa-message-date',str(int(time.time())).encode())
   for n in ROLE:assert call('once',n).returncode==0
   def logs():return (base/'supervisor.log').read_text(errors='replace')
   try:wait(lambda:all('OWNER_STEADY_ACTUAL_ROLE_LEASE '+r in logs() for r in roles.values()),90)
