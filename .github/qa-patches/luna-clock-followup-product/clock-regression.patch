@@ -1,0 +1,26 @@
+--- a/android-autonoma/tests/LocalToolsTest.java
++++ b/android-autonoma/tests/LocalToolsTest.java
+@@ -5,7 +5,23 @@
+ import java.time.ZoneId;
+ 
+ public final class LocalToolsTest {
++    private static void naturalClockRegression() {
++        Clock clock = Clock.fixed(Instant.parse("2026-12-31T23:15:00Z"), ZoneId.of("Europe/Rome"));
++        for (String q : java.util.List.of("Sabes que día es hoy?", "¿Sabes qué día es hoy?",
++                "Y qué día es hoy?", "¿Y sabes qué día es hoy?"))
++            check("Hoy es viernes 1 de enero de 2027.", LocalTools.route(q, clock));
++        for (String q : java.util.List.of("Y que hora es?", "¿Y qué hora es?",
++                "Sabes qué hora es?", "¿Y sabes qué hora es ahora?"))
++            check("Son las 00:15 (hora del móvil).", LocalTools.route(q, clock));
++        for (String q : java.util.List.of("Sabes qué día es hoy en Albania?", "Y qué hora es en Tirana?",
++                "Traduce: ¿sabes qué día es hoy?", "\"Y qué hora es?\"", "Y que\nhora es?",
++                "Sabes que día es hoy? y dime mi saldo", "Y ¿que hora es? y 7+2", "Y que hora es???"))
++            check(null, LocalTools.route(q, clock));
++        System.out.println("NATURAL_CLOCK_REGRESSION_FAIL_CLOSED_PASS");
++    }
++
+     public static void main(String[] args) {
++        naturalClockRegression();
+         workEstimate();
+         colloquialCalculation();
+         Clock clock = Clock.fixed(Instant.parse("2026-12-10T23:15:00Z"), ZoneId.of("Europe/Tirane"));

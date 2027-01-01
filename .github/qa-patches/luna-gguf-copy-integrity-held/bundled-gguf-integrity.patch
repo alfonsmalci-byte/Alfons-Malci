@@ -1,0 +1,70 @@
+--- a/android-autonoma/app/src/main/java/org/luna/autonoma/BundledGguf.java
++++ b/android-autonoma/app/src/main/java/org/luna/autonoma/BundledGguf.java
+@@ -10,6 +10,7 @@
+ import java.io.InputStream;
+ import java.nio.charset.StandardCharsets;
+ import java.nio.file.Files;
++import java.nio.file.LinkOption;
+ import java.nio.file.StandardCopyOption;
+ import java.security.MessageDigest;
+ import java.security.NoSuchAlgorithmException;
+@@ -24,7 +25,6 @@
+         "74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db");
+ 
+     private final Context context;
+-    private File verified;
+ 
+     BundledGguf(Context context) { this.context = context; }
+ 
+@@ -47,14 +47,29 @@
+     }
+ 
+     File materialize(Runnable checkCancelled) throws IOException {
++        checkCancelled.run();
+         if (!available()) throw new IOException("Este APK no contiene un GGUF local compatible.");
+         File root = new File(context.getFilesDir(), "luna-gguf");
+-        if (!root.isDirectory() && !root.mkdirs()) throw new IOException("No se pudo preparar el espacio privado.");
++        if (!Files.isDirectory(root.toPath(), LinkOption.NOFOLLOW_LINKS)) {
++            if (Files.exists(root.toPath(), LinkOption.NOFOLLOW_LINKS) || !root.mkdir()
++                    || !Files.isDirectory(root.toPath(), LinkOption.NOFOLLOW_LINKS)) {
++                throw new IOException("El espacio privado del modelo no es un directorio válido.");
++            }
++        }
+         File destination = new File(root, NAME);
+-        if (destination.equals(verified) && destination.length() == MODEL_BYTES && destination.isFile()) return destination;
+-        if (destination.isFile() && destination.length() == MODEL_BYTES) {
+-            try (InputStream existing = Files.newInputStream(destination.toPath())) {
+-                if (transfer(existing, null, checkCancelled)) return verified = destination;
++        if (Files.exists(destination.toPath(), LinkOption.NOFOLLOW_LINKS)
++                && !Files.isRegularFile(destination.toPath(), LinkOption.NOFOLLOW_LINKS)) {
++            throw new IOException("La copia privada del modelo no es un archivo regular.");
++        }
++        // El tamaño y la ruta no acreditan el contenido tras una inferencia anterior.
++        // Verificar la huella en cada reutilización igual que en la lectura directa del APK.
++        if (Files.isRegularFile(destination.toPath(), LinkOption.NOFOLLOW_LINKS)
++                && destination.length() == MODEL_BYTES) {
++            try (InputStream existing = Files.newInputStream(destination.toPath(), LinkOption.NOFOLLOW_LINKS)) {
++                if (transfer(existing, null, checkCancelled)) {
++                    checkCancelled.run();
++                    return destination;
++                }
+             }
+         }
+         if (root.getUsableSpace() < MODEL_BYTES + 32L * 1024 * 1024) {
+@@ -74,7 +89,7 @@
+             checkCancelled.run();
+             Files.move(temporary.toPath(), destination.toPath(), StandardCopyOption.ATOMIC_MOVE,
+                        StandardCopyOption.REPLACE_EXISTING);
+-            return verified = destination;
++            return destination;
+         } finally {
+             // Only our staging file is removed; old LiteRT models and user data are untouched.
+             Files.deleteIfExists(temporary.toPath());
+@@ -83,6 +98,7 @@
+ 
+     private static boolean transfer(InputStream input, FileOutputStream output,
+                                     Runnable checkCancelled) throws IOException {
++        checkCancelled.run();
+         final MessageDigest hash;
+         try { hash = MessageDigest.getInstance("SHA-256"); }
+         catch (NoSuchAlgorithmException impossible) { throw new IOException("SHA-256 no disponible."); }

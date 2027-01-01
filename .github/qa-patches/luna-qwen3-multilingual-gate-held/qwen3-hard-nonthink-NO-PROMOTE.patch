@@ -1,0 +1,25 @@
+--- a/luna_gguf_role_qa.cpp
++++ b/luna_gguf_role_qa.cpp
+@@ -74,7 +74,7 @@
+         out += "<|im_start|>user\n"+field()+"<|im_end|>\n";
+         out += "<|im_start|>assistant\n"+field()+"<|im_end|>\n";
+     }
+-    out += "<|im_start|>user\n"+field()+"<|im_end|>\n<|im_start|>assistant\n";
++    out += "<|im_start|>user\n"+field()+"<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n";
+     if (off != input.size()) throw std::runtime_error("QA surplus bytes");
+     return out;
+ }
+@@ -138,8 +138,11 @@
+     using Sampler = std::unique_ptr<llama_sampler, decltype(&llama_sampler_free)>;
+     Sampler sampler(llama_sampler_chain_init(llama_sampler_chain_default_params()), llama_sampler_free);
+     if (!sampler || !b) throw std::runtime_error("No se pudo iniciar el muestreo local.");
+-    llama_sampler_chain_add(sampler.get(), llama_sampler_init_penalties(llama_vocab_n_tokens(vocab), 48, 1.08f, 0.0f, 0.0f));
+-    llama_sampler_chain_add(sampler.get(), llama_sampler_init_greedy());
++    // Qwen3 published non-thinking generation profile, fixed QA seed.
++    llama_sampler_chain_add(sampler.get(), llama_sampler_init_top_k(20));
++    llama_sampler_chain_add(sampler.get(), llama_sampler_init_top_p(0.8f, 1));
++    llama_sampler_chain_add(sampler.get(), llama_sampler_init_temp(0.7f));
++    llama_sampler_chain_add(sampler.get(), llama_sampler_init_dist(17));
+ 
+     trace_asset(trace, "prefill_started", start, count);
+     for (int pos = 0; pos < count; pos += BATCH) {
