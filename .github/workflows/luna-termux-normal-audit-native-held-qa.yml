@@ -1,4 +1,4 @@
-name: Luna Termux combined corrected inline and managed voice route HELD QA
+name: Luna Termux inline voice source transition and four roles HELD QA
 on:
   push:
     branches: [luna-termux-native-coverage-held-20261229]
@@ -10,7 +10,6 @@ jobs:
     if: github.event.repository.private == false
     env:
       QA_PHASE: commit
-      QA_TRANSITION_DATA_ONLY: '1'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -1085,8 +1084,7 @@ jobs:
           (cd "$voice" && echo "775fcee57385d89667e20d5da3299367abea56b33dfc110f4360fd4e938295c1  source-pins.sha256" | sha256sum --strict -c - && sha256sum --strict -c source-pins.sha256)
           /usr/bin/python3 -I -S -B "$voice/compose_voice_route.py" "$lab/inline-stage" "$q/source-map.json" "$lab/voice-inline-stage"
           echo "a511d1e5d1574a56060cb54ffd87cfa59e3eb9a82872c8ae8d8c7e0630741e07  $lab/voice-inline-stage/source-map.json" | sha256sum --strict -c -
-          # Only the remaining transition data contrast; no repeated guest or provider tests.
-          if [[ "$QA_TRANSITION_DATA_ONLY" == 1 ]]; then
+          # Reconstruct the verified transition data and retargeted helper bytes as inputs only.
             fetch_pinned 0843f84beb2c7df7df37bfdc5d03c463054d3096 termux/desarrollo/release-curiosity-topic-gate-held-20261231/voice-native-held/compose_transition_held.py "$lab/compose_transition_held.py" d28e229fea9752eef6a74521865f60eadb357611e132ac3c3c6517db6bc6b797
             sudo unshare --net -- /bin/bash -c '
               set -eu
@@ -1186,39 +1184,103 @@ jobs:
               exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2" TMPDIR="$2" PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 -I -S -B "$2/retarget_inline_voice_closure.py" "$2" "$3" "$4"
             ' _ "$(id -un)" "$lab" "$GITHUB_WORKSPACE/$d/input-pins.json" "$GITHUB_WORKSPACE/$d/date-rollover-receipt.json"
             test -f "$lab/inline-voice-retargeted-held/retarget-receipt.json"
-            echo TRANSITION_DATA_ONLY_NOT_INSTALL_OR_ROLE_ACCEPTANCE
-            exit 0
-          fi
-          cp "$lab/voice-inline-stage/source-map.json" "$lab/inline-authority/product-map.json"
-          cp "$voice/voice_runtime_held.py" "$lab/inline-authority/"
-          cp "$voice/voice_binding_held.py" "$lab/inline-qa/"
-          /usr/bin/python3 -I -S -B "$voice/fetch_voice_runtime.py" "$lab" "$voice/voice-runtime-pins.json"
-          cp "$q/inline_http_parent_held.py" "$q/inline_http_child_held.py" "$core/public_inline_reader_held.py" "$lab/inline-authority/"
-          cp "$lab/runtime/etc/tls/cert.pem" "$lab/inline-authority/trusted-ca.pem"
-          cp "$q/inline_reader_binding_held.py" "$q/fixture_broker_qa.py" "$q/check_composition.py" "$lab/inline-qa/"
-          printf '%s  %s\n' a294cb099ce8bc7eb899db80d6ae10f82abfd873b8f7506e1cba5ecce6e868ce "$final/adaptive_lifecycle_seal_qa.py" 1ae573effbcb2b9db2ba84b40513bea8483e1984089042eadd174eb6a9a18f8e "$final/adaptive_managed_maintenance_qa.py" | sha256sum --strict -c -
-          cp "$final/adaptive_lifecycle_seal_qa.py" "$final/adaptive_managed_maintenance_qa.py" "$lab/inline-qa/"
-          openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj '/CN=inline.example.invalid' -addext 'subjectAltName=DNS:inline.example.invalid' -keyout "$lab/inline-tls/key.pem" -out "$lab/inline-tls/cert.pem" >/dev/null 2>&1
-          chmod 600 "$lab/inline-tls/key.pem"
-          cp "$lab/inline-tls/cert.pem" "$lab/inline-qa/fixture-cert.pem"
-          # Exact NDK and sources, deterministic core paths. No uploaded binary.
-          archive="$lab/quickjs.tar.gz"
-          curl -q --proto '=https' --proto-redir '=https' -fLsS --max-time 60 'https://github.com/quickjs-ng/quickjs/archive/refs/tags/v0.19.0.tar.gz' -o "$archive"
-          echo "99e20b45dc75293abad3a795957de1a5302e16bdbc707c93550aaf20c9891baf  $archive" | sha256sum -c -
-          "$LUNA_SDK_BIN/sdkmanager" --sdk_root="$ANDROID_HOME" 'ndk;27.2.12479018'
-          /usr/bin/python3 -I -S -B "$voice/build_voice_runtime.py" "$lab" "$voice/luna_voice_stream.c" "$ANDROID_HOME/ndk/27.2.12479018"
-          LUNA_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018" bash "$q/build_inline_repro.sh" "$core" "$archive" "$lab/inline-bin"
-          LUNA_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018" bash "$q/build_inline_repro.sh" "$core" "$archive" "$lab/inline-bin2"
-          for abi in x86_64 aarch64; do cmp "$lab/inline-bin/luna-inline-js-$abi" "$lab/inline-bin2/luna-inline-js-$abi"; done
-          echo LUNA_INLINE_NDK_BOTH_REPRODUCIBLE_PASS
-          # Never deliver the ARM binary or the TLS test private key.
-          rm -f "$lab/inline-bin/luna-inline-js-aarch64"
-          cd "$lab"
-          find runtime voice-inline-stage inline-authority inline-qa inline-bin voice-x86_64 -type f -print0 | sort -z | xargs -0 sha256sum > native-map.sha256
-          sha256sum voice-x86_64.json >> native-map.sha256
-          tar -czf serve/luna-qa.tar.gz runtime voice-inline-stage inline-authority inline-qa inline-bin voice-x86_64 voice-x86_64.json native-map.sha256
-          bundle_sha="$(sha256sum serve/luna-qa.tar.gz | cut -d' ' -f1)"
-          printf 'EXPECTED=%s\n' "$bundle_sha" > serve/qa-run.sh
+
+          # Rebind the previously accepted owner-only synthetic launcher closure,
+          # preserving every old-source/transport guard. No real Telegram call.
+          rp=termux/desarrollo/release-curiosity-topic-gate-held-20261231/owner-live-joint-native-held
+          printf '%s  %s\n' 5018069d67598f5e8d0de6bdb527be792e86d3b41f94ffb0db68f864e30c408a "$rp/boot_admission.py" e090c492ad4f80113a18d70bb0b52e5d02f712adc2fb8ea63239d95971298611 "$rp/boot-original.sh" f4b022d9b241fe9aaebced518ce6256878ed8447a3dc2752a88dcb6c429be95e "$rp/owner_boot_guard.py" 7eb067157072334d9983cbcd987f8a80d45b60003238f258b54789ecef181cbb "$rp/owner_runtime_layout.py" 3f14c4d4fba13ca6430dfdd2359318794882fede6daa13b99765a4eaeb146880 "$rp/owner_wrapper_bank.py" 5a4a4bd04005601374cccc7a3c0f4b7b0bba9364e7eca02e066cc3af1e567d4b "$rp/owner_runsv_proof_held.py" dfa892fa97406f26a896570a183736fe0f26d9190e588d3a3eeffd0350f89fbc "$rp/owner_wrapper_exchange.py" c659f37ee2b70e0b721adae4eed756bb6398637b95f8b65a8391e679d2a065de "$rp/boot_guard_exchange.py" 5f10f5beb67372e9725b31714fb7afcacc868e227460c6846a4ddf58861f606b "$rp/boot_activity.py" b3d85773ea64c74ebb4efda1aa3fa6f22c5e1da2332dcd7c138f4e7381586ae8 "$rp/owner_joint_transaction.py" 2a99de0c570f7eede047d80a91dce70a7a426b24ffacd7601eb42964716a5653 "$rp/owner_steady_commit.py" f1a45182c10caa3f1bbe54dbb140dd2d352263053919d6e12a8e7bacaab11acf "$rp/owner_identity_closure_held.py" e1594bf7442546c0836afc36455dee7a2f65c2688ffcec2ca48ac497aaa6b0db "$rp/owner_opaque_custody_held.py" ac3fde94256bbc93d8438accd3fa479f37691e84cf3076d27135311186e6f692 "$rp/owner_opaque_managed_stage_held.py" 93acd37dffe29539c443fc9c5d5f21b60d4873c4ccfd368ccf6235306a6bf057 "$rp/owner_opaque_source_transaction_held.py" b2b0b987ae40af4745ed31bd53143c63249bccb805680fc61ce0dc59d5cc8426 "$rp/owner_opaque_runtime_policy_held.py" b381cd7c0e6b9465833bc49a98e5031fea57b753e415174f45698a4da462193e "$rp/owner_opaque_identity_held.py" 31953dd4147c540740c4d4ac86329373842e8195911b5e95350fca34681b7580 "$rp/old_owner_opaque_normal.py" 1e38cf5a984428b8b4ee63314ab12cbd42d532178d8f0d7d6ca4d21e96eec0f8 "$rp/owner_opaque_joint_held.py" cc060e229a67569e7d0afd370ae29ed7f37964c4e36c271890615cec405b0968 "$rp/owner_opaque_steady_held.py" 3de3c5749bdf2da36e95aed6ea50d8533a8acb761052c6d770de0329b9576fb2 "$rp/owner_opaque_process_scope_held.py" ce1291617bd7cf855e56df3d164359456ab53e48cee4534c30fe5906243d9b17 "$rp/native_opaque_check.py" 0f3aa4dfb8f7b71c57398059fb07fcd7d5a88253912823e0f759848a4eb30fd5 "$rp/native_opaque_child.py" 0b65c61fd1c12f84f7154943a5ebcad5db45988c4280dcac75de6ef9ea8f3c46 "$rp/native_opaque_joint_child.py" 64bfa7571b26314750e50565929ca7bed3a0d8a644823de1056ecfb43f914d2d "$rp/launcher_fixture.template.py" e983d1e4198435c9976a6ae912e76492aa23216ef1de3ce1e5f0cc9fc5522d3b "$rp/owner_telegram_fixture.py" 4216e7affb319db1cc0cf101ee35cad91c81492b40b99c950a28a5a4648eb300 "$rp/owner_opaque_worker_held.py" 3c12903da87b314d8a5e298157c527594395c2a819dbec8f9b4a3f6d7a3a163c "$rp/owner_opaque_readers_held.py" 7db7c679f8e7d5c7bee98b3dcf544fa21b4f5347dfed7b675aa83b7356ea5622 "$rp/owner_opaque_audit_launcher_held.py" 21d0e09fd2d151189563e5d164b37506bfea3987dc0f5afc6e60eaea60052b1d "$rp/owner_channel_keys_fixture.py" 9453f99c818ed383aa8a0baac9e862739d8a337a97b34f877018e4e03a58ab67 "$rp/owner_maintenance_fixture.py" a4402c61f4db220858f3296e7b5828b67a3981dc72d8225207678f5319086f32 "$rp/old_owner_dynamic_normal.py" 3c1b6c06a4662fbe2913080118d6e3ed3bcb5008244d7cb13caa410f180a2f14 "$rp/owner_live_identity_transaction_held.py" 41285f2abf76e72821909466496bf01a873ca256edffba027ed99fa70b0b28dc "$rp/owner_live_identity_held.py" f7d69dc19ae4052f22b1af34459b836ad00b97dec8829a29e7539f3f540c70f2 "$rp/owner_queue_bounded_held.py" 1c78a732519f503836b912d5a498ce891bf989eed7f710bb20a8f24029e0019c "$rp/owner_queue_observe_held.py" 06f46d76727adee90c6be7a355cfaee637bb13710cf580e68637f010767f56bc "$rp/owner_live_inventory_held.py" | sha256sum --strict -c -
+          cat > "$lab/retarget_owner_inline_voice.py" <<'PYOWNER'
+          import hashlib,json,stat,sys
+          from pathlib import Path
+          assert sys.flags.isolated and sys.flags.no_site and sys.dont_write_bytecode
+          sha=lambda b:hashlib.sha256(b).hexdigest()
+          def read(p,h):
+              st=p.lstat()
+              assert stat.S_ISREG(st.st_mode) and st.st_nlink==1 and st.st_size<=2*1024*1024,p.name
+              b=p.read_bytes()
+              assert sha(b)==h,p.name
+              return b
+          lab,rp=map(Path,sys.argv[1:])
+          assert lab.resolve(strict=True)==lab and rp.resolve(strict=True)==rp
+          final=lab/'final-composed';ret=lab/'inline-voice-retargeted-held';bridge=lab/'inline-voice-transition-closure'
+          receipt=json.loads((ret/'retarget-receipt.json').read_bytes())
+          assert receipt['held'] is True and receipt['schema']=='luna-held-inline-voice-helper-retarget-v1'
+          assert receipt['source']=='a511d1e5d1574a56060cb54ffd87cfa59e3eb9a82872c8ae8d8c7e0630741e07'
+          assert len(receipt['changed_helpers'])==24
+          comp=json.loads((bridge/'composition-receipt.json').read_bytes())
+          assert comp['new_source']==receipt['source'] and comp['held'] is True
+          assert len(comp['source_delta'])==4 and set(comp['source_delta'])=={'luna_navegacion.py','luna_navigator_js.py','luna_web_real.py','telegram_luna.py'}
+          sub={**dict(comp['source_delta'].values()),**dict(receipt['changed_helpers'].values())}
+          assert len(sub)==28 and len(set(sub.values()))==28
+          pins={"boot_admission.py":"5018069d67598f5e8d0de6bdb527be792e86d3b41f94ffb0db68f864e30c408a","boot-original.sh":"e090c492ad4f80113a18d70bb0b52e5d02f712adc2fb8ea63239d95971298611","owner_boot_guard.py":"f4b022d9b241fe9aaebced518ce6256878ed8447a3dc2752a88dcb6c429be95e","owner_runtime_layout.py":"7eb067157072334d9983cbcd987f8a80d45b60003238f258b54789ecef181cbb","owner_wrapper_bank.py":"3f14c4d4fba13ca6430dfdd2359318794882fede6daa13b99765a4eaeb146880","owner_runsv_proof_held.py":"5a4a4bd04005601374cccc7a3c0f4b7b0bba9364e7eca02e066cc3af1e567d4b","owner_wrapper_exchange.py":"dfa892fa97406f26a896570a183736fe0f26d9190e588d3a3eeffd0350f89fbc","boot_guard_exchange.py":"c659f37ee2b70e0b721adae4eed756bb6398637b95f8b65a8391e679d2a065de","boot_activity.py":"5f10f5beb67372e9725b31714fb7afcacc868e227460c6846a4ddf58861f606b","owner_joint_transaction.py":"b3d85773ea64c74ebb4efda1aa3fa6f22c5e1da2332dcd7c138f4e7381586ae8","owner_steady_commit.py":"2a99de0c570f7eede047d80a91dce70a7a426b24ffacd7601eb42964716a5653","owner_identity_closure_held.py":"f1a45182c10caa3f1bbe54dbb140dd2d352263053919d6e12a8e7bacaab11acf","owner_opaque_custody_held.py":"e1594bf7442546c0836afc36455dee7a2f65c2688ffcec2ca48ac497aaa6b0db","owner_opaque_managed_stage_held.py":"ac3fde94256bbc93d8438accd3fa479f37691e84cf3076d27135311186e6f692","owner_opaque_source_transaction_held.py":"93acd37dffe29539c443fc9c5d5f21b60d4873c4ccfd368ccf6235306a6bf057","owner_opaque_runtime_policy_held.py":"b2b0b987ae40af4745ed31bd53143c63249bccb805680fc61ce0dc59d5cc8426","owner_opaque_identity_held.py":"b381cd7c0e6b9465833bc49a98e5031fea57b753e415174f45698a4da462193e","old_owner_opaque_normal.py":"31953dd4147c540740c4d4ac86329373842e8195911b5e95350fca34681b7580","owner_opaque_joint_held.py":"1e38cf5a984428b8b4ee63314ab12cbd42d532178d8f0d7d6ca4d21e96eec0f8","owner_opaque_steady_held.py":"cc060e229a67569e7d0afd370ae29ed7f37964c4e36c271890615cec405b0968","owner_opaque_process_scope_held.py":"3de3c5749bdf2da36e95aed6ea50d8533a8acb761052c6d770de0329b9576fb2","native_opaque_check.py":"ce1291617bd7cf855e56df3d164359456ab53e48cee4534c30fe5906243d9b17","native_opaque_child.py":"0f3aa4dfb8f7b71c57398059fb07fcd7d5a88253912823e0f759848a4eb30fd5","native_opaque_joint_child.py":"0b65c61fd1c12f84f7154943a5ebcad5db45988c4280dcac75de6ef9ea8f3c46","launcher_fixture.template.py":"64bfa7571b26314750e50565929ca7bed3a0d8a644823de1056ecfb43f914d2d","owner_telegram_fixture.py":"e983d1e4198435c9976a6ae912e76492aa23216ef1de3ce1e5f0cc9fc5522d3b","owner_opaque_worker_held.py":"4216e7affb319db1cc0cf101ee35cad91c81492b40b99c950a28a5a4648eb300","owner_opaque_readers_held.py":"3c12903da87b314d8a5e298157c527594395c2a819dbec8f9b4a3f6d7a3a163c","owner_opaque_audit_launcher_held.py":"7db7c679f8e7d5c7bee98b3dcf544fa21b4f5347dfed7b675aa83b7356ea5622","owner_channel_keys_fixture.py":"21d0e09fd2d151189563e5d164b37506bfea3987dc0f5afc6e60eaea60052b1d","owner_maintenance_fixture.py":"9453f99c818ed383aa8a0baac9e862739d8a337a97b34f877018e4e03a58ab67","old_owner_dynamic_normal.py":"a4402c61f4db220858f3296e7b5828b67a3981dc72d8225207678f5319086f32","owner_live_identity_transaction_held.py":"3c1b6c06a4662fbe2913080118d6e3ed3bcb5008244d7cb13caa410f180a2f14","owner_live_identity_held.py":"41285f2abf76e72821909466496bf01a873ca256edffba027ed99fa70b0b28dc","owner_queue_bounded_held.py":"f7d69dc19ae4052f22b1af34459b836ad00b97dec8829a29e7539f3f540c70f2","owner_queue_observe_held.py":"1c78a732519f503836b912d5a498ce891bf989eed7f710bb20a8f24029e0019c","owner_live_inventory_held.py":"06f46d76727adee90c6be7a355cfaee637bb13710cf580e68637f010767f56bc"}
+          assert len(pins)==37 and not set(pins)&{p.name for p in final.iterdir()}
+          raw={n:read(rp/n,h) for n,h in pins.items()}
+          deps={n:{k for k,h in pins.items() if h.encode() in b} for n,b in raw.items()}
+          remaining=set(raw);out={};modified={}
+          while remaining:
+              ready=sorted(n for n in remaining if not deps[n]&remaining)
+              assert ready,'circular owner helper pin'
+              for n in ready:
+                  b=raw[n]
+                  for x,y in sub.items():b=b.replace(x.encode(),y.encode())
+                  for k in sorted(deps[n]):
+                      if k in modified:b=b.replace(pins[k].encode(),modified[k].encode())
+                  if n.endswith('.py'):compile(b,n,'exec',dont_inherit=True)
+                  out[n]=b
+                  if b!=raw[n]:modified[n]=sha(b)
+                  remaining.remove(n)
+          assert {'owner_telegram_fixture.py','launcher_fixture.template.py','owner_opaque_worker_held.py','owner_maintenance_fixture.py'}<=set(modified)
+          assert all(out[n]==raw[n] for n in ('boot-original.sh','old_owner_dynamic_normal.py','old_owner_opaque_normal.py'))
+          assert comp['source_delta']['telegram_luna.py'][1].encode() in out['owner_telegram_fixture.py']
+          assert b"event.startswith(('socket.','subprocess.'" in out['owner_telegram_fixture.py']
+          assert b"event.startswith(('socket.','subprocess.'" in out['owner_opaque_worker_held.py']
+          reverse={v:k for k,v in {**sub,**{pins[k]:v for k,v in modified.items()}}.items()}
+          assert len(reverse)==len(sub)+len(modified)
+          for n,b in out.items():
+              rev=b
+              for x,y in reverse.items():rev=rev.replace(x.encode(),y.encode())
+              assert rev==raw[n],n
+              assert not any(h.encode() in b for h in sub),n
+              assert not any(pins[k].encode() in b for k in modified),n
+          changes={}
+          for n,(old,new) in receipt['changed_helpers'].items():
+              assert Path(n).name==n and n.endswith('.py')
+              read(final/n,old);changes[n]=read(ret/n,new)
+          for n,key in (('map.json','package_map'),('delta.literal','delta'),('role-ledger.json','role_ledger')):
+              changes[n]=read(ret/n,receipt[key])
+          assert not set(changes)&set(out)
+          for n,b in {**changes,**out}.items():
+              p=final/n;p.write_bytes(b);p.chmod(0o600)
+              assert p.read_bytes()==b
+          print('HELD_INLINE_VOICE_OWNER_HELPER_REBIND_PASS',len(modified),flush=True)
+          PYOWNER
+          sudo unshare --net -- /bin/bash -c '
+            set -eu
+            test "$(ip -o link show | wc -l)" -eq 1
+            if ip route get 192.0.2.1; then exit 1; fi
+            if ip -6 route get 2001:db8::1; then exit 1; fi
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2" TMPDIR="$2" PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 -I -S -B "$2/retarget_owner_inline_voice.py" "$2" "$3"
+          ' _ "$(id -un)" "$lab" "$GITHUB_WORKSPACE/$rp"
+          mkdir -m 700 "$lab/dynamic-tls-fixture"
+          (umask 077; openssl req -x509 -newkey rsa:2048 -sha256 -nodes -days 1 -subj /CN=api.telegram.org -addext subjectAltName=DNS:api.telegram.org -keyout "$lab/dynamic-tls-fixture/key.pem" -out "$lab/dynamic-tls-fixture/cert.pem" >/dev/null 2>&1)
+          chmod 600 "$lab/dynamic-tls-fixture/"*.pem
+          find "$final" -type f -exec chmod 600 {} +
+          find "$final" -type d -exec chmod 700 {} +
+          echo NATIVE_INLINE_VOICE_FINAL_CLOSURE_STAGED
+          # Every reader uses the exact same product-map pin imported from
+          # final-composed/pdf_binding_qa.py. Retarget all three, not just code.
+          for folder in web-qa pdf-qa ocr-qa; do
+            printf '%s  %s\n' 49da86c21ff7b6e077c13920261f3669cdf9457791553480e3e1d2991785afd0 "$lab/$folder/product-map.json" | sha256sum --strict -c -
+            cp "$lab/voice-inline-stage/source-map.json" "$lab/$folder/product-map.json"
+            chmod 600 "$lab/$folder/product-map.json"
+            printf '%s  %s\n' a511d1e5d1574a56060cb54ffd87cfa59e3eb9a82872c8ae8d8c7e0630741e07 "$lab/$folder/product-map.json" | sha256sum --strict -c -
+          done
+          echo NATIVE_INLINE_VOICE_THREE_READER_AUTHORITY_MAPS_STAGED
+          (cd "$lab" && { find runtime qa-src exact43 composed web-qa pdf-parser pdf-qa ocr-qa ocr-models ocr-fixtures p1-voice-composition-held normal-composed identity-qa p1-curiosity-private-gate-held final-composed dynamic-tls-fixture -type f -print0 | sort -z | xargs -0 sha256sum; sha256sum old42.tgz source-map.json; } > native-map.sha256)
+          test "$(wc -l < "$lab/native-map.sha256")" -gt 8000
+          tar -czf "$lab/serve/luna-qa.tar.gz" -C "$lab" runtime qa-src exact43 composed web-qa pdf-parser pdf-qa ocr-qa ocr-models ocr-fixtures p1-voice-composition-held normal-composed identity-qa p1-curiosity-private-gate-held final-composed dynamic-tls-fixture native-map.sha256 old42.tgz source-map.json
+          bundle_sha="$(sha256sum "$lab/serve/luna-qa.tar.gz" | cut -d' ' -f1)"
+          printf 'EXPECTED=%s\n' "$bundle_sha" > "$lab/serve/qa-run.sh"
           cat >>"$lab/serve/qa-run.sh" <<'SH'
           set -eu
           logqa() { /system/bin/log -t LunaTermuxQA "QA: $1"; }
@@ -1244,6 +1306,18 @@ jobs:
           sha256sum -c native-map.sha256 >/dev/null
           logqa TERMUX_STAGE_GUEST_MAP_PASS
           logqa TERMUX_SCRIPT_SHA_PASS
+          printf '%s  %s\n' \
+            0e712be56cdb6cd4f2b28db96cf4c961c9a60b387431f0ca34929b28f21879d7 pdf-qa/pdf_parent_qa.py \
+            eefbe91b4bdc51490e0f716d9f9dc1d8fcf799a8336613bd5a3ef52cefddf873 pdf-qa/pdf_child_qa.py \
+            49db4962c21061a97b3986ddda8d1aaf25812e71e7e1bcc69fcef88fad2e2bb2 final-composed/pdf_binding_qa.py | sha256sum --strict -c -
+          logqa TERMUX_AUTHENTICATED_PDF_CLOSURE_GUEST_PASS
+          for folder in web-qa pdf-qa ocr-qa; do
+            printf '%s  %s\n' a511d1e5d1574a56060cb54ffd87cfa59e3eb9a82872c8ae8d8c7e0630741e07 "$folder/product-map.json" | sha256sum --strict -c -
+          done
+          logqa TERMUX_FINAL_INLINE_VOICE_THREE_READER_MAP_PINS_GUEST_PASS
+          echo "d49b37f300d4fa31fc87827ad3495cfd0d02fe54846ccc400d1c52df328c67ef  final-composed/adaptive_managed_maintenance_qa.py" | sha256sum --strict -c -
+          logqa TERMUX_CUMULATIVE_ADAPTER_GUEST_PIN_PASS
+          logqa TERMUX_LAB_SIGNED_PAYLOAD_STAGED
           export LUNA_QA_APP_PREFIX="$PREFIX"
           export PREFIX="$PWD/runtime"
           test -x "$PREFIX/bin/python3.14"
@@ -1296,24 +1370,21 @@ jobs:
           mkdir -m 700 "$PWD/canonical-probe-home"
           env -i HOME="$PWD/canonical-probe-home" TMPDIR="$PWD/canonical-probe-home" PATH="$PATH" LANG=C.UTF-8 "$PREFIX/bin/python" -I -S -B -c 'import sys,ctypes,sqlite3,ssl,lzma,zlib,hashlib,os; from pathlib import Path; assert sys.version_info[:3]==(3,14,11); p=Path("/data/data/com.termux/files/usr/lib/libpython3.14.so"); assert p.is_file() and str(p) in Path("/proc/self/maps").read_text(); assert hashlib.sha256(p.read_bytes()).digest()==hashlib.sha256((Path(sys.executable).parent.parent/"lib/libpython3.14.so").read_bytes()).digest(); print("CANONICAL_STRIPPED_ENV_PYTHON_IMPORTS_PASS",sqlite3.sqlite_version)'
           logqa TERMUX_CANONICAL_MISSING_LIB_INSTALL_AND_CLEAN_PYTHON_PASS
-          js_sha="$(sha256sum inline-bin/luna-inline-js-x86_64 | cut -d' ' -f1)"
-          mkdir -m700 "$HOME/luna-js-private-tmp"
-          export TMPDIR="$HOME/luna-js-private-tmp"
+          umask 077
           rc=0
-          voice_sha="$(sha256sum voice-x86_64.json | cut -d' ' -f1)"
-          "$PREFIX/bin/python" -I -S -B inline-qa/check_composition.py "$PWD/voice-inline-stage" "$PWD/inline-authority" "$PWD/inline-bin/luna-inline-js-x86_64" "$js_sha" "$PWD/inline-qa/fixture-cert.pem" "$PWD/voice-x86_64" "$PWD/voice-x86_64.json" "$voice_sha" > inline-product.log 2>&1 || rc=$?
-          while IFS= read -r line; do logqa "${line:0:500}"; done < <(tail -35 inline-product.log)
-          test "$rc" = 0
-          (cd voice-inline-stage && "$PREFIX/bin/python" -B -m unittest test_telegram_luna -q) > inline-regression.log 2>&1 || rc=$?
-          while IFS= read -r line; do logqa "${line:0:400}"; done < <(tail -20 inline-regression.log)
+          # Actual commit crash boundary after inner journal unlink, then
+          # actual product roles through four runsv launcher leases.
+          "$PREFIX/bin/python" -I -S -B "$PWD/final-composed/native_opaque_check.py" > commit.log 2>&1 || rc=$?
+          logqa "TERMUX_OWNER_DYNAMIC_OUTER_NATIVE_EXIT=$rc"
+          while IFS= read -r line; do logqa "${line:0:400}"; done < <(tail -80 commit.log)
           test "$rc" = 0
           sha256sum -c native-map.sha256 >/dev/null
           logqa TERMUX_STAGE_GUEST_MAP_AFTER_PASS
-          logqa TERMUX_INLINE_PRODUCT_NATIVE_PASS
+          logqa TERMUX_SCRIPT_SHA_PASS
+          logqa TERMUX_OWNER_INLINE_VOICE_TRANSITION_NATIVE_PASS
           trap - EXIT
           SH
       - name: Boot a clean Android 15 emulator
-        if: env.QA_TRANSITION_DATA_ONLY != '1'
         shell: bash
         run: |
           set -euo pipefail
@@ -1334,6 +1405,84 @@ jobs:
           sudo ip netns add luna-qa
           sudo ip -n luna-qa link set lo up
           test "$(sudo ip -n luna-qa -o link show | wc -l)" = 1
+          # Actual public DNS lookup in runner, validate all returned IPv4
+          # addresses; guest DNS answers only this exact previously resolved name.
+          /usr/bin/python3 -I -S -B - <<'PY' > "$RUNNER_TEMP/luna-web-ips"
+          import socket,ipaddress
+          rows=socket.getaddrinfo("example.com",443,socket.AF_INET,socket.SOCK_STREAM)
+          ips=sorted({ipaddress.IPv4Address(x[4][0]) for x in rows})
+          assert 1<=len(ips)<=8 and all(x.is_global and not x.is_reserved and not x.is_multicast for x in ips)
+          for x in ips:print(x)
+          PY
+          test -s "$RUNNER_TEMP/luna-web-ips"
+          # Constrain the veth before it is brought up. Only example.com's real
+          # resolved IPv4 endpoints TCP/443, established replies; no host services.
+          sudo ip link add luna-web-h type veth peer name luna-web-n
+          sudo ip link set luna-web-n netns luna-qa
+          sudo ip addr add 10.77.66.1/30 dev luna-web-h
+          sudo ip -n luna-qa addr add 10.77.66.2/30 dev luna-web-n
+          sudo iptables -N LUNA_WEB_OUT
+          sudo iptables -N LUNA_WEB_IN
+          while IFS= read -r ip; do
+            sudo iptables -A LUNA_WEB_OUT -s 10.77.66.2 -d "$ip" -p tcp --dport 443 -m conntrack --ctstate NEW,ESTABLISHED -j ACCEPT
+            sudo iptables -A LUNA_WEB_IN -s "$ip" -d 10.77.66.2 -p tcp --sport 443 -m conntrack --ctstate ESTABLISHED -j ACCEPT
+            sudo iptables -t nat -A POSTROUTING -s 10.77.66.2 -d "$ip" -p tcp --dport 443 -j MASQUERADE
+          done < "$RUNNER_TEMP/luna-web-ips"
+          sudo iptables -A LUNA_WEB_OUT -j DROP
+          sudo iptables -A LUNA_WEB_IN -j DROP
+          sudo iptables -I LUNA_WEB_OUT 1 -j DROP
+          echo NATIVE_F334_STEADY_ALL_FORWARDING_DENIED
+          sudo iptables -I FORWARD 1 -i luna-web-h -j LUNA_WEB_OUT
+          sudo iptables -I FORWARD 1 -o luna-web-h -j LUNA_WEB_IN
+          sudo iptables -I INPUT 1 -i luna-web-h -j DROP
+          sudo ip netns exec luna-qa ip6tables -P OUTPUT DROP
+          sudo ip netns exec luna-qa iptables -P OUTPUT DROP
+          sudo ip netns exec luna-qa iptables -A OUTPUT -o lo -j ACCEPT
+          while IFS= read -r ip; do
+            sudo ip netns exec luna-qa iptables -A OUTPUT -o luna-web-n -d "$ip" -p tcp --dport 443 -j ACCEPT
+          done < "$RUNNER_TEMP/luna-web-ips"
+          sysctl -n net.ipv4.ip_forward > "$RUNNER_TEMP/luna-web-ipforward"
+          sudo sysctl -w net.ipv4.ip_forward=1
+          sudo ip link set luna-web-h up
+          sudo ip -n luna-qa link set luna-web-n up
+          # No default route. Add exact destination routes only.
+          while IFS= read -r ip; do sudo ip -n luna-qa route add "$ip/32" via 10.77.66.1 dev luna-web-n; done < "$RUNNER_TEMP/luna-web-ips"
+          if sudo ip -n luna-qa route get 192.0.2.1; then exit 1; fi
+          if sudo ip -n luna-qa -6 route get 2001:db8::1; then exit 1; fi
+          if sudo ip -n luna-qa route get 8.8.8.8; then exit 1; fi
+          # DNS stub is deliberately not general Internet proof; serves only
+          # authentic runner-resolved A records and refuses all other names.
+          cat >"$RUNNER_TEMP/luna-web-dns.py" <<'PY'
+          import socket,struct,sys,ipaddress
+          from pathlib import Path
+          ips=[ipaddress.IPv4Address(x).packed for x in Path(sys.argv[1]).read_text().splitlines()]
+          with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as s:
+              s.bind(("10.77.66.2",53));print("LUNA_DNS_READY",flush=True)
+              while True:
+                  b,peer=s.recvfrom(1024)
+                  try:
+                      if len(b)<17:continue
+                      ident,flags,qd,an,ns,ar=struct.unpack("!6H",b[:12])
+                      if flags&0x8000 or qd!=1:continue
+                      i=12;labels=[]
+                      while b[i]:
+                          n=b[i];i+=1
+                          if n>63 or i+n>=len(b):raise ValueError()
+                          labels.append(b[i:i+n].lower());i+=n
+                      i+=1;qtype,qclass=struct.unpack("!HH",b[i:i+4]);i+=4
+                      exact=labels==[b"example",b"com"] and qclass==1
+                      records=ips if exact and qtype==1 else []
+                      # NXDOMAIN for every unrelated name, no recursion/forwarding.
+                      reply=struct.pack("!6H",ident,0x8180 if exact else 0x8183,1,len(records),0,0)+b[12:i]
+                      for addr in records:reply+=b"\xc0\x0c"+struct.pack("!HHIH",1,1,30,4)+addr
+                      s.sendto(reply,peer)
+                      if records:print("LUNA_DNS_EXACT_A_RESPONSE",flush=True)
+                  except (IndexError,ValueError,struct.error,OSError):pass
+          PY
+          nohup sudo ip netns exec luna-qa /usr/bin/python3 -I -S -B "$RUNNER_TEMP/luna-web-dns.py" "$RUNNER_TEMP/luna-web-ips" >"$RUNNER_TEMP/luna-web-dns.log" 2>&1 < /dev/null &
+          for i in $(seq 1 10); do if grep -Fq LUNA_DNS_READY "$RUNNER_TEMP/luna-web-dns.log"; then break; fi; sleep 1; done
+          grep -Fq LUNA_DNS_READY "$RUNNER_TEMP/luna-web-dns.log"
+          echo TERMUX_HOST_PUBLIC_WEB_EGRESS_ONLY_PINNED_IP443
           mkdir -p "$RUNNER_TEMP/luna-netns-bin"
           cat >"$RUNNER_TEMP/luna-netns-bin/adb" <<'SH'
           #!/usr/bin/env bash
@@ -1346,7 +1495,7 @@ jobs:
           export PATH="$RUNNER_TEMP/luna-netns-bin:$PATH"
           nohup sudo nsenter --net=/run/netns/luna-qa --setgid "$(id -g)" --setuid "$(id -u)" -- \
             /usr/bin/env HOME="$HOME" ANDROID_USER_HOME="$ANDROID_USER_HOME" ANDROID_EMULATOR_HOME="$ANDROID_EMULATOR_HOME" ANDROID_AVD_HOME="$ANDROID_AVD_HOME" \
-            "$ANDROID_HOME/emulator/emulator" -avd luna-qa -partition-size 4096 -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -memory 4096 > "$RUNNER_TEMP/emulator.log" 2>&1 < /dev/null &
+            "$ANDROID_HOME/emulator/emulator" -avd luna-qa -dns-server 10.77.66.2 -partition-size 4096 -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -memory 4096 > "$RUNNER_TEMP/emulator.log" 2>&1 < /dev/null &
           timeout 240 adb wait-for-device || { tail -80 "$RUNNER_TEMP/emulator.log"; exit 1; }
           for i in $(seq 1 90); do
             if [[ $(adb shell getprop sys.boot_completed | tr -d '\r') == 1 ]]; then
@@ -1359,7 +1508,6 @@ jobs:
           tail -80 "$RUNNER_TEMP/emulator.log"
           exit 1
       - name: Execute in actual disposable Termux terminal app domain
-        if: env.QA_TRANSITION_DATA_ONLY != '1'
         shell: bash
         run: |
           set -euo pipefail
@@ -1367,7 +1515,7 @@ jobs:
           test "$(adb shell -n getprop ro.kernel.qemu | tr -d '\r')" = 1
           test "$(adb shell -n getprop ro.build.version.sdk | tr -d '\r')" = 35
           test "$(adb shell -n getprop ro.product.cpu.abi | tr -d '\r')" = x86_64
-          test "$(sudo ip -n luna-qa -o link show | wc -l)" = 1
+          test "$(sudo ip -n luna-qa -o link show | wc -l)" = 2
           if sudo ip -n luna-qa route get 8.8.8.8; then exit 1; fi
           ready=0
           for i in $(seq 1 60); do
@@ -1388,12 +1536,6 @@ jobs:
           done
           printf '%s  %s\n' "$script_sha" "$lab/loopback-script" | sha256sum -c -
           echo TERMUX_HOST_LOOPBACK_SCRIPT_VERIFIED
-          q="$GITHUB_WORKSPACE/termux/desarrollo/release-curiosity-topic-gate-held-20261231/inline-composition-held"
-          nohup sudo nsenter --net=/run/netns/luna-qa --setgid "$(id -g)" --setuid "$(id -u)" --             /usr/bin/python3 -B "$q/inline_tls_fixture_server.py" "$lab/inline-tls/cert.pem" "$lab/inline-tls/key.pem" > "$lab/inline-tls/server.log" 2>&1 < /dev/null &
-          for i in $(seq 1 50); do grep -Fxq FIXTURE_READY "$lab/inline-tls/server.log" && break; sleep .1; done
-          grep -Fxq FIXTURE_READY "$lab/inline-tls/server.log"
-          adb reverse tcp:8443 tcp:8443
-          adb reverse --list | grep -E 'tcp:8443[[:space:]]+tcp:8443'
           adb reverse tcp:8765 tcp:8765
           adb reverse --list | grep -E 'tcp:8765[[:space:]]+tcp:8765'
           adb install "$lab/termux.apk"
@@ -1447,22 +1589,40 @@ jobs:
           if ! marker TERMUX_SCRIPT_SHA_PASS 45; then echo TERMUX_SCRIPT_SHA_NOT_CONFIRMED; diagnose; exit 1; fi
           for i in $(seq 1 480); do
             log="$(adb logcat -d -s 'LunaTermuxQA:I' '*:S')"
-            if grep -Fq TERMUX_INLINE_PRODUCT_NATIVE_PASS <<<"$log"; then
+            if grep -Fq TERMUX_OWNER_INLINE_VOICE_TRANSITION_NATIVE_PASS <<<"$log"; then
               printf '%s\n' "$log"
-              grep -Fq 'LUNA_INLINE_HTML_ADMISSION_PASS NEGATIVE=9 POSITIVE=3' <<<"$log"
-              grep -Fq 'LUNA_INLINE_PRODUCT_ACTUAL_PASS POSITIVE=4 HELD_PUBLIC=6 DIRECT_NEGATIVE=9 POLICY_NEGATIVE=1 UNAVAILABLE=1 PRIVATE_IP_HELD=1 BAD_PIN_HELD=1 HISTORY_UNCHANGED=1 FIXTURE_TLS_ONLY=1' <<<"$log"
-              grep -Fq 'LUNA_VOICE_MANAGED_ACTUAL_OPUS_MULTIPART_TLS_FIXTURE_PASS NO_REAL_TELEGRAM=1' <<<"$log"
-              grep -Eq 'Ran [1-9][0-9]* tests' <<<"$log"
+              grep -Fq TERMUX_LAB_SIGNED_PAYLOAD_PYTHON_PASS <<<"$log"
+              grep -Fq TERMUX_CANONICAL_MISSING_LIB_INSTALL_AND_CLEAN_PYTHON_PASS <<<"$log"
+              grep -Fq 'TERMUX_OWNER_DYNAMIC_OUTER_NATIVE_EXIT=0' <<<"$log"
+              grep -Fq 'OPAQUE_JOINT_NATIVE_REAL_UNADMITTED_PROCESS_REFUSED_BEFORE_MUTATION' <<<"$log"
+              grep -Fq 'OPAQUE_JOINT_NATIVE_DURABLE_PREPARE_ACTUAL_RUNSV_PASS' <<<"$log"
+              grep -Fq 'OPAQUE_JOINT_NATIVE_REAL_SIGKILL_AFTER_SOURCE_MARKER_UNLINK_GATE_CLOSED_PASS' <<<"$log"
+              grep -Fq 'OPAQUE_JOINT_NATIVE_FRESH_SOURCE_RELEASE_RESUME_PASS' <<<"$log"
+              grep -Fq 'OPAQUE_JOINT_NATIVE_DIRECT_NO_RUNSV_REFUSED_PASS' <<<"$log"
+              grep -Fq 'OPAQUE_JOINT_NATIVE_TWO_REAL_TELEGRAM_RUNSV_UNKNOWN_IMPORTS_REFUSED_PASS' <<<"$log"
+              grep -Fq 'OWNER_IDENTITY_NEW_TELEGRAM_REPLAY_NOT_REPEATED' <<<"$log"
+              grep -Fq 'OWNER_ACTUAL_CHANNEL_UNVERIFIED_UPDATE_NOT_DOWNLOADED_OR_INSTALLED_PASS' <<<"$log"
+              grep -Fq 'OWNER_ACTUAL_KEYS_SYNTHETIC_TELEGRAM_ONLY_NO_NETWORK_PASS' <<<"$log"
+              grep -Fq 'OPAQUE_NATIVE_THREE_ACTUAL_MANAGED_WORKERS_INHERITED_PARENT_ROLE_AND_LOCKS_PASS' <<<"$log"
+              grep -Fq 'OWNER_ACTUAL_AUDIT_COORDINATOR_CHILD_WITH_INHERITED_GATES_REAP_PASS' <<<"$log"
+              grep -Fq 'OWNER_ACTUAL_MAINTENANCE_TWO_CYCLES_OBJECTIVE_CACHE_PDF_OCR_PASS ' <<<"$log"
+              grep -Fq 'OWNER_ACTUAL_MAINTENANCE_VERIFIER_RESULT 0 ' <<<"$log"
+              grep -Fq 'OPAQUE_JOINT_NATIVE_LAST_ROLE_REAP_GATE_RECLOSED_SOURCE_DATA_AND_UNKNOWN_PRESERVED_PASS' <<<"$log"
+              grep -Fq 'OPAQUE_OPERATIONS_REAL_FOUR_RUNSV_WRITERS_EXITED_AFTER_PARENT_HUP_PASS' <<<"$log"
+              grep -Fq 'OPAQUE_OPERATIONS_NATIVE_SYNTHETIC_TREE_CLEANUP_AFTER_ALL_WRITERS_PASS' <<<"$log"
+              grep -Fq DYNAMIC_OUTER_ACTUAL_OLD_PRODUCT_CURSOR123_REAP_PASS <<<"$log"
+              grep -Fq DYNAMIC_OUTER_REPORTED_VECTOR_ACTUAL_DRAINED_INVENTORY_PASS <<<"$log"
+              grep -Fq DYNAMIC_OUTER_NONEMPTY_QUEUE_HELD_BEFORE_SOURCE_MARKER_PASS <<<"$log"
+              grep -Fq 'OWNER_IDENTITY_NEW_TELEGRAM_ACTUAL_POLL 123 126' <<<"$log"
+              grep -Fq 'OWNER_IDENTITY_NEW_TELEGRAM_PRODUCT_FINISHED 126 129' <<<"$log"
+              grep -Fq TERMUX_AUTHENTICATED_PDF_CLOSURE_GUEST_PASS <<<"$log"
+              grep -Fq TERMUX_FINAL_INLINE_VOICE_THREE_READER_MAP_PINS_GUEST_PASS <<<"$log"
+              grep -Fq TERMUX_CUMULATIVE_ADAPTER_GUEST_PIN_PASS <<<"$log"
               grep -Eq 'TERMUX_STAGE_REAL_UID=[1-9][0-9]{4,}' <<<"$log"
+              grep -Fq TERMUX_STAGE_GUEST_MAP_PASS <<<"$log"
               grep -Fq TERMUX_STAGE_GUEST_MAP_AFTER_PASS <<<"$log"
-              /usr/bin/python3 -I -S -B - "$lab/inline-tls/server.log" <<'PY'
-          import sys
-          from pathlib import Path
-          logs=Path(sys.argv[1]).read_text().splitlines()
-          assert logs==['FIXTURE_READY','GET /positive','GET /click','GET /external','GET /redirect','GET /positive','GET /cross','GET /queryredirect','GET /wrong-mime','GET /too-large','GET /infinite','GET /positive','POST VOICE_FIXTURE_VALID_OGG_MULTIPART'],logs
-          print('LUNA_INLINE_ACTUAL_TLS_EXACT_REQUESTS_NO_EXTERNAL_SCRIPT_OR_REDIRECT_PASS')
-          PY
-              echo TERMUX_HOST_INLINE_PRODUCT_NATIVE_PASS
+              sudo iptables -nvx -L LUNA_WEB_OUT | awk '$1+0>0 && $3=="ACCEPT" {bad=1} END{exit bad?1:0}'
+              echo TERMUX_HOST_OWNER_INLINE_VOICE_TRANSITION_NATIVE_PASS
               exit 0
             fi
             if grep -Fq TERMUX_PYTHON_GUARD_QA_FAIL <<<"$log"; then printf '%s\n' "$log"; exit 1; fi
@@ -1471,11 +1631,23 @@ jobs:
           diagnose
           exit 1
       - name: Stop disposable emulator
-        if: always() && runner.environment == 'github-hosted' && env.QA_TRANSITION_DATA_ONLY != '1'
+        if: always() && runner.environment == 'github-hosted'
         shell: bash
         run: |
           adb emu kill || true
           if sudo ip netns list | grep -q '^luna-qa'; then
             for pid in $(sudo ip netns pids luna-qa); do sudo kill "$pid" || true; done
-            sudo ip netns delete luna-qa || true
           fi
+          sudo iptables -D FORWARD -i luna-web-h -j LUNA_WEB_OUT || true
+          sudo iptables -D FORWARD -o luna-web-h -j LUNA_WEB_IN || true
+          sudo iptables -D INPUT -i luna-web-h -j DROP || true
+          if [[ -f "$RUNNER_TEMP/luna-web-ips" ]]; then
+            while IFS= read -r ip; do sudo iptables -t nat -D POSTROUTING -s 10.77.66.2 -d "$ip" -p tcp --dport 443 -j MASQUERADE || true; done < "$RUNNER_TEMP/luna-web-ips"
+          fi
+          sudo iptables -F LUNA_WEB_OUT || true
+          sudo iptables -F LUNA_WEB_IN || true
+          sudo iptables -X LUNA_WEB_OUT || true
+          sudo iptables -X LUNA_WEB_IN || true
+          sudo ip link del luna-web-h || true
+          sudo ip netns del luna-qa || true
+          if [[ -f "$RUNNER_TEMP/luna-web-ipforward" ]]; then sudo sysctl -w "net.ipv4.ip_forward=$(cat "$RUNNER_TEMP/luna-web-ipforward")" || true; fi
