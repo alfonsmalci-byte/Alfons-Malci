@@ -29,8 +29,25 @@ def run(policy,check,release,scope):
  ocr_pins=json.loads(known(ocr_authority/'model-pins.json',MODELS_PIN,8192))
  for n in ocr_pins:shutil.copyfile(lab/'ocr-models'/n,ocr_models/n)
  ocr_entry=known(ocr_authority/'ocr_exec_qa.py',OCR_CHILD_PIN,16384).decode('utf-8');ocr_binary=runtime/'bin/tesseract'
- ocr=bind_ocr(policy,ocr_authority,ocr_models,ocr_work,runtime/'lib')
- reader=bind_pdf(policy,authority,package,reader_work,runtime_env=runtime_env)
+ def reader_diag(name,exc):
+  # All data in this fixture synthetic. Preserve exception and safe cause
+  # category before product's general pending-dependency reporting.
+  seen=set();rows=[]
+  while exc is not None and id(exc) not in seen and len(rows)<5:
+   seen.add(id(exc));rows.append(type(exc).__name__+':'+str(exc)[:120].replace('\n',' '));exc=exc.__cause__
+  print('OWNER_QA_READER_HELD',name,' / '.join(rows),flush=True)
+ real_ocr=bind_ocr(policy,ocr_authority,ocr_models,ocr_work,runtime/'lib')
+ class ObservedOCR:
+  @property
+  def calls(self):return real_ocr.calls
+  def idiomas(self):
+   try:return real_ocr.idiomas()
+   except Exception as exc:reader_diag('OCR_LIST',exc);raise
+  def reconocer(self,*a,**kw):
+   try:return real_ocr.reconocer(*a,**kw)
+   except Exception as exc:reader_diag('OCR_IMAGE',exc);raise
+ ocr=ObservedOCR()
+ reader=bind_pdf(policy,authority,package,reader_work,runtime_env=runtime_env,qa_diagnostic=reader_diag)
  from owner_opaque_audit_launcher_held import Launcher as AuditLauncher,au as audit_helper
  import owner_opaque_worker_held as opaque_worker
  from owner_opaque_steady_held import inherited_lock as verify_lock
@@ -99,6 +116,12 @@ def run(policy,check,release,scope):
   batch=worker.run('batch','',json.dumps({'urls':[],'tema':'public QA'}));assert batch.returncode==0 and json.loads(batch.stdout)=={},batch
   research=worker.run('research','navegar','invalid');assert research.returncode==0 and 'error' in json.loads(research.stdout),research
   normal=AuditLauncher(policy,base,*scope,AUDIT_LAUNCHER_PIN);audit_module=normal.install()
+  def instrument(name,fn):
+   def wrapped(*args,**kw):
+    try:return fn(*args,**kw)
+    except Exception as exc:reader_diag(name,exc);raise
+   return wrapped
+  audit_module.pdf=instrument('PDF_PRODUCT',audit_module.pdf);audit_module.ocr=instrument('OCR_PRODUCT',audit_module.ocr)
   try:verify_lock(gatefd,release/'roles'/'maintenance',__import__('owner_opaque_steady_held').prior.lock_id(release/'roles'/'maintenance'),os.getpid(),'WRITE')
   except (ValueError,OSError,mp.PolicyHeld):pass
   else:raise AssertionError('same gate/role FD admitted')
@@ -114,7 +137,10 @@ def run(policy,check,release,scope):
   r=system.ciclo(avisar=False,forzar_verificacion=True);assert calls==[0] and r['modo_verificacion']=='completas' and r['version_luna']=='8.0.44' and r.get('verificacion_codigo_ok') is True,r
   assert c.recuperar('13*17')=='Resultado local: 221' and '87' in o.estado(ident)
   r2=system.ciclo(avisar=False);assert calls==[0] and r2['modo_verificacion']=='reutilizadas' and 'completado; 2/2' in o.estado(ident) and r2.get('verificacion_codigo_ok') is True,r2
-  for report in (r,r2):assert not {'dependencia_pdf','dependencia_ocr'}&{x['codigo'] for x in report['pendientes']} and 'pausada' in report['curiosidad'],report
+  for report in (r,r2):
+   reader_pending=sorted({'dependencia_pdf','dependencia_ocr'}&{x['codigo'] for x in report['pendientes']})
+   print('OWNER_QA_MAINTENANCE_READER_STATUS',report['modo_verificacion'],reader_pending,'pdf_calls',len(pdf_calls),'ocr_calls',len(ocr_calls),'ocr_success',len(ocr.calls),flush=True)
+   assert not reader_pending and 'pausada' in report['curiosidad'],reader_pending
   assert json.loads((root/'recuerdos_luna.json').read_text())['extra']=='conservar' and not set(finder.loaded)&(set(policy.preserved)|set(policy.opaque)) and ap.verify_managed_policy(policy)
   assert len(pdf_calls)>=2 and len(ocr.calls)==len(ocr_calls)>=4 and worker_launches==['batch','research','curiosity'],worker_launches
   print('OPAQUE_NATIVE_THREE_ACTUAL_MANAGED_WORKERS_INHERITED_PARENT_ROLE_AND_LOCKS_PASS',flush=True)

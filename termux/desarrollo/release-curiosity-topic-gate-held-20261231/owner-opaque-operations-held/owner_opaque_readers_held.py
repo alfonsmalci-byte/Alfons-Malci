@@ -23,7 +23,7 @@ def common(policy,authority,pin):
  pdf.verify_product_map(policy,expected)
  require(policy.ready(),'opaque reader authority changed')
 
-def bind_pdf(policy,authority,package,work,*,runtime_env=None):
+def bind_pdf(policy,authority,package,work,*,runtime_env=None,qa_diagnostic=None):
  authority,package,work=map(Path,(authority,package,work));scopes(policy,authority,package,work)
  pin=policy.pin
  def admission():
@@ -36,7 +36,8 @@ def bind_pdf(policy,authority,package,work,*,runtime_env=None):
    require(admission()==(parent,entry),'reader changed')
    doc=module.reader(data,package,entry.decode('utf-8'),work,runtime_env=runtime_env)
    require(admission()==(parent,entry),'reader changed');return doc['texto']
-  except (ValueError,OSError,g.Held,RuntimeError):
+  except (ValueError,OSError,g.Held,RuntimeError) as exc:
+   if qa_diagnostic is not None:qa_diagnostic('PDF',exc)
    raise pdf.ReaderHeld('managed PDF extraction refused') from None
  return extract
 

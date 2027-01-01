@@ -162,7 +162,9 @@ with tempfile.TemporaryDirectory(prefix='luna-runsv-bank-native-held.',dir=lab) 
   except BaseException:print(logs()[-12000:],flush=True);raise
   assert blocked(gate) and blocked(release/'roles'/'maintenance') and blocked(release/'roles'/'telegram')
   put(release/'qa-maintenance-release',b'RELEASE\n')
-  try:wait(lambda:status(layout,n)==0 and 'OWNER_STEADY_ACTUAL_ROLE_REAP_READY maintenance' in logs(),170)
+  try:
+   wait(lambda:status(layout,n)==0,170)
+   assert 'OWNER_STEADY_ACTUAL_ROLE_REAP_READY maintenance' in logs(),'maintenance role exited without the required receipt'
   except BaseException:print(logs()[-12000:],flush=True);raise
   assert blocked(gate)
   mark=release/'qa-telegram-release';put(mark,b'RELEASE\n');wait(lambda:status(layout,tg)==0 and 'OWNER_IDENTITY_NEW_TELEGRAM_PRODUCT_FINISHED 501 504' in logs(),45)

@@ -32,11 +32,15 @@ def quiet(root,opaque,allowed=()):
  for p in Path('/proc').iterdir():
   if not p.name.isdecimal():continue
   try:
-   if p.stat().st_uid!=os.getuid() or int(p.name) in allowed:continue
+   first=p.stat()
+   if first.st_uid!=os.getuid() or int(p.name) in allowed:continue
    a=start(p)
    if a[0]==b'Z':continue
-   hit=references(p,root,opaque);b=start(p)
-   require(a==b,'owner process changed during scan');require(not hit,'unadmitted process references Luna root or opaque source')
+   hit=references(p,root,opaque);b=start(p);last=p.stat()
+   # State R/S/D can legitimately change during a single proc scan. It is
+   # the start tick and proc inode/UID that identify the observed process.
+   require(a[1]==b[1] and (first.st_dev,first.st_ino,first.st_uid)==(last.st_dev,last.st_ino,last.st_uid),'owner process changed during scan')
+   require(not hit,'unadmitted process references Luna root or opaque source')
   except (FileNotFoundError,ProcessLookupError):continue
   except PermissionError:raise Held('owner process metadata unavailable') from None
  return True
