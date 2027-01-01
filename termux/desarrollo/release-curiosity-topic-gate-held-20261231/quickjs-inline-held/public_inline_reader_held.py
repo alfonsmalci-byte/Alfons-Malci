@@ -22,6 +22,8 @@ class Document(HTMLParser):
  def handle_starttag(self,tag,attrs):
   require(len(attrs)==len(dict(attrs)),'Atributos repetidos; documento fuera del lector limitado.')
   a=dict(attrs)
+  require(tag not in {'noscript','template','textarea','xmp','noembed','noframes','plaintext'},'Contexto inerte o texto especial fuera del lector limitado.')
+  require(not any(t=='title' for t,_,_ in self.stack),'Marcado dentro de titulo fuera del lector limitado.')
   if tag in ('style','details','dialog','template') or (tag=='link' and str(a.get('rel') or '').lower()=='stylesheet') or any(k in a for k in ('style','class','hidden','inert','aria-hidden')):self.visibility_uncertain=True
   require(tag not in {'form','iframe','object','embed','base'},'Documento con formulario/origen externo fuera del lector limitado.')
   require(not (tag=='meta' and str(a.get('http-equiv','')).lower()=='refresh'),'Redirección no admitida.')

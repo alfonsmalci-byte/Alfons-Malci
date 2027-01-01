@@ -10,6 +10,20 @@ from fixture_broker_qa import build_fixture
 def sha(x):return hashlib.sha256(x).hexdigest()
 def put(path,data,mode=0o600):
     path.write_bytes(data);path.chmod(mode)
+def check_html_admission(engine):
+    script='<script>document.getElementById("r").textContent="wrong";</script>'
+    base='<span id="r">real</span>'
+    for tag in ('noscript','template','textarea','xmp','noembed','noframes','plaintext','title'):
+        try: engine.document(base+'<'+tag+'>'+script+'</'+tag+'>')
+        except engine.Held:pass
+        else:raise AssertionError('special HTML context admitted: '+tag)
+    try: engine.document(base+'<noscript><button id="go">Go</button></noscript><script>void 0</script>','Go')
+    except engine.Held:pass
+    else:raise AssertionError('inert click admitted')
+    assert engine.document('<title>A &amp; B</title>'+base+'<script>void 0</script>')['title']=='A & B'
+    assert engine.document(base+'<button id="go" onclick="void 0">Go</button>','Go')['buttons']=={'go':True}
+    assert engine.document(base+'<script type="application/json" id="d">{"ok":true}</script><script>void 0</script>')['ids']['d']=='{"ok":true}'
+    print('LUNA_INLINE_HTML_ADMISSION_PASS NEGATIVE=9 POSITIVE=3',flush=True)
 def run():
     p=argparse.ArgumentParser();p.add_argument('stage',type=Path);p.add_argument('authority',type=Path);p.add_argument('binary',type=Path);p.add_argument('binary_pin');p.add_argument('fixture_cert',type=Path);a=p.parse_args()
     stage,authority,binary,cert=(x.resolve(strict=True) for x in (a.stage,a.authority,a.binary,a.fixture_cert))
@@ -50,7 +64,9 @@ def run():
             with actual_parent.stage_sources(lambda n:policy.read_managed(policy.root,n)[0],work,ca) as (src,pin):
                 denied=actual_parent.bounded(src,pin,c.decode('utf-8'),{'url':'https://127.0.0.1/'},8,runtime_env=env)
                 assert denied=={'error':'HTML público inline no completado o no admitido.'}
-            engine=b.exact_module('fixture_real_engine',e).Authority(binary,a.binary_pin,work)
+            engine_module=b.exact_module('fixture_real_engine',e)
+            check_html_admission(engine_module)
+            engine=engine_module.Authority(binary,a.binary_pin,work)
             qa_p,qa_c=build_fixture(p,c,cert.read_bytes());parent=b.exact_module('fixture_loopback_http_parent',qa_p)
             fetched=[]
             def fetch(url):
