@@ -1096,6 +1096,96 @@ jobs:
               exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2" TMPDIR="$2" PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 -I -S -B "$2/compose_transition_held.py" "$2/p1-curiosity-private-gate-held/fixture-stage" "$2/voice-inline-stage" "$2/final-composed" "$2/exact43" "$2/inline-voice-transition-closure"
             ' _ "$(id -un)" "$lab"
             test -f "$lab/inline-voice-transition-closure/composition-receipt.json"
+            # Rebind only the exact existing held launcher/recovery closure; do not run it.
+            cat > "$lab/retarget_inline_voice_closure.py" <<'PYRETARGET'
+          import hashlib,json,shutil,stat,sys
+          from pathlib import Path
+          assert sys.flags.isolated and sys.flags.no_site and sys.dont_write_bytecode
+          sha=lambda b:hashlib.sha256(b).hexdigest()
+          canon=lambda x:json.dumps(x,sort_keys=True,separators=(',',':'),ensure_ascii=True).encode('ascii')
+          def read(p,h):
+              st=p.lstat()
+              assert stat.S_ISREG(st.st_mode) and st.st_nlink==1 and st.st_size<=2*1024*1024,p.name
+              b=p.read_bytes()
+              assert sha(b)==h,p.name
+              return b
+          lab,pinpath,datepath=map(Path,sys.argv[1:])
+          assert lab.is_absolute() and lab.resolve(strict=True)==lab
+          final=lab/'final-composed'
+          bridge=lab/'inline-voice-transition-closure'
+          dest=lab/'inline-voice-retargeted-held'
+          assert not dest.exists() and not dest.is_symlink()
+          pins=json.loads(read(pinpath,'b30e96d95b8416a440a3e8643f8b0bd5b1880766f38ee39f7a5b543cbb7dbeda'))
+          date=json.loads(read(datepath,'ab018a9383cd137d86a08a1c1695cce9cd793d719f8371fd0ad2de1c62008c11'))
+          for n,(old,new) in date['changed_helpers'].items():
+              assert pins[n]==old
+              pins[n]=new
+          assert len(set(pins.values()))==len(pins)
+          assert {p.name for p in final.glob('*.py')}==set(pins)
+          raw={n:read(final/n,h) for n,h in pins.items()}
+          oldpins={'source-map.json':date['source_map'],'map.json':date['package_map'],'delta.literal':date['delta'],'role-ledger.json':date['role_ledger']}
+          newpins={'source-map.json':'a511d1e5d1574a56060cb54ffd87cfa59e3eb9a82872c8ae8d8c7e0630741e07','map.json':'3e47d60474796b2e55a5cfa7ab07c6317f015c0e5ed7d87c9a8739cac8e9f21e','delta.literal':'f824cecefa5e435f6c5206fdc2d203a21fee6369bd40fe43584079edaeefd350','role-ledger.json':'fdc30d5cbcad7e086790e4cd32d800e27caba9dcd95fbe3f1efba04607a1700c'}
+          oldsource=json.loads(read(lab/'p1-curiosity-private-gate-held/source-map.json',oldpins['source-map.json']))
+          olddata={n:read(final/n,h) for n,h in oldpins.items() if n!='source-map.json'}
+          newdata={n:read(bridge/n,h) for n,h in newpins.items()}
+          newsource=json.loads(newdata['source-map.json'])
+          assert len(oldsource)==206 and set(oldsource)==set(newsource)
+          changed={n:[oldsource[n],newsource[n]] for n in oldsource if oldsource[n]!=newsource[n]}
+          assert set(changed)=={'luna_navegacion.py','luna_navigator_js.py','luna_web_real.py','telegram_luna.py'}
+          receipt={'held':True,'schema':'luna-inline-voice-transition-source-v1','old_source':oldpins['source-map.json'],'new_source':newpins['source-map.json'],'source_delta':changed,'outputs':newpins}
+          assert (bridge/'composition-receipt.json').read_bytes()==canon(receipt)
+          assert json.loads(olddata['map.json'])['new']==oldsource and json.loads(newdata['map.json'])['new']==newsource
+          assert json.loads(olddata['map.json'])['old']==json.loads(newdata['map.json'])['old']
+          sub={oldpins[n]:newpins[n] for n in oldpins}
+          sub.update(dict(changed.values()))
+          assert len(sub)==8 and len(set(sub.values()))==8
+          deps={n:{k for k,h in pins.items() if h.encode() in b} for n,b in raw.items()}
+          remaining=set(raw);out={};modified={}
+          while remaining:
+              ready=sorted(n for n in remaining if not deps[n]&remaining)
+              assert ready,'circular helper pin'
+              for n in ready:
+                  b=raw[n]
+                  for x,y in sub.items():b=b.replace(x.encode(),y.encode())
+                  for k in sorted(deps[n]):
+                      if k in modified:b=b.replace(pins[k].encode(),modified[k].encode())
+                  compile(b,n,'exec',dont_inherit=True)
+                  out[n]=b
+                  if b!=raw[n]:modified[n]=sha(b)
+                  remaining.remove(n)
+          assert 'adaptive_actual_descriptor_qa.py' not in modified
+          assert {'steady_normal_worker.py','transition_steady_held.py','steady_all_roles_supervisor.py','normal_helper_registry_qa.py','recovery_scope_qa.py'}<=set(modified)
+          # Reversible literal changes only, no relaxation of the network/child guard.
+          reverse={v:k for k,v in {**sub,**{pins[k]:v for k,v in modified.items()}}.items()}
+          assert len(reverse)==len(sub)+len(modified)
+          for n,b in out.items():
+              assert not any(h.encode() in b for h in sub),n
+              assert not any(pins[k].encode() in b for k in modified),n
+              rev=b
+              for x,y in reverse.items():rev=rev.replace(x.encode(),y.encode())
+              assert rev==raw[n],n
+          assert b"event.startswith(('socket.','subprocess.'" in out['steady_normal_worker.py']
+          assert newsource['telegram_luna.py'].encode() in out['steady_normal_worker.py']
+          dest.mkdir(mode=0o700)
+          for n,b in out.items():
+              (dest/n).write_bytes(b);(dest/n).chmod(0o600)
+          for n,b in newdata.items():
+              if n!='source-map.json':
+                  (dest/n).write_bytes(b);(dest/n).chmod(0o600)
+          assert {p.name:sha(p.read_bytes()) for p in dest.glob('*.py')}=={**pins,**modified}
+          # Source-only proof: no role execution or installation.
+          result={'schema':'luna-held-inline-voice-helper-retarget-v1','held':True,'source':newpins['source-map.json'],'package_map':newpins['map.json'],'delta':newpins['delta.literal'],'role_ledger':newpins['role-ledger.json'],'changed_helpers':{n:[pins[n],h] for n,h in sorted(modified.items())}}
+          (dest/'retarget-receipt.json').write_bytes(canon(result))
+          print('HELD_INLINE_VOICE_HELPER_RETARGET_PASS',json.dumps(result,sort_keys=True),flush=True)
+          PYRETARGET
+            sudo unshare --net -- /bin/bash -c '
+              set -eu
+              test "$(ip -o link show | wc -l)" -eq 1
+              if ip route get 192.0.2.1; then exit 1; fi
+              if ip -6 route get 2001:db8::1; then exit 1; fi
+              exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2" TMPDIR="$2" PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 -I -S -B "$2/retarget_inline_voice_closure.py" "$2" "$3" "$4"
+            ' _ "$(id -un)" "$lab" "$GITHUB_WORKSPACE/$d/input-pins.json" "$GITHUB_WORKSPACE/$d/date-rollover-receipt.json"
+            test -f "$lab/inline-voice-retargeted-held/retarget-receipt.json"
             echo TRANSITION_DATA_ONLY_NOT_INSTALL_OR_ROLE_ACCEPTANCE
             exit 0
           fi
