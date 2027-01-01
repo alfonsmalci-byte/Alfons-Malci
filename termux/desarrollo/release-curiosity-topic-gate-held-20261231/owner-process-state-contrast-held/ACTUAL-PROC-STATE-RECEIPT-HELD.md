@@ -1,0 +1,3 @@
+# Contraste real de identidad de proceso frente a estado planificador
+
+1 ene. 05:42 UTC. Baseline 80052573… compara (estado, starttick) en `/proc/stat` antes y después de leer cwd/argv; transición real mismo proceso de S a R provocó falso HOLD. Fixture host controla una tubería de un hijo propio, observa S y R con mismo tick; candidato 3de3c574… compara tick e identidad dev/inodo/UID, no el estado planificador mutable, sin relajar la regla de referencias. Segundo hijo real con cwd y argumento opaco sigue rechazado. No proceso del propietario ni contenido privado. Integrado en QA a56960f8… con diagnóstico lector; pendiente resultado nativo. No se afirma que la dependencia fallida de 53094985428 se deba a esta causa hasta evidencia adicional.
