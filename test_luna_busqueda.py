@@ -19,6 +19,27 @@ class LimpiezaConsultaTests(unittest.TestCase):
 
 
 class ProveedoresBusquedaTests(unittest.TestCase):
+    def test_descarta_url_malformada_y_no_publica_errores_del_proveedor(self):
+        def wikipedia(_consulta, _limite):
+            return [
+                {"title": "Marie Curie", "url": "https://[malformada"},
+                {"title": "Marie Curie", "url": "https://example.test/curie"},
+            ]
+
+        def duckduckgo(_consulta, _limite):
+            raise OSError("detalle privado")
+
+        resultados, errores = luna.search_web(
+            "Marie Curie", providers={"wikipedia": wikipedia, "duckduckgo": duckduckgo},
+        )
+        self.assertEqual([item["url"] for item in resultados], ["https://example.test/curie"])
+        self.assertEqual(errores, ["duckduckgo falló: OSError"])
+
+    def test_proveedores_vacios_no_activan_proveedores_por_defecto(self):
+        resultados, errores = luna.search_web("Marie Curie", providers={})
+        self.assertEqual(resultados, [])
+        self.assertIn("No hay fuentes", errores[0])
+
     def test_no_llama_exacto_a_un_portal_generico_sin_precio(self):
         evaluados, exactos = luna.evaluar_resultados_para_consulta(
             "coche en venta en Laç Kurbin por unos 1000 euros",

@@ -1,0 +1,10 @@
+# Recuperación de chats viejos: recuento y acceso de solo lectura
+
+Base nativa exacta: `7e29b269e77140db1a8f5776297c0bd81fc4535d`. El parche no cambia formato, cifrado, tabla SQLite, ID del paquete ni certificado. No sustituye el APK fijado para firma.
+
+- El importador devuelve los recuentos solo después de autenticar, validar y terminar la transacción. La interfaz conserva su confirmación y añade turnos nuevos y existentes.
+- El menú «Historial anterior» muestra páginas locales de doce turnos, bajo los cuarenta recientes. La página siguiente usa la ID real del turno más antiguo de la página, incluidos IDs negativos de copias restauradas. Esta lectura no se manda al motor ni cambia los dos turnos de contexto.
+- La instrumentación añade cuarenta turnos, restaura una copia con uno nuevo y uno idéntico, repite sin duplicar, rechaza copia manipulada, revierte un conflicto después de insertar otro turno, reinicia la conexión y comprueba bytes lógicos de las filas, los dos turnos activos y la navegación a dos páginas.
+- En el equipo de trabajo, el programa compiló `LocalStore` real, ejecutó ese método de prueba con JCE y SQLite real del equipo a través de un adaptador de la API de Android, y analizó la sintaxis de la Activity y de la instrumentación. Marcador `LUNA_OLDER_HISTORY_HOST_SQLITE_PASS` también después de aplicar el parche sin tolerancia. No es Android SQLite ni prueba de botones, rotación, pantalla o firma.
+
+Reproducción desde las fuentes fijadas: aplicar `docs/qa/luna-candidate-historial.patch` con `patch -p1 --fuzz=0` en la raíz y ejecutar `python3 docs/qa/verificar_historial_android.py .` (JDK 21 y Python con sqlite3). El próximo ensayo en Android debe ejecutar la instrumentación y abrir la vista desde el menú después de restaurar, comprobar acceso a ambas páginas, y verificar que cancelar o manipular una copia no anuncie éxito. Aún separado: recreación del selector, validar el tamaño de exportación antes de crear un documento, firma original y prueba en el Redmi.

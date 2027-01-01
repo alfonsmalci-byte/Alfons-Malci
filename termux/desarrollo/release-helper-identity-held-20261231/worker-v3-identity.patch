@@ -1,0 +1,114 @@
+--- a/adaptive_managed_workers_qa.py
++++ b/adaptive_managed_workers_qa.py
+@@ -6,8 +6,8 @@
+ import fcntl, contextvars
+ 
+ PINS={
+-"adaptive_lifecycle_seal_qa":"70c5ad9d14419017ecc1984ba0a396414ec070772565db26cf074dcd70b90eb2",
+-"adaptive_managed_maintenance_qa":"d6709c49aff1420fb0b53ea5b9b5c0cef5f0a1e16634d2a83a47a7e43f95c129"}
++"adaptive_lifecycle_seal_qa":"a294cb099ce8bc7eb899db80d6ae10f82abfd873b8f7506e1cba5ecce6e868ce",
++"adaptive_managed_maintenance_qa":"476cf820365054b6bd0f64b72c3c4cceebbc337a02bb330e045f9348ff411f7d"}
+ ROUTES={
+ "batch":("luna_web_real","1628003861daeca5923797d248f0f1460541fc30fd30288481467f86326e1b21",25),
+ "research":("luna_web_avanzada","a38732d0de038243c4cbb799750858381b0cb3939591e5e004ca701408db2ef7",50),
+@@ -25,26 +25,64 @@
+ """
+ def sha(data):return hashlib.sha256(data).hexdigest()
+ class Held(ValueError):pass
+-def require(condition):
+-    if not condition:raise Held("Ruta gestionada HELD")
++def require(condition,detail="Ruta gestionada HELD"):
++    if not condition:raise Held(detail)
+ def read_pinned(path,pin):
+-    fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+-    try:
+-        s=os.fstat(fd)
+-        require(stat.S_ISREG(s.st_mode) and s.st_uid==os.getuid() and s.st_nlink==1 and not s.st_mode&0o022 and s.st_size<=524288)
+-        data=os.read(fd,524289)
+-        require(len(data)==s.st_size and sha(data)==pin)
+-        return data
+-    finally:os.close(fd)
++ path=Path(path);fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_CLOEXEC)
++ try:
++  st=os.fstat(fd);z=path.lstat()
++  require(stat.S_ISREG(st.st_mode) and st.st_uid==os.getuid() and st.st_nlink==1 and not st.st_mode&0o022 and st.st_size<=524288 and (st.st_dev,st.st_ino)==(z.st_dev,z.st_ino),'helper identity')
++  with os.fdopen(fd,'rb',closefd=False) as f:raw=f.read(524289)
++  end=os.fstat(fd)
++  require(len(raw)==st.st_size and sha(raw)==pin and (st.st_mtime_ns,st.st_ctime_ns,st.st_size)==(end.st_mtime_ns,end.st_ctime_ns,end.st_size),'helper pin')
++  return raw
++ finally:os.close(fd)
++# Registry is local to this freshly authenticated launcher, never to the
++# filesystem or __file__ alone. This is a cooperative entry boundary, not a
++# sandbox against arbitrary code already executing inside the interpreter.
++_loaded_helpers=None
++_loading_helpers=False
++_loader_failed=False
+ def load_helpers(base):
+-    for name,pin in PINS.items():
+-        path=base/(name+".py");raw=read_pinned(path,pin)
+-        if name in sys.modules:
+-            require(sys.modules[name].__file__==str(path))
+-            continue
+-        mod=types.ModuleType(name);mod.__file__=str(path);sys.modules[name]=mod
+-        exec(compile(raw,str(path),"exec"),mod.__dict__)
+-    return tuple(sys.modules[n] for n in PINS)
++ global _loaded_helpers,_loading_helpers,_loader_failed
++ require(not _loading_helpers and not _loader_failed,'helper loader unavailable')
++ require(Path(base).resolve(strict=True)==base,'helper directory')
++ # Read and authenticate every helper before compiling the first, including
++ # on legitimate reuse. Never accept a partially loaded or shadowed set.
++ snapshots={}
++ for k,pin in PINS.items():
++  path=base/(k+'.py')
++  snapshots[k]=(path,pin,read_pinned(path,pin))
++ if _loaded_helpers is not None:
++  require(set(_loaded_helpers)==set(snapshots),'helper registry scope')
++  for k,(path,pin,raw) in snapshots.items():
++   mod,oldpath,oldpin=_loaded_helpers[k]
++   require(oldpath==path and oldpin==pin and sys.modules.get(k) is mod
++           and getattr(mod,'__file__',None)==str(path),'helper object identity')
++  return tuple(_loaded_helpers[k][0] for k in PINS)
++ require(not any(k in sys.modules for k in snapshots),'unowned helper preload')
++ created={}
++ _loading_helpers=True
++ try:
++  for k,(path,pin,raw) in snapshots.items():
++   require(k not in sys.modules,'helper appeared during initialization')
++   mod=types.ModuleType(k);mod.__file__=str(path)
++   created[k]=(mod,path,pin);sys.modules[k]=mod
++   exec(compile(raw,str(path),'exec'),mod.__dict__)
++   require(all(sys.modules.get(name) is entry[0] and
++               getattr(entry[0],'__file__',None)==str(entry[1])
++               for name,entry in created.items()),'helper replaced during initialization')
++  require(set(created)==set(snapshots),'incomplete helper load')
++  _loaded_helpers=created
++  return tuple(created[k][0] for k in PINS)
++ except BaseException:
++  # No partially authenticated set survives our failed initialization; A
++  # fresh launcher is required if any approved module raises during exec.
++  _loader_failed=True
++  for k,(mod,path,pin) in reversed(tuple(created.items())):
++   if sys.modules.get(k) is mod:del sys.modules[k]
++  raise
++ finally:_loading_helpers=False
+ def reject_packages(root):
+     # No content read. Reject direct package markers independently of known names.
+     with os.scandir(root) as items:
+@@ -116,7 +154,7 @@
+     # Parent owns both open descriptions throughout wait. Child never unlocks.
+     yield
+ def child(fd,route,mode):
+-    require(sys.flags.isolated and sys.dont_write_bytecode)
++    require(sys.flags.isolated and sys.flags.no_site and sys.dont_write_bytecode)
+     with os.fdopen(fd,"rb") as f:
+         require(stat.S_ISFIFO(os.fstat(f.fileno()).st_mode))
+         raw=f.read(8193)
+@@ -194,7 +232,7 @@
+                 raw=json.dumps(child_cfg,separators=(",",":")).encode()
+                 require(len(raw)<=4096);require(os.write(w,raw)==len(raw));os.close(w);w=-1
+                 code.write(snapshot);code.flush();code.seek(0)
+-                cmd=[self.cfg["python"],"-I","-B","-c",BOOTSTRAP,str(code.fileno()),self.cfg["helper"],name,"--child",str(r),route,mode]
++                cmd=[self.cfg["python"],"-I","-S","-B","-c",BOOTSTRAP,str(code.fileno()),self.cfg["helper"],name,"--child",str(r),route,mode]
+                 proc=subprocess.run(cmd,input=data.encode(),stdout=out,stderr=err,pass_fds=(r,code.fileno(),*(locks or [])),cwd=self.policy.root,env=env,timeout=ROUTES[route][2])
+                 out.seek(0);answer=out.read(50001)
+                 if len(answer)>50000:return subprocess.CompletedProcess(cmd,HELD,"","HELD")

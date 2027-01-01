@@ -20,6 +20,10 @@ if [ ! -f "$REPO_DIR/.env" ]; then
   echo "❌ Falta $REPO_DIR/.env con las claves privadas."
   exit 1
 fi
+if [ -e "$REPO_DIR/.luna_en_oracle" ]; then
+  echo 'Luna está asignada a Oracle. Termux sigue pausado.'
+  exit 0
+fi
 chmod 600 "$REPO_DIR/.env"
 
 echo "📦 Preparando servicio local supervisado de Luna..."
@@ -54,8 +58,7 @@ printf '%s\n' \
   '  rm -f "$pid_file"' \
   '  service-daemon start' \
   'fi' \
-  'rm -f "$SVDIR/luna-telegram/down"' \
-  'sv up luna-telegram' \
+  '[ -e "$SVDIR/luna-telegram/down" ] || sv up luna-telegram' \
   > "$BOOT_DIR/00-luna-telegram"
 
 chmod 700 "$SERVICE_DIR/run" "$SERVICE_DIR/log/run" "$BOOT_DIR/00-luna-telegram"
@@ -93,7 +96,10 @@ if [ "$daemon_ok" -eq 0 ]; then
 fi
 
 termux-wake-lock 2>/dev/null || true
-rm -f "$SERVICE_DIR/down"
+if [ -e "$SERVICE_DIR/down" ]; then
+  echo 'Luna está pausada. El instalador conserva ese estado.'
+  exit 0
+fi
 sv up "$SERVICIO"
 sleep 4
 

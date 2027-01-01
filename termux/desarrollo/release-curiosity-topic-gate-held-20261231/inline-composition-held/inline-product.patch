@@ -1,0 +1,228 @@
+--- a/luna_navegacion.py
++++ b/luna_navegacion.py
+@@ -110,7 +110,8 @@
+         if exacto(2)!=b"\r\n":raise NavegacionError("Delimitador chunked inválido.")
+     raise NavegacionError("Cuerpo chunked incompleto.")
+ 
+-def _peticion(url,solicitar=None):
++def _peticion(url,solicitar=None,*,limite=MAX_BYTES,solo_html=False):
++    if type(limite) is not int or not 1<=limite<=MAX_BYTES:raise NavegacionError("Límite HTTP inválido.")
+     p,host,puerto,filas=destino(url)
+     if solicitar is not None:
+         return solicitar(p,host,puerto,filas)
+@@ -159,11 +160,13 @@
+             raise NavegacionError("El sitio no devolvió texto o HTML.")
+         if headers.get("content-encoding","identity").lower() not in ("identity",""):
+             raise NavegacionError("El sitio devolvió compresión no admitida.")
+-        if longitud is not None and longitud>MAX_BYTES:
+-            raise NavegacionError("Página superior al límite de 2 MB.")
++        if longitud is not None and longitud>limite:
++            raise NavegacionError("Página superior al límite de 2 MB." if limite==MAX_BYTES else "Página superior a 60 KB.")
++        if solo_html and headers.get("content-type","").split(";",1)[0].strip().lower() not in ("text/html","application/xhtml+xml"):
++            raise NavegacionError("El sitio no devolvió HTML.")
+         fin=time.monotonic()+15
+         if transferencia is not None:
+-            return r.status,headers,leer_chunked_estricto(r,MAX_BYTES,fin=fin)
++            return r.status,headers,leer_chunked_estricto(r,limite,fin=fin)
+         datos=bytearray()
+         while True:
+             if time.monotonic()>fin:
+@@ -173,8 +176,8 @@
+                 raise NavegacionError("El sitio tardó demasiado en entregar la página.")
+             if not bloque:break
+             datos.extend(bloque)
+-            if len(datos)>MAX_BYTES:
+-                raise NavegacionError("Página superior al límite de 2 MB.")
++            if len(datos)>limite:
++                raise NavegacionError("Página superior al límite de 2 MB." if limite==MAX_BYTES else "Página superior a 60 KB.")
+         if longitud is not None and len(datos)!=longitud:
+             raise NavegacionError("Página HTTP incompleta: longitud no coincide.")
+         return r.status,headers,bytes(datos)
+@@ -191,11 +194,25 @@
+     except (ValueError,UnicodeError):
+         raise NavegacionError("URL inválida.") from None
+ 
+-def descargar_publico(url,solicitar=None,*,origen_restringido=None):
++def validar_url_inline(url):
++    p,puerto=enlace_publico_lexico(url)
++    import unicodedata
++    if (p.scheme!="https" or puerto!=443 or p.query or p.fragment
++            or any(unicodedata.category(c) in ("Cf","Cc","Zl","Zp") for c in url)):
++        raise NavegacionError("JavaScript inline admite una URL HTTPS pública sin parámetros ni fragmentos.")
++    return p
++
++def descargar_publico(url,solicitar=None,*,origen_restringido=None,modo_inline=False):
+     for _ in range(5):
+         if origen_restringido is not None and origen_web(url)!=origen_restringido:
+             raise NavegacionError("Redirección fuera del sitio autorizado; no se siguió.")
+-        status,headers,raw=_peticion(url,solicitar)
++        if modo_inline:
++            validar_url_inline(url)
++            if origen_restringido is None or solicitar is not None:
++                raise NavegacionError("Lector inline sin autoridad de origen.")
++            status,headers,raw=_peticion(url,limite=60000,solo_html=True)
++        else:
++            status,headers,raw=_peticion(url,solicitar)
+         if status in (301,302,303,307,308):
+             if not headers.get("location"):
+                 raise NavegacionError("Redirección sin destino.")
+@@ -209,6 +226,8 @@
+         if len(raw)>MAX_BYTES:
+             raise NavegacionError("Página superior al límite de 2 MB.")
+         tipo=headers.get("content-type","")
++        if modo_inline and (len(raw)>60000 or tipo.split(";",1)[0].strip().lower() not in ("text/html","application/xhtml+xml")):
++            raise NavegacionError("No es HTML inline dentro de los límites.")
+         if not any(k in tipo.lower() for k in ("text/","html","json")):
+             raise NavegacionError("El sitio no devolvió texto o HTML.")
+         charset=re.search(r"charset\s*=\s*['\"]?([a-zA-Z0-9_-]+)",tipo,re.I)
+@@ -216,5 +235,6 @@
+             texto=raw.decode(charset.group(1) if charset else "utf-8",errors="replace")
+         except LookupError:
+             texto=raw.decode("utf-8",errors="replace")
++        if modo_inline and len(texto.encode("utf-8"))>60000:raise NavegacionError("HTML inline supera 60 KB decodificados.")
+         return url,texto
+     raise NavegacionError("Demasiadas redirecciones.")
+--- a/luna_navigator_js.py
++++ b/luna_navigator_js.py
+@@ -31,6 +31,50 @@
+ 
+ class NavigatorJSError(ValueError):
+     pass
++
++
++def entrada_inline(mensaje, chat_id, *, bot_username=None):
++    """Only direct owner slash command, including Telegram's exact URL entity.
++
++    Never open a hidden text_link, quoted/replayed input, attachment or a
++    URL with parameters. Click means local inline evaluation, not a site action.
++    """
++    import re
++    from luna_evidencia_chat import direct_owner_command, memory_safe, unsafe_presentation
++    from luna_navegacion import validar_url_inline
++    raw=mensaje.get("text")
++    if not isinstance(raw,str) or len(raw)>2600 or unsafe_presentation(raw):
++        raise NavigatorJSError("Escribe un comando inline directo y una URL HTTPS pública.")
++    stored=raw.strip()
++    m=re.fullmatch(r"(/navigator_inline(?:_clic)?(?:@[A-Za-z0-9_]+)?) +([^\s|<>]+)(?: *\| *([^\r\n]+))?",stored,re.I)
++    if not m:
++        raise NavigatorJSError("Usa /navigator_inline URL o /navigator_inline_clic URL | texto exacto.")
++    head,url,label=m.groups();command=head.split("@",1)[0].lower()
++    if (command=="/navigator_inline_clic")!=(label is not None):
++        raise NavigatorJSError("Indica la etiqueta exacta sólo para /navigator_inline_clic.")
++    if label is not None:
++        label=label.strip()
++        if not 1<=len(label)<=80 or not memory_safe(label,proteger_secretos):
++            raise NavigatorJSError("Etiqueta local no comprobable.")
++    # Telegram normally emits bot_command and url entities together. Validate
++    # their exact UTF-16 ranges, never discard arbitrary entity metadata.
++    entities=mensaje.get("entities")
++    direct=mensaje
++    if entities is not None and entities!=[]:
++        if not isinstance(entities,list) or not raw.startswith(head):
++            raise NavigatorJSError("No pude comprobar las entidades del comando.")
++        url_start=len(raw[:m.start(2)].encode("utf-16-le"))//2
++        url_len=len(url.encode("utf-16-le"))//2
++        command_entity={"type":"bot_command","offset":0,"length":len(head)}
++        url_entity={"type":"url","offset":url_start,"length":url_len}
++        if (len(entities) not in (1,2) or any(type(e) is not dict or set(e)!={"type","offset","length"} or type(e["offset"]) is not int or type(e["length"]) is not int for e in entities)
++                or entities not in ([command_entity],[command_entity,url_entity])):
++            raise NavigatorJSError("No se admiten entidades ocultas o enlaces distintos del texto.")
++        direct=dict(mensaje,entities=[command_entity])
++    if not direct_owner_command(direct,chat_id,stored,command,proteger_secretos,bot_username):
++        raise NavigatorJSError("Necesito un comando directo de tu cuenta, sin reenvíos ni citas.")
++    validar_url_inline(url)
++    return url,label
+ 
+ 
+ def _motor():
+--- a/luna_web_real.py
++++ b/luna_web_real.py
+@@ -28,11 +28,12 @@
+     match=re.fullmatch(r'(?:(?:abre|lee|visita|consulta|navega(?: por| a)?) (?:la pagina |la página |el enlace |esta pagina |esta página )?)?(https?://[^\s|<>]+)(?:\s*\|\s*(.{1,160}))?',texto.strip(),re.I)
+     return (match[1],match[2] or '') if match else None
+ 
+-def capacidad_navegador():
++def capacidad_navegador(*,lector_inline=False):
+     return ("Tengo herramientas de búsqueda pública y un lector HTTP/HTTPS propio. "
+             "Puedo abrir páginas, recuperar texto y seguir enlaces públicos con límites. "
+             "La lectura normal no ejecuta JavaScript. /navigator_js requiere Chromium aislado; no inicio sesión ni relleno formularios. "
+-            "La disponibilidad depende de la conexión; no he hecho una consulta nueva en esta respuesta. "
++            + ("Lector JavaScript inline gestionado configurado: /navigator_inline URL y /navigator_inline_clic URL | etiqueta; sólo texto por ID y clic local, sin CSS, scripts externos ni navegación completa. Cada lectura comprueba el motor. " if lector_inline is True else "JavaScript inline requiere el lector gestionado autenticado; no está configurado ahora. ")
++            + "La disponibilidad depende de la conexión; no he hecho una consulta nueva en esta respuesta. "
+             "Pídeme buscar un tema con /buscar, abrir una URL, o usa /navigator tema (solo búsqueda gratuita).")
+ 
+ def lectura_acotada(urls,tema):
+--- a/telegram_luna.py
++++ b/telegram_luna.py
+@@ -2432,11 +2432,14 @@
+ 
+ 
+ class Aplicacion:
+-    def __init__(self, telegram: TelegramBot, motor: MotorIA, *, propietario=None, lector_directo=None, lector_pdf=None, runtime_ocr=None):
++    def __init__(self, telegram: TelegramBot, motor: MotorIA, *, propietario=None, lector_directo=None, lector_pdf=None, runtime_ocr=None, lector_js_inline=None):
+         if lector_directo is not None and not callable(lector_directo):
+             raise TypeError("lector directo no invocable")
+         if lector_pdf is not None and not callable(lector_pdf):
+             raise TypeError("lector PDF no invocable")
++        if lector_js_inline is not None and not callable(lector_js_inline):
++            raise TypeError("lector JS inline no invocable")
++        self.lector_js_inline = lector_js_inline
+         self.lector_directo = lector_directo
+         self.lector_pdf = lector_pdf
+         self.runtime_ocr = runtime_ocr
+@@ -2826,6 +2829,28 @@
+             self.telegram.enviar(chat_id,"Borrador de transcripción (puede contener errores):\n"+borrador+
+                 "\n\nEscribe el texto corregido directamente si quieres que lo use. No ejecuté acciones ni guardé este borrador.")
+             return
++        # Explicit limited JavaScript route: the reviewed launcher must inject
++        # an authenticated bounded reader. No legacy fallback, model or history.
++        texto_inline=original_mensaje.get("text")
++        if isinstance(texto_inline,str) and texto_inline.strip():
++            head_inline=texto_inline.strip().split(maxsplit=1)[0].split("@",1)[0].lower()
++            if head_inline in ("/navigator_inline","/navigator_inline_clic"):
++                from luna_navigator_js import entrada_inline
++                try:
++                    if _derivado or nuevo or getattr(self.propietario,"chat_id",None)!=chat_id:
++                        raise ValueError("Cuenta directa no comprobada.")
++                    url,etiqueta=entrada_inline(original_mensaje,chat_id,bot_username=getattr(self.telegram,"verified_username",None))
++                    lector=getattr(self,"lector_js_inline",None)
++                    if not callable(lector):
++                        self.telegram.enviar(chat_id,"JavaScript inline no disponible: falta el lector gestionado autenticado. No descargué la página.")
++                        return
++                    salida=lector(url,etiqueta)
++                    if not isinstance(salida,str) or not salida.strip() or len(salida.encode("utf-8"))>12000:
++                        raise ValueError("Resultado inline no comprobable.")
++                    self.telegram.enviar(chat_id,proteger_secretos(salida))
++                except (ValueError,OSError,RuntimeError,UnicodeError):
++                    self.telegram.enviar(chat_id,"JavaScript inline no completado. No lo sustituí por otro lector ni por una respuesta inventada.")
++                return
+         # A local work-state query is never an instruction to execute a plan.
+         # Verify the original owner submission before reading any state, and
+         # keep the answer out of model/web and conversational histories.
+@@ -3138,7 +3163,7 @@
+                 return
+             lectura = ruta_lectura(texto_comando)
+             if pregunta_capacidad(texto_comando):
+-                self.telegram.enviar(chat_id, capacidad_navegador())
++                self.telegram.enviar(chat_id, capacidad_navegador(lector_inline=callable(getattr(self,"lector_js_inline",None))))
+                 return
+             if comando in {"/navigator_js","/navigator_clic"}:
+                 from luna_navigator_js import abrir_js, NavigatorJSError
+@@ -3987,7 +4012,7 @@
+     return registro.offset
+ 
+ 
+-def ejecutar(check_only: bool = False, check_real: bool = False, *, lector_directo=None, lector_pdf=None, runtime_ocr=None) -> int:
++def ejecutar(check_only: bool = False, check_real: bool = False, *, lector_directo=None, lector_pdf=None, runtime_ocr=None, lector_js_inline=None) -> int:
+     entorno = cargar_env()
+     token = entorno.get("TELEGRAM_TOKEN", "").strip()
+     telegram = TelegramBot(token)
+@@ -4075,7 +4100,7 @@
+         telegram.verificar_sin_webhook()
+         estado_local_estable()
+         registro=RegistroEntrega(ROOT,OFFSET_FILE.name,bot_id=info["id"],propietario_id=propietario.chat_id)
+-        aplicacion = Aplicacion(telegram, motor, propietario=propietario, lector_directo=lector_directo, lector_pdf=lector_pdf, runtime_ocr=runtime_ocr)
++        aplicacion = Aplicacion(telegram, motor, propietario=propietario, lector_directo=lector_directo, lector_pdf=lector_pdf, runtime_ocr=runtime_ocr, lector_js_inline=lector_js_inline)
+         if not aplicacion.memoria_chat.legible:
+             raise LunaError("Estado local cambió; arranque retenido.")
+         estado_local_estable()

@@ -1,0 +1,67 @@
+name: Luna Termux female voice HELD QA
+on:
+  push:
+    branches: [luna-integracion-20261210]
+    paths:
+      - '.github/workflows/luna-termux-female-voice-held-qa.yml'
+      - 'termux/desarrollo/voz-femenina-held-20261231/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Install official local audio engines
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends espeak-ng ffmpeg
+          espeak-ng --version
+      - name: Verify unchanged source map and voice patch then run actual isolated audio generation
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab=$(mktemp -d)
+          base="$GITHUB_WORKSPACE/termux/desarrollo/voz-femenina-held-20261231"
+          printf '%s' 'IiIiU8OtbnRlc2lzIGxvY2FsLCBzaW4gQVBJcyBuaSBlbnbDrW8gZGUgdGV4dG8gYSB1biBwcm92ZWVkb3IgZGUgSUEuIiIiCmltcG9ydCBvcyxzaHV0aWwsc3VicHJvY2Vzcyx0ZW1wZmlsZSx3YXZlCmZyb20gcGF0aGxpYiBpbXBvcnQgUGF0aApmcm9tIGx1bmFfcmVjdXJzb3MgaW1wb3J0IGV4aWdpcl9yYW0KTUFYX1RFWFRPPTcwMApNQVhfQVVESU89MioxMDI0KjEwMjQKSURJT01BUz17J2VzJywnZW4nLCdpdCcsJ3NxJywncm8nfQpjbGFzcyBWb3pQZW5kaWVudGUoVmFsdWVFcnJvcik6cGFzcwoKZGVmIF9lamVjdXRhcihhcmdzLHRpbWVvdXQpOgogICAgcD1zdWJwcm9jZXNzLnJ1bihhcmdzLGNhcHR1cmVfb3V0cHV0PVRydWUsdGltZW91dD10aW1lb3V0LGNoZWNrPUZhbHNlKQogICAgaWYgcC5yZXR1cm5jb2RlOnJhaXNlIFZvelBlbmRpZW50ZSgnRWwgbW90b3IgZGUgdm96IGxvY2FsIG5vIHRlcm1pbsOzIGNvcnJlY3RhbWVudGUuJykKCmRlZiBzaW50ZXRpemFyKHRleHRvLGlkaW9tYT0nZXMnKToKICAgIGlmIG5vdCBpc2luc3RhbmNlKHRleHRvLHN0cikgb3Igbm90IHRleHRvLnN0cmlwKCkgb3IgbGVuKHRleHRvKT5NQVhfVEVYVE8gb3IgJ1x4MDAnIGluIHRleHRvOgogICAgICAgIHJhaXNlIFZhbHVlRXJyb3IoZidFc2NyaWJlIHRleHRvIGVudHJlIDEgeSB7TUFYX1RFWFRPfSBjYXJhY3RlcmVzLicpCiAgICBpZiBpZGlvbWEgbm90IGluIElESU9NQVM6cmFpc2UgVmFsdWVFcnJvcignSWRpb21hIGRlIHZveiBubyBhZG1pdGlkby4nKQogICAgdHJ5OmV4aWdpcl9yYW0oNTEyLCdzw61udGVzaXMgZGUgdm96JykKICAgIGV4Y2VwdCBWYWx1ZUVycm9yIGFzIGV4YzpyYWlzZSBWb3pQZW5kaWVudGUoc3RyKGV4YykpIGZyb20gZXhjCiAgICBmZm1wZWc9c2h1dGlsLndoaWNoKCdmZm1wZWcnKQogICAgb3B1c2VuYz1zaHV0aWwud2hpY2goJ29wdXNlbmMnKSBpZiBub3QgZmZtcGVnIGVsc2UgTm9uZQogICAgaWYgbm90IChmZm1wZWcgb3Igb3B1c2VuYyk6cmFpc2UgVm96UGVuZGllbnRlKCdGYWx0YSBmZm1wZWcgdSBvcHVzZW5jIGxvY2FsOyBubyBzZSBjb25zdWx0w7MgbGEgbnViZS4nKQogICAgZXNwZWFrPXNodXRpbC53aGljaCgnZXNwZWFrLW5nJykgb3Igc2h1dGlsLndoaWNoKCdlc3BlYWsnKQogICAgd2l0aCB0ZW1wZmlsZS5UZW1wb3JhcnlEaXJlY3RvcnkocHJlZml4PSdsdW5hLXZvei0nKSBhcyB0OgogICAgICAgIGQ9UGF0aCh0KTt0eHQ9ZC8ndGV4dG8udHh0Jzt3YXY9ZC8ndm96Lndhdic7b2dnPWQvJ3Zvei5vZ2cnCiAgICAgICAgdHh0LndyaXRlX3RleHQodGV4dG8sZW5jb2Rpbmc9J3V0Zi04Jyk7dHh0LmNobW9kKDBvNjAwKQogICAgICAgIGlmIGVzcGVhazoKICAgICAgICAgICAgX2VqZWN1dGFyKFtlc3BlYWssJy12JyxpZGlvbWEsJy1zJywnMTU1JywnLXcnLHN0cih3YXYpLCctZicsc3RyKHR4dCldLDI1KQogICAgICAgIGVsaWYgaWRpb21hPT0nZW4nIGFuZCBmZm1wZWc6CiAgICAgICAgICAgICMgRmxpdGUgc8OzbG8gZW4gaW5nbMOpczsgbm9tYnJlIGRlIGFyY2hpdm8gY29uc3RhbnRlLCBuaW5nw7puIHRleHRvIGVuIGxhIGV4cHJlc2nDs24gZGUgZmlsdHJvLgogICAgICAgICAgICAjIGN3ZCBwcml2YWRhIHkgYXJndW1lbnRhY2nDs24gZmlqYSBwYXJhIGV2aXRhciBpbnllY2Npw7NuIGVuIGVsIHBhcnNlciBkZSBmaWx0cm9zLgogICAgICAgICAgICBwPXN1YnByb2Nlc3MucnVuKFtmZm1wZWcsJy1ub3N0ZGluJywnLXYnLCdlcnJvcicsJy1mJywnbGF2ZmknLCctaScsJ2ZsaXRlPXRleHRmaWxlPXRleHRvLnR4dDp2b2ljZT1zbHQnLCcteScsJ3Zvei53YXYnXSxjd2Q9ZCxjYXB0dXJlX291dHB1dD1UcnVlLHRpbWVvdXQ9MjUpCiAgICAgICAgICAgIGlmIHAucmV0dXJuY29kZTpyYWlzZSBWb3pQZW5kaWVudGUoJ0ZhbHRhIG1vdG9yIGRlIHZveiBpbmdsw6lzIGxvY2FsLicpCiAgICAgICAgZWxzZTpyYWlzZSBWb3pQZW5kaWVudGUoJ0ZhbHRhIGVzcGVhayBwYXJhIHZveiBsb2NhbCBlbiBlc2UgaWRpb21hOyBubyBzZSB1c8OzIGxhIG51YmUuJykKICAgICAgICBpZiBub3Qgd2F2LmlzX2ZpbGUoKSBvciB3YXYuc3RhdCgpLnN0X3NpemU+MTYqMTAyNCoxMDI0OnJhaXNlIFZvelBlbmRpZW50ZSgnQXVkaW8gZnVlcmEgZGUgbMOtbWl0ZS4nKQogICAgICAgIHdpdGggd2F2ZS5vcGVuKHN0cih3YXYpLCdyYicpIGFzIHc6CiAgICAgICAgICAgIGlmIG9wdXNlbmMgYW5kICh3LmdldGNvbXB0eXBlKCkhPSdOT05FJyBvciB3LmdldG5jaGFubmVscygpIT0xIG9yIHcuZ2V0c2FtcHdpZHRoKCkhPTIgb3Igbm90IDgwMDA8PXcuZ2V0ZnJhbWVyYXRlKCk8PTQ4MDAwKToKICAgICAgICAgICAgICAgIHJhaXNlIFZvelBlbmRpZW50ZSgnRm9ybWF0byBXQVYgbm8gY29tcGF0aWJsZSBjb24gdm96IE9wdXMgbG9jYWwuJykKICAgICAgICAgICAgc2VndW5kb3M9dy5nZXRuZnJhbWVzKCkvdy5nZXRmcmFtZXJhdGUoKQogICAgICAgICAgICBpZiBub3QgMC4xPD1zZWd1bmRvczw9OTA6cmFpc2UgVm96UGVuZGllbnRlKCdEdXJhY2nDs24gZGUgYXVkaW8gZnVlcmEgZGUgbMOtbWl0ZS4nKQogICAgICAgICAgICBwY209dy5yZWFkZnJhbWVzKHcuZ2V0bmZyYW1lcygpKQogICAgICAgICAgICBpZiBub3QgYW55KHBjbSk6cmFpc2UgVm96UGVuZGllbnRlKCdBdWRpbyBzaWxlbmNpb3NvLicpCiAgICAgICAgaWYgZmZtcGVnOgogICAgICAgICAgICBfZWplY3V0YXIoW2ZmbXBlZywnLW5vc3RkaW4nLCctdicsJ2Vycm9yJywnLWknLHN0cih3YXYpLCctYWMnLCcxJywnLWM6YScsJ2xpYm9wdXMnLCctYjphJywnMzJrJywnLXknLHN0cihvZ2cpXSwyMCkKICAgICAgICBlbHNlOgogICAgICAgICAgICBfZWplY3V0YXIoW29wdXNlbmMsJy0tcXVpZXQnLCctLWJpdHJhdGUnLCczMicsc3RyKHdhdiksc3RyKG9nZyldLDIwKQogICAgICAgIGlmIG5vdCBvZ2cuaXNfZmlsZSgpIG9yIG9nZy5zdGF0KCkuc3Rfc2l6ZT5NQVhfQVVESU86cmFpc2UgVm96UGVuZGllbnRlKCdBdWRpbyBmaW5hbCBmdWVyYSBkZSBsw61taXRlLicpCiAgICAgICAgZGF0b3M9b2dnLnJlYWRfYnl0ZXMoKQogICAgICAgIGlmIG5vdCBkYXRvcy5zdGFydHN3aXRoKGInT2dnUycpIG9yIGInT3B1c0hlYWQnIG5vdCBpbiBkYXRvc1s6MTI4XTpyYWlzZSBWb3pQZW5kaWVudGUoJ0F1ZGlvIE9wdXMgbm8gdsOhbGlkby4nKQogICAgICAgIGlmIG9wdXNlbmM6CiAgICAgICAgICAgIGNhYmVjZXJhPWRhdG9zLmZpbmQoYidPcHVzSGVhZCcsMCwxMjgpCiAgICAgICAgICAgIGlmIGNhYmVjZXJhPDAgb3IgbGVuKGRhdG9zKTxjYWJlY2VyYSsxOSBvciBkYXRvc1tjYWJlY2VyYSs4XSE9MSBvciBkYXRvc1tjYWJlY2VyYSs5XSE9MToKICAgICAgICAgICAgICAgIHJhaXNlIFZvelBlbmRpZW50ZSgnQXVkaW8gT3B1cyBtb25vIG5vIHbDoWxpZG8uJykKICAgICAgICByZXR1cm4gZGF0b3Msc2VndW5kb3MK' | base64 -d > "$lab/luna_voz_local.py"
+          printf '%s' 'IiIiUHJlc3VwdWVzdG8gZGUgcmVjdXJzb3MgbG9jYWwsIHNpbiByZWQgbmkgYWNjZXNvIGEgZGF0b3MgcHJpdmFkb3MuIiIiCmltcG9ydCBvcwpmcm9tIHBhdGhsaWIgaW1wb3J0IFBhdGgKCmRlZiBtZW1vcmlhX2tiKCk6CiAgICB2YWxvcmVzPXt9CiAgICB0cnk6CiAgICAgICAgZm9yIGxpbmVhIGluIFBhdGgoIi9wcm9jL21lbWluZm8iKS5yZWFkX3RleHQoKS5zcGxpdGxpbmVzKCk6CiAgICAgICAgICAgIGNsYXZlLF8scmVzdG89bGluZWEucGFydGl0aW9uKCI6IikKICAgICAgICAgICAgaWYgY2xhdmUgaW4geyJNZW1Ub3RhbCIsIk1lbUF2YWlsYWJsZSIsIlN3YXBUb3RhbCIsIlN3YXBGcmVlIn06CiAgICAgICAgICAgICAgICB2YWxvcmVzW2NsYXZlXT1pbnQocmVzdG8uc3BsaXQoKVswXSkKICAgIGV4Y2VwdCAoT1NFcnJvcixWYWx1ZUVycm9yLEluZGV4RXJyb3IpOgogICAgICAgIHJldHVybiB7fQogICAgcmV0dXJuIHZhbG9yZXMKCmRlZiBleGlnaXJfcmFtKG1iLCB0YXJlYSk6CiAgICBsaWJyZT1tZW1vcmlhX2tiKCkuZ2V0KCJNZW1BdmFpbGFibGUiKQogICAgaWYgbGlicmUgaXMgbm90IE5vbmUgYW5kIGxpYnJlPG1iKjEwMjQ6CiAgICAgICAgcmFpc2UgVmFsdWVFcnJvcihmIlByb3RlY2Npw7NuIGRlIFJBTToge3RhcmVhfSBuZWNlc2l0YSB1biBtYXJnZW4gZGUge21ifSBNQjsgZGlzcG9uaWJsZXMge2xpYnJlLy8xMDI0fSBNQi4gSW50w6ludGFsbyBtw6FzIHRhcmRlLiIpCgpkZWYgdHJhYmFqYWRvcmVzKG1heGltbyk6CiAgICBsaWJyZT1tZW1vcmlhX2tiKCkuZ2V0KCJNZW1BdmFpbGFibGUiKQogICAgbGltaXRlPTEgaWYgbGlicmUgaXMgbm90IE5vbmUgYW5kIGxpYnJlPDUxMioxMDI0IGVsc2UgMiBpZiBsaWJyZSBpcyBub3QgTm9uZSBhbmQgbGlicmU8MTAyNCoxMDI0IGVsc2UgbWF4aW1vCiAgICByZXR1cm4gbWF4KDEsbWluKG1heGltbyxsaW1pdGUpKQoKZGVmIG1hbnRlbmltaWVudG9fZGlzcG9uaWJsZSgpOgogICAgbGlicmU9bWVtb3JpYV9rYigpLmdldCgiTWVtQXZhaWxhYmxlIikKICAgIGlmIGxpYnJlIGlzIG5vdCBOb25lIGFuZCBsaWJyZTw3NjgqMTAyNDoKICAgICAgICByZXR1cm4gRmFsc2UsIlJBTSBkaXNwb25pYmxlIGluZmVyaW9yIGEgNzY4IE1CIgogICAgdHJ5OgogICAgICAgIGNhcmdhPW9zLmdldGxvYWRhdmcoKVswXQogICAgICAgIHRyeTogY3B1PWxlbihvcy5zY2hlZF9nZXRhZmZpbml0eSgwKSkKICAgICAgICBleGNlcHQgKEF0dHJpYnV0ZUVycm9yLE9TRXJyb3IpOmNwdT1vcy5jcHVfY291bnQoKSBvciAxCiAgICAgICAgaWYgY2FyZ2E+bWF4KDEsY3B1KSoxLjI1OnJldHVybiBGYWxzZSwiY2FyZ2EgZGVsIHNpc3RlbWEgZWxldmFkYSIKICAgIGV4Y2VwdCAoQXR0cmlidXRlRXJyb3IsT1NFcnJvcik6cGFzcwogICAgcmV0dXJuIFRydWUsInJlY3Vyc29zIHN1ZmljaWVudGVzIgoKZGVmIHJlc3VtZW4oKToKICAgIG09bWVtb3JpYV9rYigpCiAgICBkZWYgbWIoayk6cmV0dXJuIHN0cihtW2tdLy8xMDI0KSsiIE1CIiBpZiBrIGluIG0gZWxzZSAibm8gbWVkaWRvIgogICAgbGluZWFzPVsiUmVjdXJzb3MgcmVhbGVzIGRlbCBtw7N2aWwgKHNpbiBjb25zdWx0YSBleHRlcm5hKToiLAogICAgICAgICAgICAgIlJBTSB0b3RhbDogIittYigiTWVtVG90YWwiKSwiUkFNIGRpc3BvbmlibGU6ICIrbWIoIk1lbUF2YWlsYWJsZSIpLAogICAgICAgICAgICAgIlN3YXAgdG90YWw6ICIrbWIoIlN3YXBUb3RhbCIpLCJTd2FwIGxpYnJlOiAiK21iKCJTd2FwRnJlZSIpXQogICAgdHJ5OmxpbmVhcy5hcHBlbmQoZiJDYXJnYSBtZWRpYSAoMSBtaW4pOiB7b3MuZ2V0bG9hZGF2ZygpWzBdOi4yZn0iKQogICAgZXhjZXB0IChPU0Vycm9yLEF0dHJpYnV0ZUVycm9yKTpwYXNzCiAgICBfLG1vdGl2bz1tYW50ZW5pbWllbnRvX2Rpc3BvbmlibGUoKQogICAgbGluZWFzLmFwcGVuZCgiTWFudGVuaW1pZW50byBhdXRvbcOhdGljbzogIittb3Rpdm8pCiAgICBmcm9tIGx1bmFfY2VyZWJyb19sb2NhbCBpbXBvcnQgY2FycGV0YSxzZWxlY2Npb24sTU9ERUxPUyxtYXJnZW5fcmVxdWVyaWRvX2tiLG1vZG8KICAgIHRyeToKICAgICAgICBwPWNhcnBldGEoKS9NT0RFTE9TW3NlbGVjY2lvbigpXQogICAgICAgIGxpbmVhcy5hcHBlbmQoIk1vZG8gZGUgY29udmVyc2FjacOzbjogIittb2RvKCkpCiAgICAgICAgaWYgcC5pc19maWxlKCkgYW5kIG5vdCBwLmlzX3N5bWxpbmsoKTpsaW5lYXMuYXBwZW5kKGYiUkFNIG3DrW5pbWEgcGFyYSBpbmljaWFyIG1vZGVsbyBsb2NhbDoge21hcmdlbl9yZXF1ZXJpZG9fa2IocCkvLzEwMjR9IE1CIikKICAgIGV4Y2VwdCAoT1NFcnJvcixWYWx1ZUVycm9yKTpwYXNzCiAgICByZXR1cm4gIlxuIi5qb2luKGxpbmVhcykK' | base64 -d > "$lab/luna_recursos.py"
+          git show d9bf96240df895ea4001f681c0028df68046fa42:termux/desarrollo/reloj-local-held-20261231/source-map-cumulative.json > "$lab/original-map.json" || { echo 'Pinned source map commit unavailable in checkout'; exit 1; }
+          printf '%s  %s\n' ab07e3c7a1c571ae509c842cb17411b29d03a301d0414c54bd4c445ec6ce05d5 "$lab/original-map.json" 49da86c21ff7b6e077c13920261f3669cdf9457791553480e3e1d2991785afd0 "$base/source-map.json" f9cdd8b511d4e0641103b63e473c5c5f5cc587a871cd393b9111ab2565913b1d "$base/voz-femenina.patch" 053bb788739c59097a4b16dda1798918e8b4a5b48a841142eb03cbc1edc34639 "$lab/luna_voz_local.py" f20425977b247c98640a545cc8cd313df1679dbbbe05ff6c503ced3301792fe9 "$lab/luna_recursos.py" | sha256sum --strict -c -
+          cp "$lab/luna_voz_local.py" "$lab/baseline.py"
+          (cd "$lab" && patch --batch --fuzz=0 -p1 < "$base/voz-femenina.patch")
+          echo "810f691dd9c381eb66422a56a276f3d6debf08e9efc361aca6daf44ba0dcbdd5  $lab/luna_voz_local.py" | sha256sum --strict -c -
+          python3 - "$lab" "$base" <<'PY'
+          import json,sys,pathlib
+          a,b=map(pathlib.Path,sys.argv[1:])
+          old=json.loads((a/'original-map.json').read_text());new=json.loads((b/'source-map.json').read_text())
+          assert len(old)==len(new)==206 and set(old)==set(new) and [k for k in old if old[k]!=new[k]]==['luna_voz_local.py']
+          print('P1_VOICE_MAP_SINGLE_DELTA_PASS')
+          PY
+          cat > "$lab/test.py" <<'PY'
+          import sys, pathlib, subprocess, shutil, tempfile
+          sys.path.insert(0,str(pathlib.Path(__file__).parent))
+          import baseline, luna_voz_local as v
+          from unittest.mock import patch
+          original=v._ejecutar
+          def observed(args,timeout):
+              if pathlib.Path(args[0]).name.startswith('espeak'):
+                  assert args[args.index('-v')+1]==lang+'+f3'
+              return original(args,timeout)
+          def pcm(audio):
+              return subprocess.run(['ffmpeg','-nostdin','-v','error','-i','pipe:0','-f','s16le','pipe:1'],input=audio,capture_output=True,check=True,timeout=20).stdout
+          for lang, phrase in {'es':'Hola, soy Luna.', 'en':'Hello, I am Luna.', 'it':'Ciao, sono Luna.', 'sq':'Përshëndetje, jam Luna.', 'ro':'Bună, sunt Luna.'}.items():
+              old,_=baseline.sintetizar(phrase,lang)
+              with patch.object(v,'_ejecutar',observed): new,seconds=v.sintetizar(phrase,lang)
+              p1,p2=pcm(old),pcm(new)
+              assert p1 and p2 and any(p2) and p1!=p2 and new.startswith(b'OggS') and 0.1<=seconds<=90
+              print('P1_FEMALE_VOICE_REAL_OPUS_PASS',lang,round(seconds,2),len(new))
+          try: v.sintetizar('test','es+f3')
+          except ValueError: pass
+          else: raise AssertionError('unapproved voice language bypass')
+          PY
+          sudo unshare --net -- /usr/bin/python3 -I -B "$lab/test.py"
+          echo P1_FEMALE_VOICE_HELD_QA_PASS

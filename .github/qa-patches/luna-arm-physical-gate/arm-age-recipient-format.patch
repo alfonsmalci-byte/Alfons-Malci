@@ -1,0 +1,24 @@
+--- a/arm-probe.py
++++ b/arm-probe.py
+@@ -21,7 +21,9 @@
+   st=key.lstat()
+   if key.is_symlink() or st.st_uid!=os.getuid() or st.st_mode&0o077:fail()
+   recipient=call('age-keygen',['-y',str(key)]).decode('ascii').strip()
+-  if not re.fullmatch(r'age1[0-9a-z]{20,100}',recipient):fail()
++  # age-keygen in the authenticated runtime defaults to the PQ hybrid format.
++  # Bound to a single native recipient; age -r still validates encoding/checksum.
++  if not re.fullmatch(r'age1(?:[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{58}|pq1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{1952})',recipient):fail()
+   data=b'LUNA-ARM-CIFRADO-SINTETICO-87';cipher=call('age',['-r',recipient],data)
+   if not cipher.startswith(b'age-encryption.org/v1') or data in cipher or call('age',['-d','-i',str(key)],cipher)!=data:fail()
+  print('LUNA_ARM_AGE_REAL_PASS',flush=True)
+--- a/arm-run.sh
++++ b/arm-run.sh
+@@ -14,7 +14,7 @@
+ # Pins inside the independently verified archive; never execute an altered helper.
+ printf '%s  %s\n' \
+  49ab0726290dd851a54f27ba8b6dc57ee5a442c7f410c0f47c2d7021fd73b744 "$root/arm-verify.py" \
+- f6654b4404c19d2eb611f67e86bd9cb95f5cf5319183708ca65a61dd71524f25 "$root/arm-probe.py" \
++ 1fa5d5faa99dd6cdb308a36a5826010c96dc5ec46363c0c952a6b349c1345a66 "$root/arm-probe.py" \
+  532b7f168d25fbf2210847c3f50005e0bd9c9663f03a5cfb210e8db23be8e7a3 "$root/role-probe-private.py" | "$PREFIX/bin/sha256sum" -c --status || held
+ [ ! -e "$root/work" ] && [ ! -L "$root/work" ] || held
+ "$PREFIX/bin/mkdir" -m 700 "$root/work" || held

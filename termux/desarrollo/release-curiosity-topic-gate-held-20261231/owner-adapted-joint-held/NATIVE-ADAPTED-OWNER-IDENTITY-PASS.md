@@ -1,0 +1,13 @@
+# Recibo — adaptación conocida del propietario, transición y rollback reales en Android (HELD)
+
+1 ene. 2027 03:59:49 UTC. [Run 53084927379/job 164382998487](https://github.com/alfonsmalci-byte/Alfons-Malci/actions/runs/53084927379/job/164382998487) SUCCESS; QA commit `c832c9d69f7160fd931aa8c1ce250bb77a55a832`, workflow SHA-256 `865aa775c1eb55aecea0b81f202cb6da44eaf6acf6a24e325510528cc73f40c7`. Termux firmado SDK35 x86_64 UID10209. Mapa canónico 206 eea5 intacto antes/después, dos fases exit0, gate host y red sin forwarding aceptado.
+
+**Perfil sintético conocido**: 112 fuentes viejas públicas, cinco variantes terminal-LF exactas del catálogo (gestor, inventario, master, nube, viajes) y tres extras públicos exactos. Nueva composición mantiene por bytes las dos variantes que no se editan (inventario/nube), sustituye sólo las otras tres mediante delta canónico y conserva extras fuera del conjunto importable. El recibo conjunto liga pin canónico de entrega y huella de mapa efectivo, HMAC de perfil y sellos; el ancla identidad schema2 liga perfil y observación auténtica del proceso viejo sobre mapa total. Helper identidad importa únicamente etapa de autoridad canónica reconstruida aparte, nunca extra; fase real verifica perfil y política. Sustitución del inventario por su hash canónico dentro de perfil modificado rechazada antes de abrir.
+
+**Commit real**: old .43 calcula87, cola vacía cursor501 y proceso reaped; 2 SIGKILL reales tras unlink del diario fuente y tras commit identidad antes de abrir; recuperación fresca, dos procesos .44 reales mediante runsv con transporte sintético, cursor501→504→507, replay exacto previo no repetido; import del extra preservado rechazado en ambos procesos; otros tres roles sólo leases. Tras reaps, gate recerrado, datos sintéticos, archivo anterior y sellos conservados.
+
+**Rollback real**: otro fixture adaptado, dos SIGKILL tras unlink fuente restaurada y tras archivar recibo nuevo. Perfil viejo total exacto, 4 inodos/bytes wrappers viejos, dos sellos, memoria/cursor501, terminal idempotente y commit contrario retenido; gate CLOSED, 4 down, guard boot seguro permanece.
+
+Pines: `owner_joint_transaction.py` b3d85773ea64c74ebb4efda1aa3fa6f22c5e1da2332dcd7c138f4e7381586ae8; `owner_identity_closure_held.py` f1a45182c10caa3f1bbe54dbb140dd2d352263053919d6e12a8e7bacaab11acf; `owner_steady_commit.py` 111ca38b16d799348bf3af5a20e69e7c6bef4a4c00ad65e51a930281ba27c031.
+
+**No lanzamiento**: sólo perfil público conocido construido sintéticamente; la variante master física, otros opacos/tercer shell, 196 entradas del sello recursivo real, autoridad de firma, Android ARM Redmi, JS y voz no certificados. No se lee ni transmite nada del propietario. 0 €, nada instalado ni publicado.

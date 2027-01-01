@@ -1,0 +1,74 @@
+--- a/telegram_luna.py
++++ b/telegram_luna.py
+@@ -2129,6 +2129,55 @@
+     return consulta
+ 
+ 
++def _reloj_local_intencion(texto):
++    """Solo preguntas inequívocas del reloj local, no horarios de terceros."""
++    if not isinstance(texto, str) or len(texto) > 160 or any(c in texto for c in "\r\n"):
++        return None
++    normal = "".join(c for c in unicodedata.normalize("NFKD", texto.casefold())
++                     if not unicodedata.combining(c))
++    normal = " ".join(normal.strip().strip("¿?¡!. ").split())
++    normal = re.sub(r"^(?:y |por favor )+", "", normal)
++    normal = normal.lstrip("¿¡ ")
++    normal = re.sub(r"^(?:sabes |me dices |dime |puedes decirme |me puedes decir )", "", normal)
++    normal = re.sub(r" por favor$", "", normal)
++    if re.fullmatch(r"(?:que dia y (?:que )?hora (?:es|son)(?: hoy| ahora)?|(?:la )?fecha y (?:la )?hora(?: actual(?:es)?| de hoy)?|que fecha y (?:que )?hora (?:es|son)(?: hoy| ahora)?)", normal):
++        return "ambas"
++    if re.fullmatch(r"(?:que dia (?:es(?: hoy)?|estamos(?: hoy)?)|a que dia estamos|que fecha (?:es(?: hoy)?|tenemos(?: hoy)?)|cual es (?:la )?fecha(?: de hoy| actual)?|(?:la )?fecha(?: de hoy| actual)|dia de hoy|hoy que dia es|que dia de la semana es hoy)", normal):
++        return "fecha"
++    if re.fullmatch(r"(?:que hora (?:es|son)(?: ahora(?: mismo)?)?|que hora tienes|cual es (?:la )?hora(?: actual)?|(?:la )?hora actual|hora local)", normal):
++        return "hora"
++    return None
++
++
++def _reloj_local_responder(tipo, momento=None):
++    """El valor se lee localmente en cada turno; no se usa el modelo ni la red."""
++    from datetime import datetime
++    try:
++        ahora = datetime.now().astimezone() if momento is None else momento
++        offset = ahora.utcoffset()
++        if offset is None:
++            raise ValueError("zona desconocida")
++        minutos = int(offset.total_seconds() // 60)
++        signo = "+" if minutos >= 0 else "-"
++        horas, mins = divmod(abs(minutos), 60)
++        zona = f"UTC{signo}{horas:02d}:{mins:02d}"
++        dias = ("lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo")
++        meses = ("enero", "febrero", "marzo", "abril", "mayo", "junio",
++                 "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre")
++        fecha = f"{dias[ahora.weekday()]}, {ahora.day} de {meses[ahora.month-1]} de {ahora.year}"
++        hora = f"{ahora.hour:02d}:{ahora.minute:02d}"
++        origen = f" (reloj del sistema donde se ejecuta Luna, {zona})."
++        if tipo == "fecha":
++            return f"Hoy es {fecha}" + origen
++        if tipo == "hora":
++            return f"Son las {hora}" + origen
++        if tipo == "ambas":
++            return f"Hoy es {fecha}, y son las {hora}" + origen
++    except (OSError, OverflowError, ValueError):
++        pass
++    return "No pude leer el reloj local con una zona válida. No voy a inventar la fecha ni la hora."
++
++
+ def necesita_web(texto: str) -> bool:
+     normalizado = "".join(
+         caracter
+@@ -2781,6 +2830,15 @@
+         # Verify the original owner submission before reading any state, and
+         # keep the answer out of model/web and conversational histories.
+         query=mensaje.get("text") if isinstance(mensaje.get("text"),str) else mensaje.get("caption")
++        # Exact local calendar/clock questions precede all web, model and memory routes.
++        clock_intent = _reloj_local_intencion(original_mensaje.get("text"))
++        if clock_intent is not None:
++            if (_derivado or not evidencia_chat.direct_owner_text(
++                    original_mensaje, chat_id, original_mensaje["text"].strip(), proteger_secretos)):
++                self.telegram.enviar(chat_id, "Escribe la consulta de fecha u hora directamente, sin cita, reenvío ni adjunto.")
++                return
++            self.telegram.enviar(chat_id, _reloj_local_responder(clock_intent))
++            return
+         # Only an explicit direct-owner reference check, never external generation or memory.
+         from luna_comprobar_referencia import intent as referencia_check_intent, comprobar as referencia_check
+         if referencia_check_intent(query):

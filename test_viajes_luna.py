@@ -112,6 +112,47 @@ class SerpApiVueloTests(unittest.TestCase):
         self.assertNotIn("CONTEXTO WEB", texto)
         self.assertNotIn("secreta", texto)
 
+    @staticmethod
+    def _oferta(salida, llegada, precio):
+        return {
+            "price": precio,
+            "flights": [{
+                "departure_airport": {"id": "MXP", "time": salida},
+                "arrival_airport": {"id": "TIA", "time": llegada},
+            }],
+        }
+
+    def test_descarta_dia_equivocado_y_tiempos_invalidos_pero_conserva_llegada_nocturna(self):
+        ofertas = [
+            self._oferta("2026-09-26 23:10", "2026-09-27 01:00", 1),
+            self._oferta("2026-09-27 99:00", "2026-09-28 01:00", 2),
+            self._oferta("2026-09-27", "2026-09-28 01:00", 3),
+            self._oferta("2026-09-27 23:10", "sin hora", 4),
+            self._oferta("2026-09-27 23:10", "2026-09-28 01:00", 49),
+        ]
+        for validas in (True, False):
+            with self.subTest(validas=validas):
+                llamadas = []
+
+                def solicitante(parametros, _clave):
+                    llamadas.append(parametros["outbound_date"])
+                    return {"best_flights": ofertas if validas else ofertas[:-1]}
+
+                def consultar():
+                    return viajes_luna.buscar_vuelos_serpapi(
+                        "vuelo barato MXP a TIA mañana", clave="simulada",
+                        hoy=date(2026, 9, 26), solicitante=solicitante,
+                    )
+
+                if validas:
+                    resultado = consultar()
+                    self.assertEqual([o["precio_eur"] for o in resultado["opciones"]], [49])
+                    self.assertIn("Llegada: 2026-09-28 01:00", viajes_luna.formatear_vuelos(resultado))
+                else:
+                    with self.assertRaisesRegex(viajes_luna.ViajesError, "no devolvió una oferta"):
+                        consultar()
+                self.assertEqual(llamadas, ["2026-09-27"])
+
     def test_sin_fecha_y_sin_intencion_de_proximo_pide_fecha(self):
         texto = viajes_luna.responder_consulta_vuelo(
             "bilieto Albania a Milano Malpense",

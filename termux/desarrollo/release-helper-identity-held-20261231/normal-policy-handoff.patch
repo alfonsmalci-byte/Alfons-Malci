@@ -1,0 +1,89 @@
+--- a/adaptive_managed_workers_qa.py
++++ b/adaptive_managed_workers_qa.py
+@@ -107,7 +107,17 @@
+     require(info=={"path":str(lib),"dev":st.st_dev,"ino":st.st_ino,"uid":st.st_uid,"mode":stat.S_IMODE(st.st_mode)})
+     require(":" not in str(lib) and "\n" not in str(lib))
+     return str(lib)
+-def config(cfg):
++def parent_binding(g,p,root,policy,cfg,parent_policy):
++    require(type(parent_policy) is p.ManagedPolicy and cfg['parent']==os.getpid())
++    require(parent_policy.root==root and parent_policy.pin==cfg['pin'])
++    finders=[f for f in sys.meta_path if isinstance(f,p.VerifiedFinder)]
++    require(len(finders)==1 and finders[0].policy is parent_policy)
++    with g.directory(policy.parent) as fd:raw,mode,_=g.read_at(fd,policy.name,g.MAX_MANIFEST)
++    expected=p.make_policy(parent_policy.managed,parent_policy.preserved,cfg['package'],parent_policy.previous,parent_policy.modes)
++    require(mode==0o600 and g.sha(raw)==cfg['pin'] and g.json_bytes(expected)==raw)
++    require(parent_policy.ready())
++    return parent_policy
++def config(cfg,*,parent_policy=None):
+     required={"root","policy","pin","package","base","helper","python","parent","uid"}
+     require(set(cfg) in (required,required|{"runtime_lib"}))
+     require(cfg["uid"]==os.getuid() and isinstance(cfg["parent"],int))
+@@ -118,7 +128,8 @@
+     read_pinned(base/"adaptive_managed_workers_qa.py",cfg["helper"])
+     verified_runtime_lib(cfg)
+     g,p=load_helpers(base)
+-    pol=p.ManagedPolicy.load(root,policy,cfg["pin"],cfg["package"])
++    pol=(p.ManagedPolicy.load(root,policy,cfg["pin"],cfg["package"]) if parent_policy is None
++         else parent_binding(g,p,root,policy,cfg,parent_policy))
+     return g,p,pol
+ def validate(route,mode,data):
+     require(route in ROUTES and isinstance(data,str) and len(data.encode("utf-8"))<=10000)
+@@ -180,10 +191,10 @@
+                 except (ValueError,OSError,RecursionError) as exc:print(json.dumps({"error":m.proteger_secretos(str(exc))[:180]}))
+             else:print(m.Curiosidad(str(pol.root)).ejecutar())
+ class Worker:
+-    def __init__(self,cfg):
++    def __init__(self,cfg,*,parent_policy=None):
+         self.cfg=dict(cfg);require(cfg["parent"]==os.getpid())
+         if "runtime_lib" in cfg:self.cfg["runtime_lib"]=dict(cfg["runtime_lib"])
+-        self.g,self.p,self.policy=config(cfg)
++        self.g,self.p,self.policy=config(cfg,parent_policy=parent_policy)
+         self._maintenance=contextvars.ContextVar("verified_curiosity_maintenance",default=None)
+     @contextmanager
+     def maintenance_handoff(self,stream):
+--- a/normal_helper_registry_qa.py
++++ b/normal_helper_registry_qa.py
+@@ -2,7 +2,7 @@
+ import hashlib,os,stat,sys,types
+ from pathlib import Path
+ 
+-PINS={'adaptive_lifecycle_seal_qa': 'a294cb099ce8bc7eb899db80d6ae10f82abfd873b8f7506e1cba5ecce6e868ce', 'adaptive_managed_maintenance_qa': '476cf820365054b6bd0f64b72c3c4cceebbc337a02bb330e045f9348ff411f7d', 'adaptive_managed_stage_qa': 'dd9a83047a128a62e730aa44786b654454352170601a45e20b1c8550d36f82c7', 'adaptive_ocr_preflight_qa': 'fb5df7bc4747478ba9a804ef5752553b5e7a48d7a613c0b39dab747a39fd8f32', 'adaptive_actual_descriptor_qa': '479e711fc6a8df3ddc60a2a1aef9b0ca66bf9589579a74e7e4e9355caa1f2e0b', 'adaptive_code_transaction_qa': '72d518155f22a2cf21f7b7b9b47a398ba7055e5c587f2f14870f05e3f50be04c', 'adaptive_identity_profile_qa': 'd3c068a92ac579a76ffdd5b6cebd082ae0173bdc6610b8a25952fd98eeb9099c', 'pdf_binding_qa': '93637d2fde34f6913d87c083eab5983f3bb8d7d67cd23c3c23d1c4912daaff7a', 'ocr_binding_qa': '7d3dc8a7e56a471068c264b2ef05a609ec67fb21a929b399b2144f000d656732', 'adaptive_managed_workers_qa': 'f940e3f6cce04b0e0f3106a758c5759241de851e276acdf1a7c1e0cd7d2cb551', 'managed_audit_launch_qa': '3dcdce72aa1587448cf25d0b29ad7f0ba58fdde7a044c6f1261c5ca9be6f1985'}
++PINS={'adaptive_lifecycle_seal_qa': 'a294cb099ce8bc7eb899db80d6ae10f82abfd873b8f7506e1cba5ecce6e868ce', 'adaptive_managed_maintenance_qa': '476cf820365054b6bd0f64b72c3c4cceebbc337a02bb330e045f9348ff411f7d', 'adaptive_managed_stage_qa': 'dd9a83047a128a62e730aa44786b654454352170601a45e20b1c8550d36f82c7', 'adaptive_ocr_preflight_qa': 'fb5df7bc4747478ba9a804ef5752553b5e7a48d7a613c0b39dab747a39fd8f32', 'adaptive_actual_descriptor_qa': '479e711fc6a8df3ddc60a2a1aef9b0ca66bf9589579a74e7e4e9355caa1f2e0b', 'adaptive_code_transaction_qa': '72d518155f22a2cf21f7b7b9b47a398ba7055e5c587f2f14870f05e3f50be04c', 'adaptive_identity_profile_qa': 'd3c068a92ac579a76ffdd5b6cebd082ae0173bdc6610b8a25952fd98eeb9099c', 'pdf_binding_qa': '93637d2fde34f6913d87c083eab5983f3bb8d7d67cd23c3c23d1c4912daaff7a', 'ocr_binding_qa': '7d3dc8a7e56a471068c264b2ef05a609ec67fb21a929b399b2144f000d656732', 'adaptive_managed_workers_qa': '0c093dda0cd0c234b4eff959f7b6a9974e07402b56b3dd79bd79ab9d48032a3f', 'managed_audit_launch_qa': '3dcdce72aa1587448cf25d0b29ad7f0ba58fdde7a044c6f1261c5ca9be6f1985'}
+ 
+ def sha(data):return hashlib.sha256(data).hexdigest()
+ 
+--- a/normal_maintenance_worker_qa.py
++++ b/normal_maintenance_worker_qa.py
+@@ -64,7 +64,7 @@
+     # Admit the whole fixed normal closure before any helper import.
+     registry_path=here/'normal_helper_registry_qa.py'
+     registry_raw=private_read(registry_path,65536)
+-    require(sha(registry_raw)=='6753dbd660069c5fa6c9718ec61538b5fee4b4af7413296276be763ecf1a4a3b','normal registry pin')
++    require(sha(registry_raw)=='e28a4855bdf5b650c45083f2b53ad8183faae68d8694748b73c8329e2e3d6b26','normal registry pin')
+     registry=types.ModuleType('normal_helper_registry_qa')
+     registry.__file__=str(registry_path)
+     exec(compile(registry_raw,str(registry_path),'exec',dont_inherit=True),registry.__dict__)
+@@ -115,7 +115,7 @@
+     sys.argv=[str(entry),doc['policy_pin'],str(base)]
+     # Compile only the exact bytes admitted by the receipt, never reopen entry.
+     entry_main=types.ModuleType('__main__')
+-    entry_main.__dict__.update(__file__=str(entry),__package__='',__spec__=None,__cached__=None,__loader__=None,QA_PAUSE=pause)
++    entry_main.__dict__.update(__file__=str(entry),__package__='',__spec__=None,__cached__=None,__loader__=None,QA_PAUSE=pause,QA_POLICY=policy)
+     original_main=sys.modules.get('__main__')
+     try:
+         sys.modules['__main__']=entry_main
+--- a/normal_maintenance_entry_qa.py
++++ b/normal_maintenance_entry_qa.py
+@@ -6,7 +6,10 @@
+ assert sys.argv[1] and root.resolve()==root and base.resolve()==base and 'QA_PAUSE' in globals()
+ sys.path.insert(0,str(here))
+ import adaptive_managed_maintenance_qa as mp,adaptive_code_transaction_qa as code,adaptive_identity_profile_qa as ap
+-policy=mp.ManagedPolicy.load(root,root/code.TXN/code.POLICY,sys.argv[1],code.PACKAGE_PIN);assert ap.verify_managed_policy(policy)
++assert 'QA_POLICY' in globals()
++policy=QA_POLICY
++assert type(policy) is mp.ManagedPolicy and policy.root==root and policy.pin==sys.argv[1]
++assert ap.verify_managed_policy(policy) and policy.ready()
+ # Only an authenticated root and known managed code are used; independent
+ # temp stage, explicit interpreter and exact original offline verifier program.
+ tmp=base/'maintenance-tmp';tmp.mkdir(mode=0o700);tempfile.tempdir=str(tmp)

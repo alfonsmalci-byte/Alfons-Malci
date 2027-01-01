@@ -1,0 +1,91 @@
+--- a/viajes_luna.py
++++ b/viajes_luna.py
+@@ -101,7 +101,9 @@
+     try:
+         return datetime.now(ZoneInfo(TIMEZONE)).date()
+     except Exception:
+-        return date.today()
++        raise ViajesError(
++            f"No pude comprobar el calendario de viajes ({TIMEZONE}). No se consultaron vuelos."
++        ) from None
+ 
+ 
+ def es_consulta_vuelo(texto: str) -> bool:
+@@ -205,9 +207,9 @@
+     return ""
+ 
+ def analizar_consulta_vuelo(texto: str, *, hoy: date | None = None) -> dict:
+-    hoy = hoy or _hoy_tirana()
+     if not es_consulta_vuelo(texto):
+         return {"es_vuelo": False}
++    hoy = hoy or _hoy_tirana()
+     error_alcance = _alcance_vuelo(texto)
+     ruta_dirigida = _extraer_ruta_dirigida(texto)
+     codigos = list(ruta_dirigida) if ruta_dirigida else _extraer_aeropuertos(texto)
+@@ -405,7 +407,12 @@
+     solicitante=_pedir_json_serpapi,
+     solicitante_cuenta=None,
+     limite: int = 3,
++    _comprobar_reloj: bool = False,
+ ) -> dict:
++    # Production uses one calendar reference to parse the request. A later
++    # clock reading can refuse a stale request, never silently change its date.
++    comprobar_reloj = hoy is None or _comprobar_reloj
++    hoy = hoy or _hoy_tirana()
+     analisis = analizar_consulta_vuelo(texto, hoy=hoy)
+     if not analisis.get("es_vuelo"):
+         raise ViajesError("La consulta no parece una búsqueda de vuelos.")
+@@ -435,7 +442,15 @@
+         "hl": "es",
+         "gl": "al",
+     }
+-    _verificar_cuenta_gratis(clave, hoy or _hoy_tirana(), solicitante_cuenta or _pedir_cuenta_serpapi)
++    def comprobar_vigencia():
++        if comprobar_reloj and _hoy_tirana() != hoy:
++            raise ViajesError(
++                f"Cambió el día en el calendario de viajes ({TIMEZONE}) durante la consulta. "
++                "Pídelo de nuevo; no se consumió una búsqueda."
++            )
++    comprobar_vigencia()
++    _verificar_cuenta_gratis(clave, hoy, solicitante_cuenta or _pedir_cuenta_serpapi)
++    comprobar_vigencia()
+     datos = solicitante(parametros, clave)
+     if not _respuesta_coincide(datos,parametros):
+         raise ViajesError("El motor no confirmó los parámetros de ruta, moneda y fecha solicitados.")
+@@ -524,6 +539,7 @@
+         "✈️ Vuelos con horario y precio comprobados",
+         f"Ruta: {consulta['origen']} → {consulta['destino']}",
+         f"Fecha: {fecha} · Solo ida · 1 adulto · EUR",
++        f"Calendario de referencia: {TIMEZONE} (zona del módulo de viajes, no ubicación comprobada).",
+     ]
+     if consulta.get("fecha_inferida"):
+         lineas.append("Suposición explícita: interpreté «primer/próximo vuelo» como mañana.")
+@@ -555,12 +571,16 @@
+ 
+ 
+ def responder_consulta_vuelo(texto: str, entorno: dict[str, str]) -> str:
+-    analisis = analizar_consulta_vuelo(texto)
+-    if not analisis.get("es_vuelo"):
++    if not es_consulta_vuelo(texto):
+         raise ViajesError("La consulta no es de vuelos.")
++    try:
++        referencia = _hoy_tirana()
++        analisis = analizar_consulta_vuelo(texto, hoy=referencia)
++    except ViajesError as error:
++        return f"⚠️ {error}"
+     if analisis.get("error_alcance"):
+         return "⚠️ " + str(analisis["error_alcance"])
+-    ejemplo_fecha = (_hoy_tirana() + timedelta(days=1)).strftime("%d/%m/%Y")
++    ejemplo_fecha = (referencia + timedelta(days=1)).strftime("%d/%m/%Y")
+     if analisis.get("error_fecha"):
+         return (
+             "⚠️ " + str(analisis["error_fecha"])
+@@ -589,6 +609,7 @@
+             "No voy a llamar a eso una búsqueda completada."
+         )
+     try:
+-        return formatear_vuelos(buscar_vuelos_serpapi(texto, clave=clave))
++        return formatear_vuelos(buscar_vuelos_serpapi(
++            texto, clave=clave, hoy=referencia, _comprobar_reloj=True))
+     except ViajesError as error:
+         return f"⚠️ No pude confirmar vuelos reales: {error} No voy a inventar horarios ni precios."

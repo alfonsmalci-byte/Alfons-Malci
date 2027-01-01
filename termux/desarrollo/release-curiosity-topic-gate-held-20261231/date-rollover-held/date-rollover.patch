@@ -1,0 +1,28 @@
+--- a/test_luna_referencia_guardada_qa.py
++++ b/test_luna_referencia_guardada_qa.py
+@@ -1,6 +1,7 @@
+ """Exact public evidence archived in the existing report DB, not private memory."""
+ import json,sqlite3,tempfile,unittest,subprocess
+ from contextlib import closing
++from datetime import datetime,timedelta
+ from pathlib import Path
+ from unittest.mock import Mock,patch
+ from luna_web_avanzada import explorar,InvestigacionWeb
+@@ -31,12 +32,15 @@
+  def test_existing_db_dedup_reopen_no_network(self):
+   d=self.doc();w=InvestigacionWeb(self.root);self.assertEqual(w.guardar(d),1)
+   with closing(sqlite3.connect(w.ruta)) as db,db:before=db.execute('SELECT informe FROM informes_web').fetchone()[0]
+-  later=json.loads(json.dumps(d));later['fecha']+=1;later['fuentes'][0]['fecha']='2027-01-01T00:00:00Z';self.assertEqual(w.guardar(later),1)
++  first=d['fuentes'][0]['fecha']
++  second=(datetime.strptime(first,'%Y-%m-%dT%H:%M:%SZ')+timedelta(days=1)).strftime('%Y-%m-%dT%H:%M:%SZ')
++  self.assertNotEqual(first,second)
++  later=json.loads(json.dumps(d));later['fecha']+=86400;later['fuentes'][0]['fecha']=second;self.assertEqual(w.guardar(later),1)
+   with closing(sqlite3.connect(w.ruta)) as db,db:self.assertEqual(db.execute('SELECT informe FROM informes_web').fetchall(),[(before,)])
+   self.assertEqual(w.ruta.stat().st_mode&0o777,0o600)
+   with patch('luna_navegacion.descargar_publico') as red:
+    for out in (InvestigacionWeb(self.root).informe('1'),InvestigacionWeb(self.root).informe('api.demo'),Conocimiento(self.root).automatico('¿Qué es api.demo?')):
+-    self.assertIn('sin nueva consulta',out);self.assertIn(URL,out);self.assertIn('conserva el archivo original',out);self.assertNotIn('2027-01-01',out)
++    self.assertIn('sin nueva consulta',out);self.assertIn(URL,out);self.assertIn('conserva el archivo original',out);self.assertIn('Lectura UTC: '+first,out);self.assertNotIn('Lectura UTC: '+second,out)
+    red.assert_not_called()
+  def test_multiple_versions_preserved_no_guess(self):
+   w=InvestigacionWeb(self.root);d=self.doc();self.assertEqual(w.guardar(d),1);d2=self.doc(raw=PRE+A.replace('conserva el archivo original','conserva la versión actual del documento')+POST);self.assertEqual(w.guardar(d2),2)

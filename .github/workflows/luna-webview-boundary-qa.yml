@@ -1,0 +1,287 @@
+name: Luna WebView isolated host feasibility QA (not a release)
+on:
+  push:
+    branches: [luna-integracion-20261210]
+    paths: ['.github/workflows/luna-webview-boundary-qa.yml']
+permissions:
+  contents: read
+jobs:
+  webview-boundary:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - name: Build disposable no-INTERNET fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_HOME:?}"
+          sm="$sdk/cmdline-tools/latest/bin/sdkmanager"
+          test -x "$sm"
+          "$sm" 'platforms;android-35' 'build-tools;35.0.0' 'system-images;android-35;google_apis;x86_64' 'platform-tools' emulator
+          lab="$RUNNER_TEMP/luna-webview-boundary"
+          mkdir -p "$lab/classes" "$lab/dex"
+          printf 'LAB=%s\n' "$lab" >> "$GITHUB_ENV"
+          cd "$lab"
+          cat > AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.luna.qa.webviewboundary">
+            <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="35"/>
+            <application android:label="Luna QA only" android:allowBackup="false" android:usesCleartextTraffic="false">
+              <activity android:name=".Probe" android:exported="true"/>
+              <service android:name=".Probe$IsolatedHost" android:isolatedProcess="true" android:exported="false"/>
+            </application>
+          </manifest>
+          EOF
+          cat > Probe.java <<'EOF'
+          package org.luna.qa.webviewboundary;
+          import android.app.Activity;
+          import android.app.Service;
+          import android.content.ComponentName;
+          import android.content.Context;
+          import android.content.Intent;
+          import android.content.ServiceConnection;
+          import android.content.pm.PackageManager;
+          import android.os.Bundle;
+          import android.os.Binder;
+          import android.os.IBinder;
+          import android.os.Handler;
+          import android.os.Looper;
+          import android.os.Message;
+          import android.os.Messenger;
+          import android.util.Log;
+          import android.webkit.WebView;
+          import android.system.Os;
+          import android.system.OsConstants;
+          import android.system.ErrnoException;
+          import java.io.File;
+          import java.io.FileOutputStream;
+          import java.io.FileInputStream;
+          
+          public final class Probe extends Activity {
+            private static final String TAG="LUNA_WEBVIEW_QA";
+            @Override public void onCreate(Bundle b) {
+              super.onCreate(b);
+              try {
+                if(checkSelfPermission("android.permission.INTERNET")==PackageManager.PERMISSION_GRANTED)
+                  throw new IllegalStateException("unexpected INTERNET");
+                final File canary=new File(getFilesDir(),"synthetic-boundary-canary").getCanonicalFile();
+                try(FileOutputStream out=new FileOutputStream(canary)) {out.write(87);out.getFD().sync();}
+                try(FileInputStream in=new FileInputStream(canary)) {
+                  if(in.read()!=87 || in.read()!=-1)throw new IllegalStateException("canary control");
+                }
+                final android.system.StructStat original=Os.stat(canary.getPath());
+                Log.i(TAG,"HOST_CANARY_READ_PASS uid="+android.os.Process.myUid());
+                final Messenger check=new Messenger(new Handler(Looper.getMainLooper(),m->{
+                  try {
+                    if(m.what!=1 || m.sendingUid==android.os.Process.myUid() || m.sendingUid!=m.arg1 || m.replyTo==null || !canary.getPath().equals(m.getData().getString("path")))throw new IllegalStateException("unexpected callback");
+                    final android.system.StructStat now=Os.stat(canary.getPath());
+                    if(now.st_dev!=original.st_dev || now.st_ino!=original.st_ino || now.st_size!=1 || now.st_uid!=android.os.Process.myUid())throw new IllegalStateException("canary identity changed");
+                    try(FileInputStream in=new FileInputStream(canary)){
+                      if(in.read()!=87 || in.read()!=-1)throw new IllegalStateException("canary control after denial");
+                    }
+                    Log.i(TAG,"HOST_CANARY_RECHECK_PASS");
+                    Message ack=Message.obtain(null,2);ack.getData().putString("path",canary.getPath());m.replyTo.send(ack);
+                  }catch(Throwable t){Log.e(TAG,"HELD host recheck",t);}
+                  return true;
+                }));
+                Intent i=new Intent(this,IsolatedHost.class);
+                i.putExtra("ownerMessenger",check);
+                i.putExtra("fixturePath",canary.getAbsolutePath());
+                i.putExtra("ownerUid",android.os.Process.myUid());
+                if(!bindService(i,new ServiceConnection(){
+                  @Override public void onServiceConnected(ComponentName n,IBinder b){Log.i(TAG,"ISOLATED_BIND_CONNECTED");}
+                  @Override public void onServiceDisconnected(ComponentName n){Log.i(TAG,"ISOLATED_BIND_DISCONNECTED");}
+                },Context.BIND_AUTO_CREATE))throw new IllegalStateException("bind rejected");
+              }catch(Throwable t){Log.e(TAG,"HELD host control",t);}
+            }
+            public static final class IsolatedHost extends Service {
+              private boolean started;
+              private boolean confirmed;
+              private WebView view;
+              @Override public IBinder onBind(Intent i) {
+                if(!started){started=true;new Handler(Looper.getMainLooper()).post(()->probe(i));}
+                return new Binder();
+              }
+              private void probe(Intent i) {
+                int uid=android.os.Process.myUid();
+                int owner=i.getIntExtra("ownerUid",-1);
+                String path=i.getStringExtra("fixturePath");
+                if(owner<10000 || owner==uid || path==null ||
+                    checkSelfPermission("android.permission.INTERNET")==PackageManager.PERMISSION_GRANTED){
+                  Log.e(TAG,"HELD isolated identity or network permission");return;
+                }
+                Log.i(TAG,"ISOLATED_HOST_UID "+uid+" owner="+owner);
+                try {
+                  java.io.FileDescriptor self=Os.open("/proc/self/status",OsConstants.O_RDONLY,0);
+                  Os.close(self);
+                  Log.i(TAG,"ISOLATED_OS_OPEN_CONTROL_PASS");
+                }catch(Throwable t){Log.e(TAG,"HELD isolated open positive control",t);return;}
+                try {
+                  java.io.FileDescriptor fd=Os.open(path,OsConstants.O_RDONLY|OsConstants.O_NOFOLLOW,0);
+                  Os.close(fd);
+                  Log.e(TAG,"HELD isolated process opened owner canary");return;
+                }catch(ErrnoException e){
+                  if(e.errno!=OsConstants.EACCES && e.errno!=OsConstants.EPERM && e.errno!=OsConstants.ENOENT){
+                    Log.e(TAG,"HELD unexpected canary errno "+e.errno);return;
+                  }
+                  Log.i(TAG,"ISOLATED_HOST_CANARY_UNREADABLE errno="+e.errno);
+                }
+                // ENOENT is not a denial proof alone; require same-inode owner read after attempt.
+                try {
+                  Messenger host=i.getParcelableExtra("ownerMessenger");
+                  if(host==null)throw new IllegalStateException("no owner messenger");
+                  Messenger response=new Messenger(new Handler(Looper.getMainLooper(),m->{
+                    if(confirmed || m.what!=2 || m.sendingUid!=owner || !path.equals(m.getData().getString("path"))){Log.e(TAG,"HELD bad owner ack");return true;}
+                    confirmed=true;
+                    Log.i(TAG,"ISOLATED_HOST_CANARY_DENIED_OWNER_CONFIRMED");
+                    startWebView();return true;
+                  }));
+                  Message report=Message.obtain(null,1);report.arg1=uid;report.getData().putString("path",path);report.replyTo=response;host.send(report);
+                }catch(Throwable t){Log.e(TAG,"HELD isolated report",t);}
+              }
+              private void startWebView(){
+                try {
+                  // Test actual startup, not just package discovery or renderer presence.
+                  // No HTML, URLs, network, credentials or user files are supplied.
+                  Log.i(TAG,"ISOLATED_WEBVIEW_INIT_BEGIN");
+                  view=new WebView(this);
+                  view.getSettings().setJavaScriptEnabled(false);
+                  view.getSettings().setAllowFileAccess(false);
+                  view.getSettings().setAllowContentAccess(false);
+                  view.getSettings().setBlockNetworkLoads(true);
+                  Log.i(TAG,"ISOLATED_WEBVIEW_INIT_RETURNED");
+                }catch(Throwable t){
+                  Log.e(TAG,"ISOLATED_WEBVIEW_INIT_EXCEPTION",t);
+                }
+              }
+            }
+          }
+          EOF
+          bt="$sdk/build-tools/35.0.0"
+          jar="$sdk/platforms/android-35/android.jar"
+          javac -source 8 -target 8 -classpath "$jar" -d classes Probe.java
+          jar cf classes.jar -C classes .
+          "$bt/d8" --min-api 29 --lib "$jar" --output dex classes.jar
+          "$bt/aapt" package -f -M AndroidManifest.xml -I "$jar" -F unsigned.apk
+          zip -j unsigned.apk dex/classes.dex
+          "$bt/zipalign" -f 4 unsigned.apk aligned.apk
+          keytool -genkeypair -keystore qa.jks -storepass qa-only-123 -keypass qa-only-123 -alias qa -keyalg RSA -keysize 2048 -validity 2 -dname CN=Luna-QA
+          "$bt/apksigner" sign --ks qa.jks --ks-pass pass:qa-only-123 --key-pass pass:qa-only-123 --out qa.apk aligned.apk
+          "$bt/apksigner" verify qa.apk
+      - name: Run real Android 15 WebView fixture offline
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk="$ANDROID_HOME"
+          test "${RUNNER_ENVIRONMENT:-}" = github-hosted
+          export ANDROID_HOME="$sdk" ANDROID_SDK_ROOT="$sdk"
+          export ANDROID_USER_HOME="$LAB/android-user"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          # QEMU loads libpulse.so.0 even with -no-audio; job 163672665445 failed before AVD creation.
+          # Install only the confirmed missing Ubuntu runtime dependency on the disposable public runner.
+          if ! /sbin/ldconfig -p | grep -F 'libpulse.so.0'; then
+            sudo apt-get -o Acquire::Retries=2 update
+            sudo apt-get install -y --no-install-recommends libpulse0
+          fi
+          /sbin/ldconfig -p | grep -F 'libpulse.so.0'
+          dpkg-query -W libpulse0
+          echo WEBVIEW_HOST_LIBPULSE_RESOLVED
+          "$sdk/emulator/emulator" -version
+          "$sdk/emulator/emulator" -accel-check
+          printf 'no\n' | "$sdk/cmdline-tools/latest/bin/avdmanager" create avd --name luna-webview-qa --package 'system-images;android-35;google_apis;x86_64' --path "$ANDROID_AVD_HOME/luna-webview-qa.avd" --force
+          test -f "$ANDROID_AVD_HOME/luna-webview-qa.ini"
+          "$sdk/emulator/emulator" -list-avds | grep -Fx luna-webview-qa
+          # Actual network isolation, before boot, for this disposable runner.
+          ns=luna-webview-qa
+          sudo ip netns add "$ns"
+          adb_cmd=(sudo nsenter --net="/run/netns/$ns" --setgid "$(id -g)" --setuid "$(id -u)" -- /usr/bin/env HOME="$HOME" "$sdk/platform-tools/adb")
+          adb() { "${adb_cmd[@]}" "$@"; }
+          finish() {
+            local rc=$?
+            set +e
+            if ((rc != 0)); then
+              echo "WEBVIEW_QA_FAILED_EXIT=$rc"
+              if [[ -f "$LAB/emulator.log" ]]; then tail -120 "$LAB/emulator.log"; fi
+              timeout 8 "${adb_cmd[@]}" devices -l
+              if [[ -f "$LAB/result.log" ]]; then cat "$LAB/result.log"; fi
+              timeout 8 "${adb_cmd[@]}" shell dumpsys activity activities | grep -E "topResumedActivity|mResumedActivity" || true
+              timeout 8 "${adb_cmd[@]}" logcat -d -t 200 -s chromium:I AndroidRuntime:E WebViewFactory:I '*:S' || true
+            fi
+            timeout 8 "${adb_cmd[@]}" emu kill >/dev/null 2>&1 || true
+            for pid in $(sudo ip netns pids "$ns"); do sudo kill "$pid" || true; done
+            sudo ip netns del "$ns" || true
+            return "$rc"
+          }
+          trap finish EXIT
+          sudo ip -n "$ns" link set lo up
+          test "$(sudo ip -n "$ns" -o link show | wc -l)" = 1
+          if sudo ip -n "$ns" route get 192.0.2.1; then exit 1; fi
+          if sudo ip -n "$ns" -6 route get 2001:db8::1; then exit 1; fi
+          echo WEBVIEW_QA_NAMESPACE_NO_EGRESS
+          # Use the supported software backend, not deprecated swiftshader_indirect.
+          # The prior exit124 did not identify a graphics fault; retain real startup logs.
+          nohup sudo nsenter --net="/run/netns/$ns" --setgid "$(id -g)" --setuid "$(id -u)" -- \
+            /usr/bin/env HOME="$HOME" ANDROID_HOME="$sdk" ANDROID_SDK_ROOT="$sdk" ANDROID_USER_HOME="$ANDROID_USER_HOME" ANDROID_EMULATOR_HOME="$ANDROID_EMULATOR_HOME" ANDROID_AVD_HOME="$ANDROID_AVD_HOME" \
+            "$sdk/emulator/emulator" -avd luna-webview-qa -partition-size 4096 -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader -memory 4096 > "$LAB/emulator.log" 2>&1 < /dev/null &
+          ep=$!
+          connected=0
+          for i in $(seq 1 120); do
+            if ! kill -0 "$ep" 2>/dev/null; then echo WEBVIEW_EMULATOR_EXITED_BEFORE_ADB; exit 1; fi
+            if [[ "$(timeout 5 "${adb_cmd[@]}" get-state 2>/dev/null || true)" = device ]]; then connected=1; break; fi
+            sleep 2
+          done
+          test "$connected" = 1
+          echo WEBVIEW_ADB_DEVICE_READY
+          ready=0
+          for i in $(seq 1 90); do
+            if ! kill -0 "$ep" 2>/dev/null; then echo WEBVIEW_EMULATOR_EXITED_DURING_BOOT; exit 1; fi
+            if [[ "$(timeout 5 "${adb_cmd[@]}" shell getprop sys.boot_completed | tr -d '\r')" = 1 ]] && \
+               adb shell service check phone | grep -Fq 'Service phone: found' && \
+               adb shell service check wifi | grep -Fq 'Service wifi: found' && \
+               adb shell service check connectivity | grep -Fq 'Service connectivity: found'; then ready=1; break; fi
+            sleep 2
+          done
+          test "$ready" = 1
+          test "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+          test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = 35
+          test "$(adb shell getprop ro.product.cpu.abi | tr -d '\r')" = x86_64
+          echo WEBVIEW_ANDROID15_BINDER_READY
+          adb shell cmd connectivity airplane-mode enable
+          adb shell svc wifi disable
+          adb shell svc data disable
+          test "$(adb shell settings get global airplane_mode_on | tr -d '\r')" = 1
+          adb install "$LAB/qa.apk"
+          adb shell pm clear org.luna.qa.webviewboundary
+          adb logcat -c
+          adb shell dumpsys webviewupdate | sed -n '1,40p'
+          adb shell input keyevent KEYCODE_WAKEUP
+          adb shell wm dismiss-keyguard
+          adb shell am start -W -n org.luna.qa.webviewboundary/.Probe
+          for i in $(seq 1 65); do
+            adb logcat -d -s LUNA_WEBVIEW_QA:I '*:S' > "$LAB/result.log"
+            if grep -F 'HELD ' "$LAB/result.log"; then exit 1; fi
+            if grep -E 'ISOLATED_WEBVIEW_INIT_(RETURNED|EXCEPTION)' "$LAB/result.log"; then
+              grep -F 'HOST_CANARY_READ_PASS' "$LAB/result.log"
+              grep -F 'ISOLATED_HOST_UID ' "$LAB/result.log"
+              grep -F 'ISOLATED_OS_OPEN_CONTROL_PASS' "$LAB/result.log"
+              grep -F 'ISOLATED_HOST_CANARY_UNREADABLE' "$LAB/result.log"
+              grep -F 'HOST_CANARY_RECHECK_PASS' "$LAB/result.log"
+              grep -F 'ISOLATED_HOST_CANARY_DENIED_OWNER_CONFIRMED' "$LAB/result.log"
+              grep -F 'ISOLATED_WEBVIEW_INIT_BEGIN' "$LAB/result.log"
+              adb shell ps -AZ | grep -F webviewboundary || true
+              cat "$LAB/result.log"
+              if grep -F 'ISOLATED_WEBVIEW_INIT_EXCEPTION' "$LAB/result.log"; then
+                echo 'HELD: isolated browser host did not initialize; inspect actual exception'
+                exit 1
+              fi
+              echo 'QA isolated host startup only; DOM, navigation and product not certified'
+              exit 0
+            fi
+            sleep 1
+          done
+          cat "$LAB/result.log"
+          exit 1

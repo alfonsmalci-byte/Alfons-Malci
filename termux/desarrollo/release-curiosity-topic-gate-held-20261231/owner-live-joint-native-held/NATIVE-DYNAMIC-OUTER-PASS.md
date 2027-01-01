@@ -1,0 +1,7 @@
+# Transacción dinámica y cuatro servicios reales — QA nativa retenida
+
+1 ene 2027, 06:08 UTC. [Run 53097897230 / job 164423940282](https://github.com/alfonsmalci-byte/Alfons-Malci/actions/runs/53097897230/job/164423940282) SUCCESS, commit 2e0dc3933e83daad976b0670ae6c276610e9d224. SDK35, Termux APK firmado oficial, UID10209 x86_64, salida cero y mapa exacto antes/después.
+
+Inventario de vector LF1/LF2 informado reproducido con archivos públicos exactos y opacos sintéticos; antiguo producto Telegram arrancó realmente, cursor123 y proceso recogido. Cola TLS no vacía held antes de marcador fuente; acto explícito de fixture vacío, preparación duradera. Proceso extraño real rechazado; SIGKILL tras retirada marcador fuente con gate cerrado, recuperación fresca y servicio sin runsv rechazado. Dos Telegram reales 123→126→129 sin replay, sin importación extra. Canal no instaló actualización no verificada; gestor claves sólo getMe sintético sin red. Tres workers y auditor heredaron leases/locks correctos; mantenimiento real dos ciclos 58 imports/PDF2/OCR4; suite ejecutó 1305, 1277 OK, 28 omitidas, 45.957 s. Último reap gate recerrado, fuente/datos/desconocidos conservados; cuatro pidfds de runsv muertos tras HUP y cleanup completo. Sin forwarding externo.
+
+Es prueba de laboratorio aislado con identidad y datos sintéticos, no autorización de release, actualización en Redmi ni uso de token real. Pendientes: admisión explícita de producción, firma, preservación y rollback bajo datos reales, ARM físico, lector JS y voz. 0 €.

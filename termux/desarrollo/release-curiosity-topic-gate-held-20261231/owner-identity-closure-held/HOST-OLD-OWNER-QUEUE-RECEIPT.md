@@ -1,0 +1,5 @@
+# Actual old Telegram queue closure under owner HOME (host only)
+
+Exact public old112, source map unchanged. Adapted previous actual test_old_normal.py only to normal synthetic HOME/luna owner shape, actual ROOT/lock/owner/cursor asserted, not overridden. Actual old product local synthetic Telegram transport produced calculation87, empty cursor501, previous health synthetic notice and watcher joined; original owner/history unchanged. Marker OWNER_LAYOUT_OLD112_ACTUAL_NORMAL_ENTRY_CALC87_EMPTY_CURSOR501_HEALTH_SILENT_FAILURE_NOTICE_JOINED_PASS. No sockets/child permitted, no real provider or data. No production device proof.
+
+Current owner joint/steady transaction only verifies read-only launcher. New Telegram entry explicitly requires prior authenticated identity, history and delivery receipt. Next integrate actual old queue closure and existing identity_migration_held (begin/apply/source release/identity finish) in the joint gate, before enabling new Telegram. No fabricated receipt, no repeat known old proof unless integrated; preserve mutable history after commit, historical receipt only. Physical user queue remains held.

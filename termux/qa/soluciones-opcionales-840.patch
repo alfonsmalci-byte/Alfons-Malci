@@ -1,0 +1,74 @@
+--- a/luna_soluciones.py
++++ b/luna_soluciones.py
+@@ -96,15 +96,36 @@
+         except ValueError as exc:
+             estado="aplazado";return str(exc)
+         tema,presupuesto,tiempo,opciones=leer(texto)
++        prefijo=re.match(r"^obligatorio\s*:\s*",tema,re.IGNORECASE)
++        obligatorio=prefijo is not None
++        if obligatorio:
++            tema=tema[prefijo.end():].strip()
++            if not tema:raise ValueError("Indica el objetivo después de obligatorio:.")
+         variantes=explorar(presupuesto,tiempo,opciones)
+         if not variantes:
+             estado="sin_resultado"
+-            return "Sin solución factible con estas condiciones: ninguna combinación no vacía respeta presupuesto, tiempo y dependencias. Revisa las restricciones o añade una opción; no se ejecutó nada."
++            if obligatorio:
++                return "Sin solución factible: debes elegir al menos una opción, pero ninguna combinación respeta las restricciones. No se ejecutó nada."
++            return "Sin solución factible con acciones: ninguna combinación no vacía respeta las restricciones. No actuar cuesta 0.00 € y 0 min. No se ejecutó nada."
+         ordenes=[("Máxima utilidad",lambda v:(-v.utilidad,v.coste,v.minutos,v.ids)),
+                  ("Menor coste",lambda v:(v.coste,-v.utilidad,v.minutos,v.ids)),
+                  ("Menor tiempo",lambda v:(v.minutos,-v.utilidad,v.coste,v.ids))]
+         lineas=[f"Soluciones para {tema}: {len(variantes)} combinaciones factibles de {(1<<len(opciones))-1} examinadas.",
+                 f"Restricciones: {euros(presupuesto)} €; {tiempo} minutos."]
++        if not obligatorio:
++            no_actuar=Variante((),Fraction(0),0,0)
++            mejor=min([no_actuar,*variantes],key=ordenes[0][1])
++            comprobar(mejor,opciones,presupuesto,tiempo)
++            if mejor==no_actuar:
++                lineas.extend([
++                    "Máxima utilidad: no actuar. Coste 0.00 €, 0 min, utilidad 0.",
++                    "Ninguna acción añade utilidad; no actuar tampoco consume presupuesto ni tiempo.",
++                    "Si debes elegir al menos una opción, escribe obligatorio: antes del objetivo.",
++                    "Propuesta exclusivamente local. No se ejecutó ninguna acción."])
++                return "\n".join(lineas)
++            lineas.append("No actuar: 0.00 €, 0 min, utilidad 0. Coste y tiempo se comparan entre acciones factibles.")
++        else:
++            lineas.append("Es obligatorio elegir al menos una opción.")
+         usadas=set()
+         for etiqueta,orden in ordenes:
+             v=min(variantes,key=orden)
+--- a/test_luna_soluciones_831.py
++++ b/test_luna_soluciones_831.py
+@@ -23,6 +23,31 @@
+         self.assertIn("Menor coste: A",s);self.assertIn("No se ejecutó",s)
+         self.assertIn("soluciones: ok",Experiencia(self.root).resumen())
+ 
++    def test_no_gastar_si_no_hay_utilidad_adicional(self):
++        for coste,minutos in (("20","20"),("0","0")):
++            with self.subTest(coste=coste,minutos=minutos):
++                s=soluciones(self.root,f"Prueba | 50 | 60 | A;{coste};{minutos};0 | B;30;35;0")
++                self.assertIn("Máxima utilidad: no actuar. Coste 0.00 €, 0 min, utilidad 0.",s)
++                self.assertNotIn("Máxima utilidad: A",s)
++                self.assertIn("No se ejecutó",s)
++        self.assertIn("soluciones: ok",Experiencia(self.root).resumen())
++
++    def test_modo_obligatorio_solo_elige_acciones_factibles(self):
++        s=soluciones(self.root,"Obligatorio: Prueba | 50 | 60 | A;20;20;0 | B;30;35;0")
++        self.assertIn("Máxima utilidad: A. Coste 20.00 €",s)
++        self.assertNotIn("Máxima utilidad: no actuar",s)
++        s=soluciones(self.root,"obligatorio: Prueba | 1 | 1 | A;2;2;0")
++        self.assertIn("Sin solución factible",s)
++        self.assertNotIn("no actuar",s.lower())
++
++    def test_no_gastar_por_ruta_telegram_sin_proveedor(self):
++        app=_aplicacion_falsa(Mock())
++        with patch("telegram_luna.ROOT",self.root):
++            app.manejar({"chat":{"id":1,"type":"private"},"text":
++                         "/soluciones Prueba | 50 | 60 | A;20;20;0 | B;30;35;0"})
++            self.assertIn("Máxima utilidad: no actuar",app.telegram.enviados[-1][1])
++        app.motor.responder.assert_not_called()
++
+     def test_dependencias_y_exclusiones(self):
+         _,p,t,o=leer("Proyecto | 100 | 100 | A;5;2;1;;g | B;5;2;2;;g | C;5;2;100;1")
+         variantes=explorar(p,t,o)

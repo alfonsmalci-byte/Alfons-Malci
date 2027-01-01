@@ -1,0 +1,50 @@
+--- a/normal_audit_scope_qa.py
++++ b/normal_audit_scope_qa.py
+@@ -34,7 +34,13 @@
+     # This is a separate scope; historic standalone audit fixture remains strict.
+     for p,prefix in ((root,'luna-old-normal-home.'),(base,'luna-maintenance-normal-qa.'),(bundle,'luna-key-recovery-')):
+         require(p.resolve(strict=True)==p and p.name.startswith(prefix) and stat.S_IMODE(p.stat().st_mode)==0o700 and p.stat().st_uid==os.getuid(),'normal fixture')
+-    require(len({root,base,bundle})==3 and all(a not in b.parents for a in (root,base,bundle) for b in (root,base,bundle) if a!=b),'normal roots')
++    # Native recovery intentionally gives both controller and recovery process
++    # TMPDIR=bundle. The two private temporary roots are direct siblings there;
++    # the standalone host fixture has three completely disjoint roots instead.
++    # Never admit nesting of the two executable/state roots, or other ancestry.
++    disjoint=all(a not in b.parents for a in (root,base,bundle) for b in (root,base,bundle) if a!=b)
++    sibling=(root.parent==bundle and base.parent==bundle)
++    require(len({root,base,bundle})==3 and (disjoint or sibling),'normal roots')
+     require(Path.home()==root and not (root/'.env').exists(),'fixture HOME')
+     require(policyfile==root/TXN/POLICY,'normal policy path')
+     raw=private_read(g,base/'release.json',1024*1024)
+--- a/normal_audit_launcher_qa.py
++++ b/normal_audit_launcher_qa.py
+@@ -2,7 +2,7 @@
+ import hashlib,json,os,selectors,stat,subprocess,sys,tempfile,time,types
+ from pathlib import Path
+ AUDIT_HELPER_PIN='3dcdce72aa1587448cf25d0b29ad7f0ba58fdde7a044c6f1261c5ca9be6f1985'
+-SCOPE_PIN='120c89018079e55db3e423cec97495461d2e98ea8755376ba99eebfcd9288fa7'
++SCOPE_PIN='3a717271e2faabea8a51abadd661d0fa7bf284acf55070e0bb1aaeef8bd27778'
+ PACKAGE='5649c7a878ab158d755e8df768ffd4c55527c4bfdd9896758e98cf943a936c26'
+ MARKER=b'NORMAL_AUDIT_REAL_CLOCK_WITH_INHERITED_GATES_PASS\n'
+ class Held(ValueError):pass
+--- a/normal_maintenance_entry_qa.py
++++ b/normal_maintenance_entry_qa.py
+@@ -94,7 +94,7 @@
+  import adaptive_managed_workers_qa as wk,managed_audit_launch_qa as au
+  assert 'QA_NORMAL_RELEASE' in globals()
+  releasepin,gatefd,bundle=QA_NORMAL_RELEASE
+- NORMAL_LAUNCHER_PIN='9299d9b8cf434dbd0193a79afbbedde56fa41095b5a50ed0e7f097672881b2fe'
++ NORMAL_LAUNCHER_PIN='040ce55dd9ac89829634c428bb8e1872e0922c8532a08b9fa4f43299461756b9'
+  normal_helper=here/'normal_audit_launcher_qa.py'
+  normal_raw=au.pinned(normal_helper,NORMAL_LAUNCHER_PIN)
+  import types
+--- a/normal_maintenance_supervisor_qa.py
++++ b/normal_maintenance_supervisor_qa.py
+@@ -9,7 +9,7 @@
+ here=Path(__file__).parent.resolve()
+ g=q.g;code=q.code;m=q.m
+ WORKER_PIN='65db8e51c40fbc53ddf8e3852893b8c229f4c7d28a42a87539a433fb7dc67447'
+-ENTRY_PIN='f6bbd5a2b7da31c1d8b3daf39d2d17eeb9a149c22cc1b095c9c51a0392279f85'
++ENTRY_PIN='e3a6e5f274ce35649776e1fe135c4e84a16aedf2156b56034eedda149521b438'
+ WORKER_BOOTSTRAP="import hashlib,os,stat,sys\nname,pin=sys.argv[1:3]\nfd=os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_CLOEXEC)\ntry:\n s=os.fstat(fd);z=os.lstat(name)\n if not stat.S_ISREG(s.st_mode) or s.st_uid!=os.getuid() or s.st_nlink!=1 or s.st_mode&0o022 or not 0<=s.st_size<=131072 or (s.st_dev,s.st_ino)!=(z.st_dev,z.st_ino):sys.exit(72)\n with os.fdopen(fd,'rb',closefd=False) as f:raw=f.read(131073)\n end=os.fstat(fd)\n if len(raw)!=s.st_size or hashlib.sha256(raw).hexdigest()!=pin or (s.st_mtime_ns,s.st_ctime_ns,s.st_size)!=(end.st_mtime_ns,end.st_ctime_ns,end.st_size):sys.exit(72)\nfinally:os.close(fd)\nsys.argv=[name,*sys.argv[3:]]\n__file__=name\nexec(compile(raw,name,'exec',dont_inherit=True),globals())\n"
+ def normal(r,bundle,ctl,profile,phase,plan,key,release_verify):
+     import recovery_scope_qa as recovery

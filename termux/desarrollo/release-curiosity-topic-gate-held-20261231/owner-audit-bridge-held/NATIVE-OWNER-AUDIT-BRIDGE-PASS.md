@@ -1,0 +1,9 @@
+# Recibo — auditor real del coordinador con gate y rol heredados, Android laboratorio (HELD)
+
+1 ene. 2027 04:38:17 UTC. [Run 53088891178/job 164395577845](https://github.com/alfonsmalci-byte/Alfons-Malci/actions/runs/53088891178/job/164395577845) SUCCESS; QA commit `c86a6f40f32c0ed21844a3b24505bdd21d0f97e8`, workflow SHA-256 `370d5096836b7ffa8e75d52b7f0ac1d16c66ebc29c876c19416fa8afcbd9e6c8`. Termux firmado SDK35 x86_64 UID10209; exit0, mapa206 eea5 antes/después, forwarding cero.
+
+Novedad de esta prueba: coordinador real `luna_mejora_continua.ciclo` después del informe de mantenimiento invoca auditor auténtico a través de helper revisado snapshot de bytes exactos. El hijo identifica al padre real runsv, recibe OFD compartido de gate OPENED y OFD exclusivo del rol mantenimiento + bloqueo auditor, comprueba los receipts fdinfo y autoridad del perfil/mapa, rechaza FD incorrecto en prueba parent y hace un caso local Fecha y hora. Informe real persistido, una ejecución y reap acotado, rol/gate conservados hasta reap. Host contrastó dos flocks heredados y rechazo de intercambio; Android marcador OWNER_ACTUAL_AUDIT_COORDINATOR_CHILD_WITH_INHERITED_GATES_REAP_PASS.
+
+Se mantienen cuatro roles reales desde HOME/luna sintético y transición/cast de perfil previamente probados: dos turnos/reinicios Telegram cursor501→504→507 sin replay, canal sólo observa, claves 10 no configuradas, mantenimiento dos ciclos con 1305 descubiertas/1277 aprobadas/28 omitidas en 46,598 s, 58 imports y PDF2/OCR4. Tras último reap gate recerrado y datos sintéticos preservados. La auditoría concreta cubre caso reloj, no todos los servicios externos.
+
+**No lanzamiento:** no teléfono Redmi ni credenciales ni datos privados. El sello recursivo y extras opacos físicos, firmante release, adapter productivo final, JS/voz y prueba ARM siguen HELD. 0 €, nada instalado ni publicado.

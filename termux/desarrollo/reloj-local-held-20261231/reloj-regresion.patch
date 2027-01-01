@@ -1,0 +1,24 @@
+--- a/test_telegram_luna.py
++++ b/test_telegram_luna.py
+@@ -559,6 +559,21 @@
+ 
+ 
+ class TelegramTests(unittest.TestCase):
++    def test_reloj_local_real_incluido_en_auditoria(self):
++        import luna_auditoria_capacidades as a
++        self.assertIn(("Fecha y hora local","local",a.reloj_local),a.CASOS)
++        with tempfile.TemporaryDirectory() as t:
++            self.assertIn("sin búsqueda/modelo",a.reloj_local(Path(t)))
++
++    def test_reloj_local_no_aprueba_si_respuesta_o_ruta_regresan(self):
++        import luna_auditoria_capacidades as a
++        for nombre,valor in (("_reloj_local_responder","No sé la hora."),
++                             ("_reloj_local_intencion",None)):
++            with self.subTest(nombre=nombre),tempfile.TemporaryDirectory() as t:
++                with patch("telegram_luna."+nombre,return_value=valor):
++                    with self.assertRaises(AssertionError):
++                        a.reloj_local(Path(t))
++
+     def test_busqueda_concreta_sin_precio_no_llama_modelo(self):
+         class MotorFalso:
+             def responder(self, _mensajes):

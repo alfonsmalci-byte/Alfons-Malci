@@ -1,0 +1,14 @@
+# Ensayo del motor automático 8.0.37
+
+Se validó el catálogo de [Termux](https://github.com/alfonsmalci-byte/Alfons-Malci/blob/71edc89b3312c025366bff1e627f266c183aaa1c/termux/canal-luna-termux.json): una entrada .36 → .37 cuyo SHA-256 coincide con el paquete del commit fijado `a4ef8e383b8b0a1ca22ef74eaa25620852f42698`. Esto no identifica la versión instalada en el móvil ni equivale a firma independiente.
+
+La [fuente pública](https://github.com/alfonsmalci-byte/Alfons-Malci/blob/e7779d04e0288a53eea09722a1aa46b84c41b05b/termux/desarrollo/fuente-8.0.37.tar.gz.b64) se decodificó y comprobó antes de materializar: SHA-256 del tar.gz `cee20bda73e033d45a1826c13469341a831ad57e91988c974935190da1406038`; exactamente 101 Python planos, sin enlaces ni otros miembros. Los tres archivos modificados por el paquete coincidieron individualmente con sus huellas finales. Huella del motor exacto: `2dca2696ba3b7abc3b6809c680befa12b8cf2cd718d073cf690e9f8f6e277c7e`.
+
+El motor antiguo solicitaba `down` pero podía llegar a la escritura con un proceso activo; un ensayo interceptó la escritura **antes** de hacerla. El parche exige una parada comprobada antes de aplicar o restaurar código, reconoce parada pendiente y pausa, y exige arranque comprobado de ambos servicios. Si ya hay un servicio detenido antes de una actualización nueva, no se lo arranca por sorpresa. No se toca el algoritmo de descarga, el catálogo ni las exclusiones de reemplazo del motor.
+
+Prueba reproducible: `python3 verificar_canal_837.py <carpeta-de-fuentes> <ruta-sv> <ruta-runsv>`. Se usó runit Debian 2.2.0-3 amd64 extraído sin instalar, SHA-256 `12f60cd5e149cf89b0bf21960c7a73014b2ae34d7ee443bd31b23fbd94b985fd`. Los procesos controlados por runit son sintéticos; no se inicia Telegram, Luna ni su servicio de actualizaciones. El motor y el sellado local son reales con archivos de prueba. Resultados:
+- `CANAL_837_ORIGINAL_CARRERA PASS`: `sv down` regresó antes de la salida de los procesos.
+- `CANAL_837_NUEVO PASS`: 508 pruebas sin conexión de sockets; verificador local y sellado reales, huella exacta en el manifiesto, arranque de ambos procesos.
+- `CANAL_837_REVERSION PASS`: suite y sellado reales; el supervisor rechazó el mantenimiento con el candidato y recuperó el código, las dos copias y ambos servicios anteriores. Se comprobaron los bytes del modelo, memoria y configuración sintéticos.
+
+Cambio de QA aislado, no instalado ni publicado en el canal. El motor bloquea el reemplazo automático de sus propios archivos; conservar esa separación. Antes de promover otra entrada, preparar y verificar un arranque compatible del motor corregido por una vía de mantenimiento autorizada, además de comprobar la instalación real de .37, estado del canal y recuperación tras interrupción en el entorno de destino. No desactivar el canal ni pedir otra instalación en este ensayo.

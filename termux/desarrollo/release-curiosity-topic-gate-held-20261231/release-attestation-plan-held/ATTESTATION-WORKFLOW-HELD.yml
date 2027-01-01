@@ -1,0 +1,57 @@
+# Template only. Not installed beneath .github/workflows. Disabled by design.
+# Must be completed and separately approved by owner for actual release bytes.
+name: LUNA public Termux update provenance HELD
+on:
+  workflow_dispatch:
+permissions: {}
+jobs:
+  attest-release:
+    if: ${{ false }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Review gate, exact release source and artifact pins
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "${RUNNER_ENVIRONMENT:-}" = github-hosted
+          test "${GITHUB_REPOSITORY}" = alfonsmalci-byte/Alfons-Malci
+          test "${GITHUB_REPOSITORY_ID}" = 1362683537
+          test "${GITHUB_REPOSITORY_OWNER_ID}" = 326993768
+          test "${GITHUB_REF}" = 'refs/heads/OWNER_APPROVED_RELEASE_BRANCH_HELD'
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          # These are invalid placeholders intentionally. Exact hashes must be
+          # reviewed and independently recorded prior to enabling this job.
+          source_commit='HELD_NOT_APPROVED'
+          manifest_sha='HELD_NOT_APPROVED'
+          expected_artifact_sha='HELD_NOT_APPROVED'
+          builder_sha='HELD_NOT_APPROVED'
+          manifest='REVIEWED_PUBLIC_MANIFEST_HELD.json'
+          builder='termux/desarrollo/release-curiosity-topic-gate-held-20261231/release-attestation-plan-held/build_public_bundle.py'
+          for h in "$manifest_sha" "$expected_artifact_sha" "$builder_sha"; do [[ "$h" =~ ^[0-9a-f]{64}$ ]]; done
+          [[ "$source_commit" =~ ^[0-9a-f]{40}$ ]]
+          echo "$builder_sha  $builder" | sha256sum --strict -c -
+          echo "$manifest_sha  $manifest" | sha256sum --strict -c -
+          python3 -I -S -B - "$manifest" "$source_commit" <<'PY'
+          import json,sys
+          assert json.load(open(sys.argv[1]))['commit']==sys.argv[2]
+          PY
+          git merge-base --is-ancestor "$source_commit" "$GITHUB_SHA"
+          install -d -m 700 "$RUNNER_TEMP/luna-public-attestation"
+          python3 -I -S -B "$builder" "$GITHUB_WORKSPACE" "$manifest" "$manifest_sha" "$RUNNER_TEMP/luna-public-attestation/Luna-Termux-Release.zip" "$expected_artifact_sha"
+          echo "$expected_artifact_sha  $RUNNER_TEMP/luna-public-attestation/Luna-Termux-Release.zip" | sha256sum --strict -c -
+      - name: Attest only exact reviewed public release subject
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          subject-path: ${{ runner.temp }}/luna-public-attestation/Luna-Termux-Release.zip
+          push-to-registry: false
+          create-storage-record: false
+# No artifact upload, package write, registry, secrets or production deploy.

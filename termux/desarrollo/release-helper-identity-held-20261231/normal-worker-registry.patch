@@ -1,0 +1,29 @@
+--- a/normal_maintenance_worker_qa.py
++++ b/normal_maintenance_worker_qa.py
+@@ -61,16 +61,22 @@
+     raw=private_read(base/'release.json',1024*1024)
+     require(sha(raw)==pin,'release pin')
+     doc=json.loads(raw,object_pairs_hook=unique)
++    # Admit the whole fixed normal closure before any helper import.
++    registry_path=here/'normal_helper_registry_qa.py'
++    registry_raw=private_read(registry_path,65536)
++    require(sha(registry_raw)=='6753dbd660069c5fa6c9718ec61538b5fee4b4af7413296276be763ecf1a4a3b','normal registry pin')
++    registry=types.ModuleType('normal_helper_registry_qa')
++    registry.__file__=str(registry_path)
++    exec(compile(registry_raw,str(registry_path),'exec',dont_inherit=True),registry.__dict__)
++    helpers=registry.bind_launchers(here)
++    g,mp=helpers[:2]
++    code,ap=helpers[5:7]
+     sys.path.insert(0,str(here))
+-    import adaptive_lifecycle_seal_qa as g
+     require(g.json_bytes(doc)==raw,'canonical release')
+     require(set(doc)=={'schema','phase','profile','profile_pin','plan_sha','policy_pin','source','root','base','bundle','gate','locks','worker','reap_sha','cursor','owner_sha','history_sha'} and doc['schema']==1 and doc['phase']=='commit','receipt schema')
+     require(doc['root']==identity(root) and doc['base']==identity(base) and doc['bundle']==identity(bundle),'release scope')
+     require(set(doc['locks'])=={'.luna_canal.lock','.luna_automejora.lock','.luna_telegram.lock','.luna_auditoria.lock'},'lock scope')
+     gate_open(fd,doc['gate']);no_pending();lock_probe(doc)
+-    import adaptive_identity_profile_qa as ap
+-    import adaptive_code_transaction_qa as code
+-    import adaptive_managed_maintenance_qa as mp
+     require(ap.pin(doc['profile'])==doc['profile_pin'],'profile pin')
+     require(sha(private_read(root/code.TXN/code.PLAN,g.MAX_MANIFEST))==doc['plan_sha'],'plan pin')
+     require(ap.verify_phase(root,doc['profile'],doc['phase']),'phase')

@@ -1,0 +1,72 @@
+--- a/automejora_luna.py
++++ b/automejora_luna.py
+@@ -1019,6 +1019,7 @@
+                 "ultima_revision_epoch": time.time(),
+                 "duracion_segundos": round(time.monotonic() - inicio, 2),
+                 "ok": bool(verificado and sellado_ok and not pendientes),
++                "verificacion_codigo_ok": bool(verificado and sellado_ok),
+                 "agentes": {
+                     "centinela": f"inspección ejecutada; {len(hallazgos)} hallazgo(s)",
+                     "diagnostico": f"{len(pendientes)} problema(s) pendiente(s)",
+--- a/luna_mejora_continua.py
++++ b/luna_mejora_continua.py
+@@ -65,11 +65,14 @@
+         anterior = {}
+     ultimo = anterior.get("ultimo_intento", 0)
+     estado = "esperando verificación de mantenimiento"
+-    if informe.get("ok") is True:
++    # Una incidencia funcional no invalida por sí sola el código verificado.
++    # Nunca arrancar una auditoría sobre código cuya verificación falló.
++    codigo_ok = informe.get("verificacion_codigo_ok", informe.get("ok")) is True
++    if codigo_ok:
+         actual = audit.get("version") == NUCLEO_VERSION
+         terminado = actual and audit.get("estado") == "terminada"
+         en_curso = actual and audit.get("estado") == "en curso" and ahora-audit.get("epoch",0)<900
+-        transitorio = any(f.get("tipo") in ("red gratuita","modelo local","dispositivo") and f.get("estado") in ("fallo","pendiente") for f in audit.get("casos",[]))
++        transitorio = any(f.get("estado")=="fallo" or (f.get("tipo") in ("red gratuita","modelo local","dispositivo") and f.get("estado")=="pendiente") for f in audit.get("casos",[]) if isinstance(f,dict))
+         intervalo = REINTENTO if transitorio else PERIODO
+         vencido = terminado and ahora-audit.get("epoch",0)>=intervalo
+         if en_curso:
+@@ -83,8 +86,10 @@
+                 estado = lanzar(raiz,forzar=vencido)
+             except OSError:
+                 estado = "no se pudo iniciar auditoría; nuevo intento limitado"
+-        else:
++        elif terminado and not vencido:
+             estado = "auditoría vigente; revisión periódica automática"
++        else:
++            estado = "auditoría pendiente; espera limitada antes del próximo intento"
+     registro = {"version": NUCLEO_VERSION, "epoch": ahora, "ultimo_intento": ultimo,
+                 "estado": estado, "auditoria_version": audit.get("version"),
+                 "auditoria_epoch": audit.get("epoch"), "schema_evidencia": SCHEMA_EVIDENCIA,
+--- a/test_luna_mejora_839.py
++++ b/test_luna_mejora_839.py
+@@ -20,6 +20,28 @@
+             d=m.ciclo(self.r,dict(self.i,ok=False),ahora=10000)
+             l.assert_not_called()
+             self.assertIn("esperando",d["estado"])
++    def test_incidencia_no_bloquea_auditoria_con_codigo_verificado(self):
++        i=dict(self.i,ok=False,verificacion_codigo_ok=True,
++               pendientes=[{"codigo":"copia_diaria_pendiente"}])
++        with patch.object(m,"auditoria",return_value={}),patch.object(m,"lanzar",return_value="iniciada") as l:
++            d=m.ciclo(self.r,i,ahora=10000)
++            l.assert_called_once_with(self.r,forzar=False)
++            self.assertEqual(d["cola"][0]["estado"],"fallo")
++            d=m.ciclo(self.r,i,ahora=10001)
++            self.assertIn("pendiente",d["estado"])
++            self.assertNotIn("vigente",d["estado"])
++            self.assertEqual(l.call_count,1)
++    def test_codigo_rechazado_bloquea_aunque_resultado_global_afirma_ok(self):
++        with patch.object(m,"auditoria",return_value={}),patch.object(m,"lanzar",return_value="iniciada") as l:
++            d=m.ciclo(self.r,dict(self.i,verificacion_codigo_ok=False),ahora=10000)
++            self.assertIn("esperando",d["estado"]);l.assert_not_called()
++    def test_fallo_local_reintenta_sin_esperar_un_dia(self):
++        a={"version":m.NUCLEO_VERSION,"estado":"terminada","epoch":10000,
++           "casos":[{"nombre":"Fecha y hora local","tipo":"local","estado":"fallo"}]}
++        with patch.object(m,"auditoria",return_value=a),patch.object(m,"lanzar",return_value="iniciada") as l:
++            m.ciclo(self.r,self.i,ahora=10000+m.REINTENTO-1);l.assert_not_called()
++            m.ciclo(self.r,self.i,ahora=10000+m.REINTENTO)
++            l.assert_called_once_with(self.r,forzar=True)
+     def test_revisar_diariamente(self):
+         a={"version":m.NUCLEO_VERSION,"estado":"terminada","epoch":10000,"casos":[]}
+         with patch.object(m,"auditoria",return_value=a),patch.object(m,"lanzar",return_value="iniciada") as l:

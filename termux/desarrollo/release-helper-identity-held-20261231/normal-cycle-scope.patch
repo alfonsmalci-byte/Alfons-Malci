@@ -1,0 +1,45 @@
+--- a/normal_maintenance_entry_qa.py
++++ b/normal_maintenance_entry_qa.py
+@@ -69,7 +69,33 @@
+     if line.startswith(('FAIL: ','ERROR: ','AssertionError:','FileNotFoundError:','luna_ingreso_age.AgeError:','luna_ingreso_privado.ReceiptError:')):print('NORMAL_MAINTENANCE_VERIFIER_DIAG',line[:200],flush=True)
+   print('NORMAL_MAINTENANCE_ACTUAL_VERIFIER',r.returncode,round(time.monotonic()-t,3),r.stderr[-180:].replace('\n',' '),flush=True);return r
+  finally:approved=None
++def bind_normal_cycle(base_class,worker,policy):
++ from contextlib import ExitStack
++ assert worker.policy is policy
++ class ScopedNormalSystem(base_class):
++  def ciclo(self,*args,**kwargs):
++   if getattr(self,'_normal_scope',None) is not None:raise RuntimeError('nested maintenance cycle')
++   with ExitStack() as stack:
++    self._normal_scope=stack
++    try:return super().ciclo(*args,**kwargs)
++    finally:self._normal_scope=None
++  def _managed_cycle_entry(self,bloqueo):
++   if not super()._managed_cycle_entry(bloqueo):return False
++   if self._normal_scope is None:raise RuntimeError('missing normal scope')
++   self._normal_scope.enter_context(worker.maintenance_handoff(bloqueo))
++   return True
++ return ScopedNormalSystem
++
+ with mp.verified_imports(policy) as finder:
++ import adaptive_managed_workers_qa as wk
++ runtime_python=Path(sys.executable).resolve()
++ runtime_lib=runtime_python.parent.parent/'lib'
++ assert runtime_lib==here.parent/'runtime/lib'
++ st=runtime_lib.stat()
++ cfg={'root':str(root),'policy':str(root/code.TXN/code.POLICY),'pin':policy.pin,'package':code.PACKAGE_PIN,'base':str(here),'helper':'0c093dda0cd0c234b4eff959f7b6a9974e07402b56b3dd79bd79ab9d48032a3f','python':str(runtime_python),'parent':os.getpid(),'uid':os.getuid(),'runtime_lib':{'path':str(runtime_lib),'dev':st.st_dev,'ino':st.st_ino,'uid':st.st_uid,'mode':stat.S_IMODE(st.st_mode)}}
++ worker=wk.Worker(cfg,parent_policy=policy)
++ assert worker.policy is policy
++ worker.install()
+  import automejora_luna as a,luna_objetivos as obj,luna_ciclos as cyc,luna_curiosidad as cur,luna_cerebro_local as brain
+  assert a.version_directorio(root)=='8.0.44' and a.shutil.which('sv') is None and a.importlib.util.find_spec('pypdf') is None
+  before={n:(root/n).read_bytes() for n in ('.telegram_owner','memoria_telegram_offset.json','memoria_telegram.json')};old=json.loads((root/'recuerdos_luna.json').read_text());assert old['extra']=='conservar'
+@@ -80,7 +106,7 @@
+   def __init__(self):self.messages=[]
+   def enviar(self,text):self.messages.append(text);return True
+  sender=RecordingTransport()
+- system=mp.adapted_system(a,policy)(root,prefix=base/'absent-service-prefix',python=sys.executable,ejecutor=run,lector_pdf=reader,runtime_ocr=ocr,notificador=sender)
++ system=bind_normal_cycle(mp.adapted_system(a,policy),worker,policy)(root,prefix=base/'absent-service-prefix',python=sys.executable,ejecutor=run,lector_pdf=reader,runtime_ocr=ocr,notificador=sender)
+  def pending_codes(report):
+   return {(x['codigo'],x['nivel']) for x in report.get('pendientes',[]) if x['codigo'] not in ('error_en_registro','dependencia_ocr') and x['nivel'] in ('bajo','medio','alto','critico')}
+  previous=pending_codes(json.loads(system.state_file.read_text()) if system.state_file.exists() else {})

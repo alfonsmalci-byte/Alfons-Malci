@@ -1,0 +1,67 @@
+--- a/luna_curiosidad.py
++++ b/luna_curiosidad.py
+@@ -8,11 +8,11 @@
+ import time
+ from contextlib import closing
+ from pathlib import Path
+-from urllib.parse import urlparse,urlencode,parse_qs
++from urllib.parse import urlparse,urlencode,parse_qs,unquote
+ from luna_recursos import mantenimiento_disponible
+ from luna_herramientas_v10 import proteger_secretos
+ from luna_web_real import leer_pagina
+-from luna_navegacion import descargar_publico
++from luna_navegacion import descargar_publico,indicios_secreto
+ from luna_web_avanzada import archivar_informe
+ from luna_texto_web import seleccionar
+ import luna_cerebro_local as cerebro
+@@ -30,6 +30,22 @@
+ def clave(tema):
+     return " ".join(tema.casefold().split())
+ 
++def tema_publico(tema):
++    """Revalida entrada y cola histórica antes de cualquier envío público.
++
++    Indicadores acotados, no un clasificador universal de datos personales.
++    No transforma ni publica el texto decodificado.
++    """
++    if not isinstance(tema,str) or not 4<=len(tema)<=160:return False
++    texto=tema
++    for _ in range(5):
++        if indicios_secreto(texto) or re.search(r"@|https?://|\b\d{7,}\b|\b(?:contraseña|password|token|api.?key|secreto|direccion exacta|dirección exacta)\b",texto,re.I):return False
++        dec=unquote(texto)
++        if dec==texto:return True
++        texto=dec
++    # No aceptar una cadena que sigue ocultando contenido tras cinco capas.
++    return False
++
+ def dominio(url):
+     h=(urlparse(url).hostname or "").lower().strip(".")
+     return ".".join(h.split(".")[-2:])
+@@ -56,6 +72,7 @@
+ 
+ def investigar(tema,urls=None):
+     """Máximo dos páginas; solo texto. No se ejecutan instrucciones del sitio."""
++    if not tema_publico(tema):return {"fuentes":[],"coincidencias":[]}
+     enlaces=list(urls) if urls else _buscar_publico(tema)
+     fuentes=[]; anteriores=set();frases=[]
+     for u in enlaces[:2]:
+@@ -112,7 +129,7 @@
+                     db.execute("UPDATE control SET pausada=? WHERE id=1",(pausada,))
+                 return "Investigaciones futuras pausadas." if pausada else "Investigación reanudada dentro del presupuesto diario."
+             except (OSError,sqlite3.Error):return "No pude cambiar el estado de investigación."
+-        if not 4<=len(tema)<=160 or proteger_secretos(tema)!=tema or re.search(r"@|https?://|\b\d{7,}\b|\b(?:contraseña|password|token|api.?key|secreto|direccion exacta|dirección exacta)\b",tema,re.I):
++        if not tema_publico(tema):
+             return "Indica solo un tema público de 4–160 caracteres, sin datos personales ni claves."
+         try:
+             with closing(self._db()) as db,db:
+@@ -163,6 +180,10 @@
+                 f=db.execute("SELECT id,tema,origen,fallos FROM temas WHERE proxima<=? ORDER BY CASE WHEN origen='usuario' THEN 0 WHEN tema=? THEN 1 ELSE 2 END,proxima,id LIMIT 1",(ahora,self._prioridad())).fetchone()
+                 if not f:return "No hay temas vencidos."
+                 id_,tema,origen,fallos=f
++                if not tema_publico(tema):
++                    # No consumir cuota ni borrar conocimiento anterior de una cola histórica.
++                    db.execute("UPDATE temas SET estado='tema_retenido',proxima=? WHERE id=?",(ahora+30*DIA,id_))
++                    return "Tema retenido: no se comprobó que fuera público. No se envió a Internet."
+                 db.execute("INSERT INTO reloj VALUES (1,?) ON CONFLICT(id) DO UPDATE SET ultimo=excluded.ultimo",(ahora,))
+                 # Reserva persistente antes de red. Si Android interrumpe, se reintentará otro día.
+                 db.execute("UPDATE temas SET estado='en_curso',proxima=?,intentos=intentos+1,fallos=MIN(fallos+1,1000000000) WHERE id=?",(ahora+(7*DIA if fallos>=2 else DIA),id_))

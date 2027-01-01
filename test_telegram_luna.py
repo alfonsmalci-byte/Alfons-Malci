@@ -9,6 +9,8 @@ from unittest.mock import patch
 from telegram_luna import (
     Aplicacion,
     HttpJsonError,
+    LunaError,
+    MAX_HISTORY_CHARS,
     MemoriaChat,
     MotorIA,
     Propietario,
@@ -53,7 +55,7 @@ class _MemoriaFalsa:
     def __init__(self):
         self.guardado = None
 
-    def obtener(self, _chat_id):
+    def obtener(self, _chat_id, _consulta=""):
         return []
 
     def agregar(self, chat_id, pregunta, respuesta):
@@ -199,6 +201,33 @@ class MotorIATests(unittest.TestCase):
             )
         self.assertEqual(len(estados), 9)
         self.assertTrue(all(ok for ok, _detalle in estados.values()))
+
+    def test_cuota_agotada_pausa_el_proveedor_entre_consultas(self):
+        motor = MotorIA(
+            {"GROQ_API_KEY": "ficticia", "GEMINI_API_KEY": "ficticia", "LUNA_PROVIDERS": "groq,groq,gemini"},
+            rendimiento=_RendimientoFalso(),
+        )
+
+        def completar(proveedor, _modelo, _mensajes):
+            if proveedor.nombre == "groq":
+                raise HttpJsonError(429, "límite")
+            return "respuesta"
+
+        self.assertEqual(motor.configurados, ["groq", "gemini"])
+        with patch.object(motor, "_listar_modelos", return_value=["modelo"]), patch.object(
+            motor, "_completar", side_effect=completar
+        ) as llamar:
+            with patch("telegram_luna.time.monotonic", return_value=100):
+                self.assertEqual(motor.responder([])[1], "gemini")
+            with patch("telegram_luna.time.monotonic", return_value=101):
+                self.assertEqual(motor.responder([])[1], "gemini")
+            with patch("telegram_luna.time.monotonic", return_value=161):
+                self.assertEqual(motor.responder([])[1], "gemini")
+
+        self.assertEqual(
+            [llamada.args[0].nombre for llamada in llamar.call_args_list],
+            ["groq", "gemini", "gemini", "groq", "gemini"],
+        )
 
     def test_busquedas_reales_prueban_tavily_y_brave_una_vez(self):
         entorno = {
@@ -380,7 +409,20 @@ class MotorIATests(unittest.TestCase):
         self.assertEqual(llamadas[0][1]["campos"]["model"], "whisper-large-v3-turbo")
 
 
+    def test_audio_rechaza_transcripcion_nula(self):
+        motor = MotorIA(
+            {"GROQ_API_KEY": "ficticia", "GROQ_TRANSCRIPTION_MODEL": " "},
+            solicitante_multipart=lambda *_args, **_kwargs: {"text": None},
+            rendimiento=_RendimientoFalso(),
+        )
+        with self.assertRaisesRegex(LunaError, "transcripción llegó vacía"):
+            motor.transcribir_audio(b"audio")
+
+
 class DocumentosTests(unittest.TestCase):
+    def test_extrae_txt_utf16_con_marca_de_codificacion(self):
+        self.assertEqual(extraer_texto_documento("Información".encode("utf-16"), "nota.txt"), "Información")
+
     def test_extrae_txt(self):
         self.assertEqual(
             extraer_texto_documento(b"Hola Luna", "nota.txt", "text/plain"),
@@ -432,6 +474,47 @@ class MemoriaYPropietarioTests(unittest.TestCase):
             self.assertEqual(os.stat(ruta).st_mode & 0o777, 0o600)
             recargada.borrar(123)
             self.assertEqual(recargada.obtener(123), [])
+
+    def test_recupera_turno_antiguo_sin_mezclar_chats_ni_borrar_historial(self):
+        with tempfile.TemporaryDirectory() as temporal:
+            ruta = Path(temporal) / "memoria_telegram.json"
+            memoria = MemoriaChat(ruta)
+            memoria.agregar(123, "Proyecto molino", "Presupuesto estimado")
+            memoria.agregar(456, "Proyecto molino", "Datos de otro chat")
+            for indice in range(12):
+                memoria.agregar(123, f"Pregunta {indice}", f"Respuesta {indice}")
+
+            recargada = MemoriaChat(ruta)
+            historial = recargada.obtener(123, "¿Recuerdas el molino?")
+            self.assertEqual(historial[0]["content"], "Proyecto molino")
+            self.assertEqual(historial[-1]["content"], "Respuesta 11")
+            self.assertNotIn("Datos de otro chat", [m["content"] for m in historial])
+            self.assertEqual(len(recargada.datos["123"]), 26)
+            self.assertLessEqual(len(historial), 16)
+
+    def test_memoria_danada_no_se_reemplaza(self):
+        with tempfile.TemporaryDirectory() as temporal:
+            ruta = Path(temporal) / "memoria_telegram.json"
+            ruta.write_bytes(b'{"123":')
+            with self.assertRaisesRegex(LunaError, "se conservó"):
+                MemoriaChat(ruta)
+            self.assertEqual(ruta.read_bytes(), b'{"123":')
+
+    def test_respuesta_larga_conserva_el_turno_reciente(self):
+        with tempfile.TemporaryDirectory() as temporal:
+            ruta = Path(temporal) / "memoria_telegram.json"
+            memoria = MemoriaChat(ruta)
+            memoria.agregar(123, "pregunta", "x" * (MAX_HISTORY_CHARS + 1))
+            historial = MemoriaChat(ruta).obtener(123)
+            self.assertEqual([mensaje["role"] for mensaje in historial], ["user", "assistant"])
+            self.assertEqual(historial[0]["content"], "pregunta")
+
+    def test_propietario_corrupto_no_permite_volver_a_vincular(self):
+        with tempfile.TemporaryDirectory() as temporal:
+            ruta = Path(temporal) / ".telegram_owner"
+            ruta.write_text("propietario inválido")
+            with self.assertRaisesRegex(LunaError, "propietario existente"):
+                Propietario(ruta)
 
     def test_primer_chat_privado_se_vincula_y_otro_no(self):
         with tempfile.TemporaryDirectory() as temporal:
@@ -598,6 +681,29 @@ class TelegramTests(unittest.TestCase):
         self.assertIn("Titular comprobado", respuesta)
         self.assertIn("https://medio.test/noticia", respuesta)
         self.assertNotIn("No tengo acceso", respuesta)
+
+    def test_memoria_privada_exige_activacion_explicita_para_el_modelo(self):
+        class MotorFalso:
+            def __init__(self):
+                self.entorno = {}
+                self.prompt = ""
+
+            def responder(self, mensajes):
+                self.prompt = mensajes[0]["content"]
+                return "buenas", "groq", "modelo"
+
+        motor = MotorFalso()
+        app = _aplicacion_falsa(motor)
+        mensaje = {"chat": {"id": 1, "type": "private"}, "text": "Hola"}
+        with patch("telegram_luna.cargar_memoria_privada", return_value=({"alias": "privado-ficticio"}, [])) as cargar:
+            app.manejar(mensaje)
+            cargar.assert_not_called()
+            self.assertNotIn("privado-ficticio", motor.prompt)
+
+            motor.entorno["LUNA_SHARE_PRIVATE_MEMORY"] = "1"
+            app.manejar(mensaje)
+            cargar.assert_called_once()
+            self.assertIn("privado-ficticio", motor.prompt)
 
     def test_foto_llega_al_modelo_de_vision(self):
         class MotorFalso:
