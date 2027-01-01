@@ -1,6 +1,8 @@
 # Mantenimiento de Luna
 
-## Relevo operativo actual — 1 ene. 2027, 06:13 UTC
+## Relevo operativo actual — 1 ene. 2027, 06:45 UTC
+
+**P1 comandos JS inline + HTTPS gestionado, PASS nativo (HELD):** [53101968634/job164436750219](https://github.com/alfonsmalci-byte/Alfons-Malci/actions/runs/53101968634/job/164436750219) SUCCESS SDK35 Termux firmado UID10209 x86_64. Cuatro archivos de producto sobre mapa exacto 206; /navigator_inline, /navigator_inline_clic por cuenta directa, sin modelo ni historial. Núcleo QuickJS reproducible dos compilaciones NDK por ABI (x86 1e62a043…; ARM ELF 73786992… no ejecutado). TLS loopback real, 4 positivos, 6 rechazos de página, 9 negativos de origen, política/pin/IP privada rechazados, 11 GET exactos sin script externo ni redirección no admitida; 104 regresiones nativas OK, mapa después intacto. [Recibo](../termux/desarrollo/release-curiosity-topic-gate-held-20261231/inline-composition-held/NATIVE-INLINE-PRODUCT-PASS.md). No es navegador completo ni prueba de Internet en Redmi; falta ciclo de cuatro servicios con nueva política, producción, firma, voz y prueba física. Sin gasto/release/instalación.
 
 **JavaScript inline limitado P1, ejecución nativa PASS (HELD):** [53098709746/job164426532129](https://github.com/alfonsmalci-byte/Alfons-Malci/actions/runs/53098709746/job/164426532129) SUCCESS. Compilado núcleo QuickJS-NG 0.19.0 exacto con NDK27.2.12479018: x86_64 SHA29a41a85… y ARM64 ELF f574878c… (no ejecutado en ARM). Termux firmado SDK35 x86_64 UID10209, 5 positivos, 14 rechazos, recuperación y mapa intacto; seccomp real deniega file/socket/exec/PROT_EXEC. No navegador completo ni CSS/SPA/red; falta enlace al lector público y verificación ARM física. [Recibo](../termux/desarrollo/release-curiosity-topic-gate-held-20261231/quickjs-inline-held/NATIVE-INLINE-JS-REAL-PASS.md). 0 €, nada instalado ni publicado.
 
