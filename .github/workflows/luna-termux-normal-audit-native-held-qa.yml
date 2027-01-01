@@ -10,6 +10,7 @@ jobs:
     if: github.event.repository.private == false
     env:
       QA_PHASE: commit
+      QA_TRANSITION_DATA_ONLY: '1'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -1084,6 +1085,20 @@ jobs:
           (cd "$voice" && echo "775fcee57385d89667e20d5da3299367abea56b33dfc110f4360fd4e938295c1  source-pins.sha256" | sha256sum --strict -c - && sha256sum --strict -c source-pins.sha256)
           /usr/bin/python3 -I -S -B "$voice/compose_voice_route.py" "$lab/inline-stage" "$q/source-map.json" "$lab/voice-inline-stage"
           echo "a511d1e5d1574a56060cb54ffd87cfa59e3eb9a82872c8ae8d8c7e0630741e07  $lab/voice-inline-stage/source-map.json" | sha256sum --strict -c -
+          # Only the remaining transition data contrast; no repeated guest or provider tests.
+          if [[ "$QA_TRANSITION_DATA_ONLY" == 1 ]]; then
+            fetch_pinned 0843f84beb2c7df7df37bfdc5d03c463054d3096 termux/desarrollo/release-curiosity-topic-gate-held-20261231/voice-native-held/compose_transition_held.py "$lab/compose_transition_held.py" d28e229fea9752eef6a74521865f60eadb357611e132ac3c3c6517db6bc6b797
+            sudo unshare --net -- /bin/bash -c '
+              set -eu
+              test "$(ip -o link show | wc -l)" -eq 1
+              if ip route get 192.0.2.1; then exit 1; fi
+              if ip -6 route get 2001:db8::1; then exit 1; fi
+              exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2" TMPDIR="$2" PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 -I -S -B "$2/compose_transition_held.py" "$2/p1-curiosity-private-gate-held/fixture-stage" "$2/voice-inline-stage" "$2/final-composed" "$2/exact43" "$2/inline-voice-transition-closure"
+            ' _ "$(id -un)" "$lab"
+            test -f "$lab/inline-voice-transition-closure/composition-receipt.json"
+            echo TRANSITION_DATA_ONLY_NOT_INSTALL_OR_ROLE_ACCEPTANCE
+            exit 0
+          fi
           cp "$lab/voice-inline-stage/source-map.json" "$lab/inline-authority/product-map.json"
           cp "$voice/voice_runtime_held.py" "$lab/inline-authority/"
           cp "$voice/voice_binding_held.py" "$lab/inline-qa/"
@@ -1208,6 +1223,7 @@ jobs:
           trap - EXIT
           SH
       - name: Boot a clean Android 15 emulator
+        if: env.QA_TRANSITION_DATA_ONLY != '1'
         shell: bash
         run: |
           set -euo pipefail
@@ -1253,6 +1269,7 @@ jobs:
           tail -80 "$RUNNER_TEMP/emulator.log"
           exit 1
       - name: Execute in actual disposable Termux terminal app domain
+        if: env.QA_TRANSITION_DATA_ONLY != '1'
         shell: bash
         run: |
           set -euo pipefail
@@ -1364,7 +1381,7 @@ jobs:
           diagnose
           exit 1
       - name: Stop disposable emulator
-        if: always() && runner.environment == 'github-hosted'
+        if: always() && runner.environment == 'github-hosted' && env.QA_TRANSITION_DATA_ONLY != '1'
         shell: bash
         run: |
           adb emu kill || true
