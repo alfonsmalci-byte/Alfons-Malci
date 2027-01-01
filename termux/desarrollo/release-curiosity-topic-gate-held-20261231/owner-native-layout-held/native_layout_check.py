@@ -19,7 +19,7 @@ mp=json.loads(raw);assert {q.name:sha(q.read_bytes()) for q in stage.glob('*.py'
 assert Path.home()==HOME and os.environ['PREFIX']==str(PREFIX)
 root=HOME/'luna';assert not os.path.lexists(root)
 assert all(not os.path.lexists(HOME/n) for n in ('.config/luna','.luna-local','.luna-ingresos','.luna_fotos_privadas'))
-print('OWNER_NATIVE_LAYOUT_MODES',*[oct(stat.S_IMODE(p.lstat().st_mode)) for p in (HOME.parent,HOME,PREFIX)],flush=True)
+print('OWNER_NATIVE_LAYOUT_MODES',*[oct(stat.S_IMODE(p.lstat().st_mode)) for p in (HOME.parent,HOME,PREFIX)],'APP_UID_GID_MATCH',HOME.parent.lstat().st_gid==os.getuid()==os.getgid(),flush=True)
 root.mkdir(mode=0o700)
 for n,h in mp.items():shutil.copyfile(stage/n,root/n);(root/n).chmod(0o600)
 def deny(event,args):

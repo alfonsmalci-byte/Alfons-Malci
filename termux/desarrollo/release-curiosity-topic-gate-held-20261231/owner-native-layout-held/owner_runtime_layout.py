@@ -10,7 +10,7 @@ class Held(ValueError):pass
 def require(condition):
     if not condition:raise Held('ruta de ejecución no comprobada')
 def stamp(st):
-    return st.st_dev,st.st_ino,st.st_uid,stat.S_IMODE(st.st_mode)
+    return st.st_dev,st.st_ino,st.st_uid,st.st_gid,stat.S_IMODE(st.st_mode)
 def _capture(home,prefix):
     """Anchor all lookups to opened directories; no private content access.
 
@@ -21,7 +21,7 @@ def _capture(home,prefix):
     uid=os.getuid();flags=os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW|os.O_CLOEXEC
     with ExitStack() as stack:
         observed=[]
-        def at(parent,name,*,private=False,optional=False):
+        def at(parent,name,*,private=False,optional=False,android_parent=False):
             args={} if parent is None else {'dir_fd':parent}
             try:fd=os.open(name,flags,**args)
             except FileNotFoundError:
@@ -30,11 +30,19 @@ def _capture(home,prefix):
             stack.callback(os.close,fd)
             st=os.fstat(fd)
             actual=os.stat(name,follow_symlinks=False,**args)
-            require(stat.S_ISDIR(st.st_mode) and stamp(st)==stamp(actual) and st.st_uid==uid and not st.st_mode&0o022)
+            require(stat.S_ISDIR(st.st_mode) and stamp(st)==stamp(actual) and st.st_uid==uid)
+            # Android ContextImpl creates the app's files directory 0771.
+            # Only that exact platform-owned parent, with its own app UID/GID,
+            # may be group-writable. Never relax HOME/PREFIX/root/private paths.
+            normal=not st.st_mode&0o022
+            platform_771=(android_parent and stat.S_IMODE(st.st_mode)==0o771 and
+                          st.st_gid==uid==os.getgid()==os.getegid()==os.geteuid())
+            require(normal or platform_771)
             if private:require(stat.S_IMODE(st.st_mode)==0o700)
             observed.append((fd,name,args,stamp(st)))
             return fd
-        base=at(None,home.parent)
+        platform_base=(home==HOME and prefix==PREFIX and sys.platform=="android" and android_api()[1]==35)
+        base=at(None,home.parent,android_parent=platform_base)
         h=at(base,home.name,private=True)
         p=at(base,prefix.name)
         r=at(h,'luna')
@@ -43,7 +51,7 @@ def _capture(home,prefix):
         for n in ('.luna-local','.luna-ingresos','.luna_fotos_privadas'):at(h,n,private=True,optional=True)
         for fd,name,args,ident in observed:
             require(stamp(os.fstat(fd))==ident==stamp(os.stat(name,follow_symlinks=False,**args)))
-        return tuple(stamp(os.fstat(fd)) for fd in (h,p,r))
+        return tuple(stamp(os.fstat(fd)) for fd in (base,h,p,r))
 HOME=Path('/data/data/com.termux/files/home')
 PREFIX=Path('/data/data/com.termux/files/usr')
 @dataclass(frozen=True)

@@ -1,4 +1,4 @@
-name: Luna Termux actual application HOME path boundary HELD QA
+name: Luna Termux actual HOME and real runsvdir boot hold HELD QA
 on:
   push:
     branches: [luna-termux-native-coverage-held-20261229]
@@ -1045,10 +1045,14 @@ jobs:
             /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2" TMPDIR="$2" PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 -I -S -B "$3/retarget_date.py" "$4" "$2" "$5" "$3/input-pins.json"
           ' _ "$(id -un)" "$cur" "$GITHUB_WORKSPACE/$d" "$final" "$lab/exact43"
           cmp "$d/date-rollover-receipt.json" "$cur/date-rollover-receipt.json"
-          # Copy exact new path admission probe into previously authenticated laboratory bundle.
-          ol=termux/desarrollo/release-curiosity-topic-gate-held-20261231/owner-native-layout-held
-          printf '%s  %s\n' d0fb4409498c24379423535984b857994741565f067efb1d42dd52983ca4f695 "$ol/owner_runtime_layout.py" 3c68d145287380d0571d22ec4f3aec235e0124ecb57f3360957034f55df8a35b "$ol/native_layout_check.py" | sha256sum --strict -c -
-          cp "$ol/owner_runtime_layout.py" "$ol/native_layout_check.py" "$final/"
+          # Copy exact public legacy boot and revised guard, no service entry in product.
+          ol=termux/desarrollo/release-curiosity-topic-gate-held-20261231/owner-native-boot-held
+          printf '%s  %s\n' e090c492ad4f80113a18d70bb0b52e5d02f712adc2fb8ea63239d95971298611 "$ol/boot-original.sh" f4b022d9b241fe9aaebced518ce6256878ed8447a3dc2752a88dcb6c429be95e "$ol/owner_boot_guard.py" c747d09c3803a334504e970734e2b72266285fed901567cc9214da42364bbbb1 "$ol/native_boot_check.py" | sha256sum --strict -c -
+          cp "$ol/boot-original.sh" "$ol/owner_boot_guard.py" "$ol/native_boot_check.py" "$final/"
+          # Android app files parent 0771 only when actual app UID/GID match.
+          ly=termux/desarrollo/release-curiosity-topic-gate-held-20261231/owner-native-layout-held
+          printf '%s  %s\n' 7eb067157072334d9983cbcd987f8a80d45b60003238f258b54789ecef181cbb "$ly/owner_runtime_layout.py" 9f7c1ee37cb7becf6c76b6a276cd4c7e1f89e36e6226ab8dfef07baa33a3ae08 "$ly/native_layout_check.py" | sha256sum --strict -c -
+          cp "$ly/owner_runtime_layout.py" "$ly/native_layout_check.py" "$final/"
           find "$final" -type f -exec chmod 600 {} +
           find "$final" -type d -exec chmod 700 {} +
           echo NATIVE_EEA5_FINAL_CLOSURE_STAGED
@@ -1157,19 +1161,24 @@ jobs:
           logqa TERMUX_CANONICAL_MISSING_LIB_INSTALL_AND_CLEAN_PYTHON_PASS
           umask 077
           rc=0
-          # Actual production-shaped HOME and PREFIX in a fresh disposable native app.
-          runpython="$PREFIX/bin/python"
+          # Actual owner-shaped path probe; preserve its independent result.
+          layout_rc=0
           test "$HOME" = /data/data/com.termux/files/home
           test "$LUNA_QA_APP_PREFIX" = /data/data/com.termux/files/usr
           test "$(/system/bin/getprop ro.kernel.qemu)" = 1
-          env PREFIX="$LUNA_QA_APP_PREFIX" "$runpython" -I -S -B "$PWD/final-composed/native_layout_check.py" "$PWD/p1-curiosity-private-gate-held/fixture-stage" "$PWD/p1-curiosity-private-gate-held/source-map.json" > joint.log 2>&1 || rc=$?
-          logqa "TERMUX_OWNER_NATIVE_LAYOUT_EXIT=$rc"
+          env PREFIX="$LUNA_QA_APP_PREFIX" "$PREFIX/bin/python" -I -S -B "$PWD/final-composed/native_layout_check.py" "$PWD/p1-curiosity-private-gate-held/fixture-stage" "$PWD/p1-curiosity-private-gate-held/source-map.json" > layout.log 2>&1 || layout_rc=$?
+          logqa "TERMUX_OWNER_NATIVE_LAYOUT_EXIT=$layout_rc"
+          while IFS= read -r line; do logqa "${line:0:400}"; done < <(tail -80 layout.log)
+          # Real runsvdir respawn with synthetic consumer; no product daemon or actual boot companion.
+          "$PREFIX/bin/python" -I -S -B "$PWD/final-composed/native_boot_check.py" > joint.log 2>&1 || rc=$?
+          logqa "TERMUX_OWNER_NATIVE_BOOT_EXIT=$rc"
           while IFS= read -r line; do logqa "${line:0:400}"; done < <(tail -80 joint.log)
+          test "$layout_rc" = 0
           test "$rc" = 0
           sha256sum -c native-map.sha256 >/dev/null
           logqa TERMUX_STAGE_GUEST_MAP_AFTER_PASS
           logqa TERMUX_SCRIPT_SHA_PASS
-          logqa TERMUX_OWNER_NATIVE_LAYOUT_PASS
+          logqa TERMUX_OWNER_NATIVE_BOOT_PASS
           trap - EXIT
           SH
       - name: Boot a clean Android 15 emulator
@@ -1377,22 +1386,27 @@ jobs:
           if ! marker TERMUX_SCRIPT_SHA_PASS 45; then echo TERMUX_SCRIPT_SHA_NOT_CONFIRMED; diagnose; exit 1; fi
           for i in $(seq 1 480); do
             log="$(adb logcat -d -s 'LunaTermuxQA:I' '*:S')"
-            if grep -Fq TERMUX_OWNER_NATIVE_LAYOUT_PASS <<<"$log"; then
+            if grep -Fq TERMUX_OWNER_NATIVE_BOOT_PASS <<<"$log"; then
               printf '%s\n' "$log"
               grep -Fq TERMUX_LAB_SIGNED_PAYLOAD_PYTHON_PASS <<<"$log"
               grep -Fq TERMUX_CANONICAL_MISSING_LIB_INSTALL_AND_CLEAN_PYTHON_PASS <<<"$log"
-              grep -Fq TERMUX_OWNER_NATIVE_LAYOUT_EXIT=0 <<<"$log"
+              grep -Fq TERMUX_OWNER_NATIVE_BOOT_EXIT=0 <<<"$log"
               grep -Fq TERMUX_AUTHENTICATED_PDF_CLOSURE_GUEST_PASS <<<"$log"
               grep -Fq TERMUX_FINAL_EEA5_THREE_READER_MAP_PINS_GUEST_PASS <<<"$log"
               grep -Fq TERMUX_CUMULATIVE_ADAPTER_GUEST_PIN_PASS <<<"$log"
               grep -Eq 'TERMUX_STAGE_REAL_UID=[1-9][0-9]{4,}' <<<"$log"
               grep -Fq TERMUX_STAGE_GUEST_MAP_PASS <<<"$log"
               grep -Fq TERMUX_STAGE_GUEST_MAP_AFTER_PASS <<<"$log"
+              grep -Fq TERMUX_OWNER_NATIVE_LAYOUT_EXIT=0 <<<"$log"
               grep -Eq 'OWNER_NATIVE_ANDROID_BUILD_RUNTIME_API [0-9]+ 35' <<<"$log"
               grep -Fq OWNER_NATIVE_X86_PRODUCTION_GATE_REFUSED <<<"$log"
               grep -Fq OWNER_NATIVE_SHARED_HOME_TEN_REAL_PATHS_PHOTO_DEDUP_PRESERVED_PASS <<<"$log"
+              grep -Fq BOOT_NATIVE_V1_ACTUAL_RUNSV_CONSUMER_BYPASS_REPRODUCED <<<"$log"
+              grep -Fq BOOT_NATIVE_NEW_GUARD_PERSISTENT_DOWN_AFTER_REAL_RUNSVDIR_RESPAWN_PASS <<<"$log"
+              grep -Fq BOOT_NATIVE_OWNER_ENABLE_EXACT_ONE_NEW_CHILD_PASS <<<"$log"
+              grep -Fq BOOT_NATIVE_LAB_RUNSVDIR_ENDED <<<"$log"
               sudo iptables -nvx -L LUNA_WEB_OUT | awk '$1+0>0 && $3=="ACCEPT" {bad=1} END{exit bad?1:0}'
-              echo TERMUX_HOST_OWNER_NATIVE_LAYOUT_PASS
+              echo TERMUX_HOST_OWNER_NATIVE_BOOT_PASS
               exit 0
             fi
             if grep -Fq TERMUX_PYTHON_GUARD_QA_FAIL <<<"$log"; then printf '%s\n' "$log"; exit 1; fi
