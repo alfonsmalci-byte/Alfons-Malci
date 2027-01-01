@@ -1,6 +1,6 @@
 """Actual product command + managed policy + loopback HTTPS + actual JS engine."""
 from pathlib import Path
-import argparse,hashlib,json,os,shutil,sys,tempfile
+import argparse,hashlib,json,os,shutil,sys,tempfile,contextlib,http.client,socket,ssl
 base=Path(__file__).resolve().parent
 sys.path.insert(0,str(base))
 import adaptive_lifecycle_seal_qa as g
@@ -10,8 +10,22 @@ from fixture_broker_qa import build_fixture
 def sha(x):return hashlib.sha256(x).hexdigest()
 def put(path,data,mode=0o600):
     path.write_bytes(data);path.chmod(mode)
+def check_html_admission(engine):
+    script='<script>document.getElementById("r").textContent="wrong";</script>'
+    base='<span id="r">real</span>'
+    for tag in ('noscript','template','textarea','xmp','noembed','noframes','plaintext','title'):
+        try: engine.document(base+'<'+tag+'>'+script+'</'+tag+'>')
+        except engine.Held:pass
+        else:raise AssertionError('special HTML context admitted: '+tag)
+    try: engine.document(base+'<noscript><button id="go">Go</button></noscript><script>void 0</script>','Go')
+    except engine.Held:pass
+    else:raise AssertionError('inert click admitted')
+    assert engine.document('<title>A &amp; B</title>'+base+'<script>void 0</script>')['title']=='A & B'
+    assert engine.document(base+'<button id="go" onclick="void 0">Go</button>','Go')['buttons']=={'go':True}
+    assert engine.document(base+'<script type="application/json" id="d">{"ok":true}</script><script>void 0</script>')['ids']['d']=='{"ok":true}'
+    print('LUNA_INLINE_HTML_ADMISSION_PASS NEGATIVE=9 POSITIVE=3',flush=True)
 def run():
-    p=argparse.ArgumentParser();p.add_argument('stage',type=Path);p.add_argument('authority',type=Path);p.add_argument('binary',type=Path);p.add_argument('binary_pin');p.add_argument('fixture_cert',type=Path);a=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument('stage',type=Path);p.add_argument('authority',type=Path);p.add_argument('binary',type=Path);p.add_argument('binary_pin');p.add_argument('fixture_cert',type=Path);p.add_argument('voice_root',type=Path);p.add_argument('voice_manifest',type=Path);p.add_argument('voice_pin');a=p.parse_args()
     stage,authority,binary,cert=(x.resolve(strict=True) for x in (a.stage,a.authority,a.binary,a.fixture_cert))
     assert sys.flags.isolated and sys.flags.no_site and sys.dont_write_bytecode
     root_parent=Path(os.environ.get('TMPDIR','/tmp')).resolve()
@@ -50,7 +64,9 @@ def run():
             with actual_parent.stage_sources(lambda n:policy.read_managed(policy.root,n)[0],work,ca) as (src,pin):
                 denied=actual_parent.bounded(src,pin,c.decode('utf-8'),{'url':'https://127.0.0.1/'},8,runtime_env=env)
                 assert denied=={'error':'HTML público inline no completado o no admitido.'}
-            engine=b.exact_module('fixture_real_engine',e).Authority(binary,a.binary_pin,work)
+            engine_module=b.exact_module('fixture_real_engine',e)
+            check_html_admission(engine_module)
+            engine=engine_module.Authority(binary,a.binary_pin,work)
             qa_p,qa_c=build_fixture(p,c,cert.read_bytes());parent=b.exact_module('fixture_loopback_http_parent',qa_p)
             fetched=[]
             def fetch(url):
@@ -106,6 +122,38 @@ def run():
             finally:put(target,original)
             assert policy.ready()
             assert '/navigator_inline URL' in w.capacidad_navegador(lector_inline=True) and 'no está configurado' in w.capacidad_navegador()
+            # Only the fixture routes the actual multipart request to a local TLS
+            # peer. No real bot, key, internet or fake synthesis.
+            import voice_binding_held as vb
+            app.runtime_voz=vb.bind_voice(policy,authority,a.voice_root.resolve(strict=True),
+                a.voice_manifest.resolve(strict=True),a.voice_pin,work)
+            requests=[]
+            original_open=t._abrir_api
+            @contextlib.contextmanager
+            def fixture_open(request,timeout):
+                assert request.full_url==f'https://api.telegram.org/bot{token}/sendVoice'
+                assert request.get_method()=='POST' and 0<len(request.data)<=2*1024*1024+4096
+                context=ssl.create_default_context(cafile=str(cert))
+                conn=http.client.HTTPSConnection('inline.example.invalid',8443,timeout=timeout,context=context)
+                with socket.create_connection(('127.0.0.1',8443),timeout=timeout) as raw:
+                    conn.sock=context.wrap_socket(raw,server_hostname='inline.example.invalid')
+                    try:
+                        conn.request('POST','/voice-fixture',body=request.data,headers=dict(request.header_items()))
+                        response=conn.getresponse()
+                        assert response.status==200
+                        requests.append(1)
+                        with response:yield response
+                    finally:conn.close()
+            try:
+                t._abrir_api=fixture_open
+                before=len(sent)
+                command='/voz'
+                app.manejar({'chat':{'id':owner,'type':'private'},'from':{'id':owner,'is_bot':False},
+                    'message_id':2,'text':command+' La Luna funciona en una prueba local.',
+                    'entities':[{'type':'bot_command','offset':0,'length':len(command)}]})
+                assert requests==[1] and len(sent)==before,(len(requests),len(sent)-before)
+            finally:t._abrir_api=original_open
+            print('LUNA_VOICE_MANAGED_ACTUAL_OPUS_MULTIPART_TLS_FIXTURE_PASS NO_REAL_TELEGRAM=1',flush=True)
             assert all((root/n).read_bytes()==v for n,v in state.items())
             assert not list(work.iterdir())
             print('LUNA_INLINE_PRODUCT_ACTUAL_PASS POSITIVE=4 HELD_PUBLIC=6 DIRECT_NEGATIVE=9 POLICY_NEGATIVE=1 UNAVAILABLE=1 PRIVATE_IP_HELD=1 BAD_PIN_HELD=1 HISTORY_UNCHANGED=1 FIXTURE_TLS_ONLY=1',flush=True)
