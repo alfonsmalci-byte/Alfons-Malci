@@ -1,6 +1,8 @@
 # Mantenimiento de Luna
 
-## Relevo operativo actual — 1 ene. 2027, 06:09 UTC
+## Relevo operativo actual — 1 ene. 2027, 06:12 UTC
+
+**Preparación de procedencia pública P1 (no activada):** [plan y plantilla inerte](../termux/desarrollo/release-curiosity-topic-gate-held-20261231/release-attestation-plan-held/PLAN-HELD.md). Generación determinista local de ZIP desde objetos Git exactos, cuatro archivos públicos y siete rechazos, no árbol de trabajo ni archivo privado; plantilla fuera de workflows, if false, hashes inválidos, sin carga de artefacto, registro de almacenamiento ni registry; se mantiene HELD. Requiere cierre de alcance producción y aprobación específica de firma/procedencia pública antes de activar. No gasto ni distribución. JS nativo [53098709746](https://github.com/alfonsmalci-byte/Alfons-Malci/actions/runs/53098709746) en curso.
 
 **Actualización 1 ene. 2027, 06:08 UTC (P1, identidad dinámica + cuatro servicios reales PASS nativo; HELD).** [53097897230/job164423940282](https://github.com/alfonsmalci-byte/Alfons-Malci/actions/runs/53097897230/job/164423940282) SUCCESS SDK35 Termux firmado x86_64 UID10209, exit0 y mapa exacto. Inventario vector informado, antiguo Telegram real cursor123 recogido; cola no vacía held antes de MARK, preparación, SIGKILL tras retirar marcador, recuperación fresca, gate cerrado sin runsv. Dos Telegram nuevos 123→126→129 sin replay, canal sin instalar y claves sintéticas sin red, 3 Workers, auditor, dos ciclos mantenimiento 1305/1277/28, 58 imports PDF2 OCR4; último reap recierra gate, cuatro escritores muertos tras HUP, cleanup PASS. [Recibo](../termux/desarrollo/release-curiosity-topic-gate-held-20261231/owner-live-joint-native-held/NATIVE-DYNAMIC-OUTER-PASS.md). Siguiente admisión producción y firma; no instalación física.
 
