@@ -1,4 +1,4 @@
-name: Luna Termux native f334 steady channel and key watcher restart HELD QA
+name: Luna Termux native f334 steady all four roles ordered drain HELD QA
 on:
   push:
     branches: [luna-termux-native-coverage-held-20261229]
@@ -1029,11 +1029,11 @@ jobs:
           p.write_bytes(out)
           print('FINAL_F334_PHASE_SELECTOR_ONLY',phase)
           PYFINAL
-          sd=termux/desarrollo/release-curiosity-topic-gate-held-20261231/steady-channel-keys-native-held
-          printf '%s  %s\n' c8a17853b476e40939edd942632ec98c9d9d243de83c16a5012e12f55c086ff2 "$sd/transition_steady_held.py" 30ac8afff05b3ba5ca35b5e2f1e8e2958dab4aaa177ecf45a670908de8ed2eaf "$sd/steady_channel_key_worker.py" 6b20b2c68bf977e8447dac7458bad26930a97432b5c41837e289334458526957 "$sd/steady_channel_keys_supervisor.py" bf56ef328f578b003c37985f9c507fe6b3238d70f6edf142a1dda176a3731f77 "$sd/recovery-steady-channel-keys.patch" | sha256sum --strict -c -
-          cp "$sd/transition_steady_held.py" "$sd/steady_channel_key_worker.py" "$sd/steady_channel_keys_supervisor.py" "$final/"
-          patch --batch --fuzz=0 --no-backup-if-mismatch -p1 -d "$final" < "$sd/recovery-steady-channel-keys.patch"
-          printf '%s  %s\n' 8edd2ffb902c5c9b06d08b1cbe0c84d25c6006bdf94e9f7facd87ac02920bfc8 "$final/recovery_scope_qa.py" | sha256sum --strict -c -
+          sd=termux/desarrollo/release-curiosity-topic-gate-held-20261231/steady-all-roles-native-held
+          printf '%s  %s\n' c8a17853b476e40939edd942632ec98c9d9d243de83c16a5012e12f55c086ff2 "$sd/transition_steady_held.py" e432a141c7a014c3585cbf1e13d8dd8df443a6a0209883e3f59de894c6d1d610 "$sd/steady_channel_key_worker.py" 80520eb405975eae5710b0f6d00db431521a29c3630d3ffcf2be4c0ad38bbc92 "$sd/steady_normal_worker.py" e8f36e49058c22e2a87d8297b77713b335372be416d1b97862d0849074406372 "$sd/steady_maintenance_worker.py" 342eb649594efafe5bdde96083523996107652fee09fd7460e11fe78c9691eab "$sd/steady_audit_scope.py" aeb1777df92686423b2166bf0c33e342f3825f8afa2600ab5de8f16a85543cd9 "$sd/inherited_shared_gate.py" a3ae77f4d6638f60bca5b11964c4929526f2977f0dec01d4049f0dbaec3d1d2e "$sd/steady_audit_launcher.py" 88a0ec97a0315cdf9fdb855868b2a61ede8e5192805e962da6c47d61a3d53a5a "$sd/steady_maintenance_entry.py" 53c93743d0ab16ba7eb7662a43b131e3760340e4e04d9b5d756dcf7cde1845bd "$sd/steady_all_roles_supervisor.py" e35b30286ce173a0a1a644456d079d318d6590ed36a91de76879dc293c0bafb6 "$sd/recovery-steady-all-roles.patch" | sha256sum --strict -c -
+          cp "$sd/transition_steady_held.py" "$sd/steady_channel_key_worker.py" "$sd/steady_normal_worker.py" "$sd/steady_maintenance_worker.py" "$sd/steady_audit_scope.py" "$sd/inherited_shared_gate.py" "$sd/steady_audit_launcher.py" "$sd/steady_maintenance_entry.py" "$sd/steady_all_roles_supervisor.py" "$final/"
+          patch --batch --fuzz=0 --no-backup-if-mismatch -p1 -d "$final" < "$sd/recovery-steady-all-roles.patch"
+          printf '%s  %s\n' 9b3ec037030ac862eadb13dddd9aa5d5777687246e4b4e6a0a36c3e0a345aa51 "$final/recovery_scope_qa.py" | sha256sum --strict -c -
           find "$final" -type f -exec chmod 600 {} +
           find "$final" -type d -exec chmod 700 {} +
           echo NATIVE_F334_FINAL_CLOSURE_STAGED
@@ -1144,13 +1144,13 @@ jobs:
           rc=0
           # Exact committed transition, held steady issuance and fresh read-only probes only.
           "$PREFIX/bin/python" -I -S -B "$PWD/final-composed/recovery_scope_qa.py" "$PWD/exact43" "$PWD/p1-curiosity-private-gate-held/fixture-stage" "$PWD/old42.tgz" > joint.log 2>&1 || rc=$?
-          logqa "TERMUX_STEADY_CHANNEL_KEYS_F334_NATIVE_EXIT=$rc"
+          logqa "TERMUX_STEADY_ALL_ROLES_F334_NATIVE_EXIT=$rc"
           while IFS= read -r line; do logqa "${line:0:400}"; done < <(tail -400 joint.log)
           test "$rc" = 0
           sha256sum -c native-map.sha256 >/dev/null
           logqa TERMUX_STAGE_GUEST_MAP_AFTER_PASS
           logqa TERMUX_SCRIPT_SHA_PASS
-          logqa TERMUX_STEADY_CHANNEL_KEYS_F334_NATIVE_PASS
+          logqa TERMUX_STEADY_ALL_ROLES_F334_NATIVE_PASS
           trap - EXIT
           SH
       - name: Boot a clean Android 15 emulator
@@ -1358,11 +1358,11 @@ jobs:
           if ! marker TERMUX_SCRIPT_SHA_PASS 45; then echo TERMUX_SCRIPT_SHA_NOT_CONFIRMED; diagnose; exit 1; fi
           for i in $(seq 1 480); do
             log="$(adb logcat -d -s 'LunaTermuxQA:I' '*:S')"
-            if grep -Fq TERMUX_STEADY_CHANNEL_KEYS_F334_NATIVE_PASS <<<"$log"; then
+            if grep -Fq TERMUX_STEADY_ALL_ROLES_F334_NATIVE_PASS <<<"$log"; then
               printf '%s\n' "$log"
               grep -Fq TERMUX_LAB_SIGNED_PAYLOAD_PYTHON_PASS <<<"$log"
               grep -Fq TERMUX_CANONICAL_MISSING_LIB_INSTALL_AND_CLEAN_PYTHON_PASS <<<"$log"
-              grep -Fq TERMUX_STEADY_CHANNEL_KEYS_F334_NATIVE_EXIT=0 <<<"$log"
+              grep -Fq TERMUX_STEADY_ALL_ROLES_F334_NATIVE_EXIT=0 <<<"$log"
               grep -Fq TERMUX_AUTHENTICATED_PDF_CLOSURE_GUEST_PASS <<<"$log"
               grep -Fq TERMUX_FINAL_F334_THREE_READER_MAP_PINS_GUEST_PASS <<<"$log"
               grep -Fq TERMUX_CUMULATIVE_ADAPTER_GUEST_PIN_PASS <<<"$log"
@@ -1371,15 +1371,15 @@ jobs:
               grep -Fq TERMUX_STAGE_GUEST_MAP_AFTER_PASS <<<"$log"
               grep -Fq 'PARENT_REAP_BOTH_EXACT_VERIFIED_BEFORE_NORMAL commit' <<<"$log"
               grep -Eq 'STEADY_ISSUED_FROM_ACTUAL_CLOSED_RECOVERY [0-9a-f]{64}' <<<"$log"
-              grep -Fq 'STEADY_CHANNEL_PRODUCT_FINISHED 1 disponible_sin_verificar' <<<"$log"
-              grep -Fq 'STEADY_CHANNEL_PRODUCT_FINISHED 2 actual' <<<"$log"
-              grep -Fq 'STEADY_KEYS_PRODUCT_FINISHED 1' <<<"$log"
-              grep -Fq 'STEADY_KEYS_PRODUCT_FINISHED 2' <<<"$log"
-              test "$(grep -Fc STEADY_CHANNEL_KEYS_CONCURRENT_RIVALS_HELD <<<"$log")" = 2
-              grep -Fq STEADY_CHANNEL_KEYS_TWO_RESTARTS_SAME_RECEIPT_STATE_PROGRESS_REAP_PASS <<<"$log"
-              grep -Fq STEADY_CHANNEL_KEYS_GATE_RECLOSED_CURSOR501_PASS <<<"$log"
+              grep -Fq STEADY_ALL_FOUR_ACTUAL_ROLES_CONCURRENT_SHARED_EXCLUSION_PASS <<<"$log"
+              grep -Fq STEADY_FIRST_TWO_ROLES_REAP_MAINT_TELEGRAM_EXCLUDE_TRANSITION <<<"$log"
+              grep -Fq STEADY_ALL_FOUR_AUDIT_REAP_TELEGRAM_STILL_ACTIVE <<<"$log"
+              grep -Fq STEADY_ALL_FOUR_ACTUAL_ORDERED_DRAIN_REAPS_CURSOR504_PASS <<<"$log"
+              grep -Fq STEADY_ALL_FOUR_GATE_RECLOSED_CURSOR504_PASS <<<"$log"
+              grep -Fq NORMAL_MAINTENANCE_ACTUAL_COORDINATOR_SNAPSHOT_AUDIT_REAP_PASS <<<"$log"
+              grep -Eq 'NORMAL_MAINTENANCE_ACTUAL_VERIFIER 0 [0-9.]+' <<<"$log"
               sudo iptables -nvx -L LUNA_WEB_OUT | awk '$1+0>0 && $3=="ACCEPT" {bad=1} END{exit bad?1:0}'
-              echo TERMUX_HOST_STEADY_CHANNEL_KEYS_F334_NATIVE_PASS
+              echo TERMUX_HOST_STEADY_ALL_ROLES_F334_NATIVE_PASS
               exit 0
             fi
             if grep -Fq TERMUX_PYTHON_GUARD_QA_FAIL <<<"$log"; then printf '%s\n' "$log"; exit 1; fi
