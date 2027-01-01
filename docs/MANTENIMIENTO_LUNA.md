@@ -1,6 +1,8 @@
 # Mantenimiento de Luna
 
-## Relevo operativo actual — 1 ene. 2027, 06:12 UTC
+## Relevo operativo actual — 1 ene. 2027, 06:13 UTC
+
+**JavaScript inline limitado P1, ejecución nativa PASS (HELD):** [53098709746/job164426532129](https://github.com/alfonsmalci-byte/Alfons-Malci/actions/runs/53098709746/job/164426532129) SUCCESS. Compilado núcleo QuickJS-NG 0.19.0 exacto con NDK27.2.12479018: x86_64 SHA29a41a85… y ARM64 ELF f574878c… (no ejecutado en ARM). Termux firmado SDK35 x86_64 UID10209, 5 positivos, 14 rechazos, recuperación y mapa intacto; seccomp real deniega file/socket/exec/PROT_EXEC. No navegador completo ni CSS/SPA/red; falta enlace al lector público y verificación ARM física. [Recibo](../termux/desarrollo/release-curiosity-topic-gate-held-20261231/quickjs-inline-held/NATIVE-INLINE-JS-REAL-PASS.md). 0 €, nada instalado ni publicado.
 
 **Preparación de procedencia pública P1 (no activada):** [plan y plantilla inerte](../termux/desarrollo/release-curiosity-topic-gate-held-20261231/release-attestation-plan-held/PLAN-HELD.md). Generación determinista local de ZIP desde objetos Git exactos, cuatro archivos públicos y siete rechazos, no árbol de trabajo ni archivo privado; plantilla fuera de workflows, if false, hashes inválidos, sin carga de artefacto, registro de almacenamiento ni registry; se mantiene HELD. Requiere cierre de alcance producción y aprobación específica de firma/procedencia pública antes de activar. No gasto ni distribución. JS nativo [53098709746](https://github.com/alfonsmalci-byte/Alfons-Malci/actions/runs/53098709746) en curso.
 

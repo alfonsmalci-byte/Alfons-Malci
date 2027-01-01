@@ -30,6 +30,7 @@ con su propio control de transporte, no el motor.
 - La página pública quotes.toscrape.com/js/ contiene script externo; no se
   declara renderizada. El lector retiene esa categoría.
 - Flujo QA Android-15 con UID real Termux y kernel, compilación NDK fijada,
-  ELF ARM64 estático respecto al núcleo, emulador aislado: pendiente.
+  ELF ARM64 estático respecto al núcleo, emulador aislado: PASS 53098709746.
+  Véase NATIVE-INLINE-JS-REAL-PASS.md; ARM64 solo compilado, no ejecutado.
 - Redmi ARM64 físico, alcance visible, compatibilidad del motor en su
   entorno, integración y autorización de distribución: pendientes.
