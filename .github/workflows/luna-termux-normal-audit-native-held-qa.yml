@@ -21,9 +21,9 @@ jobs:
         run: |
           set -euo pipefail
           qa="$GITHUB_WORKSPACE/termux/desarrollo/native-coverage-held-20261229/ocr-runtime-qa"
-          pins="$GITHUB_WORKSPACE/termux/desarrollo/release-curiosity-topic-gate-held-20261231/runtime-rotation-20270101/runtime-pins-current.json"
+          pins="$GITHUB_WORKSPACE/termux/desarrollo/release-curiosity-topic-gate-held-20261231/runtime-rotation-20270101/runtime-pins-tesseract-557.json"
           echo "98fe172e104a3fe16f6046f5fb5be7582b7bedce0f3a3e081f108b9bf7fc8402  $qa/fetch_runtime_qa.py" | sha256sum --strict -c -
-          echo "fd9d7d5af7891900a79493ae5e71e45a6d5f29406dc208e3b6c7e993e840a25b  $pins" | sha256sum --strict -c -
+          test "$(git hash-object "$pins")" = 2bf8f188edb736e235c616bb0ea87fff0735cc27
           /usr/bin/python3 -I -S -B - "$qa/fetch_runtime_qa.py" "$pins" <<'PYINDEX'
           import gzip,hashlib,json,runpy,subprocess,sys,tempfile
           from pathlib import Path
@@ -56,21 +56,6 @@ jobs:
                           changed.append({"index":arch,"old":pin,"signed_rows":rows})
               for item in changed:
                   print("SIGNED_PIN_MISMATCH",json.dumps(item,sort_keys=True,ensure_ascii=True),flush=True)
-              # Verify the sole observed signed rotation without executing it or
-              # automatically accepting a different package or relaxing the gate.
-              if len(changed)==1 and changed[0]["index"]=="x86_64" and changed[0]["old"]["Package"]=="tesseract":
-                  candidate={"Package":"tesseract","Version":"5.5.7","Architecture":"x86_64","Filename":"pool/main/t/tesseract/tesseract_5.5.7_x86_64.deb","Size":"10073824","SHA256":"82199f501a0a3a3dbb0fe79021358b30f5b4ca0a405cc996051749ad83a3a7e0"}
-                  assert changed[0]["signed_rows"]==[candidate],"candidate changed again"
-                  deb=root/"candidate.deb"
-                  m["download"](m["BASE"]+candidate["Filename"],deb,int(candidate["Size"]),candidate["SHA256"],int(candidate["Size"]))
-                  def field(k):return subprocess.check_output(["dpkg-deb","-f",str(deb),k],text=True).strip()
-                  assert all(field(k)==candidate[k] for k in ("Package","Version","Architecture"))
-                  extract=root/"candidate";subprocess.run(["dpkg-deb","-x",str(deb),str(extract)],check=True)
-                  exe=extract/"data/data/com.termux/files/usr/bin/tesseract"
-                  assert exe.is_file() and not exe.is_symlink() and exe.stat().st_mode & 0o111
-                  elf=subprocess.check_output(["readelf","-h",str(exe)],text=True)
-                  assert "Advanced Micro Devices X86-64" in elf
-                  print("SIGNED_ROTATION_CANDIDATE_BYTES_ONLY",json.dumps({"deb_sha256":candidate["SHA256"],"executable_sha256":hashlib.sha256(exe.read_bytes()).hexdigest(),"depends":field("Depends"),"architecture":candidate["Architecture"],"executed":False},sort_keys=True),flush=True)
           if changed:
               raise SystemExit("HELD: signed package rotation requires review; no package downloaded or executed")
           print("SIGNED_INDEX_ALL_67_PINS_MATCH",flush=True)
@@ -730,6 +715,19 @@ jobs:
           assert old['x86_64']['xorgproto']['Version']=='2026.1' and new['x86_64']['xorgproto']['Version']=='2026.2' and new['x86_64']['xorgproto']['Architecture']=='all'
           print('ONLY_SIGNED_XORGPROTO_ROTATION_65_UNCHANGED')
           PY
+          rotated_pins="$GITHUB_WORKSPACE/termux/desarrollo/release-curiosity-topic-gate-held-20261231/runtime-rotation-20270101/runtime-pins-tesseract-557.json"
+          test "$(git hash-object "$rotated_pins")" = 2bf8f188edb736e235c616bb0ea87fff0735cc27
+          /usr/bin/python3 -I -S -B - "$current_pins" "$rotated_pins" <<'PYROT'
+          import json,sys
+          from pathlib import Path
+          old,new=[json.loads(Path(p).read_text()) for p in sys.argv[1:]]
+          assert old['aarch64_python']==new['aarch64_python'] and set(old['x86_64'])==set(new['x86_64']) and len(new['x86_64'])==66
+          assert {k for k in old['x86_64'] if old['x86_64'][k]!=new['x86_64'][k]}=={'tesseract'}
+          assert old['x86_64']['tesseract']['Version']=='5.5.6'
+          assert new['x86_64']['tesseract']=={"Package":"tesseract","Version":"5.5.7","Architecture":"x86_64","Filename":"pool/main/t/tesseract/tesseract_5.5.7_x86_64.deb","Size":"10073824","SHA256":"82199f501a0a3a3dbb0fe79021358b30f5b4ca0a405cc996051749ad83a3a7e0"}
+          assert set("fontconfig glib harfbuzz leptonica libandroid-glob libandroid-posix-semaphore libarchive libc++ libcairo libcurl libicu pango".split())<=set(new['x86_64'])
+          print('ONLY_SIGNED_TESSERACT_ROTATION_65_UNCHANGED')
+          PYROT
           managed="$GITHUB_WORKSPACE/termux/desarrollo/native-coverage-held-20261229/ocr-managed-qa"
           echo "4c462b3d7b9f6a28f8d95a89dab18512cf206a3c6ca20089e2dad637467278be  $managed/ocr_exec_qa.py" | sha256sum -c -
           echo "247d807066d8c9478d7bd7e9fc6e897ee8624296391f609654545a90abe5356d  $managed/ocr_runtime_qa.py" | sha256sum -c -
@@ -738,7 +736,7 @@ jobs:
           lab="$RUNNER_TEMP/luna-termux-official"
           "$LUNA_SDK_BIN/sdkmanager" --sdk_root="$ANDROID_HOME" 'build-tools;35.0.0'
           bt="$ANDROID_HOME/build-tools/35.0.0"
-          /usr/bin/python3 -I -S -B "$qa/fetch_runtime_qa.py" "$lab" "$current_pins"
+          /usr/bin/python3 -I -S -B "$qa/fetch_runtime_qa.py" "$lab" "$rotated_pins"
           "$bt/apksigner" verify --print-certs "$lab/termux.apk" | tee "$lab/apk-cert.log"
           grep -Fx 'Signer #1 certificate SHA-256 digest: b6da01480eefd5fbf2cd3771b8d1021ec791304bdd6c4bf41d3faabad48ee5e1' "$lab/apk-cert.log"
           "$bt/aapt" dump badging "$lab/termux.apk" | grep -F "package: name='com.termux'"
@@ -906,7 +904,7 @@ jobs:
           test -x "$lab/runtime/bin/tesseract"
           readelf -h "$lab/runtime/bin/tesseract" | grep -E 'Machine:.*X86-64'
           test -x "$lab/runtime/bin/runsv"
-          echo "034a2966553d8cac443c2b417b22dcc70f26103a9f264535c6477aeac37adb32  $lab/runtime/bin/tesseract" | sha256sum -c -
+          echo "c539032b4bb1632f5732054dc6d3c2220d995032d7f53f59712fd4776743e3ff  $lab/runtime/bin/tesseract" | sha256sum -c -
           # Use the exact CA from the previously signature- and hash-checked package.
           echo "e356a5219f234da64b8589947e3a6f1ed9fc0906358c8d354d804bf3c0ff2f12  $lab/runtime/etc/tls/cert.pem" | sha256sum -c -
           cp "$lab/runtime/etc/tls/cert.pem" "$lab/web-qa/trusted-ca.pem"
