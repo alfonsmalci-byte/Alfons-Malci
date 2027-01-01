@@ -1,4 +1,4 @@
-name: Luna Termux native f334 steady all four roles ordered drain HELD QA
+name: Luna Termux native date rollover and four steady roles HELD QA
 on:
   push:
     branches: [luna-termux-native-coverage-held-20261229]
@@ -1034,18 +1034,29 @@ jobs:
           cp "$sd/transition_steady_held.py" "$sd/steady_channel_key_worker.py" "$sd/steady_normal_worker.py" "$sd/steady_maintenance_worker.py" "$sd/steady_audit_scope.py" "$sd/inherited_shared_gate.py" "$sd/steady_audit_launcher.py" "$sd/steady_maintenance_entry.py" "$sd/steady_all_roles_supervisor.py" "$final/"
           patch --batch --fuzz=0 --no-backup-if-mismatch -p1 -d "$final" < "$sd/recovery-steady-all-roles.patch"
           printf '%s  %s\n' 9b3ec037030ac862eadb13dddd9aa5d5777687246e4b4e6a0a36c3e0a345aa51 "$final/recovery_scope_qa.py" | sha256sum --strict -c -
+          # Repair one verification-only assertion that collided with the real date 2027-01-01.
+          d=termux/desarrollo/release-curiosity-topic-gate-held-20261231/date-rollover-held
+          printf '%s  %s\n' 484036792f1788178d1da8d9f7221e27a579ee319828faa6e72ba07f1e917ab8 "$d/date-rollover.patch" a145fe86f5ddabb2fd617fea521e444281393a61a8866d3320cb7091a4968417 "$d/retarget_date.py" b30e96d95b8416a440a3e8643f8b0bd5b1880766f38ee39f7a5b543cbb7dbeda "$d/input-pins.json" ab018a9383cd137d86a08a1c1695cce9cd793d719f8371fd0ad2de1c62008c11 "$d/date-rollover-receipt.json" | sha256sum --strict -c -
+          patch --batch --fuzz=0 --no-backup-if-mismatch -p1 -d "$cur/fixture-stage" < "$d/date-rollover.patch"
+          sudo unshare --net -- /bin/bash -c '
+            set -eu
+            test "$(ip -o link show | wc -l)" -eq 1
+            if ip route get 192.0.2.1; then exit 1; fi
+            /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2" TMPDIR="$2" PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 -I -S -B "$3/retarget_date.py" "$4" "$2" "$5" "$3/input-pins.json"
+          ' _ "$(id -un)" "$cur" "$GITHUB_WORKSPACE/$d" "$final" "$lab/exact43"
+          cmp "$d/date-rollover-receipt.json" "$cur/date-rollover-receipt.json"
           find "$final" -type f -exec chmod 600 {} +
           find "$final" -type d -exec chmod 700 {} +
-          echo NATIVE_F334_FINAL_CLOSURE_STAGED
+          echo NATIVE_EEA5_FINAL_CLOSURE_STAGED
           # Every reader uses the exact same product-map pin imported from
           # final-composed/pdf_binding_qa.py. Retarget all three, not just code.
           for folder in web-qa pdf-qa ocr-qa; do
             printf '%s  %s\n' 49da86c21ff7b6e077c13920261f3669cdf9457791553480e3e1d2991785afd0 "$lab/$folder/product-map.json" | sha256sum --strict -c -
             cp "$cur/source-map.json" "$lab/$folder/product-map.json"
             chmod 600 "$lab/$folder/product-map.json"
-            printf '%s  %s\n' f3345b11af390a549a2abf2384f64a4c7b4eaf8d799d1267b80a72f08bc2a13d "$lab/$folder/product-map.json" | sha256sum --strict -c -
+            printf '%s  %s\n' eea5f7b5e3a65dcfee90f115e7877d3d8974399c0451d4cad97c8bf6440b8ae2 "$lab/$folder/product-map.json" | sha256sum --strict -c -
           done
-          echo NATIVE_F334_THREE_READER_AUTHORITY_MAPS_STAGED
+          echo NATIVE_EEA5_THREE_READER_AUTHORITY_MAPS_STAGED
           (cd "$lab" && { find runtime qa-src exact43 composed web-qa pdf-parser pdf-qa ocr-qa ocr-models ocr-fixtures p1-voice-composition-held normal-composed identity-qa p1-curiosity-private-gate-held final-composed -type f -print0 | sort -z | xargs -0 sha256sum; sha256sum old42.tgz source-map.json; } > native-map.sha256)
           test "$(wc -l < "$lab/native-map.sha256")" -gt 8000
           tar -czf "$lab/serve/luna-qa.tar.gz" -C "$lab" runtime qa-src exact43 composed web-qa pdf-parser pdf-qa ocr-qa ocr-models ocr-fixtures p1-voice-composition-held normal-composed identity-qa p1-curiosity-private-gate-held final-composed native-map.sha256 old42.tgz source-map.json
@@ -1079,13 +1090,13 @@ jobs:
           printf '%s  %s\n' \
             0e712be56cdb6cd4f2b28db96cf4c961c9a60b387431f0ca34929b28f21879d7 pdf-qa/pdf_parent_qa.py \
             eefbe91b4bdc51490e0f716d9f9dc1d8fcf799a8336613bd5a3ef52cefddf873 pdf-qa/pdf_child_qa.py \
-            73c5b6774d328117d9176bb75e6a7081fd5c526ee4e25fdc72f540df4933767c final-composed/pdf_binding_qa.py | sha256sum --strict -c -
+            7a234623ecad9f3adb685bc4f3cbd041d84b160836e58137613874160b0190c7 final-composed/pdf_binding_qa.py | sha256sum --strict -c -
           logqa TERMUX_AUTHENTICATED_PDF_CLOSURE_GUEST_PASS
           for folder in web-qa pdf-qa ocr-qa; do
-            printf '%s  %s\n' f3345b11af390a549a2abf2384f64a4c7b4eaf8d799d1267b80a72f08bc2a13d "$folder/product-map.json" | sha256sum --strict -c -
+            printf '%s  %s\n' eea5f7b5e3a65dcfee90f115e7877d3d8974399c0451d4cad97c8bf6440b8ae2 "$folder/product-map.json" | sha256sum --strict -c -
           done
-          logqa TERMUX_FINAL_F334_THREE_READER_MAP_PINS_GUEST_PASS
-          echo "b8d19d5c2bdb56bb7b36a6a0b2fe50d98834bc374529b6dc8ba0b2e311a5fd7f  final-composed/adaptive_managed_maintenance_qa.py" | sha256sum --strict -c -
+          logqa TERMUX_FINAL_EEA5_THREE_READER_MAP_PINS_GUEST_PASS
+          echo "1ae573effbcb2b9db2ba84b40513bea8483e1984089042eadd174eb6a9a18f8e  final-composed/adaptive_managed_maintenance_qa.py" | sha256sum --strict -c -
           logqa TERMUX_CUMULATIVE_ADAPTER_GUEST_PIN_PASS
           logqa TERMUX_LAB_SIGNED_PAYLOAD_STAGED
           export LUNA_QA_APP_PREFIX="$PREFIX"
@@ -1144,13 +1155,13 @@ jobs:
           rc=0
           # Exact committed transition, held steady issuance and fresh read-only probes only.
           "$PREFIX/bin/python" -I -S -B "$PWD/final-composed/recovery_scope_qa.py" "$PWD/exact43" "$PWD/p1-curiosity-private-gate-held/fixture-stage" "$PWD/old42.tgz" > joint.log 2>&1 || rc=$?
-          logqa "TERMUX_STEADY_ALL_ROLES_F334_NATIVE_EXIT=$rc"
+          logqa "TERMUX_STEADY_ALL_ROLES_EEA5_NATIVE_EXIT=$rc"
           while IFS= read -r line; do logqa "${line:0:400}"; done < <(tail -400 joint.log)
           test "$rc" = 0
           sha256sum -c native-map.sha256 >/dev/null
           logqa TERMUX_STAGE_GUEST_MAP_AFTER_PASS
           logqa TERMUX_SCRIPT_SHA_PASS
-          logqa TERMUX_STEADY_ALL_ROLES_F334_NATIVE_PASS
+          logqa TERMUX_STEADY_ALL_ROLES_EEA5_NATIVE_PASS
           trap - EXIT
           SH
       - name: Boot a clean Android 15 emulator
@@ -1358,13 +1369,13 @@ jobs:
           if ! marker TERMUX_SCRIPT_SHA_PASS 45; then echo TERMUX_SCRIPT_SHA_NOT_CONFIRMED; diagnose; exit 1; fi
           for i in $(seq 1 480); do
             log="$(adb logcat -d -s 'LunaTermuxQA:I' '*:S')"
-            if grep -Fq TERMUX_STEADY_ALL_ROLES_F334_NATIVE_PASS <<<"$log"; then
+            if grep -Fq TERMUX_STEADY_ALL_ROLES_EEA5_NATIVE_PASS <<<"$log"; then
               printf '%s\n' "$log"
               grep -Fq TERMUX_LAB_SIGNED_PAYLOAD_PYTHON_PASS <<<"$log"
               grep -Fq TERMUX_CANONICAL_MISSING_LIB_INSTALL_AND_CLEAN_PYTHON_PASS <<<"$log"
-              grep -Fq TERMUX_STEADY_ALL_ROLES_F334_NATIVE_EXIT=0 <<<"$log"
+              grep -Fq TERMUX_STEADY_ALL_ROLES_EEA5_NATIVE_EXIT=0 <<<"$log"
               grep -Fq TERMUX_AUTHENTICATED_PDF_CLOSURE_GUEST_PASS <<<"$log"
-              grep -Fq TERMUX_FINAL_F334_THREE_READER_MAP_PINS_GUEST_PASS <<<"$log"
+              grep -Fq TERMUX_FINAL_EEA5_THREE_READER_MAP_PINS_GUEST_PASS <<<"$log"
               grep -Fq TERMUX_CUMULATIVE_ADAPTER_GUEST_PIN_PASS <<<"$log"
               grep -Eq 'TERMUX_STAGE_REAL_UID=[1-9][0-9]{4,}' <<<"$log"
               grep -Fq TERMUX_STAGE_GUEST_MAP_PASS <<<"$log"
@@ -1379,7 +1390,7 @@ jobs:
               grep -Fq NORMAL_MAINTENANCE_ACTUAL_COORDINATOR_SNAPSHOT_AUDIT_REAP_PASS <<<"$log"
               grep -Eq 'NORMAL_MAINTENANCE_ACTUAL_VERIFIER 0 [0-9.]+' <<<"$log"
               sudo iptables -nvx -L LUNA_WEB_OUT | awk '$1+0>0 && $3=="ACCEPT" {bad=1} END{exit bad?1:0}'
-              echo TERMUX_HOST_STEADY_ALL_ROLES_F334_NATIVE_PASS
+              echo TERMUX_HOST_STEADY_ALL_ROLES_EEA5_NATIVE_PASS
               exit 0
             fi
             if grep -Fq TERMUX_PYTHON_GUARD_QA_FAIL <<<"$log"; then printf '%s\n' "$log"; exit 1; fi
