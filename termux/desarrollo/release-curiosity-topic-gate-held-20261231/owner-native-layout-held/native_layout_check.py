@@ -6,10 +6,12 @@ no network. Production ARM gate must refuse this harness.
 import os,sys,stat,hashlib,json,shutil,struct,zlib
 from pathlib import Path
 assert sys.flags.isolated and sys.flags.no_site and sys.dont_write_bytecode
-assert hasattr(sys,'getandroidapilevel') and sys.getandroidapilevel()==35 and os.getuid()>=10000
+assert hasattr(sys,'getandroidapilevel') and os.getuid()>=10000
 here=Path(__file__).parent.resolve()
 sys.path.insert(0,str(here))
-from owner_runtime_layout import _inspect,inspect_production,Held,HOME,PREFIX
+from owner_runtime_layout import _inspect,inspect_production,android_api,Held,HOME,PREFIX
+build,running=android_api();assert running==35
+print('OWNER_NATIVE_ANDROID_BUILD_RUNTIME_API',build,running,flush=True)
 stage=Path(sys.argv[1]).resolve();authority=Path(sys.argv[2]).resolve()
 sha=lambda b:hashlib.sha256(b).hexdigest()
 raw=authority.read_bytes();assert sha(raw)=='eea5f7b5e3a65dcfee90f115e7877d3d8974399c0451d4cad97c8bf6440b8ae2'

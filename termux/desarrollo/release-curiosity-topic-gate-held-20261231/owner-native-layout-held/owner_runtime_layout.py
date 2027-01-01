@@ -65,9 +65,23 @@ def _inspect(home,prefix):
     result=Layout(home,prefix,root,_capture(home,prefix))
     require(result.check())
     return result
+def android_api():
+    # CPython getandroidapilevel() is the build minimum, not the running OS.
+    # Bionic public android_get_device_api_level returns actual SDK_INT.
+    require(sys.platform=='android' and hasattr(sys,'getandroidapilevel'))
+    build=sys.getandroidapilevel()
+    try:
+        import ctypes
+        fn=ctypes.CDLL(None).android_get_device_api_level
+        fn.argtypes=[];fn.restype=ctypes.c_int
+        runtime=fn()
+    except (AttributeError,ImportError,OSError) as exc:raise Held('API Android no comprobada') from exc
+    require(type(build) is int and type(runtime) is int and 0<build<=runtime)
+    return build,runtime
+
 def inspect_production():
     # Physical Android 15/64-bit Termux only, never host lookalikes.
-    require(hasattr(sys,'getandroidapilevel') and sys.getandroidapilevel()==35 and os.getuid()>=10000)
+    require(android_api()[1]==35 and os.getuid()>=10000)
     require(sys.flags.isolated and sys.flags.no_site and sys.dont_write_bytecode and sys.version_info[:2]==(3,14))
     exe=Path(sys.executable).resolve(strict=True)
     require(exe.parent==PREFIX.resolve(strict=True)/'bin' and os.path.samefile(exe,'/proc/self/exe'))
