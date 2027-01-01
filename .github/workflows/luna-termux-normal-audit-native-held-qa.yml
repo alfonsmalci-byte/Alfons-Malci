@@ -16,6 +16,50 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+      - name: Check signed runtime index before reconstructing or booting Android
+        shell: bash
+        run: |
+          set -euo pipefail
+          qa="$GITHUB_WORKSPACE/termux/desarrollo/native-coverage-held-20261229/ocr-runtime-qa"
+          pins="$GITHUB_WORKSPACE/termux/desarrollo/release-curiosity-topic-gate-held-20261231/runtime-rotation-20270101/runtime-pins-current.json"
+          echo "98fe172e104a3fe16f6046f5fb5be7582b7bedce0f3a3e081f108b9bf7fc8402  $qa/fetch_runtime_qa.py" | sha256sum --strict -c -
+          echo "fd9d7d5af7891900a79493ae5e71e45a6d5f29406dc208e3b6c7e993e840a25b  $pins" | sha256sum --strict -c -
+          /usr/bin/python3 -I -S -B - "$qa/fetch_runtime_qa.py" "$pins" <<'PYINDEX'
+          import gzip,hashlib,json,runpy,subprocess,sys,tempfile
+          from pathlib import Path
+          assert sys.flags.isolated and sys.flags.no_site and sys.dont_write_bytecode
+          m=runpy.run_path(sys.argv[1])
+          pins=json.loads(Path(sys.argv[2]).read_bytes())
+          fields=("Package","Version","Architecture","Filename","Size","SHA256")
+          changed=[]
+          with tempfile.TemporaryDirectory(prefix="luna-signed-index-") as tmp:
+              root=Path(tmp)
+              key=root/"key.gpg";m["download"](m["KEY_URL"],key,100000,m["KEY_SHA"])
+              signed=root/"InRelease";m["download"](m["BASE"]+"dists/stable/InRelease",signed,200000)
+              release=root/"Release"
+              sig=subprocess.run(["gpgv","--keyring",str(key),"--status-fd","1","--output",str(release),str(signed)],capture_output=True,text=True,check=True)
+              fpr=m["FPR"]
+              assert any(l.startswith("[GNUPG:] VALIDSIG "+fpr+" ") and l.split()[-1]==fpr for l in sig.stdout.splitlines()),"signer mismatch"
+              info=release.read_text()
+              assert "Suite: stable\n" in info
+              hashes=info.split("\nSHA256:\n",1)[1].split("\nSHA512:",1)[0]
+              bypath={p:(h,int(n)) for h,n,p in [x.split() for x in hashes.splitlines() if x.strip()]}
+              print("SIGNED_RELEASE_METADATA",json.dumps({"sha256":hashlib.sha256(signed.read_bytes()).hexdigest(),"date":[l for l in info.splitlines() if l.startswith("Date: ")]},sort_keys=True),flush=True)
+              for arch,expected in (("x86_64",list(pins["x86_64"].values())),("aarch64",[pins["aarch64_python"]])):
+                  p="main/binary-"+arch+"/Packages.gz";sha,size=bypath[p]
+                  data=m["download"](m["BASE"]+"dists/stable/"+p,root/(arch+".gz"),3_000_000,sha,size)
+                  print("SIGNED_INDEX",arch,sha,size,flush=True)
+                  actual=m["parse"](gzip.decompress(data).decode())
+                  for pin in expected:
+                      rows=[{f:row.get(f) for f in fields} for row in actual.get(pin["Package"],[])]
+                      if rows.count(pin)!=1:
+                          changed.append({"index":arch,"old":pin,"signed_rows":rows})
+              for item in changed:
+                  print("SIGNED_PIN_MISMATCH",json.dumps(item,sort_keys=True,ensure_ascii=True),flush=True)
+          if changed:
+              raise SystemExit("HELD: signed package rotation requires review; no package downloaded or executed")
+          print("SIGNED_INDEX_ALL_67_PINS_MATCH",flush=True)
+          PYINDEX
       - name: Verify unchanged public applicators and exact reusable stage
         shell: bash
         run: |
