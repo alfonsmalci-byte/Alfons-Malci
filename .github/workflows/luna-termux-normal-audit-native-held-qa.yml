@@ -660,6 +660,17 @@ jobs:
           assert old['x86_64']['libssh2']['Version']=='1.11.1-3' and new['x86_64']['libssh2']['Version']=='1.11.1-4'
           print('ONLY_SIGNED_LIBSSH2_ROTATION_65_UNCHANGED')
           PY
+          current_pins="$GITHUB_WORKSPACE/termux/desarrollo/release-curiosity-topic-gate-held-20261231/runtime-rotation-20270101/runtime-pins-current.json"
+          echo "fd9d7d5af7891900a79493ae5e71e45a6d5f29406dc208e3b6c7e993e840a25b  $current_pins" | sha256sum -c -
+          /usr/bin/python3 -I -S -B - "$directed_pins" "$current_pins" <<'PY'
+          import json,sys
+          from pathlib import Path
+          old,new=[json.loads(Path(p).read_text()) for p in sys.argv[1:]]
+          assert old['aarch64_python']==new['aarch64_python'] and set(old['x86_64'])==set(new['x86_64']) and len(new['x86_64'])==66
+          assert {k for k in old['x86_64'] if old['x86_64'][k]!=new['x86_64'][k]}=={'xorgproto'}
+          assert old['x86_64']['xorgproto']['Version']=='2026.1' and new['x86_64']['xorgproto']['Version']=='2026.2' and new['x86_64']['xorgproto']['Architecture']=='all'
+          print('ONLY_SIGNED_XORGPROTO_ROTATION_65_UNCHANGED')
+          PY
           managed="$GITHUB_WORKSPACE/termux/desarrollo/native-coverage-held-20261229/ocr-managed-qa"
           echo "4c462b3d7b9f6a28f8d95a89dab18512cf206a3c6ca20089e2dad637467278be  $managed/ocr_exec_qa.py" | sha256sum -c -
           echo "247d807066d8c9478d7bd7e9fc6e897ee8624296391f609654545a90abe5356d  $managed/ocr_runtime_qa.py" | sha256sum -c -
@@ -668,7 +679,7 @@ jobs:
           lab="$RUNNER_TEMP/luna-termux-official"
           "$LUNA_SDK_BIN/sdkmanager" --sdk_root="$ANDROID_HOME" 'build-tools;35.0.0'
           bt="$ANDROID_HOME/build-tools/35.0.0"
-          /usr/bin/python3 -I -S -B "$qa/fetch_runtime_qa.py" "$lab" "$directed_pins"
+          /usr/bin/python3 -I -S -B "$qa/fetch_runtime_qa.py" "$lab" "$current_pins"
           "$bt/apksigner" verify --print-certs "$lab/termux.apk" | tee "$lab/apk-cert.log"
           grep -Fx 'Signer #1 certificate SHA-256 digest: b6da01480eefd5fbf2cd3771b8d1021ec791304bdd6c4bf41d3faabad48ee5e1' "$lab/apk-cert.log"
           "$bt/aapt" dump badging "$lab/termux.apk" | grep -F "package: name='com.termux'"
