@@ -1,5 +1,5 @@
 """Actual Telegram role fixture, three read-only roles; no external transport."""
-import hashlib,os,sys,time
+import hashlib,os,sys,time,types,stat
 from pathlib import Path
 assert sys.flags.isolated and sys.flags.no_site and sys.dont_write_bytecode
 assert len(sys.argv)==3 and sys.argv[1]=='--role'
@@ -8,6 +8,17 @@ assert home.parent.name.startswith('luna-runsv-bank-native-held.')
 helpers=Path(__HELPERS__)
 assert hashlib.sha256((helpers/'owner_steady_commit.py').read_bytes()).hexdigest()==__HELPER_SHA__
 sys.path.insert(0,str(helpers))
+# Authenticate the single reviewed helper registry BEFORE owner_steady imports
+# g/mp; otherwise the managed worker correctly rejects unowned preloads.
+p=helpers/'normal_helper_registry_qa.py';fd=os.open(p,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_CLOEXEC)
+try:
+ a=os.fstat(fd);z=p.lstat();assert stat.S_ISREG(a.st_mode) and a.st_uid==os.getuid() and a.st_nlink==1 and not a.st_mode&0o022 and a.st_size<=65536
+ stamp=lambda x:(x.st_dev,x.st_ino,x.st_uid,x.st_gid,x.st_mode,x.st_size,x.st_mtime_ns,x.st_ctime_ns)
+ with os.fdopen(fd,'rb',closefd=False) as f:raw=f.read(65537)
+ assert len(raw)==a.st_size and stamp(a)==stamp(z)==stamp(os.fstat(fd))==stamp(p.lstat()) and hashlib.sha256(raw).hexdigest()=='cc4dd2edddb536d1102fbe6e6abe9de29f0c4bd669e23398c1159592028cd12a'
+finally:os.close(fd)
+registry=types.ModuleType('owner_reviewed_helper_registry');registry.__file__=str(p);exec(compile(raw,str(p),'exec',dont_inherit=True),registry.__dict__)
+mods=registry.bind_launchers(helpers);assert len(mods)==11
 from owner_runtime_layout import _inspect
 import owner_steady_commit as s
 layout=_inspect(home,prefix);release=home/'.luna-release';gate=layout.root/'admission';key=(release/'authority.key').read_bytes()
