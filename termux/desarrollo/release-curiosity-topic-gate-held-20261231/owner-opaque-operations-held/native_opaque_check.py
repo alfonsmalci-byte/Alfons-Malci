@@ -66,8 +66,9 @@ with tempfile.TemporaryDirectory(prefix='luna-runsv-bank-native-held.',dir=lab) 
  # Real four supervisors with old exact wrappers persistently down, actual
  # original boot guard and no existing product process. All state synthetic.
  import sqlite3,time
+ from contextlib import ExitStack
  from owner_runtime_layout import _inspect
- from owner_runsv_proof_held import Observation,status,marker
+ from owner_runsv_proof_held import Observation,status,marker,exact_supervisors,pidfd,alive,process,selected_environment
  from owner_wrapper_bank import ROLE
  import boot_guard_exchange as bg
  import owner_opaque_steady_held as steady
@@ -109,7 +110,7 @@ with tempfile.TemporaryDirectory(prefix='luna-runsv-bank-native-held.',dir=lab) 
  def fresh(mode,expected=0):
   command=[str(python),'-I','-S','-B',str(here/'native_opaque_joint_child.py'),str(home),str(prefix),str(runsv),str(python),str(gate),str(fd),rp,mode,pin]
   r=subprocess.run(command,env=env,pass_fds=(fd,),capture_output=True,timeout=180);assert r.returncode==expected,(mode,r.returncode,r.stdout[-2000:],r.stderr[-4000:]);assert b'OPAQUE_OPEN_FORBIDDEN' not in r.stderr;return r.stdout.decode()
- witness=None
+ witness=None;complete=False
  try:
   hook,bootbackup,boottx=bg.paths(layout);hook.parent.mkdir(mode=0o700,parents=True);hook.write_bytes(original);hook.chmod(0o700);bootold=hook.stat().st_ino
   assert bg.protect(layout,original,gate,fd,key,kp,rp,owner_confirmed=True)=='guarded-v2' and (boottx/'slot').stat().st_ino==bootold
@@ -182,14 +183,39 @@ with tempfile.TemporaryDirectory(prefix='luna-runsv-bank-native-held.',dir=lab) 
   assert all((root/n).stat().st_ino==opaque_inodes[root/n] and (root/n).read_bytes()==opaque_content[root/n] for n in opaque)
   assert hook.read_bytes()==boot_variants(original)[2] and (boottx/'slot').read_bytes()==original;check_data(mutable=True)
   print('OPAQUE_JOINT_NATIVE_LAST_ROLE_REAP_GATE_RECLOSED_SOURCE_DATA_AND_UNKNOWN_PRESERVED_PASS',flush=True)
+  complete=True
  finally:
   if witness is not None:witness.__exit__()
-  if sup.poll() is None:
-   for n in ROLE:
-    try:call('down',n)
-    except BaseException:pass
-   sup.send_signal(signal.SIGHUP)
-   try:sup.wait(timeout=12)
-   except subprocess.TimeoutExpired:sup.terminate();sup.wait(timeout=8)
-  log.close();os.close(fd);os.environ.clear();os.environ.update(initial)
+  try:
+   if complete:
+    # runsvdir handles HUP by signalling its runsv children and exiting
+    # immediately (111), not by joining those processes. Keep exact pidfds
+    # open across HUP and wait for every actual writer of supervise/status
+    # before the disposable directory can be removed.
+    assert sup.poll() is None and all(status(layout,n)==0 and marker(layout,n) for n in ROLE)
+    ids=exact_supervisors(layout,runsv)
+    with ExitStack() as stack:
+     claims={}
+     for n,pid in ids.items():
+      procfd=pidfd(pid);stack.callback(os.close,procfd)
+      observed=process(pid,runsv,services/n);assert observed[1]==sup.pid and alive(procfd)
+      selected_environment(pid,layout);assert process(pid,runsv,services/n)==observed
+      claims[n]=(procfd,observed)
+     assert ids==exact_supervisors(layout,runsv) and all(alive(f) and process(ids[n],runsv,services/n)==v for n,(f,v) in claims.items())
+     sup.send_signal(signal.SIGHUP);assert sup.wait(timeout=12)==111
+     deadline=time.monotonic()+15
+     while any(alive(f) for f,v in claims.values()):
+      assert time.monotonic()<deadline,'exact disposable runsv child still active after HUP';time.sleep(.025)
+     assert all(not alive(f) for f,v in claims.values())
+     print('OPAQUE_OPERATIONS_REAL_FOUR_RUNSV_WRITERS_EXITED_AFTER_PARENT_HUP_PASS',flush=True)
+   elif sup.poll() is None:
+    for n in ROLE:
+     try:call('down',n)
+     except BaseException:pass
+    sup.send_signal(signal.SIGHUP)
+    try:sup.wait(timeout=12)
+    except subprocess.TimeoutExpired:sup.terminate();sup.wait(timeout=8)
+  finally:log.close();os.close(fd);os.environ.clear();os.environ.update(initial)
  print('OPAQUE_JOINT_NATIVE_DISPOSABLE_SUPERVISOR_ENDED',sup.returncode,flush=True)
+assert complete and not base.exists()
+print('OPAQUE_OPERATIONS_NATIVE_SYNTHETIC_TREE_CLEANUP_AFTER_ALL_WRITERS_PASS',flush=True)
