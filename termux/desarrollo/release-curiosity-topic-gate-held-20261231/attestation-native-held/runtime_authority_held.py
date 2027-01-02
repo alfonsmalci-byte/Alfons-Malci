@@ -5,7 +5,8 @@ of native engines. Caller must be the independently verified launcher, supplying
 its approved Policy and manifest hash; this file does not establish that trust.
 The candidate JSON alone is never authority, and admission is not functional QA.
 """
-import hashlib, json, os, re, stat, subprocess, sys, zipfile
+import hashlib, json, os, re, stat, subprocess, sys, types, zipfile
+from contextlib import contextmanager
 from pathlib import Path
 from verify_attestation import Held, file, hexn, pairs, require, stamp, verify
 
@@ -121,9 +122,9 @@ def check_local(pins, source, authority, quickjs, voice_root, voice_manifest):
     require(seen==set(fs) and dirs==expected_dirs,'voice incomplete tree')
     return {'quickjs_sha256':pins['quickjs']['sha256'],'voice_manifest_sha256':pins['voice']['manifest_sha256'],'ca_sha256':pins['ca']['sha256']}
 
-def verify_runtime(gh, artifact, bundle, root, scratch, policy, approved_manifest_sha,
-                   authority, quickjs, voice_root, voice_manifest):
-    """Only a pre-admission receipt. Runtime bindings must recheck inside lease."""
+def _verified_inputs(gh, artifact, bundle, root, scratch, policy, approved_manifest_sha,
+                     authority, quickjs, voice_root, voice_manifest):
+    """Authenticate the exact release and bytes; only for the trusted launcher."""
     require(sys.flags.isolated and sys.flags.no_site and sys.dont_write_bytecode and sys.platform=='android' and
             os.uname().machine in ('aarch64','arm64'), 'ARM Android required (not physical proof)')
     require(subprocess.check_output(['/system/bin/getprop','ro.build.version.sdk'],env={'PATH':'/system/bin'},timeout=3).strip()==b'35', 'Android API 35 required')
@@ -132,5 +133,85 @@ def verify_runtime(gh, artifact, bundle, root, scratch, policy, approved_manifes
     raw = read_pinned(Path(artifact),policy.artifact_sha,min(policy.artifact_limit,65*1024*1024))
     pins,source = archive_inputs(raw,approved_manifest_sha)
     local = check_local(pins,source,authority,quickjs,voice_root,voice_manifest)
+    return proof, pins, source, local
+
+def verify_runtime(gh, artifact, bundle, root, scratch, policy, approved_manifest_sha,
+                   authority, quickjs, voice_root, voice_manifest):
+    """Only a pre-admission receipt. Runtime bindings must recheck inside lease."""
+    proof, _, _, local = _verified_inputs(gh, artifact, bundle, root, scratch, policy,
+                                         approved_manifest_sha, authority, quickjs,
+                                         voice_root, voice_manifest)
     return {'status':'ATTESTED_ARM_BYTES_PRECHECK_ONLY','attestation':proof,'runtime':local,
             'functional_verified':False,'installation_authorized':False}
+
+
+@contextmanager
+def bound_telegram_runtimes(gh, artifact, bundle, root, scratch, release_policy,
+                           approved_manifest_sha, authority, quickjs, voice_root,
+                           voice_manifest, managed_policy, work, runtime_env):
+    """HELD launcher handoff; enter only inside the authenticated Telegram role lease.
+
+    The caller must independently verify its own launcher, interpreter, loader,
+    stdlib and helpers. This function neither establishes that trust nor starts
+    Telegram. No caller-supplied renderer, transport or fallback is accepted.
+    Consume the returned keyword arguments within this context under the lease.
+    """
+    mp = sys.modules.get('adaptive_managed_maintenance_qa')
+    opaque = sys.modules.get('owner_opaque_steady_held')
+    require(mp is not None, 'verified launcher helpers absent')
+    allowed = (mp.ManagedPolicy,) if opaque is None else (mp.ManagedPolicy, opaque.Policy)
+    require(type(managed_policy) in allowed, 'managed role policy required')
+    require(managed_policy.ready() is True, 'managed role not ready')
+    policy_pin = managed_policy.pin
+    proof, pins, source, local = _verified_inputs(
+        gh, artifact, bundle, root, scratch, release_policy, approved_manifest_sha,
+        authority, quickjs, voice_root, voice_manifest)
+    authority, work = Path(authority), Path(work)
+    names = ('inline_reader_binding_held', 'voice_binding_held')
+    require(all(n not in sys.modules for n in names), 'ambient binding already imported')
+    require(type(runtime_env) is dict, 'native reader environment required')
+    # The bounded HTTP parent validates the actual interpreter/environment.
+    # Its production identity is still an independent release-launcher gate.
+    env = dict(runtime_env)
+    loaded = {}
+    active = False
+    def guard():
+        require(active and managed_policy.pin == policy_pin and managed_policy.ready() is True,
+                'runtime binding outside authenticated lease')
+    def guarded(fn):
+        def call(*args, **kwargs):
+            guard()
+            result = fn(*args, **kwargs)
+            guard()
+            return result
+        return call
+    with mp.verified_imports(managed_policy):
+        try:
+            require(managed_policy.pin == policy_pin and managed_policy.ready() is True,
+                    'managed role changed before binding')
+            for n in names:
+                require(n not in sys.modules, 'binding scope changed')
+                raw = read_pinned(authority/(n+'.py'), source[n+'.py'], 512*1024)
+                mod = types.ModuleType(n)
+                loaded[n] = mod
+                sys.modules[n] = mod
+                exec(compile(raw, '<attested '+n+'>', 'exec', dont_inherit=True), mod.__dict__)
+                require(sys.modules.get(n) is mod, 'binding module changed')
+            inline = loaded[names[0]].bind_inline(
+                managed_policy, authority, work, quickjs, pins['quickjs']['sha256'],
+                runtime_env=env)
+            voice = loaded[names[1]].bind_voice(
+                managed_policy, authority, voice_root, voice_manifest,
+                pins['voice']['manifest_sha256'], work)
+            require(callable(inline) and callable(voice), 'runtime binding incomplete')
+            require(check_local(pins, source, authority, quickjs, voice_root, voice_manifest) == local,
+                    'runtime authority changed during binding')
+            active = True
+            guard()
+            yield {'lector_js_inline':guarded(inline), 'runtime_voz':guarded(voice)}
+            guard()
+        finally:
+            active = False
+            for n, mod in reversed(tuple(loaded.items())):
+                if sys.modules.get(n) is mod:
+                    del sys.modules[n]
