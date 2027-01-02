@@ -99,11 +99,15 @@ def check_local(pins, source, authority, quickjs, voice_root, voice_manifest):
         expected_dirs.update(str(p) for p in Path(n).parents); total+=e['bytes']
     require(total <= 160*1024*1024, 'voice size limit')
     seen=set(); dirs=set()
-    for d,sub,files in os.walk(voice_root,followlinks=False):
+    def walk_error(exc):
+        raise Held('voice directory scan failed') from exc
+    for d,sub,files in os.walk(voice_root,followlinks=False,onerror=walk_error):
         p=Path(d); rel=str(p.relative_to(voice_root)); s=p.lstat()
         require(rel in expected_dirs and p.resolve(strict=True)==p and s.st_uid==os.getuid() and stat.S_IMODE(s.st_mode)==0o700,'voice directory')
         dirs.add(rel)
-        for n in sub: require(not (p/n).is_symlink(), 'voice directory symlink')
+        for n in sub:
+            require(str((p/n).relative_to(voice_root)) in expected_dirs and not (p/n).is_symlink(),
+                    'unexpected voice directory or symlink')
         for n in files:
             q=p/n; k=str(q.relative_to(voice_root)); require(k in fs,'unexpected voice file')
             e=fs[k]; ident=file(q,32*1024*1024,e['sha256'],executable=(k=='bin/luna-voice-stream'))
