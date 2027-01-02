@@ -23,7 +23,7 @@ jobs:
           echo "98fe172e104a3fe16f6046f5fb5be7582b7bedce0f3a3e081f108b9bf7fc8402  $helper" | sha256sum --strict -c -
           test "$(git hash-object "$pins")" = 2bf8f188edb736e235c616bb0ea87fff0735cc27
           /usr/bin/python3 -I -S -B - "$helper" "$pins" <<'PYARM'
-          import gzip, hashlib, json, os, re, runpy, subprocess, sys, tarfile, tempfile, urllib.parse
+          import base64, gzip, hashlib, json, os, re, runpy, subprocess, sys, tarfile, tempfile, urllib.parse
           from pathlib import Path, PurePosixPath
           assert sys.flags.isolated and sys.flags.no_site and sys.dont_write_bytecode
           m = runpy.run_path(sys.argv[1])
@@ -163,6 +163,24 @@ jobs:
               assert wanted <= records.keys() and all(records[n].get("elf") == "AArch64" for n in wanted)
               stdlib = {p: x for p, x in records.items() if p.startswith("lib/python3.14/")}
               assert len(stdlib) > 100, "Python stdlib incomplete"
+              # Recover the exact individual package map omitted by the earlier receipt.
+              # The previous authenticated closure is the independent expected digest;
+              # a repository rotation must fail rather than silently substitute bytes.
+              prior = json.loads(Path("termux/desarrollo/release-curiosity-topic-gate-held-20261231/runtime-rotation-20270101/arm-launcher-package-evidence-held.json").read_bytes())
+              assert prior["state"] == "HELD_NOT_RELEASE_AUTHORITY"
+              assert selected == prior["packages"], "authenticated package selection changed"
+              expected = prior["evidence"]
+              canonical = canon(records)
+              assert sha(canonical) == expected["manifest_sha256"] == "3e250c2367a595dc1d7859a6c39a1d848e7db6b38bbff6f10aba8b7298f09efd"
+              assert len(records) == expected["files"] == 2762 and total == expected["bytes"]
+              assert sha(canon(stdlib)) == expected["stdlib_manifest_sha256"]
+              compressed = gzip.compress(canonical, compresslevel=9, mtime=0)
+              encoded = base64.b64encode(compressed).decode("ascii")
+              assert len(encoded) <= 512000 and gzip.decompress(base64.b64decode(encoded, validate=True)) == canonical
+              chunks = [encoded[i:i+2000] for i in range(0, len(encoded), 2000)]
+              emit("ARM_INDIVIDUAL_MAP_HELD_HEADER", {"sha256": sha(canonical), "gzip_sha256": sha(compressed), "chunks": len(chunks), "encoding": "base64+gzip", "bytes": len(canonical), "state": "HELD_NOT_RELEASE_AUTHORITY"})
+              for i, chunk in enumerate(chunks):
+                  print("ARM_INDIVIDUAL_MAP_HELD_CHUNK", i, chunk, flush=True)
               emit("ARM_OFFICIAL_PACKAGE_BYTES_VERIFIED_HELD", {"packages": len(selected), "files": len(records),
                    "bytes": total, "manifest_sha256": sha(canon(records)), "stdlib_entries": len(stdlib),
                    "stdlib_manifest_sha256": sha(canon(stdlib)), "executables": {p: records[p] for p in sorted(wanted)},
