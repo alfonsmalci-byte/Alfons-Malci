@@ -9,7 +9,8 @@ jobs:
   exact-source:
     if: github.event.repository.private == false
     env:
-      QA_PHASE: voice-fixture
+      QA_PHASE: commit
+      VOICE_FIXTURE_ONLY: '1'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -1154,7 +1155,7 @@ jobs:
             # Remaining regression only: reconstruct the exact verification-only fixture,
             # validate both changed tests, then derive the new held data authority.
             # Do not boot another emulator or certify the owner gate in this phase.
-            if [[ "$QA_PHASE" == voice-fixture ]]; then
+            if [[ "$VOICE_FIXTURE_ONLY" == 1 ]]; then
               echo "53d5c8a80505f3589bf71fafa3595838aea754c8764aad6b7f3224b66898e176  $voice/voice-ack-fixture-held.patch" | sha256sum --strict -c -
               mkdir -m700 "$lab/voice-fixture-check" "$lab/voice-fixture-home"
               cp "$lab/voice-inline-stage/"*.py "$lab/voice-fixture-check/"
@@ -1624,7 +1625,7 @@ jobs:
           trap - EXIT
           SH
       - name: Boot a clean Android 15 emulator
-        if: env.QA_PHASE == 'commit'
+        if: env.VOICE_FIXTURE_ONLY != '1' && env.QA_PHASE == 'commit'
         shell: bash
         run: |
           set -euo pipefail
@@ -1748,7 +1749,7 @@ jobs:
           tail -80 "$RUNNER_TEMP/emulator.log"
           exit 1
       - name: Execute in actual disposable Termux terminal app domain
-        if: env.QA_PHASE == 'commit'
+        if: env.VOICE_FIXTURE_ONLY != '1' && env.QA_PHASE == 'commit'
         shell: bash
         run: |
           set -euo pipefail
