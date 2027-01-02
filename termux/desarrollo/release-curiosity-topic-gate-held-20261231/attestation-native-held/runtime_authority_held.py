@@ -65,6 +65,11 @@ def archive_inputs(raw, approved_manifest_sha):
         require(set(entries) | {MANIFEST} == set(names) and list(entries) == sorted(entries), 'archive differs from manifest')
         needed = {CANDIDATE} | {STAGE+n for n in STAGE_FILES}
         require(needed <= set(entries), 'runtime authority not in signed subject')
+        # The launcher consumes this stage pin list separately. An authenticated
+        # archive must not carry a stale or contradictory list of source digests.
+        expected_pins = ''.join(f"{entries[STAGE+n]['sha256']}  {n}\n"
+                                for n in sorted(STAGE_FILES - {'source-pins.sha256'})).encode('ascii')
+        require(z.read(STAGE+'source-pins.sha256') == expected_pins, 'stage source pins inconsistent')
         candidate = decode(z.read(CANDIDATE)); product = decode(z.read(STAGE+'product-map.json'))
         require(candidate['schema'] == 'LUNA-ARM-RUNTIME-CANDIDATE-HELD-V1' and
                 candidate['state'] == 'HELD_NOT_RELEASE_AUTHORITY' and candidate['abi'] == 'aarch64' and
