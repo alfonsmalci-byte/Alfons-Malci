@@ -89,11 +89,14 @@ class Authority:
         for n in list(expected_dirs):
             if n:expected_dirs.update(str(p) for p in Path(n).parents if str(p)!='.')
         seen={};dirs={}
-        for directory,names,filenames in os.walk(self.root,followlinks=False):
+        def walk_error(exc):
+            raise Held('voice directory scan failed') from exc
+        for directory,names,filenames in os.walk(self.root,followlinks=False,onerror=walk_error):
             p=Path(directory);rel=str(p.relative_to(self.root));rel='' if rel=='.' else rel
             require(rel in expected_dirs and p.resolve(strict=True)==p and p.stat().st_uid==os.getuid() and stat.S_IMODE(p.stat().st_mode)==0o700,'voice directory changed')
             dirs[rel]=dirid(p.stat())
-            for n in names:require(not (p/n).is_symlink(),'voice directory link')
+            for n in names:
+                require(str((p/n).relative_to(self.root)) in expected_dirs and not (p/n).is_symlink(),'voice unknown directory or link')
             for n in filenames:
                 q=p/n;k=str(q.relative_to(self.root));require(k in self.files,'voice unknown file')
                 meta=self.files[k];s=regular(q,meta)

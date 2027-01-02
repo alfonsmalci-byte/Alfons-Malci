@@ -6,7 +6,7 @@ import json,os,stat,sys
 from pathlib import Path
 import inline_reader_binding_held as b
 from luna_recursos import memoria_kb
-ENGINE_PIN='019f105382a03301d4667b585fb47dd07580bc57954358b60e90f81e545a0763'
+ENGINE_PIN='7568f1bcf94834fc40aa76a955f07a237a4fbb97c99e24646cee43dbd6364e14'
 def bind_voice(policy,authority,root,manifest,pin,work):
     b.check_policy_type(policy)
     b.require(sys.flags.isolated and sys.flags.no_site and sys.dont_write_bytecode,'isolated voice')
