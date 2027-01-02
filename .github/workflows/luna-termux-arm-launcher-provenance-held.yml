@@ -1,0 +1,171 @@
+name: Luna Termux ARM launcher package provenance HELD
+on:
+  push:
+    branches: [luna-termux-native-coverage-held-20261229]
+    paths: ['.github/workflows/luna-termux-arm-launcher-provenance-held.yml']
+permissions:
+  contents: read
+jobs:
+  official-arm-closure:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Authenticate ARM package closure without executing packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          helper=termux/desarrollo/native-coverage-held-20261229/ocr-runtime-qa/fetch_runtime_qa.py
+          pins=termux/desarrollo/release-curiosity-topic-gate-held-20261231/runtime-rotation-20270101/runtime-pins-tesseract-557.json
+          echo "98fe172e104a3fe16f6046f5fb5be7582b7bedce0f3a3e081f108b9bf7fc8402  $helper" | sha256sum --strict -c -
+          test "$(git hash-object "$pins")" = 2bf8f188edb736e235c616bb0ea87fff0735cc27
+          /usr/bin/python3 -I -S -B - "$helper" "$pins" <<'PYARM'
+          import gzip, hashlib, json, os, re, runpy, subprocess, sys, tarfile, tempfile, urllib.parse
+          from pathlib import Path, PurePosixPath
+          assert sys.flags.isolated and sys.flags.no_site and sys.dont_write_bytecode
+          m = runpy.run_path(sys.argv[1])
+          pins = json.loads(Path(sys.argv[2]).read_bytes())
+          fields = ("Package", "Version", "Architecture", "Filename", "Size", "SHA256")
+          def sha(b):
+              return hashlib.sha256(b).hexdigest()
+          def canon(x):
+              return json.dumps(x, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("ascii")
+          def emit(tag, value):
+              print(tag, canon(value).decode("ascii"), flush=True)
+          with tempfile.TemporaryDirectory(prefix="luna-arm-provenance-held-") as tmp:
+              root = Path(tmp)
+              key = root / "key.gpg"
+              m["download"](m["KEY_URL"], key, 100000, m["KEY_SHA"])
+              signed = root / "InRelease"
+              m["download"](m["BASE"] + "dists/stable/InRelease", signed, 200000)
+              release = root / "Release"
+              sig = subprocess.run(["gpgv", "--keyring", str(key), "--status-fd", "1",
+                                    "--output", str(release), str(signed)],
+                                   capture_output=True, text=True, check=True)
+              fpr = m["FPR"]
+              assert any(l.startswith("[GNUPG:] VALIDSIG " + fpr + " ") and l.split()[-1] == fpr
+                         for l in sig.stdout.splitlines()), "signer mismatch"
+              info = release.read_text()
+              assert "Suite: stable\n" in info
+              hashes = info.split("\nSHA256:\n", 1)[1].split("\nSHA512:", 1)[0]
+              bypath = {p: (h, int(n)) for h, n, p in (l.split() for l in hashes.splitlines() if l.strip())}
+              index = "main/binary-aarch64/Packages.gz"
+              h, n = bypath[index]
+              data = m["download"](m["BASE"] + "dists/stable/" + index, root / "arm.gz", 3000000, h, n)
+              raw = gzip.decompress(data)
+              assert len(raw) < 12000000
+              rows = m["parse"](raw.decode("utf-8"))
+              assert sum({f: p[f] for f in fields} == pins["aarch64_python"] for p in rows["python"]) == 1
+              emit("ARM_OFFICIAL_SIGNED_INDEX", {"release_sha256": sha(signed.read_bytes()),
+                   "index_sha256": h, "date": [l for l in info.splitlines() if l.startswith("Date: ")]})
+              # APT is used only as a dependency resolver over the already authenticated
+              # local index. No apt update, package installation, maintainer script or host status.
+              for rel in ("lists/partial", "cache/archives/partial", "empty"):
+                  (root / rel).mkdir(parents=True)
+              (root / "status").touch()
+              (root / "sources.list").write_text("deb [arch=aarch64] " + m["BASE"] + " stable main\n")
+              (root / "lists/packages.termux.dev_apt_termux-main_dists_stable_main_binary-aarch64_Packages").write_bytes(raw)
+              opts = {"APT::Architecture": "aarch64", "APT::Architectures::": "aarch64",
+                      "Dir::Etc::sourcelist": str(root / "sources.list"), "Dir::Etc::sourceparts": str(root / "empty"),
+                      "Dir::Etc::preferences": "/dev/null", "Dir::Etc::preferencesparts": str(root / "empty"),
+                      "Dir::State::status": str(root / "status"), "Dir::State::lists": str(root / "lists"),
+                      "Dir::Cache": str(root / "cache"), "Dir::Cache::pkgcache": "", "Dir::Cache::srcpkgcache": "",
+                      "Debug::NoLocking": "1"}
+              cmd = ["apt-get", "-s", "--no-install-recommends"]
+              for k, v in opts.items():
+                  cmd += ["-o", k + "=" + v]
+              roots = ["python=" + pins["aarch64_python"]["Version"], "runit=" + pins["x86_64"]["runit"]["Version"],
+                       "ca-certificates=" + pins["x86_64"]["ca-certificates"]["Version"], "gh=2.108.0"]
+              result = subprocess.run(cmd + ["install"] + roots, capture_output=True, text=True,
+                                      env={"PATH": "/usr/bin:/bin", "LANG": "C", "LC_ALL": "C"}, check=True, timeout=30)
+              selected = {}
+              for line in result.stdout.splitlines():
+                  assert not line.startswith(("Remv ", "Purg ")), "unexpected package removal"
+                  if not line.startswith("Inst "):
+                      continue
+                  match = re.fullmatch(r"Inst ([a-z0-9+.-]+)(?::aarch64)? \(([^ ]+) .+ \[(aarch64|all)\]\)", line)
+                  assert match is not None, "unrecognized dependency selection"
+                  name, ver, arch = match.groups()
+                  candidates = [p for p in rows[name] if p["Version"] == ver and p["Architecture"] == arch]
+                  assert len(candidates) == 1 and name not in selected, "ambiguous signed package"
+                  selected[name] = {f: candidates[0][f] for f in fields}
+              assert 4 <= len(selected) <= 64 and all(n.split("=")[0] in selected for n in roots)
+              assert selected["python"] == pins["aarch64_python"]
+              assert selected["ca-certificates"] == pins["x86_64"]["ca-certificates"]
+              assert sum(int(x["Size"]) for x in selected.values()) <= 80000000, "download budget"
+              emit("ARM_AUTHENTICATED_PACKAGE_SELECTION", selected)
+              prefix = "data/data/com.termux/files/usr/"
+              records = {}
+              total = 0
+              wanted = {"bin/python3.14", "bin/runsv", "bin/gh"}
+              for name, pin in sorted(selected.items()):
+                  fn = pin["Filename"]
+                  assert re.fullmatch(r"pool/main/[a-z0-9+.-]+/[a-z0-9+.-]+/[A-Za-z0-9._:+~-]+\.deb", fn)
+                  size = int(pin["Size"])
+                  assert 0 < size < 30000000 and re.fullmatch(r"[a-f0-9]{64}", pin["SHA256"])
+                  deb = root / (name + ".deb")
+                  m["download"](m["BASE"] + urllib.parse.quote(fn, safe="/:+~"), deb, size, pin["SHA256"], size)
+                  for field in ("Package", "Version", "Architecture"):
+                      assert subprocess.check_output(["dpkg-deb", "-f", str(deb), field], text=True).strip() == pin[field]
+                  proc = subprocess.Popen(["dpkg-deb", "--fsys-tarfile", str(deb)], stdout=subprocess.PIPE)
+                  try:
+                      with tarfile.open(fileobj=proc.stdout, mode="r|") as archive:
+                          for member in archive:
+                              p = PurePosixPath(member.name)
+                              assert not p.is_absolute() and ".." not in p.parts
+                              path = p.as_posix()
+                              if member.isdir():
+                                  continue
+                              assert path.startswith(prefix), "unexpected package path"
+                              rel = path[len(prefix):]
+                              assert rel and rel not in records and len(records) < 40000, "package overlap or bound"
+                              row = {"package": name, "mode": member.mode & 0o7777}
+                              if member.isfile():
+                                  assert 0 <= member.size <= 64000000
+                                  total += member.size
+                                  assert total <= 300000000, "unpacked byte budget"
+                                  stream = archive.extractfile(member)
+                                  first = stream.read(64)
+                                  digest = hashlib.sha256(first)
+                                  if first.startswith(b"\x7fELF"):
+                                      assert len(first) >= 20 and first[4:6] == b"\x02\x01" and int.from_bytes(first[18:20], "little") == 183
+                                      row["elf"] = "AArch64"
+                                  # Inspect selected executables without executing them or extracting a package tree.
+                                  if rel in wanted:
+                                      assert row.get("elf") == "AArch64"
+                                      target = root / ("inspect-" + rel.split("/")[-1])
+                                      with target.open("xb") as out:
+                                          out.write(first)
+                                          for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                                              digest.update(chunk)
+                                              out.write(chunk)
+                                      ph = subprocess.check_output(["readelf", "-l", str(target)], text=True)
+                                      row["interpreter"] = [s.strip() for s in ph.splitlines() if "Requesting program interpreter:" in s]
+                                  else:
+                                      for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                                          digest.update(chunk)
+                                  row.update(type="file", size=member.size, sha256=digest.hexdigest())
+                              elif member.issym() or member.islnk():
+                                  row.update(type="symlink" if member.issym() else "hardlink", target=member.linkname)
+                              else:
+                                  raise ValueError("unsupported tar member")
+                              records[rel] = row
+                      assert proc.wait(timeout=10) == 0
+                  finally:
+                      if proc.poll() is None:
+                          proc.kill()
+                          proc.wait()
+                      proc.stdout.close()
+                  deb.unlink()
+              assert wanted <= records.keys() and all(records[n].get("elf") == "AArch64" for n in wanted)
+              stdlib = {p: x for p, x in records.items() if p.startswith("lib/python3.14/")}
+              assert len(stdlib) > 100, "Python stdlib incomplete"
+              emit("ARM_OFFICIAL_PACKAGE_BYTES_VERIFIED_HELD", {"packages": len(selected), "files": len(records),
+                   "bytes": total, "manifest_sha256": sha(canon(records)), "stdlib_entries": len(stdlib),
+                   "stdlib_manifest_sha256": sha(canon(stdlib)), "executables": {p: records[p] for p in sorted(wanted)},
+                   "system_loader_verified": False, "runtime_execution_verified": False,
+                   "physical_verified": False, "installation_authorized": False})
+          PYARM
