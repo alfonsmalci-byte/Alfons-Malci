@@ -1,0 +1,48 @@
+--- a/test_luna_voz_recuperacion_843.py
++++ b/test_luna_voz_recuperacion_843.py
+@@ -29,8 +29,41 @@
+     def test_bot_rejects_bad_audio_and_requires_voice_ack(self):
++        import base64
+         from telegram_luna import TelegramBot,LunaError
+-        bot=TelegramBot('123:fake');audio=b'OggS'+b'OpusHead'+b'fake'
++        # QA-only host-generated and decoded Ogg/Opus; not native engine or Telegram evidence.
++        audio=base64.b64decode(
++            'T2dnUwACAAAAAAAAAAD1vKn3AAAAAF/4kL4BE09wdXNIZWFkAQE4AcBdAAAAAABPZ2dTAAAAAAAAAAAAAPW8qfcB'
++            'AAAAr7tz3wE9T3B1c1RhZ3MMAAAATGF2ZjYxLjcuMTAzAQAAAB0AAABlbmNvZGVyPUxhdmM2MS4xOS4xMDEgbGli'
++            'b3B1c09nZ1MABMppAAAAAAAA9byp9wIAAACZM3m1HRQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUCIRWb2ew'
++            'WLUTWIjhyQazM0A1JzAIuuGORqU1pbZQ8lORBElUPAEmgAi8hawGO9XsiVPx4KtR8aWmr8PwCwG8HLBkNBuCWMsE'
++            'RkXU8qylYxALAbptns9ZZlMgwFJTcPnJVwLPDAi4VuC3WIKQfowPCGyD5ogb0IdACLGKsuNz0amYoUmkzu/58rbA'
++            'QoALQQC1ZQmtOEFSJxFQ3tDYpwS+yAi4GtwOQfve1isyyCJ0Y1SSkdRUC0EButehGzNKXTcYSkfIcYnl+AALQQC7'
++            '+BdtY9WnvQxY8WUd5BCyJgi6MiUI4xTVeFMrLUjizddiiuuwCLdxy2J/Huu8/UnFkWBBGAvDwjIIBkWABbKe0eV9'
++            'ZS+DMs2bv3jkwAgFTLbTrjC5eBfZqn8R5V+FVl7ACwEF0lKMznrCNX1OZQ/E4wSIX3QLAQX4CAJshhVZZkdesDKb'
++            'qTDF/QsBBcc7pO/EhzsxCZ2eMc3hs0YICAVp6s30MWA/JW0JehVXsaTgHNgLQQYEFoAk+l3tYuKnQgAAAAAAAAsB'
++            'AJHv7zGvI6PxQ0PJi3pCUiGBCAEaiLzcrpDsVaYEPNeX3uhGOMALQQEBpvYVONWbTREXbHAVJYIKAAgBEvXySlFF'
++            'rOMyKxfok/xWWIGgCACLauCp6sm6BCjOSqOfJaZStzQLQQEG1bFmKLwm1agoFL0+RciQAAtBBgbfDLL80mqeAj3g'
++            'AAAAAAAAC0EDBt7CptlTjReMgrhkgSAAAAALQQYG2pzX3he13FEdUAAAAAAAAA=='
++            ,validate=True)
++        bot=TelegramBot('123:fake')
+         with patch('telegram_luna.pedir_json_multipart',return_value={'ok':True,'result':{}}) as send:
+-            with self.assertRaises(LunaError):bot.enviar_voz(1,b'invalid')
++            for invalid in (b'invalid',b'OggS'+b'OpusHead'+b'fake'):
++                with self.assertRaisesRegex(LunaError,'Audio o destinatario'):
++                    bot.enviar_voz(1,invalid)
+             send.assert_not_called()
+-            with self.assertRaises(LunaError):bot.enviar_voz(1,audio)
+-            send.assert_called_once();self.assertEqual(send.call_args.kwargs['nombre_campo'],'voice')
++            with self.assertRaisesRegex(LunaError,'Telegram no confirmó'):
++                bot.enviar_voz(1,audio)
++            send.assert_called_once()
++            self.assertEqual(send.call_args.kwargs['nombre_campo'],'voice')
++            self.assertEqual(send.call_args.kwargs['contenido'],audio)
++            ack={'ok':True,'result':{'chat':{'id':1},'message_id':7,
++                 'voice':{'file_id':'qa-file','file_unique_id':'qa-unique','duration':1}}}
++            send.reset_mock();send.return_value=ack
++            bot.enviar_voz(1,audio)
++            send.assert_called_once()
++            for bad in ({**ack['result'],'chat':{'id':2}},
++                        {**ack['result'],'message_id':0},
++                        {**ack['result'],'voice':{'file_id':'qa-file','duration':1}}):
++                send.reset_mock();send.return_value={'ok':True,'result':bad}
++                with self.assertRaisesRegex(LunaError,'Telegram no confirmó'):
++                    bot.enviar_voz(1,audio)
++                send.assert_called_once()
