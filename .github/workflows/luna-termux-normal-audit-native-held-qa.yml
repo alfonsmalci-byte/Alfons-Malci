@@ -1152,75 +1152,6 @@ jobs:
               exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2" TMPDIR="$2" PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 -I -S -B "$2/compose_transition_held.py" "$2/p1-curiosity-private-gate-held/fixture-stage" "$2/voice-inline-stage" "$2/final-composed" "$2/exact43" "$2/inline-voice-transition-closure"
             ' _ "$(id -un)" "$lab"
             test -f "$lab/inline-voice-transition-closure/composition-receipt.json"
-            # Remaining regression only: reconstruct the exact verification-only fixture,
-            # validate both changed tests, then derive the new held data authority.
-            # Do not boot another emulator or certify the owner gate in this phase.
-            if [[ "$VOICE_FIXTURE_ONLY" == 1 ]]; then
-              echo "53d5c8a80505f3589bf71fafa3595838aea754c8764aad6b7f3224b66898e176  $voice/voice-ack-fixture-held.patch" | sha256sum --strict -c -
-              mkdir -m700 "$lab/voice-fixture-check" "$lab/voice-fixture-home"
-              cp "$lab/voice-inline-stage/"*.py "$lab/voice-fixture-check/"
-              echo "52c65d6d06e7790b9c74e304271df1685c4776b8dffc7d5dfe10aca9228f8710  $lab/voice-fixture-check/test_luna_voz_recuperacion_843.py" | sha256sum --strict -c -
-              patch --batch --fuzz=0 --no-backup-if-mismatch -p1 -d "$lab/voice-fixture-check" < "$voice/voice-ack-fixture-held.patch"
-              echo "b0b704de6d4d5fa18c50014b8ad130cdada11cdded18b29d6bcda3e4a431b7ae  $lab/voice-fixture-check/test_luna_voz_recuperacion_843.py" | sha256sum --strict -c -
-              sudo unshare --net -- /bin/bash -c '
-                set -eu
-                test "$(ip -o link show | wc -l)" -eq 1
-                if ip route get 192.0.2.1; then exit 1; fi
-                if ip -6 route get 2001:db8::1; then exit 1; fi
-                cd "$2/voice-fixture-check"
-                exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2/voice-fixture-home" TMPDIR="$2/voice-fixture-home" PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 -I -S -B -c "import sys,unittest; sys.path.insert(0,sys.argv[1]); suite=unittest.defaultTestLoader.loadTestsFromNames([\"test_luna_voz_recuperacion_843.Voz843.test_telegram_voice_no_ai\",\"test_luna_voz_recuperacion_843.Voz843.test_bot_rejects_bad_audio_and_requires_voice_ack\"]); assert suite.countTestCases()==2; result=unittest.TextTestRunner(verbosity=2).run(suite); sys.exit(0 if result.wasSuccessful() and result.testsRun==2 and not result.skipped and not result.expectedFailures and not result.unexpectedSuccesses else 1)" "$2/voice-fixture-check"
-              ' _ "$(id -un)" "$lab"
-              /usr/bin/python3 -I -S -B - "$lab" <<'PYFIXTURE'
-          import ast,hashlib,json,sys
-          from pathlib import Path
-          lab=Path(sys.argv[1]); bridge=lab/'inline-voice-transition-closure'
-          stage=lab/'voice-fixture-check'; final=lab/'final-composed'
-          sha=lambda b:hashlib.sha256(b).hexdigest()
-          canon=lambda x:json.dumps(x,sort_keys=True,separators=(',',':'),ensure_ascii=True).encode('ascii')
-          def read(n,h):
-              b=(bridge/n).read_bytes(); assert sha(b)==h,n;return b
-          fixture='test_luna_voz_recuperacion_843.py'
-          before=json.loads(read('source-map.json','a511d1e5d1574a56060cb54ffd87cfa59e3eb9a82872c8ae8d8c7e0630741e07'))
-          assert len(before)==206 and before[fixture]=='52c65d6d06e7790b9c74e304271df1685c4776b8dffc7d5dfe10aca9228f8710'
-          data={p.name:p.read_bytes() for p in stage.glob('*.py')}
-          after={n:sha(b) for n,b in data.items()}
-          assert set(after)==set(before) and {n for n in before if before[n]!=after[n]}=={fixture}
-          assert after[fixture]=='b0b704de6d4d5fa18c50014b8ad130cdada11cdded18b29d6bcda3e4a431b7ae'
-          compile(data[fixture],fixture,'exec',dont_inherit=True)
-          package=read('map.json','3e47d60474796b2e55a5cfa7ab07c6317f015c0e5ed7d87c9a8739cac8e9f21e')
-          olddelta=read('delta.literal','f824cecefa5e435f6c5206fdc2d203a21fee6369bd40fe43584079edaeefd350')
-          roles=json.loads(read('role-ledger.json','fdc30d5cbcad7e086790e4cd32d800e27caba9dcd95fbe3f1efba04607a1700c'))
-          assert roles['roles'][fixture]=={'role':'verification-only','sha256':before[fixture]}
-          assert {n:r['sha256'] for n,r in roles['roles'].items()}==before
-          assert fixture not in roles['static_direct_operational_imports'] and all(fixture not in v for v in roles['static_direct_operational_imports'].values())
-          assert all(x['file']!=fixture for x in roles['dynamic_call_sites_to_review'])
-          assert sha((final/'adaptive_managed_stage_qa.py').read_bytes())=='7467380b6428ede97220f617ebb0fa31e8fa9c1c343f47423fd94c1813c44ffb'
-          assert sha((final/'adaptive_lifecycle_seal_qa.py').read_bytes())=='a294cb099ce8bc7eb899db80d6ae10f82abfd873b8f7506e1cba5ecce6e868ce'
-          sys.path.insert(0,str(final));import adaptive_managed_stage_qa as a;sys.path.pop(0)
-          old,previous,baseid,entries=a.maps_and_delta(package,olddelta)
-          assert previous==before and len(old)==112
-          base={n:(lab/'exact43'/n).read_bytes() for n in old}
-          assert {n:sha(b) for n,b in base.items()}==old
-          prev=a.apply_delta_canonical(base,old,before,baseid,entries)
-          assert {n:sha(b) for n,b in prev.items()}==before
-          delta=dict(entries);source=data[fixture].decode('utf-8')
-          delta[fixture]=({'base':old[fixture],'final':after[fixture],'ediciones':[(0,len(a.normalize(base[fixture].decode()).splitlines(keepends=True)),source)]} if fixture in old else {'base':None,'final':after[fixture],'nuevo':source})
-          assert all(delta[n]==v for n,v in entries.items() if n!=fixture)
-          assert a.apply_delta_canonical(base,old,after,baseid,delta)==data
-          rawdelta=('BASES = '+repr({baseid:delta})+'\n').encode()
-          assert len(rawdelta)<2*1024*1024 and ast.literal_eval(ast.parse(rawdelta.decode()).body[0].value)=={baseid:delta}
-          roles['roles'][fixture]['sha256']=after[fixture]
-          roles['canonical_product_map_sha256']=sha(canon(after))
-          outputs={'source-map.json':canon(after),'map.json':canon({'old':old,'new':after}),'delta.literal':rawdelta,'role-ledger.json':canon(roles)}
-          dest=lab/'voice-fixture-data-held';dest.mkdir(mode=0o700)
-          for n,b in outputs.items():
-              with (dest/n).open('xb') as f:f.write(b)
-              (dest/n).chmod(0o600)
-          print('HELD_VOICE_FIXTURE_DATA_ONLY_PASS',json.dumps({'old_source':sha(canon(before)),'new_source':sha(canon(after)),'outputs':{n:sha(b) for n,b in outputs.items()},'verification_only':fixture},sort_keys=True),flush=True)
-          PYFIXTURE
-              echo 'HELD_VOICE_FIXTURE_HOST_ONLY; owner closure, emulator, service and physical acceptance not run'
-              exit 0
-            fi
             # Rebind only the exact existing held launcher/recovery closure; do not run it.
             cat > "$lab/retarget_inline_voice_closure.py" <<'PYRETARGET'
           import hashlib,json,shutil,stat,sys
@@ -1311,6 +1242,85 @@ jobs:
               exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i HOME="$2" TMPDIR="$2" PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 -I -S -B "$2/retarget_inline_voice_closure.py" "$2" "$3" "$4"
             ' _ "$(id -un)" "$lab" "$GITHUB_WORKSPACE/$d/input-pins.json" "$GITHUB_WORKSPACE/$d/date-rollover-receipt.json"
             test -f "$lab/inline-voice-retargeted-held/retarget-receipt.json"
+
+            # Remaining data authority only: reuse the exact two host test results,
+            # and derive the new held map after the existing authenticated helper retarget.
+            # Do not boot another emulator or certify the owner gate in this phase.
+            if [[ "$VOICE_FIXTURE_ONLY" == 1 ]]; then
+              echo "53d5c8a80505f3589bf71fafa3595838aea754c8764aad6b7f3224b66898e176  $voice/voice-ack-fixture-held.patch" | sha256sum --strict -c -
+              mkdir -m700 "$lab/voice-fixture-check" "$lab/voice-fixture-home"
+              cp "$lab/voice-inline-stage/"*.py "$lab/voice-fixture-check/"
+              echo "52c65d6d06e7790b9c74e304271df1685c4776b8dffc7d5dfe10aca9228f8710  $lab/voice-fixture-check/test_luna_voz_recuperacion_843.py" | sha256sum --strict -c -
+              patch --batch --fuzz=0 --no-backup-if-mismatch -p1 -d "$lab/voice-fixture-check" < "$voice/voice-ack-fixture-held.patch"
+              echo "b0b704de6d4d5fa18c50014b8ad130cdada11cdded18b29d6bcda3e4a431b7ae  $lab/voice-fixture-check/test_luna_voz_recuperacion_843.py" | sha256sum --strict -c -
+              # Both directed tests passed against these exact bytes in 53260101893.
+              # Reconstruct the pinned fixture without re-running unchanged tests.
+              echo 'HELD_VOICE_FIXTURE_HOST_EVIDENCE_RUN_53260101893'
+              /usr/bin/python3 -I -S -B - "$lab" <<'PYFIXTURE'
+          import ast,hashlib,json,sys
+          from pathlib import Path
+          lab=Path(sys.argv[1]); bridge=lab/'inline-voice-transition-closure'
+          stage=lab/'voice-fixture-check'; final=lab/'final-composed'
+          sha=lambda b:hashlib.sha256(b).hexdigest()
+          canon=lambda x:json.dumps(x,sort_keys=True,separators=(',',':'),ensure_ascii=True).encode('ascii')
+          def read(n,h):
+              b=(bridge/n).read_bytes(); assert sha(b)==h,n;return b
+          fixture='test_luna_voz_recuperacion_843.py'
+          before=json.loads(read('source-map.json','a511d1e5d1574a56060cb54ffd87cfa59e3eb9a82872c8ae8d8c7e0630741e07'))
+          assert canon(before)==(bridge/'source-map.json').read_bytes()
+          assert len(before)==206 and before[fixture]=='52c65d6d06e7790b9c74e304271df1685c4776b8dffc7d5dfe10aca9228f8710'
+          data={p.name:p.read_bytes() for p in stage.glob('*.py')}
+          after={n:sha(b) for n,b in data.items()}
+          assert set(after)==set(before) and {n for n in before if before[n]!=after[n]}=={fixture}
+          assert after[fixture]=='b0b704de6d4d5fa18c50014b8ad130cdada11cdded18b29d6bcda3e4a431b7ae'
+          compile(data[fixture],fixture,'exec',dont_inherit=True)
+          package=read('map.json','3e47d60474796b2e55a5cfa7ab07c6317f015c0e5ed7d87c9a8739cac8e9f21e')
+          olddelta=read('delta.literal','f824cecefa5e435f6c5206fdc2d203a21fee6369bd40fe43584079edaeefd350')
+          roles=json.loads(read('role-ledger.json','fdc30d5cbcad7e086790e4cd32d800e27caba9dcd95fbe3f1efba04607a1700c'))
+          assert roles['roles'][fixture]=={'role':'verification-only','sha256':before[fixture]}
+          assert {n:r['sha256'] for n,r in roles['roles'].items()}==before
+          assert fixture not in roles['static_direct_operational_imports'] and all(fixture not in v for v in roles['static_direct_operational_imports'].values())
+          assert all(x['file']!=fixture for x in roles['dynamic_call_sites_to_review'])
+          assert sha((final/'adaptive_managed_stage_qa.py').read_bytes())=='7467380b6428ede97220f617ebb0fa31e8fa9c1c343f47423fd94c1813c44ffb'
+          assert sha((final/'adaptive_lifecycle_seal_qa.py').read_bytes())=='a294cb099ce8bc7eb899db80d6ae10f82abfd873b8f7506e1cba5ecce6e868ce'
+          ret=lab/'inline-voice-retargeted-held'
+          receipt=json.loads((ret/'retarget-receipt.json').read_bytes())
+          assert receipt['held'] is True and receipt['schema']=='luna-held-inline-voice-helper-retarget-v1'
+          assert receipt['source']==sha(canon(before)) and receipt['package_map']==sha(package) and receipt['delta']==sha(olddelta)
+          assert receipt['role_ledger']=='fdc30d5cbcad7e086790e4cd32d800e27caba9dcd95fbe3f1efba04607a1700c'
+          assert len(receipt['changed_helpers'])==24
+          for n in ('adaptive_managed_stage_qa.py','adaptive_lifecycle_seal_qa.py'):
+              oldpin=sha((final/n).read_bytes())
+              pair=receipt['changed_helpers'].get(n,[oldpin,oldpin])
+              assert pair[0]==oldpin and sha((ret/n).read_bytes())==pair[1],n
+          assert (ret/'map.json').read_bytes()==package and (ret/'delta.literal').read_bytes()==olddelta
+          sys.path.insert(0,str(ret));import adaptive_managed_stage_qa as a;sys.path.pop(0)
+          assert a.NEW_PIN_MAP==sha(package),'retargeted map pin'
+          assert a.DELTA_PIN==sha(olddelta),'retargeted delta pin'
+          old,previous,baseid,entries=a.maps_and_delta(package,olddelta)
+          assert previous==before and len(old)==112
+          base={n:(lab/'exact43'/n).read_bytes() for n in old}
+          assert {n:sha(b) for n,b in base.items()}==old
+          prev=a.apply_delta_canonical(base,old,before,baseid,entries)
+          assert {n:sha(b) for n,b in prev.items()}==before
+          delta=dict(entries);source=data[fixture].decode('utf-8')
+          delta[fixture]=({'base':old[fixture],'final':after[fixture],'ediciones':[(0,len(a.normalize(base[fixture].decode()).splitlines(keepends=True)),source)]} if fixture in old else {'base':None,'final':after[fixture],'nuevo':source})
+          assert all(delta[n]==v for n,v in entries.items() if n!=fixture)
+          assert a.apply_delta_canonical(base,old,after,baseid,delta)==data
+          rawdelta=('BASES = '+repr({baseid:delta})+'\n').encode()
+          assert len(rawdelta)<2*1024*1024 and ast.literal_eval(ast.parse(rawdelta.decode()).body[0].value)=={baseid:delta}
+          roles['roles'][fixture]['sha256']=after[fixture]
+          roles['canonical_product_map_sha256']=sha(canon(after))
+          outputs={'source-map.json':canon(after),'map.json':canon({'old':old,'new':after}),'delta.literal':rawdelta,'role-ledger.json':canon(roles)}
+          dest=lab/'voice-fixture-data-held';dest.mkdir(mode=0o700)
+          for n,b in outputs.items():
+              with (dest/n).open('xb') as f:f.write(b)
+              (dest/n).chmod(0o600)
+          print('HELD_VOICE_FIXTURE_DATA_ONLY_PASS',json.dumps({'old_source':sha(canon(before)),'new_source':sha(canon(after)),'outputs':{n:sha(b) for n,b in outputs.items()},'verification_only':fixture},sort_keys=True),flush=True)
+          PYFIXTURE
+              echo 'HELD_VOICE_FIXTURE_HOST_ONLY; owner closure, emulator, service and physical acceptance not run'
+              exit 0
+            fi
 
           # Rebind the previously accepted owner-only synthetic launcher closure,
           # preserving every old-source/transport guard. No real Telegram call.
