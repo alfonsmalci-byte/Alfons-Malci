@@ -1,6 +1,43 @@
 --- a/test_luna_voz_recuperacion_843.py
 +++ b/test_luna_voz_recuperacion_843.py
-@@ -29,8 +29,41 @@
+@@ -22,18 +22,77 @@
+         self.assertTrue(audio.startswith(b'OggS'));self.assertIn(b'OpusHead',audio[:128]);self.assertGreater(seg,.1)
+     def test_telegram_voice_no_ai(self):
+         from test_telegram_luna import _aplicacion_falsa
+-        m=Mock();app=_aplicacion_falsa(m);app.telegram.enviar_voz=Mock()
+-        with patch.object(v,'sintetizar',return_value=(b'OggSfiction',1.0)) as s:
+-            app.manejar({'chat':{'id':1,'type':'private'},'text':'/voz Hola Luna'})
+-            s.assert_called_once_with('Hola Luna','es');app.telegram.enviar_voz.assert_called_once_with(1,b'OggSfiction');m.responder.assert_not_called()
++        # Routing-only synthetic boundaries. Real audio/TLS and ACK are separate tests.
++        audio=b'QA route sentinel; not audio'
++        def fixture():
++            m=Mock();app=_aplicacion_falsa(m);app.telegram.enviar_voz=Mock()
++            app.propietario.chat_id=1
++            app.telegram.verified_username=None
++            app.runtime_voz=Mock(return_value=(audio,1.0))
++            return m,app
++        def direct():
++            return {'chat':{'id':1,'type':'private'},'from':{'id':1,'is_bot':False},
++                    'message_id':2,'text':'/voz Hola Luna',
++                    'entities':[{'type':'bot_command','offset':0,'length':4}]}
++        with patch.object(v,'sintetizar',side_effect=AssertionError('ambient voice forbidden')) as ambient:
++            m,app=fixture();app.manejar(direct())
++            app.runtime_voz.assert_called_once_with('Hola Luna','es')
++            app.telegram.enviar_voz.assert_called_once_with(1,audio)
++            m.responder.assert_not_called()
++            for case in ('forwarded','other_sender','other_owner','derived','missing_authority'):
++                with self.subTest(case=case):
++                    m,app=fixture();msg=direct();engine=app.runtime_voz
++                    if case=='forwarded':msg['forward_origin']={'type':'user'}
++                    if case=='other_sender':msg['from']['id']=2
++                    if case=='other_owner':app.propietario.chat_id=2
++                    if case=='missing_authority':app.runtime_voz=None
++                    app.manejar(msg,_derivado=(case=='derived'))
++                    engine.assert_not_called();app.telegram.enviar_voz.assert_not_called()
++                    m.responder.assert_not_called()
++                    if case=='missing_authority':
++                        self.assertTrue(any('motor local autenticado' in text for _,text in app.telegram.enviados))
++            ambient.assert_not_called()
      def test_bot_rejects_bad_audio_and_requires_voice_ack(self):
 +        import base64
          from telegram_luna import TelegramBot,LunaError
@@ -46,3 +83,6 @@
 +                with self.assertRaisesRegex(LunaError,'Telegram no confirmó'):
 +                    bot.enviar_voz(1,audio)
 +                send.assert_called_once()
+ 
+ class Recuperacion843(unittest.TestCase):
+     def setUp(self):
