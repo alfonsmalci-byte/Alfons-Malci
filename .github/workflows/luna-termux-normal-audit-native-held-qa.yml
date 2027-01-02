@@ -1351,6 +1351,37 @@ jobs:
             printf '%s  %s\n' a511d1e5d1574a56060cb54ffd87cfa59e3eb9a82872c8ae8d8c7e0630741e07 "$lab/$folder/product-map.json" | sha256sum --strict -c -
           done
           echo NATIVE_INLINE_VOICE_THREE_READER_AUTHORITY_MAPS_STAGED
+          # The signed x86_64 Tesseract rotation also changes the reader's
+          # authority, not the product map. Retarget only this exact QA helper.
+          /usr/bin/python3 -I -S -B - "$lab" <<'PYOCRROT'
+          import ast,hashlib,stat,sys
+          from pathlib import Path
+          lab=Path(sys.argv[1]); final=lab/'final-composed'; p=final/'ocr_binding_qa.py'
+          assert lab.resolve(strict=True)==lab and final.resolve(strict=True)==final
+          sha=lambda b:hashlib.sha256(b).hexdigest()
+          old_helper='7d3dc8a7e56a471068c264b2ef05a609ec67fb21a929b399b2144f000d656732'
+          old='034a2966553d8cac443c2b417b22dcc70f26103a9f264535c6477aeac37adb32'
+          new='c539032b4bb1632f5732054dc6d3c2220d995032d7f53f59712fd4776743e3ff'
+          st=p.lstat(); assert stat.S_ISREG(st.st_mode) and st.st_nlink==1 and st.st_size<=16384
+          raw=p.read_bytes(); assert sha(raw)==old_helper
+          binary=lab/'runtime/bin/tesseract'
+          st=binary.lstat(); assert stat.S_ISREG(st.st_mode) and st.st_size<=4*1024*1024
+          b=binary.read_bytes(); assert sha(b)==new and b[:6]==b'\x7fELF\x02\x01' and int.from_bytes(b[18:20],'little')==62
+          def pin(data):
+              nodes=[n for n in ast.parse(data).body if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id=='BINARY_PIN' for t in n.targets)]
+              assert len(nodes)==1
+              return ast.literal_eval(nodes[0].value)
+          assert pin(raw)==old and raw.count(old.encode())==1 and new.encode() not in raw
+          for q in final.iterdir():
+              if q==p or not q.is_file():continue
+              data=q.read_bytes()
+              assert old_helper.encode() not in data,('dependent helper requires explicit retarget',q.name)
+          out=raw.replace(old.encode(),new.encode())
+          assert pin(out)==new and out.replace(new.encode(),old.encode())==raw
+          compile(out,p.name,'exec',dont_inherit=True)
+          p.write_bytes(out); assert p.read_bytes()==out
+          print('HELD_SIGNED_OCR_READER_AUTHORITY_REBOUND',sha(out),flush=True)
+          PYOCRROT
           (cd "$lab" && { find runtime qa-src exact43 composed web-qa pdf-parser pdf-qa ocr-qa ocr-models ocr-fixtures p1-voice-composition-held normal-composed identity-qa p1-curiosity-private-gate-held final-composed dynamic-tls-fixture -type f -print0 | sort -z | xargs -0 sha256sum; sha256sum old42.tgz source-map.json; } > native-map.sha256)
           test "$(wc -l < "$lab/native-map.sha256")" -gt 8000
           tar -czf "$lab/serve/luna-qa.tar.gz" -C "$lab" runtime qa-src exact43 composed web-qa pdf-parser pdf-qa ocr-qa ocr-models ocr-fixtures p1-voice-composition-held normal-composed identity-qa p1-curiosity-private-gate-held final-composed dynamic-tls-fixture native-map.sha256 old42.tgz source-map.json
@@ -1390,6 +1421,9 @@ jobs:
             printf '%s  %s\n' a511d1e5d1574a56060cb54ffd87cfa59e3eb9a82872c8ae8d8c7e0630741e07 "$folder/product-map.json" | sha256sum --strict -c -
           done
           logqa TERMUX_FINAL_INLINE_VOICE_THREE_READER_MAP_PINS_GUEST_PASS
+          printf '%s  %s\n' c539032b4bb1632f5732054dc6d3c2220d995032d7f53f59712fd4776743e3ff runtime/bin/tesseract | sha256sum --strict -c -
+          grep -Fx "BINARY_PIN='c539032b4bb1632f5732054dc6d3c2220d995032d7f53f59712fd4776743e3ff'" final-composed/ocr_binding_qa.py
+          logqa TERMUX_SIGNED_OCR_READER_AUTHORITY_GUEST_PASS
           echo "d49b37f300d4fa31fc87827ad3495cfd0d02fe54846ccc400d1c52df328c67ef  final-composed/adaptive_managed_maintenance_qa.py" | sha256sum --strict -c -
           logqa TERMUX_CUMULATIVE_ADAPTER_GUEST_PIN_PASS
           logqa TERMUX_LAB_SIGNED_PAYLOAD_STAGED
@@ -1692,6 +1726,7 @@ jobs:
               grep -Fq 'OWNER_IDENTITY_NEW_TELEGRAM_PRODUCT_FINISHED 126 129' <<<"$log"
               grep -Fq TERMUX_AUTHENTICATED_PDF_CLOSURE_GUEST_PASS <<<"$log"
               grep -Fq TERMUX_FINAL_INLINE_VOICE_THREE_READER_MAP_PINS_GUEST_PASS <<<"$log"
+              grep -Fq TERMUX_SIGNED_OCR_READER_AUTHORITY_GUEST_PASS <<<"$log"
               grep -Fq TERMUX_CUMULATIVE_ADAPTER_GUEST_PIN_PASS <<<"$log"
               grep -Eq 'TERMUX_STAGE_REAL_UID=[1-9][0-9]{4,}' <<<"$log"
               grep -Fq TERMUX_STAGE_GUEST_MAP_PASS <<<"$log"
